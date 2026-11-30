@@ -10,7 +10,7 @@ from opendbc.car.car_helpers import interfaces
 from openpilot.common.params import Params
 from openpilot.selfdrive.controls.lib.lateral_controller_factory import create_lateral_controller
 from openpilot.starpilot.lateral.controller_selection import (
-  DOCUMENT_KEY, ControllerMode, parse_document, prepare_controller, replace_mode,
+  DOCUMENT_KEY, GENERAL_MODES, ControllerMode, parse_document, prepare_controller, replace_mode,
   selection_from_bytes, torque_choice_cp,
 )
 from openpilot.starpilot.ui.feature_settings_owner import FeatureSettingsOwner
@@ -26,7 +26,7 @@ def factory(identity):
 
 
 @pytest.mark.parametrize('identity', PID_CARS)
-@pytest.mark.parametrize('mode', list(ControllerMode))
+@pytest.mark.parametrize('mode', list(GENERAL_MODES))
 def test_explicit_choice_selects_real_controller_and_preserves_authority(identity, mode):
   cp = factory(identity)
   assert cp.lateralTuning.which() == 'pid'
@@ -126,7 +126,7 @@ def test_missing_calibration_unsafe_profile_and_malformed_choice_do_not_convert(
 
 
 @pytest.mark.parametrize('identity', PID_CARS[:2])
-@pytest.mark.parametrize('mode', list(ControllerMode))
+@pytest.mark.parametrize('mode', list(GENERAL_MODES))
 def test_pacifica_choice_reaches_actual_controls(identity, mode):
   import os
   from openpilot.common.prefix import OpenpilotPrefix

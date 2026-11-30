@@ -120,6 +120,11 @@ def sonata_supported(cp) -> bool:
     return False
 
 
+# Modes any torque car can run. SONATA exists only for the Sonata Hybrid, so
+# anything that walks "every mode" for an arbitrary car uses this tuple.
+GENERAL_MODES = (ControllerMode.STANDARD, ControllerMode.STARPILOT)
+
+
 @dataclass(frozen=True)
 class ControllerSelection:
   mode: ControllerMode

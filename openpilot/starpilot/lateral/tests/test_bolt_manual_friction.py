@@ -11,7 +11,7 @@ from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.selfdrive.controls.controlsd import Controls
 from openpilot.selfdrive.locationd.torqued import TorqueEstimator
 from openpilot.starpilot.lateral.bolt_policy import BOLT_GENERATIONS
-from openpilot.starpilot.lateral.controller_selection import ControllerMode, replace_mode
+from openpilot.starpilot.lateral.controller_selection import GENERAL_MODES, ControllerMode, replace_mode
 from openpilot.starpilot.lateral.torque_runtime import runtime_enabled, manual_overrides_present
 from openpilot.starpilot.lateral.torque_settings import (DOCUMENT_KEY, FieldChoice, PlatformProfile, bounds,
                                                        replace_field, resolve_document, serialize_document)
@@ -50,7 +50,7 @@ class TestBoltManualFriction(unittest.TestCase):
         assert Controls().torque_host is None
 
   def test_actual_controls_ff_and_invalid_car_gate(self):
-    for mode in ControllerMode:
+    for mode in GENERAL_MODES:
       with OpenpilotPrefix(), patch.dict(os.environ, {'SIMULATION': '1', 'REPLAY': '1'}):
         cp = params(next(iter(BOLT_GENERATIONS)), alpha=True)
         settings = Params()
@@ -131,7 +131,7 @@ class TestBoltManualFriction(unittest.TestCase):
 
   def test_actual_controls_startup_exact_modes_and_no_profile_invariance(self):
     for identity in BOLT_GENERATIONS:
-      for mode in ControllerMode:
+      for mode in GENERAL_MODES:
         for configured in (False, True):
           with OpenpilotPrefix(), patch.dict(os.environ, {'SIMULATION': '1', 'TORQUE_REPLAY_RUNTIME': '0'}):
             cp = params(identity, alpha=True)
@@ -149,7 +149,7 @@ class TestBoltManualFriction(unittest.TestCase):
 
   def test_host_friction_ff_fixed_factor_offset_and_live_precedence(self):
     for identity in BOLT_GENERATIONS:
-      for mode in ControllerMode:
+      for mode in GENERAL_MODES:
         with OpenpilotPrefix(), patch.dict(os.environ, {'SIMULATION': '1'}):
           cp = params(identity, alpha=True)
           basis, friction, raw = profile(cp)

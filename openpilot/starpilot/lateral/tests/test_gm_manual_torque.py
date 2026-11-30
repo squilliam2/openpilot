@@ -19,7 +19,7 @@ from openpilot.common.params import Params
 from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.selfdrive.controls.controlsd import Controls
 from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
-from openpilot.starpilot.lateral.controller_selection import ControllerMode, policy_for, replace_mode
+from openpilot.starpilot.lateral.controller_selection import GENERAL_MODES, ControllerMode, policy_for, replace_mode
 from openpilot.starpilot.lateral.gain_runtime import create_gain_owner, gain_basis
 from openpilot.starpilot.lateral.tests.test_lane_runtime import feed
 from openpilot.starpilot.lateral.tests.test_torque_runtime import LearnedFrame
@@ -108,7 +108,7 @@ class TestGmManualTorque(unittest.TestCase):
     other=volt_params(CAR.CHEVROLET_VOLT_CAMERA)
     tune=other.lateralTuning.torque
     other_profile=replace_field({},str(other.carFingerprint),(tune.latAccelFactor,tune.latAccelOffset,tune.friction),'friction','custom',.8)
-    for mode in ControllerMode:
+    for mode in GENERAL_MODES:
       for document in (None,b'{',serialize_document(other_profile)):
         with OpenpilotPrefix(),patch.dict(os.environ,{'SIMULATION':'1','REPLAY':'1','TORQUE_REPLAY_RUNTIME':'0'}):
           saved=Params()
@@ -175,7 +175,7 @@ class TestGmManualTorque(unittest.TestCase):
 
   def test_actual_controls_gain_only_preserves_torque_and_controller_learning(self):
     for _, cp in finalized_cases():
-      for mode in ControllerMode:
+      for mode in GENERAL_MODES:
         with OpenpilotPrefix(), patch.dict(os.environ, {'SIMULATION':'1', 'REPLAY':'1', 'TORQUE_REPLAY_RUNTIME':'0'}):
           saved = Params()
           saved.put('CarParams', cp.as_reader().as_builder().to_bytes(), block=True)
@@ -203,7 +203,7 @@ class TestGmManualTorque(unittest.TestCase):
 
   def test_actual_conversion_factor_effect_and_limits_follow_selected_law(self):
     for _, cp in finalized_cases():
-      for mode in ControllerMode:
+      for mode in GENERAL_MODES:
         lateral = LatControlTorque(cp.as_reader(), CarInterface(cp), .01, controller_mode=mode)
         tune = cp.lateralTuning.torque
         before = [float(lateral.torque_from_lateral_accel(value, lateral.torque_params)) for value in (-.8, .8)]
@@ -218,7 +218,7 @@ class TestGmManualTorque(unittest.TestCase):
 
   def test_actual_controls_partial_manual_gain_and_withdrawal_keep_preferences(self):
     cp = intercept_params(CAR.CHEVROLET_MALIBU_ASCM)
-    for mode in ControllerMode:
+    for mode in GENERAL_MODES:
       with OpenpilotPrefix(), patch.dict(os.environ, {'SIMULATION':'1','REPLAY':'1','TORQUE_REPLAY_RUNTIME':'0'}):
         saved = Params()
         saved.put('CarParams', cp.as_reader().as_builder().to_bytes(), block=True)

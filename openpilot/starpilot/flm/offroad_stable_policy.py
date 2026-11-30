@@ -1371,7 +1371,7 @@ def _center_wander_windows(samples: list[FLMSample], eligibility: list[bool]) ->
 
 
 def _tracking_oscillation_windows(samples: list[FLMSample], eligibility: list[bool]) -> list[dict[str, Any]]:
-  """Catch sustained highway wobble when the requested path oscillates too."""
+  """Catch sustained fast/highway wobble when the requested path oscillates too."""
   def excursions(series, threshold):
     previous, count = 0, 0
     for value in series:
@@ -1409,7 +1409,10 @@ def _tracking_oscillation_windows(samples: list[FLMSample], eligibility: list[bo
     events.append({
       'startIdx': start, 'endIdx': start + 49, 'peakIdx': start + int(np.argmax(np.abs(errors))),
       'peakScore': min(1.5, float(np.ptp(errors)) + .03 * error_cycles),
-      'route': window[0].route, 'segment': window[0].segment, 'speedBand': 'highway', 'direction': 'center', 'supportCount': 50,
+      # The detector reaches below the highway band, so label by the window's own speed:
+      # 20-25 m/s wobble is fast-band evidence and must not move highway coordinates.
+      'route': window[0].route, 'segment': window[0].segment,
+      'speedBand': _current_stable_speed_band_label(float(np.mean([s.v_ego for s in window]))), 'direction': 'center', 'supportCount': 50,
       'metrics': {'detector': 'sustained_tracking_oscillation', 'trackingErrorP2P': round(float(np.ptp(errors)), 4),
                   'trackingErrorExcursions': error_cycles, 'steeringExcursions': angle_cycles, 'outputExcursions': output_cycles},
     })

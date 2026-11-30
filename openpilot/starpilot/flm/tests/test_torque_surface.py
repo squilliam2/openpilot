@@ -201,13 +201,13 @@ class TestGmSurface(unittest.TestCase):
     from openpilot.starpilot.flm.live import gm_capability
     from openpilot.starpilot.flm import live as flm
     from openpilot.starpilot.flm.torque_surface import GmFlmBinding, GmSurface
-    from openpilot.starpilot.lateral.controller_selection import ControllerMode, replace_mode
+    from openpilot.starpilot.lateral.controller_selection import GENERAL_MODES, replace_mode
     from openpilot.starpilot.lateral.torque_settings import DOCUMENT_KEY, PlatformProfile, FieldChoice, serialize_document
     import json
     cases = (ordinary_params(CAR.CHEVROLET_MALIBU_ASCM), bolt_params(CAR.CHEVROLET_BOLT_CC_2022_2023, alpha=True))
     for cp_builder in cases:
       cp = cp_builder.as_reader()
-      for mode in ControllerMode:
+      for mode in GENERAL_MODES:
         with OpenpilotPrefix():
           saved = Params()
           saved.put('LateralControllerSelection', json.loads(replace_mode(None, cp, mode)), block=True)

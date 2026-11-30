@@ -11,7 +11,7 @@ from opendbc.car.vehicle_model import VehicleModel
 from openpilot.common.constants import CV
 from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
 from openpilot.selfdrive.controls.lib import latcontrol_torque
-from openpilot.starpilot.lateral.controller_selection import ControllerMode
+from openpilot.starpilot.lateral.controller_selection import GENERAL_MODES, ControllerMode
 
 
 def controller_for(vehicle=CAR.KIA_EV6, mode=None, **changes):
@@ -118,7 +118,7 @@ class HKGHighwayFrictionTests(unittest.TestCase):
   def test_standard_and_custom_paths_only_change_friction(self):
     for vehicle in (CAR.KIA_EV6, CAR.HYUNDAI_IONIQ_5, CAR.HYUNDAI_IONIQ_6, CAR.KIA_CARNIVAL_HEV_4TH_GEN,
                     CAR.GENESIS_GV70_ELECTRIFIED_1ST_GEN, CAR.HYUNDAI_TUCSON_4TH_GEN):
-      for mode in ControllerMode:
+      for mode in GENERAL_MODES:
         for speed, accel, quiet in ((20., .1, False), (32., .1, True), (32., .8, False)):
           with self.subTest(vehicle=str(vehicle), mode=mode, speed=speed, accel=accel):
             cp, controller = controller_for(vehicle, mode)
@@ -150,7 +150,7 @@ class HKGHighwayFrictionTests(unittest.TestCase):
 
 
   def test_ioniq6_preserves_original_threshold_and_error(self):
-    for mode in ControllerMode:
+    for mode in GENERAL_MODES:
       _, controller = controller_for(CAR.HYUNDAI_IONIQ_6, mode)
       self.assertFalse(controller.hkg_canfd_torque)
       for mph in (0., 30., 50., 60., 65., 75., 100.):

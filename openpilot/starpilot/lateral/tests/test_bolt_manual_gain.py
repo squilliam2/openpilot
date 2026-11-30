@@ -14,7 +14,7 @@ from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.selfdrive.controls.controlsd import Controls
 from openpilot.selfdrive.locationd.torqued import TorqueEstimator
 from openpilot.starpilot.lateral.bolt_policy import BOLT_GENERATIONS
-from openpilot.starpilot.lateral.controller_selection import ControllerMode, replace_mode
+from openpilot.starpilot.lateral.controller_selection import GENERAL_MODES, ControllerMode, replace_mode
 from openpilot.starpilot.lateral.gain_runtime import create_gain_owner, gain_basis
 from openpilot.starpilot.lateral.torque_runtime import runtime_enabled
 from openpilot.starpilot.lateral.torque_settings import (DOCUMENT_KEY, FieldChoice, PlatformProfile, parse_document,
@@ -28,7 +28,7 @@ from openpilot.starpilot.ui.feature_settings_state import FeatureSettingsRequest
 class TestBoltManualGain(unittest.TestCase):
   def test_actual_startup_gain_only_does_not_take_torque_or_cache_ownership(self):
     for identity in BOLT_GENERATIONS:
-      for mode in ControllerMode:
+      for mode in GENERAL_MODES:
         with OpenpilotPrefix(), patch.dict(os.environ, {"SIMULATION": "1", "REPLAY": "1"}):
           cp = params(identity, alpha=True)
           saved = Params()
@@ -51,7 +51,7 @@ class TestBoltManualGain(unittest.TestCase):
             self.assertFalse(estimator.use_params)
 
   def test_refresh_withdrawal_preserves_history_and_complete_source_table(self):
-    for mode in ControllerMode:
+    for mode in GENERAL_MODES:
       with OpenpilotPrefix(), patch.dict(os.environ, {"SIMULATION": "1", "REPLAY": "1"}):
         cp = params(next(iter(BOLT_GENERATIONS)), alpha=True)
         saved = Params()
@@ -142,7 +142,7 @@ class TestBoltManualGain(unittest.TestCase):
       self.assertEqual(updated.friction, profiles[str(cp.carFingerprint)].friction)
 
   def test_actual_controls_ticks_change_gain_without_parameter_ownership(self):
-    for mode in ControllerMode:
+    for mode in GENERAL_MODES:
       with OpenpilotPrefix(), patch.dict(os.environ, {"SIMULATION": "1", "REPLAY": "1"}):
         cp = params(next(iter(BOLT_GENERATIONS)), alpha=True)
         saved = Params()

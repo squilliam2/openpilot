@@ -295,6 +295,7 @@ def test_recorded_turn_forecasts_use_the_existing_turn_repair_with_fresh_sources
                                  'output_only', 'driver', 'inactive', 'saturated', 'slow', 'gap', 'segment_boundary'])
 def test_commanded_maneuvers_and_unusable_sources_are_not_sustained_tracking_wobble(kind):
   import math
+  from openpilot.starpilot.flm.offroad_stable_policy import TRACKING_OSCILLATION_MIN_SPEED
 
   template = recorded_highway_samples()[0]
   samples = []
@@ -319,13 +320,43 @@ def test_commanded_maneuvers_and_unusable_sources_are_not_sustained_tracking_wob
     if kind == 'output_only':
       angle = 0.
     samples.append(replace(template, t=t, desired_la=desired, actual_la=actual, error=actual-desired, desired_jerk=0.,
-                           steering_angle_deg=angle, output=output, v_ego=20. if kind == 'slow' else 35.,
+                           steering_angle_deg=angle, output=output, v_ego=TRACKING_OSCILLATION_MIN_SPEED - 1. if kind == 'slow' else 35.,
                            steering_pressed=kind == 'driver' and i == 35, lat_active=not (kind == 'inactive' and i == 35),
                            saturated=kind == 'saturated' and i == 35,
                            segment=74 if kind == 'segment_boundary' and i >= 40 else 73))
   if kind == 'gap':
     samples = [s for i, s in enumerate(samples) if i < 35 or i > 40]
   assert not oscillation_events(samples)
+
+
+def _tracking_wobble(speed):
+  import math
+
+  template = recorded_highway_samples()[0]
+  samples = []
+  for i in range(80):
+    t = i / 10
+    wave = math.sin(2 * math.pi * t)
+    desired = .3 * wave
+    actual = desired + .2 * math.sin(2 * math.pi * t + .8)
+    samples.append(replace(template, t=t, desired_la=desired, actual_la=actual, error=actual - desired, desired_jerk=0.,
+                           steering_angle_deg=1.5 * wave, output=.15 * wave, v_ego=speed, steering_pressed=False,
+                           lat_active=True, saturated=False, segment=73))
+  return samples
+
+
+@pytest.mark.parametrize('speed, band', [(20., 'fast'), (24.5, 'fast'), (25., 'highway'), (35., 'highway')])
+def test_tracking_wobble_is_labelled_with_its_own_speed_band(speed, band):
+  # The detector reaches down to 20 m/s; 20-25 m/s is the fast band, not highway.
+  from openpilot.starpilot.flm.offroad_stable_policy import cadenced_runs, classify_current_stable
+  samples = _tracking_wobble(speed)
+  events = oscillation_events(samples)
+  assert events
+  assert {event['speedBand'] for event in events} == {band}
+  summaries = [summary for run in cadenced_runs(samples) for summary in classify_current_stable(list(run))[0]
+               if summary['bucket'] == 'center_chatter'
+               and any(e.get('metrics', {}).get('detector') == 'sustained_tracking_oscillation' for e in summary['events'])]
+  assert summaries and {summary['speedBand'] for summary in summaries} == {band}
 
 
 @pytest.mark.parametrize('phase', [0., 1.5707963267948966])

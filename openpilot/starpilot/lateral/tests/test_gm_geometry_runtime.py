@@ -11,7 +11,7 @@ from openpilot.selfdrive.controls.controlsd import Controls
 from openpilot.selfdrive.locationd.paramsd import VehicleParamsLearner
 from openpilot.selfdrive.locationd.lagd import LateralLagEstimator
 from openpilot.selfdrive.locationd.torqued import TorqueEstimator
-from openpilot.starpilot.lateral.controller_selection import ControllerMode, learning_allowed, replace_mode
+from openpilot.starpilot.lateral.controller_selection import GENERAL_MODES, learning_allowed, replace_mode
 from openpilot.starpilot.lateral.gm_geometry_runtime import GeometryPublicationOwner, geometry_basis, read_geometry
 from openpilot.starpilot.lateral.tests.test_gm_manual_torque import finalized_cases, stored
 from openpilot.starpilot.lateral.tests.test_torque_runtime import LearnedFrame
@@ -76,7 +76,7 @@ class TestGmGeometryRuntime(unittest.TestCase):
         self.assertIsNone(default.torque_host)
         profiles = profile(cp, 'force_auto')
         stored(saved, profiles)
-        for mode in ControllerMode:
+        for mode in GENERAL_MODES:
           saved.put('LateralControllerSelection', json.loads(replace_mode(None,cp,mode)), block=True)
           self.assertTrue(learning_allowed(saved, cp), (policy, mode))
           controls = Controls()

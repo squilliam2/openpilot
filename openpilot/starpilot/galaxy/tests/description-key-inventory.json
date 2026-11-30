@@ -35,6 +35,7 @@
   "TrafficPersonalityBoost",
   "ConvergeToSetSpeed",
   "FasterLeadTakeoff",
+  "FastAutoTune",
   "ForceAutoTuneOff",
   "ForceStopDistanceOffset",
   "ForceStops",

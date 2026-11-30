@@ -132,7 +132,18 @@ them is the comparison you get on switching.
 * **Long drive with many missing segments crashed its own review** (32 KB checkpoint bound); the
   stored omission list is now capped at 64 (exact counts kept).
 * Dashboard said "stopped" for time-limited long drives that were still being retried.
+* **Fast ping-pong at 45-56 mph was filed as highway**: the sustained-wobble detector now reaches
+  down to 20 m/s, but every event was still labelled "highway", so 20-25 m/s wobble was grouped
+  and shown with highway evidence. Events now carry the band of their own speed.
 * Five upstream tests broken by the first version's limit changes were updated or fixed.
+* Upstream tests that loop over every controller mode now loop over the modes any car can run;
+  the Sonata mode is only valid for the Sonata Hybrid and has its own tests. The new Fast Auto
+  Tune setting is in the Galaxy description inventory.
+
+Test status: every test in the repository was run on this build and on plain StarPilot
+`testing` in the same container. Everything that passes upstream passes here, and every failure
+left is the same on both with the same error (container limits: compiled modules, UI renderer
+and device services that only exist on the comma).
 
 ## Galaxy dashboard
 
