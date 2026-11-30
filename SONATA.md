@@ -162,3 +162,36 @@ unreachable the car lost LKAS/LFA/BCA/DWA inputs and openpilot reported
 camera connector/harness side, not software: reseat and inspect the harness at
 the windshield camera and the harness box, and check the 12 V supply (panda
 read 10.4-13.0 V while driving).
+
+## Tuning round 2 (this session)
+
+Scope: upstream `testing` had no new commits beyond the merge already in
+`best` (a5e77e643), so no merge was needed. A fresh closed-loop simulator was
+built around the real `sonata_hybrid_shaping` math to re-check the actuator
+delay and to move the low-speed tune.
+
+### Actuator delay 0.45-0.5 claim: rejected
+Simulated the controller against plant models with true delays of 0.30, 0.45
+and 0.55 s, sweeping the controller's own delay compensation (lead) 0.30-0.50.
+Compensation of 0.30 s was best at every true delay; over-compensation hurt
+every band. If the car's true delay were really 0.45-0.5 s, low-speed tracking
+error would be 4-6x what the logs show. The car's own learned delay (0.362 s)
+is consistent with the 0.30 s vehicle default (steerActuatorDelay 0.1 + 0.2 s
+pipeline). Leave delay on automatic; no change made.
+
+### Low-speed authority / wander
+The 2022 Sonata Hybrid shaping was re-balanced toward low-speed centering
+authority without changing the highway balance the previous round validated:
+right feed-forward reduction 0.26 -> 0.20 (the measured right-turn
+undershoot), turn-in boosts L/R 0.12/0.02 -> 0.16/0.08, the low-speed
+transition speed 8 -> 10 m/s, low-speed center taper 0.14 -> 0.08 with its
+speed band narrowed 7.5 -> 6.0 m/s, highway center taper 0.10 -> 0.06, and
+the 11-20 m/s chatter threshold bump halved (straight-line tightness).
+Frozen shaping test vectors were regenerated; the whole runnable lateral suite
+matches upstream exactly (48 failures are pre-existing environment limits,
+proven by re-running with the change stashed).
+
+Honest limits: the simulator's plant model is too coarse to resolve small
+shaping deltas; these moves follow the measured deficits in the drive logs and
+the paired-change analysis from round 1. Real-world validation needs a few
+drives with route IDs sent back for review.
