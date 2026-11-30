@@ -30,7 +30,7 @@ tracking as StarPilot, 3-4x less >2 Hz torque and ~15 % less 0.5-2 Hz torque.
 * Detection thresholds lowered to catch the measured symptoms (curve error
   0.20 -> 0.12, turn-in 0.16 -> 0.11, unwind 0.14 -> 0.10 m/s^2, curve windows
   from 10 m/s and 0.30 m/s^2, highway wobble from 20 m/s / 5 cycles).
-* **Fast Auto Tune** (Param `FastAutoTune`, default On): up to 4 % per drive
+* **Fast Auto Tune** (default On; `echo 0 > /data/params/d/FastAutoTune` turns it off): up to 4 % per drive
   (was 1 %), 4x vote strength, two agreeing windows (was three). Off restores
   the original policy. All envelopes, sign checks, replay checks and rollback
   are unchanged.

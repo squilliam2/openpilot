@@ -1,6 +1,6 @@
 """Fast Auto Tune: larger, earlier steps toward the final StarPilot Auto Learn tune.
 
-Default On (Param ``FastAutoTune``). Off restores the original conservative
+Default On. Write 0 to /data/params/d/FastAutoTune to turn it off; that restores the original conservative
 policy (0.5 % symptom steps, 1 % per drive, three agreeing windows).
 
 On, each drive may move a coordinate up to 4 % (four times the original), a
@@ -42,11 +42,17 @@ def _read_enabled() -> bool:
   override = os.getenv('FAST_AUTO_TUNE')
   if override in ('0', '1'):
     return override == '1'
+  raw = None
   try:
     from openpilot.common.params import Params
     raw = Params().get(KEY)
   except Exception:
-    return True
+    # Prebuilt releases do not register this key natively; read the param file directly.
+    try:
+      with open(os.path.join(os.getenv('PARAMS_ROOT', '/data/params'), 'd', KEY), 'rb') as source:
+        raw = source.read(8).strip()
+    except OSError:
+      return True
   if raw is None:
     return True
   if isinstance(raw, (bytes, bytearray)):

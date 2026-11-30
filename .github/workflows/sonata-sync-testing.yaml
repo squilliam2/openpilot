@@ -29,10 +29,20 @@ jobs:
           if git merge-base --is-ancestor upstream/testing HEAD; then
             echo "best already contains upstream testing"; exit 0
           fi
-          if git merge --no-edit upstream/testing; then
-            git push origin HEAD:best
-          else
-            git merge --abort
-            echo "::error::Upstream testing conflicts with best; resolve manually."
-            exit 1
+          if ! git merge --no-edit upstream/testing; then
+            # The prebuilt receipt always conflicts; take upstream's and re-sign below.
+            git checkout --theirs prebuilt.json && git add prebuilt.json
+            if [ -n "$(git diff --name-only --diff-filter=U)" ]; then
+              git merge --abort
+              echo "::error::Upstream testing conflicts with best; resolve manually."
+              exit 1
+            fi
+            git commit --no-edit
           fi
+          # best changes only Python/JS on top of upstream's native artifacts; refresh the receipt.
+          python3 openpilot/common/prebuilt_manifest.py .
+          if ! git diff --quiet -- prebuilt.json; then
+            git add prebuilt.json
+            git commit -m "Refresh prebuilt receipt for best"
+          fi
+          git push origin HEAD:best

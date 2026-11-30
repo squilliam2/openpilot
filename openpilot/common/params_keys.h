@@ -148,7 +148,6 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"AutomaticSteeringProfiles", {PERSISTENT | DONT_LOG, BYTES}},
     {"AutomaticSteeringLiveTrials", {PERSISTENT | DONT_LOG, BYTES}},
     {"ForceAutoTuneOff", {PERSISTENT, BOOL, "0"}},
-    {"FastAutoTune", {PERSISTENT, BOOL, "1"}},
     {"SteerLatAccel", {PERSISTENT, FLOAT}},
     {"SteerLatAccelStock", {PERSISTENT, FLOAT}},
     {"SteerFriction", {PERSISTENT, FLOAT}},
