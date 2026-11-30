@@ -1,6 +1,6 @@
 """Selected StarPilot torque behavior outside the upstream controller."""
 
-from openpilot.starpilot.lateral.controller_selection import ControllerMode
+from openpilot.starpilot.lateral.controller_selection import ControllerMode, SONATA_POLICY, starpilot_family
 
 
 class TorqueExtension:
@@ -23,8 +23,12 @@ class TorqueExtension:
 
 
 def create_extension(parent, cp, mode, selected, *, turn_assist=False):
-  if mode != ControllerMode.STARPILOT:
+  if not starpilot_family(mode):
     return None
+  if ControllerMode(mode) == ControllerMode.SONATA or selected == SONATA_POLICY:
+    from openpilot.starpilot.lateral.sonata_policy import SonataTorquePolicy
+    policy = SonataTorquePolicy(parent, cp)
+    return TorqueExtension(policy, parameter_factor=policy.FACTOR_MULT)
   from openpilot.starpilot.lateral.hkg_vehicle_policy import HKGVehicleTorquePolicy, PROFILES, policy_for
   if selected in PROFILES:
     if policy_for(cp) != selected:

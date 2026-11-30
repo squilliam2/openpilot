@@ -24,7 +24,10 @@ class GainFeature:
     selection = selection_from_bytes(cp, self.owner._raw(SELECTION_KEY))
     if selection.source == "invalid":
       raise ValueError("Controller selection needs review")
-    if selection.mode == ControllerMode.STARPILOT:
+    if selection.mode == ControllerMode.SONATA:
+      from openpilot.starpilot.lateral.sonata_policy import SonataTorquePolicy
+      table = SonataTorquePolicy.KP_TABLE
+    elif selection.mode == ControllerMode.STARPILOT:
       table = ((0,), (0.6,))
     else:
       from openpilot.selfdrive.controls.lib.latcontrol_torque import INTERP_SPEEDS, KP_INTERP

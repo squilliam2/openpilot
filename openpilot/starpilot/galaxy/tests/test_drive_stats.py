@@ -11,6 +11,7 @@ import unittest
 from unittest import mock
 
 from openpilot.starpilot.galaxy import drive_stats
+from openpilot.starpilot.galaxy import drive_history
 from openpilot.starpilot.galaxy.drive_stats import DriveStatsOwner, MAX_CACHED_ROUTES
 
 NOW = datetime(2026, 9, 27, 12, tzinfo=UTC).timestamp()
@@ -362,7 +363,7 @@ class DriveStatsTest(unittest.TestCase):
     owner = DriveStatsOwner(root=self.root, store=self.store, analyzer=analyzed, permitted=lambda: False)
     self.addCleanup(owner.close)
     self.assertEqual(owner.history.max_segments_per_route, 512)
-    self.assertEqual(owner.history.max_segments, 2048)
+    self.assertEqual(owner.history.max_segments, drive_history.MAX_ROOT_ENTRIES)
 
   def test_cleaned_logs_retain_complete_records_and_changed_logs_invalidate(self):
     segment = self.root / 'abc--0'

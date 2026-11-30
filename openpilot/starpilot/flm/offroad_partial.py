@@ -14,7 +14,7 @@ from openpilot.starpilot.flm.offroad_route import (
 from openpilot.starpilot.galaxy.drive_analysis import _route_names, _closed_source, _Incomplete
 from openpilot.starpilot.galaxy.drive_history import _segment_files, DIR_FLAGS, SEGMENT_NAME, MAX_ROOT_ENTRIES
 
-MAX_LONG_REVIEW_SEGMENTS = 32
+MAX_LONG_REVIEW_SEGMENTS = 96
 
 
 def partial_inventory(root, route_id, *, permitted):

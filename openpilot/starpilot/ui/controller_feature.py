@@ -7,7 +7,8 @@ import math
 import json
 
 from openpilot.starpilot.lateral.controller_selection import (
-  DOCUMENT_KEY, LEARNING_OFF_KEY, MAX_DOCUMENT_BYTES, ControllerMode, policy_for, replace_mode, selection_from_bytes, torque_choice_cp,
+  DOCUMENT_KEY, LEARNING_OFF_KEY, MAX_DOCUMENT_BYTES, ControllerMode, policy_for, replace_mode, selection_from_bytes, sonata_supported,
+  torque_choice_cp,
 )
 from openpilot.starpilot.lateral.learning_preferences import (
   KEY as LEARNING_PREFERENCES_KEY, MAX_BYTES as LEARNING_PREFERENCES_LIMIT, read_preference, replace_preference,
@@ -24,6 +25,16 @@ CHOICES = ('Stock Controller', 'StarPilot Controller')
 TORQUE_CHOICE = 'Torque Controller'
 MODES = dict(zip(CHOICES, (ControllerMode.STANDARD, ControllerMode.STARPILOT), strict=True))
 MODES[TORQUE_CHOICE] = ControllerMode.STANDARD
+SONATA_CHOICE = 'Sonata Controller'
+MODES[SONATA_CHOICE] = ControllerMode.SONATA
+
+
+def _choice_label(selected) -> str:
+  if selected.force_torque and selected.mode == ControllerMode.STANDARD:
+    return TORQUE_CHOICE
+  if selected.mode == ControllerMode.SONATA:
+    return SONATA_CHOICE
+  return CHOICES[0] if selected.mode == ControllerMode.STANDARD else CHOICES[1]
 TUNING_GUIDANCE = ("StarPilot's torque controller can provide higher low-speed steering accuracy, but may require additional tuning. " +
                    "Join the StarPilot Discord and open a tuning request: https://firestar.link/discord")
 SETUP_ACTION = 'torque_prepare_firestar'
@@ -183,11 +194,12 @@ class ControllerFeature:
     raw, readable = read_saved(self.params, DOCUMENT_KEY, MAX_DOCUMENT_BYTES)
     selected = selection_from_bytes(CP, raw) if readable else None
     valid = readable and selected is not None and selected.source != 'invalid'
-    value = (TORQUE_CHOICE if selected.force_torque and selected.mode == ControllerMode.STANDARD else
-             CHOICES[0] if selected.mode == ControllerMode.STANDARD else CHOICES[1]) if valid else 'Invalid saved controller choice'
+    value = _choice_label(selected) if valid else 'Invalid saved controller choice'
     default = selection_from_bytes(CP, None)
     has_pid_choice = steering_controller(CP) == 'pid' or default.force_torque or valid and selected.force_torque
     choices = (CHOICES[0], TORQUE_CHOICE, CHOICES[1]) if has_pid_choice else CHOICES
+    if sonata_supported(CP):
+      choices = (*choices, SONATA_CHOICE)
     learning, learning_readable = read_saved(self.params, LEARNING_OFF_KEY, 1)
     preference = read_preference(self.params, CP, legacy_snapshot=(learning, learning_readable))
     learning_valid = learning_readable and preference.valid
@@ -197,7 +209,7 @@ class ControllerFeature:
     return FeatureRow(DOCUMENT_KEY, 'Steering Controller', value, raw, choices if valid else (),
                       available=allowed, reason=reason, capability=capability,
                       dependencies=((LEARNING_OFF_KEY, learning), (LEARNING_PREFERENCES_KEY, preference.raw)),
-                      default_value=TORQUE_CHOICE if default.force_torque else CHOICES[0] if default.mode == ControllerMode.STANDARD else CHOICES[1],
+                      default_value=_choice_label(default),
                       level=SettingLevel.ADVANCED)
 
   def learning_row(self, CP=None) -> FeatureRow | None:

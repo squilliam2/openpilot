@@ -91,6 +91,15 @@ export function reviewModel(route, historical = false, updating = false) {
     }
   }
 
+  if (route.overall && route.overall.drives > 1 && !historical) {
+    const conflicts = route.overall.coordinates.filter(row => !row.agreed).length
+    title = count ? `Overall review of your last ${route.overall.drives} drives` : `Reviewed your last ${route.overall.drives} drives`
+    description = count ?
+      `${route.overall.withFindings} of ${route.overall.drives} reviewed drives support these changes. Each suggestion combines every drive that agreed on it` +
+        (conflicts ? `; ${conflicts} setting${conflicts === 1 ? '' : 's'} with disagreeing drives ${conflicts === 1 ? 'was' : 'were'} left unchanged.` : '.') :
+      'No change was supported across the reviewed drives. Your current tune stays in place.'
+    if (tone === 'neutral' && count) tone = 'review'
+  }
   if (route.partial) {
     title = 'Part of your drive could be reviewed'
     description = `${route.partialSegments[0]} of ${route.partialSegments[1]} recorded sections were usable. Your saved tune stayed the same.`

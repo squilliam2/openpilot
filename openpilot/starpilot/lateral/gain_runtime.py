@@ -54,7 +54,11 @@ def fixed_kp_from_profile(cp, selection, profile) -> float | None:
   else:
     from openpilot.selfdrive.controls.lib.latcontrol_torque import INTERP_SPEEDS, KP_INTERP, STARPILOT_KP
     tune = cp.lateralTuning.torque
-    table = ((0.,), (STARPILOT_KP,)) if selection.mode.value == 'starpilot' else (tuple(INTERP_SPEEDS), tuple(KP_INTERP))
+    if selection.mode.value == 'sonata':
+      from openpilot.starpilot.lateral.sonata_policy import SonataTorquePolicy
+      table = SonataTorquePolicy.KP_TABLE
+    else:
+      table = ((0.,), (STARPILOT_KP,)) if selection.mode.value == 'starpilot' else (tuple(INTERP_SPEEDS), tuple(KP_INTERP))
     basis = GainBasis(selection.mode.value, table, (tune.latAccelFactor, tune.latAccelOffset, tune.friction))
   return profile.proportional_gain.custom_value if profile.gain_basis == basis else None
 

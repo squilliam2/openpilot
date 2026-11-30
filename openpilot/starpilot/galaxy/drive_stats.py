@@ -15,7 +15,7 @@ import threading
 import time
 
 from openpilot.starpilot.galaxy.drive_history import DriveHistory, MAX_ROOT_ENTRIES, MAX_STATS_SEGMENTS_PER_ROUTE
-from openpilot.starpilot.galaxy.drive_analysis import ANALYSIS_VERSION, recording_inventory
+from openpilot.starpilot.galaxy.drive_analysis import ANALYSIS_BUDGET_REVISION, ANALYSIS_VERSION, TIME_LIMIT_REASON, recording_inventory
 from openpilot.starpilot.storage import galaxy_storage_root
 
 SOURCE_LIMITATIONS = frozenset({'Route has no observed duration', 'End of route was not recorded',
@@ -380,7 +380,9 @@ class DriveStatsOwner:
         route_ids = {route.get('routeId') for route in routes if isinstance(route, dict) and type(route.get('routeId')) is str}
         self._failures = {key: value for key, value in self._failures.items() if key in route_ids}
       candidates = []
-      for route in routes[:MAX_SCAN_ROUTES]:
+      # Newest drives first: DriveHistory sorts ascending, and truncating that
+      # order dropped the most recent recordings once many routes were stored.
+      for route in sorted(routes, key=lambda item: str(item.get('routeId', '')) if isinstance(item, dict) else '', reverse=True)[:MAX_SCAN_ROUTES]:
         if not self._allowed():
           break
         route_id = route.get('routeId')
@@ -411,9 +413,11 @@ class DriveStatsOwner:
             except OSError:
               existing['sourceSignature'] = prior_signature
             continue
-          if failed and failed['signature'] == signature and failed.get('analysisVersion', 0) == ANALYSIS_VERSION:
+          if (failed and failed['signature'] == signature and failed.get('analysisVersion', 0) == ANALYSIS_VERSION and
+              failed.get('budgetRevision', 1) == ANALYSIS_BUDGET_REVISION):
             now = self.clock()
-            if (failed['reason'] in SOURCE_LIMITATIONS or failed['attempts'] >= MAX_RETRY_ATTEMPTS or now - failed['firstAt'] >= MAX_RETRY_AGE_SECONDS or
+            if (failed['reason'] in SOURCE_LIMITATIONS or failed['attempts'] >= MAX_RETRY_ATTEMPTS or
+                (failed['reason'] != TIME_LIMIT_REASON and now - failed['firstAt'] >= MAX_RETRY_AGE_SECONDS) or
                 failed['firstAt'] <= now < failed['retryAt']):
               continue
           candidates.append((route, route_id, signature, manifest))
@@ -503,9 +507,14 @@ class DriveStatsOwner:
   def _failure(self, signature, previous, reason):
     now = self.clock()
     same = (previous is not None and previous['signature'] == signature and
-            previous.get('analysisVersion', 0) == ANALYSIS_VERSION)
+            previous.get('analysisVersion', 0) == ANALYSIS_VERSION and
+            previous.get('budgetRevision', 1) == ANALYSIS_BUDGET_REVISION)
     attempts = min(MAX_RETRY_ATTEMPTS, previous['attempts'] + 1 if same else 1)
-    return {'signature': signature, 'analysisVersion': ANALYSIS_VERSION, 'attempts': attempts,
+    if reason == TIME_LIMIT_REASON and same:
+      # Running out of time is not evidence that the recording is unreadable.
+      # Keep retrying (with backoff) instead of permanently hiding the drive.
+      attempts = min(attempts, MAX_RETRY_ATTEMPTS - 1)
+    return {'signature': signature, 'analysisVersion': ANALYSIS_VERSION, 'budgetRevision': ANALYSIS_BUDGET_REVISION, 'attempts': attempts,
             'firstAt': previous['firstAt'] if same else now,
             'retryAt': now + min(MAX_RETRY_DELAY_SECONDS, RETRY_SECONDS * 2 ** (attempts - 1)),
             'reason': str(reason)[:200]}

@@ -1,5 +1,6 @@
 """Saved lane-centering preferences and fresh host authority, opt-in at startup."""
 
+from dataclasses import replace
 import math
 import os
 
@@ -7,7 +8,9 @@ from openpilot.cereal.services import SERVICE_LIST
 from openpilot.common.realtime import DT_CTRL
 from openpilot.common.params import UnknownKeyName
 from openpilot.starpilot.saved_source import read_saved
-from openpilot.starpilot.lateral.lane_centering import ControlMode, LaneCenteringRequest, LaneCenteringSettings, STRENGTH_BASELINE, STRENGTH_MAX
+from openpilot.starpilot.lateral.lane_centering import (
+  ControlMode, LaneCenteringRequest, LaneCenteringSettings, SMOOTH_E2E_AUTHORITY, STRENGTH_BASELINE, STRENGTH_MAX,
+)
 from openpilot.starpilot.feature_capabilities import lateral_supported
 
 
@@ -42,6 +45,11 @@ def read_settings(params) -> LaneCenteringSettings:
     return LaneCenteringSettings()
 
 
+def sonata_centering(settings: LaneCenteringSettings) -> LaneCenteringSettings:
+  """Sonata controller: always center smoothly, with less model authority to drift off center."""
+  return replace(settings, enabled=True, e2e_authority=min(settings.e2e_authority, SMOOTH_E2E_AUTHORITY))
+
+
 def runtime_supported(CP) -> bool:
   """Keep the preference reader available for every configured steering owner."""
   return os.getenv('LANE_CENTERING_REPLAY_RUNTIME') == '1' or lateral_supported(CP)
@@ -53,9 +61,11 @@ class LaneCenteringHost:
   REQUIRED = ('carState', 'selfdriveState', 'modelV2', 'vehicleParameters')
   FREQUENCY_CHECKED = ('carState', 'modelV2', 'vehicleParameters')
 
-  def __init__(self, params, *, settings_reader=None):
+  def __init__(self, params, *, settings_reader=None, transform=None):
     self.params = params
     self.settings_reader = settings_reader
+    self.transform = transform
+    self._base_settings = None
     self.settings = LaneCenteringSettings()
     self.last_refresh_ns: int | None = None
     self.last_tick_ns: int | None = None
@@ -63,7 +73,7 @@ class LaneCenteringHost:
 
   def inputs_need_refresh(self, sm, *, now_ns: int) -> bool:
     """Leave time to receive queued state before checking its original age."""
-    return self.settings.enabled and any(
+    return self._effective().enabled and any(
       0 < int(sm.logMonoTime[name]) < now_ns - 15_000_000 for name in ('carState', 'selfdriveState')
     )
 
@@ -85,7 +95,8 @@ class LaneCenteringHost:
     elif self.last_refresh_ns is None or now_ns < self.last_refresh_ns or now_ns - self.last_refresh_ns >= self.REFRESH_NS:
       self.settings = read_settings(self.params)
       self.last_refresh_ns = now_ns
-    if not self.settings.enabled:
+    settings = self._effective()
+    if not settings.enabled:
       self.last_refusal = 'host_disabled'
       return None
     if not sm['carState'].canValid:
@@ -111,7 +122,15 @@ class LaneCenteringHost:
     mode = (ControlMode.COMBINED if longitudinal_active else ControlMode.LATERAL_ONLY) if lateral_active else (
       ControlMode.LONGITUDINAL_ONLY if longitudinal_active else ControlMode.OFF)
     dt = DT_CTRL if previous is None or discontinuity else (now_ns - previous) / 1e9
-    return LaneCenteringRequest(mode, self.settings, dt, discontinuity)
+    return LaneCenteringRequest(mode, settings, dt, discontinuity)
+
+  def _effective(self) -> LaneCenteringSettings:
+    if self.transform is None:
+      return self.settings
+    if self._base_settings is not self.settings:
+      self._base_settings = self.settings
+      self._transformed = self.transform(self.settings)
+    return self._transformed
 
   def _unhealthy_reason(self, sm) -> str:
     # Reuse the subscriber checks so their ignored-service policy stays intact.

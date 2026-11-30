@@ -1,0 +1,38 @@
+name: sonata-sync-testing
+
+# Keep squilliam2/openpilot:best on top of StarPilotHQ/StarPilot:testing.
+# Runs every 6 hours (and on demand). A clean merge is pushed to `best`; a
+# conflicting merge is left alone and reported in the run log.
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    if: github.repository == 'squilliam2/openpilot'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: best
+          fetch-depth: 300
+      - name: Merge upstream testing
+        run: |
+          git config user.name "sonata-sync"
+          git config user.email "sonata-sync@users.noreply.github.com"
+          git remote add upstream https://github.com/StarPilotHQ/StarPilot.git
+          git fetch --depth=300 upstream testing
+          if git merge-base --is-ancestor upstream/testing HEAD; then
+            echo "best already contains upstream testing"; exit 0
+          fi
+          if git merge --no-edit upstream/testing; then
+            git push origin HEAD:best
+          else
+            git merge --abort
+            echo "::error::Upstream testing conflicts with best; resolve manually."
+            exit 1
+          fi

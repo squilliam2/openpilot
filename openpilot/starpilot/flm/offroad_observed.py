@@ -96,7 +96,8 @@ def curve_candidates(profiles, previous):
   candidates = []
   for name, windows in votes.items():
     steps = [value for values in windows.values() for value in values]
-    if len(windows) < 3 or min(steps) * max(steps) <= 0:
+    from openpilot.starpilot.flm.fast_tune import rate as tune_rate
+    if len(windows) < tune_rate().min_windows or min(steps) * max(steps) <= 0:
       continue
     delta = median(median(values) for values in windows.values())
     target = round(previous[name] + delta, 12)

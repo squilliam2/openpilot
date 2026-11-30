@@ -61,7 +61,7 @@ from openpilot.starpilot.lateral.lane_clearance import current_delay, interface_
 from openpilot.starpilot.lateral.lane_change_preferences import LiveLaneChangePolicy
 from openpilot.starpilot.lateral.lane_change_smoothing import LaneChangeSmoother, limit_rate
 from openpilot.starpilot.lateral.auto_lane_change import paired_clocks_ns
-from openpilot.starpilot.lateral.lane_runtime import LaneCenteringHost, runtime_supported as lane_runtime_supported
+from openpilot.starpilot.lateral.lane_runtime import LaneCenteringHost, runtime_supported as lane_runtime_supported, sonata_centering
 from openpilot.starpilot.lateral.live_preferences import LiveSteeringPreferences
 from openpilot.starpilot.lateral.torque_runtime import TorqueHost, runtime_enabled as torque_runtime_enabled
 from openpilot.starpilot.feature_capabilities import lateral_supported
@@ -180,10 +180,13 @@ class Controls:
     camry_highway_damping = (self.CP.carFingerprint == TOYOTA_CAR.TOYOTA_CAMRY and bool(self.CP.flags & ToyotaFlags.HYBRID) and
                              self.CP.openpilotLongitudinalControl and radar_filter.configured(self.CP) and
                              self.lateral_controller_selection.mode == ControllerMode.STARPILOT)
+    # The Sonata controller always centers, using the smooth (non-stepping) centering profile.
+    sonata_controller = self.lateral_controller_selection.mode == ControllerMode.SONATA
     self.lane_centering_controller = LaneCenteringController(
       body=interface_dimensions(self.CI, self.CP) if predict_lane_clearance else None,
       body_required=predict_lane_clearance,
       damp_centered_highway=camry_highway_damping,
+      smooth=sonata_controller,
     )
     self.highway_correction_gain = HighwayCorrectionGain()
     self.highway_smoothing_supported = lateral_supported(self.CP)
@@ -199,6 +202,7 @@ class Controls:
     self.lane_change_smoother = LaneChangeSmoother()
     self.lane_centering_host = LaneCenteringHost(
       self.params, settings_reader=(lambda: preferences.current.lane_centering) if preferences is not None else None,
+      transform=sonata_centering if sonata_controller else None,
     ) if lane_runtime_supported(self.CP) else None
     self.torque_host = (
       TorqueHost(self.params, self.CP, allow_learning=(self.torque_learning_allowed if self.lateral_controller_selection.policy is not None else None))

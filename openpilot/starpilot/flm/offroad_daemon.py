@@ -17,7 +17,8 @@ from openpilot.starpilot.flm.training_report import report_path, READ_MAX_BYTES,
 
 REVIEW_FIELDS = ('completed_route', 'vehicle', 'analysis_counts', 'recorded_tracking', 'source_sha256', 'assessment_sha256',
                 'recommendations', 'suggestions', 'suggestion_count', 'source_is_latest', 'latest_recording', 'skipped_routes',
-                'partial_drive', 'partial_segments', 'omitted_segments', 'recommendation_sources', 'recommendation_assessments')
+                'partial_drive', 'partial_segments', 'omitted_segments', 'recommendation_sources', 'recommendation_assessments',
+                'overall_review')
 
 
 class StatusReport:
@@ -205,6 +206,11 @@ class StatusReport:
           details['Recorded suggestion sources'] = value['recommendation_sources']
         if 'recommendation_assessments' in value:
           details['Recorded suggestion assessments'] = value['recommendation_assessments']
+      overall = value.get('overall_review')
+      if type(overall) is dict:
+        # Galaxy detail values may nest at most two levels and 16 items.
+        details['Overall review'] = [int(overall.get('drives_reviewed', 0)), int(overall.get('drives_with_findings', 0))]
+        details['Overall review coordinates'] = [':'.join(str(part) for part in row) for row in overall.get('coordinates', ())][:16]
     proposal = value.get('suggestion')
     if proposal is not None:
       details['Full surface coordinates'] = [[n, proposal['values'][n]] for n in NAMES]

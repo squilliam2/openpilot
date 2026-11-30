@@ -29,7 +29,9 @@ from openpilot.starpilot.saved_source import read_saved
 
 NAMESPACE = 'routeSurfaces'
 MAX_SCOPES = 8
-MAX_ROUTE_STEP = 0.01
+# Validation ceiling for one drive's step. Fast Auto Tune (default On) may use
+# up to this bound; the original conservative policy steps 0.01 per drive.
+from openpilot.starpilot.flm.fast_tune import MAX_ROUTE_STEP_ANY as MAX_ROUTE_STEP  # noqa: E402
 KEY = 'AutomaticSteeringProfiles'
 MAX_BYTES = 32768
 

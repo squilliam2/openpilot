@@ -1022,7 +1022,8 @@ def recommended_coordinates(profile, previous, baseline_revision, *, domain):
   This is a proposal, still owing original held-out/controller/native checks.
   """
   from openpilot.starpilot.flm.canonical_surface_adapter import NAMES, WINDOWS, RAW_DOMAINS, coordinate_bounds, full_profile_sha256
-  from openpilot.starpilot.flm.offroad_store import MAX_ROUTE_STEP
+  from openpilot.starpilot.flm.fast_tune import rate as tune_rate
+  MAX_ROUTE_STEP = tune_rate().route_step
 
   full_profile_sha256(baseline_revision, previous)
   if (
@@ -1269,6 +1270,24 @@ def _current_stable_direction_reversal_count(values: np.ndarray, min_step: float
   return int(np.sum(np.sign(significant[1:]) != np.sign(significant[:-1])))
 
 
+# Detection thresholds for the current classifier. Lowered from the original
+# (0.20 / 0.16 / 0.14 m/s^2 errors, 0.35 m/s^2 curves, 15 m/s notchy curves,
+# 25 m/s and six cycles for highway wobble) after reviewing Sonata Hybrid drives:
+# low-speed right-turn understeer (about -0.18 m/s^2) and highway
+# weave (about 0.02 m/s^2 RMS, 5 cycles per window) sat just below the old
+# gates, so those drives were skipped. Each threshold is still well above the
+# ~0.05-0.07 m/s^2 tracking-noise floor measured on those drives.
+CURVE_ERROR = 0.12
+TURN_IN_ERROR = 0.11
+UNWIND_ERROR = 0.10
+STEADY_CURVE_MIN_LAT_ACCEL = 0.30
+NOTCHY_CURVE_MIN_SPEED = 10.0
+NOTCHY_CURVE_AMPLITUDE = 0.16
+TRACKING_OSCILLATION_MIN_SPEED = 20.0
+TRACKING_OSCILLATION_ERROR = 0.08
+TRACKING_OSCILLATION_CYCLES = 5
+
+
 def _tracking_oscillation_windows(samples: list[FLMSample], eligibility: list[bool]) -> list[dict[str, Any]]:
   """Catch sustained highway wobble when the requested path oscillates too."""
   def excursions(series, threshold):
@@ -1283,7 +1302,7 @@ def _tracking_oscillation_windows(samples: list[FLMSample], eligibility: list[bo
   events = []
   for start in range(1, len(samples) - 49, 10):
     window = samples[start:start + 50]
-    if not all(eligibility[start:start + 50]) or any(s.saturated or s.v_ego < 25.0 for s in window):
+    if not all(eligibility[start:start + 50]) or any(s.saturated or s.v_ego < TRACKING_OSCILLATION_MIN_SPEED for s in window):
       continue
     if window[-1].t - window[0].t < 4.5 or any(b.t - a.t > .15 for a, b in zip(window, window[1:], strict=False)):
       continue
@@ -1301,8 +1320,9 @@ def _tracking_oscillation_windows(samples: list[FLMSample], eligibility: list[bo
     outputs -= np.linspace(outputs[0], outputs[-1], len(window))
     angles -= np.median(angles)
     outputs -= np.median(outputs)
-    error_cycles, angle_cycles, output_cycles = excursions(errors, .11), excursions(angles, .14), excursions(outputs, .0125)
-    if min(error_cycles, angle_cycles, output_cycles) < 6:
+    error_cycles, angle_cycles, output_cycles = (excursions(errors, TRACKING_OSCILLATION_ERROR), excursions(angles, .14),
+                                                 excursions(outputs, .0125))
+    if min(error_cycles, angle_cycles, output_cycles) < TRACKING_OSCILLATION_CYCLES:
       continue
     events.append({
       'startIdx': start, 'endIdx': start + 49, 'peakIdx': start + int(np.argmax(np.abs(errors))),
@@ -1326,18 +1346,18 @@ def _current_stable_build_event_summaries(samples: list[FLMSample]) -> tuple[lis
   output = [sample.output for sample in active_samples]
   entry_phase = [abs(d) > 0.3 and abs(j) > 0.25 and (d * j > 0.0) for d, j in zip(desired, jerk, strict=True)]
   unwind_phase = [abs(d) > 0.25 and abs(j) > 0.2 and (d * j < 0.0) for d, j in zip(desired, jerk, strict=True)]
-  steady_curve_phase = [abs(d) > 0.35 and abs(j) < 0.18 for d, j in zip(desired, jerk, strict=True)]
+  steady_curve_phase = [abs(d) > STEADY_CURVE_MIN_LAT_ACCEL and abs(j) < 0.18 for d, j in zip(desired, jerk, strict=True)]
   saturation_phase = [
     bool(allowed and sample.saturated and (abs(sample.desired_la) > 0.3) and (abs(sample.desired_jerk) > 0.16 or abs(sample.actual_la) > 0.45))
     for sample, allowed in zip(samples, eligibility, strict=True)
   ]
   base_masks = {
-    'understeer': [allowed and phase and (ov < -0.2) for allowed, phase, ov in zip(eligibility, steady_curve_phase, over_error, strict=True)],
-    'oversteer': [allowed and phase and (ov > 0.2) for allowed, phase, ov in zip(eligibility, steady_curve_phase, over_error, strict=True)],
-    'late_turn_in': [allowed and phase and (ov < -0.16) for allowed, phase, ov in zip(eligibility, entry_phase, over_error, strict=True)],
-    'early_turn_in': [allowed and phase and (ov > 0.16) for allowed, phase, ov in zip(eligibility, entry_phase, over_error, strict=True)],
-    'unwind_too_slow': [allowed and phase and (ov > 0.14) for allowed, phase, ov in zip(eligibility, unwind_phase, over_error, strict=True)],
-    'unwind_too_fast': [allowed and phase and (ov < -0.14) for allowed, phase, ov in zip(eligibility, unwind_phase, over_error, strict=True)],
+    'understeer': [allowed and phase and (ov < -CURVE_ERROR) for allowed, phase, ov in zip(eligibility, steady_curve_phase, over_error, strict=True)],
+    'oversteer': [allowed and phase and (ov > CURVE_ERROR) for allowed, phase, ov in zip(eligibility, steady_curve_phase, over_error, strict=True)],
+    'late_turn_in': [allowed and phase and (ov < -TURN_IN_ERROR) for allowed, phase, ov in zip(eligibility, entry_phase, over_error, strict=True)],
+    'early_turn_in': [allowed and phase and (ov > TURN_IN_ERROR) for allowed, phase, ov in zip(eligibility, entry_phase, over_error, strict=True)],
+    'unwind_too_slow': [allowed and phase and (ov > UNWIND_ERROR) for allowed, phase, ov in zip(eligibility, unwind_phase, over_error, strict=True)],
+    'unwind_too_fast': [allowed and phase and (ov < -UNWIND_ERROR) for allowed, phase, ov in zip(eligibility, unwind_phase, over_error, strict=True)],
     'low_speed_unwillingness': [
       bool(
         allowed
@@ -1434,17 +1454,17 @@ def _current_stable_build_event_summaries(samples: list[FLMSample]) -> tuple[lis
       continue
     if not all(eligibility[start_idx : start_idx + len(window)]):
       continue
-    if float(np.mean([sample.v_ego for sample in window])) < 15.0:
+    if float(np.mean([sample.v_ego for sample in window])) < NOTCHY_CURVE_MIN_SPEED:
       continue
     desired_sign = float(np.mean([sample.desired_la for sample in window]))
-    if abs(desired_sign) < 0.35:
+    if abs(desired_sign) < STEADY_CURVE_MIN_LAT_ACCEL:
       continue
     if any(sample.desired_la * desired_sign < 0.0 for sample in window):
       continue
     error_series = np.array([sample.actual_la - sample.desired_la for sample in window])
     sign_changes = int(np.sum(np.sign(error_series[1:]) != np.sign(error_series[:-1])))
     amplitude = float(np.max(error_series) - np.min(error_series))
-    if amplitude > 0.22 and sign_changes >= 4:
+    if amplitude > NOTCHY_CURVE_AMPLITUDE and sign_changes >= 4:
       curve_windows.append(
         {
           'startIdx': start_idx,
@@ -1558,7 +1578,8 @@ classify_current_stable = _current_stable_classify_torque_samples
 def recommended_route_profile(profile, previous, baseline_revision, *, domain):
   from openpilot.starpilot.flm.offroad_surface import NAMES, ROUTE_NAMES, CURVE_NAMES, CURVE_SPEEDS, route_values, route_bounds, RouteSurfaceEffects
   from openpilot.starpilot.flm.canonical_surface_adapter import RAW_DOMAINS, WINDOWS
-  from openpilot.starpilot.flm.offroad_store import MAX_ROUTE_STEP
+  from openpilot.starpilot.flm.fast_tune import rate as tune_rate
+  MAX_ROUTE_STEP = tune_rate().route_step
 
   current = route_values(previous)
   if (

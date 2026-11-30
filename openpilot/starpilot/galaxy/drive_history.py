@@ -16,7 +16,9 @@ import stat
 from openpilot.common.hardware.hw import Paths
 from openpilot.starpilot.connect.provider import PROVIDERS, recording_provider, route_url
 
-MAX_ROOT_ENTRIES = 2048
+# A large comma four log partition holds several thousand one-minute segment
+# directories; a 2048-entry ceiling silently hid whole routes from the dashboard.
+MAX_ROOT_ENTRIES = 16384
 MAX_ROUTES = 100
 MAX_SEGMENTS = 512
 MAX_SEGMENTS_PER_ROUTE = MAX_SEGMENTS

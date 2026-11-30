@@ -8,6 +8,7 @@ from dataclasses import asdict, replace
 import hashlib
 import json
 import math
+from statistics import median
 import os
 from pathlib import Path
 from typing import Any
@@ -628,13 +629,19 @@ def recent_findings(cache, results, display):
       continue
     if is_compatible(scope, settings, vehicle):
       compatible.append((stamp, index, partial, value))
-  found, origins, assessments, blocked, seen = {}, {}, {}, set(), set()
+  # Overall review: pool every compatible reviewed drive (newest first, up to
+  # MAX_CHECKPOINTS) instead of showing one drive's findings at a time. Each
+  # drive casts one vote per coordinate. A direction backed by at least two
+  # thirds of the voting drives is shown with the median of its proposed steps;
+  # otherwise the coordinate is reported as conflicting. Abstentions (a drive's
+  # own conflicting/refused candidate) do not count against the majority.
+  votes, seen, contributing = {}, [], set()
   for _, _, _partial, value in sorted(compatible, key=lambda row: (-row[0], row[1])):
     if value['source_sha256'] in seen:
       continue
     if len(seen) >= MAX_CHECKPOINTS:
       break
-    seen.add(value['source_sha256'])
+    seen.append(value['source_sha256'])
     recommendations = value.get('recommendations', ())
     if type(recommendations) not in (list, tuple):
       continue
@@ -660,27 +667,52 @@ def recent_findings(cache, results, display):
           continue
       except (KeyError, OSError, TypeError, ValueError):
         continue
+      if any(entry[3] == value['source_sha256'] for entry in votes.get(name, ())):
+        continue  # one vote per drive
       target = row.get('target')
       if target is None or row.get('reason') in (
         'conflicting_recorded_candidates', 'heldout_profile_does_not_support_training_step', 'controller_checks_did_not_support_change'
       ):
-        blocked.add(name)
+        votes.setdefault(name, []).append((None, row, origin, value['source_sha256'], origin_partial))
         continue
       low, high = route_bounds(name)
       if (type(target) not in (int, float) or not math.isfinite(target) or not low <= target <= high
           or not 1e-12 < abs(target - current[name]) <= MAX_ROUTE_STEP + 1e-12
           or type(row.get('whole_windows')) is not int or not 0 < row['whole_windows'] < 2**63):
         continue
-      if name in found and (found[name]['target'] - current[name]) * (target - current[name]) < 0:
-        blocked.add(name)
-      elif name not in found:
-        found[name] = dict(row, reason='partial_drive_provisional_only') if origin_partial else dict(row)
-        origins[name] = origin['completed_route']
-        assessments[name] = [name, origin['assessment_sha256'], origin['source_sha256']]
-  rows = [found[name] for name in NAMES if name in found and name not in blocked]
+      votes.setdefault(name, []).append((target - current[name], row, origin, value['source_sha256'], origin_partial))
+      contributing.add(value['source_sha256'])
+  found, origins, assessments, support = {}, {}, {}, []
+  for name in NAMES:
+    entries = [entry for entry in votes.get(name, ()) if entry[0] is not None]
+    if not entries:
+      continue
+    up = [entry for entry in entries if entry[0] > 0]
+    down = [entry for entry in entries if entry[0] < 0]
+    major, minor = (up, down) if len(up) >= len(down) else (down, up)
+    if len(major) < 2 * len(minor):
+      support.append([name, len(up), len(down), 'conflicting'])
+      continue
+    low, high = route_bounds(name)
+    delta = median(entry[0] for entry in major)
+    target = round(max(low, min(high, current[name] + max(-MAX_ROUTE_STEP, min(MAX_ROUTE_STEP, delta)))), 12)
+    if not 1e-12 < abs(target - current[name]):
+      continue
+    newest = major[0]
+    row = dict(newest[1], target=target, whole_windows=min(sum(entry[1]['whole_windows'] for entry in major), 2**62))
+    if all(entry[4] for entry in major):
+      row['reason'] = 'partial_drive_provisional_only'
+    elif len(major) >= 2 and row.get('reason') == 'training_candidate_not_independently_confirmed':
+      row['reason'] = 'independent_support_for_frozen_training_profile'
+    found[name] = row
+    origins[name] = newest[2]['completed_route']
+    assessments[name] = [name, newest[2]['assessment_sha256'], newest[2]['source_sha256']]
+    support.append([name, len(up), len(down), 'agreed'])
+  rows = [found[name] for name in NAMES if name in found]
   return dict(display, recommendations=rows, recommendation_count=len(rows),
               recommendation_sources=[[row['parameter'], origins[row['parameter']]] for row in rows],
-              recommendation_assessments=[assessments[row['parameter']] for row in rows])
+              recommendation_assessments=[assessments[row['parameter']] for row in rows],
+              overall_review={'drives_reviewed': len(seen), 'drives_with_findings': len(contributing), 'coordinates': support})
 
 
 def reported_checkpoint(cache, results):

@@ -1,0 +1,150 @@
+"""Sonata controller: StarPilot torque control specialised for the Sonata Hybrid.
+
+Built on the StarPilot HKG torque policy (predictive setpoint, low-speed error
+scaling, unwind integrator freeze, roll-offset fade and center chatter
+deadzone) with the calibration in ``sonata_shaping``. All StarPilot Auto Learn
+(FLM) stage hooks are called in the same order as the StarPilot controller, so
+automatic tuning keeps working with this controller.
+"""
+
+import math
+
+import numpy as np
+
+from opendbc.car.hyundai.values import CAR
+from openpilot.cereal import log
+from openpilot.common.constants import ACCELERATION_DUE_TO_GRAVITY
+from openpilot.starpilot.flm import torque_stages as auto_stages
+from openpilot.starpilot.lateral import sonata_shaping as shaping
+from openpilot.starpilot.lateral.hkg_torque_policy import HKGShapedTorquePolicy, supported_torque_cp
+from openpilot.starpilot.lateral.torque_extension import apply_turn_assist
+from openpilot.starpilot.lateral.torque_shaping import (
+  FF_ROLL_OFFSET_FADE_BP,
+  FF_ROLL_OFFSET_FADE_V,
+  JERK_GAIN,
+  LOW_SPEED_X,
+  LOW_SPEED_Y,
+  MAX_LAT_JERK_UP,
+  MIN_SPEED,
+  UNWIND_D_DES_THRESHOLD,
+  UNWIND_LAT_ACCEL_NEAR_ZERO,
+  center_chatter_friction_jerk_deadzone,
+)
+
+SONATA_CARS = frozenset((CAR.HYUNDAI_SONATA_HYBRID,))
+POLICY = 'sonata'
+
+
+def supported_cp(cp):
+  return supported_torque_cp(cp, SONATA_CARS)
+
+
+class SonataTorquePolicy(HKGShapedTorquePolicy):
+  FACTOR_MULT = shaping.SONATA_BASE_LAT_ACCEL_FACTOR_MULT
+  # LatControlTorque installs this proportional table after creating the
+  # extension; a saved custom KP (gain_runtime) then scales it as usual.
+  KP_TABLE = (tuple(shaping.SONATA_GAIN_SPEEDS), tuple(shaping.SONATA_KP))
+  supported_cp = staticmethod(supported_cp)
+
+  def __init__(self, parent, cp):
+    super().__init__(parent, cp)
+    self.request = 0.0
+    self.request_initialized = False
+    self.last_jerk = 0.0
+    self._apply_gains()
+
+  def _apply_gains(self):
+    pid = self.parent.pid
+    speeds = shaping.SONATA_GAIN_SPEEDS
+    pid._k_p = [list(speeds), list(shaping.SONATA_KP)]
+    pid._k_i = [list(speeds), list(shaping.SONATA_KI)]
+    pid._k_d = [list(speeds), list(shaping.SONATA_KD)]
+
+  # Shaping hooks (also used by replay helpers that call the HKG base methods).
+  def feedforward(self, value, setpoint, jerk, speed):
+    return value * shaping.get_ff_scale(setpoint, jerk, speed) * shaping.get_center_taper_scale(setpoint, speed)
+
+  def friction(self, setpoint, jerk, speed):
+    return shaping.get_friction_threshold(speed, setpoint), 1.0
+
+  def output(self, value, setpoint, speed):
+    return value * shaping.get_center_taper_scale(setpoint, speed) * shaping.get_center_output_scale(setpoint, speed)
+
+  def _smoothed_curvature(self, active, curvature, v_ego):
+    requested = curvature * v_ego ** 2
+    if not active or not self.request_initialized or v_ego < 1.0:
+      self.request = requested
+      self.request_initialized = active
+      return curvature
+    tau = shaping.request_tau(v_ego, requested, self.last_jerk, requested - self.request)
+    alpha = 1.0 if tau <= 0.0 else self.dt / (tau + self.dt)
+    self.request += alpha * (requested - self.request)
+    return self.request / (v_ego ** 2)
+
+  def update(self, active, cs, vm, params, safety_limited, curvature, curvature_limited, delay):
+    parent = self.parent
+    pid_log = log.ControlsState.LateralTorqueState.new_message()
+    pid_log.version = 2
+    curvature = self._smoothed_curvature(active, curvature, cs.vEgo)
+    measurement = -vm.calc_curvature(math.radians(cs.steeringAngleDeg - params.angleOffsetDeg), cs.vEgo, params.roll) * cs.vEgo**2
+    future = curvature * cs.vEgo**2
+    if not active:
+      parent.pid.reset()
+      self.curvature_buffer.append(curvature)
+      self.previous_measurement = measurement
+      self.measurement_filter.x = self.jerk_filter.x = 0.0
+      self.previous_setpoint = future
+      self.previous_pressed = cs.steeringPressed
+      self.last_jerk = 0.0
+      if parent.accord_center_friction:
+        self.accord_feedforward.initialized = False
+      pid_log.active = False
+      return 0.0, 0.0, pid_log
+    if self.previous_pressed and not cs.steeringPressed:
+      parent.pid.i *= 0.8
+    fade = np.interp(cs.vEgo, FF_ROLL_OFFSET_FADE_BP, FF_ROLL_OFFSET_FADE_V)
+    roll = params.roll * ACCELERATION_DUE_TO_GRAVITY * fade
+    deadzone = abs(vm.calc_curvature(math.radians(parent.steering_angle_deadzone_deg), cs.vEgo, 0.0)) * cs.vEgo**2
+    deadzone = auto_stages.apply_selected_deadzone(parent, cs, vm, float(deadzone), curvature,
+      active=active, limited=safety_limited or curvature_limited, curvature_limited=curvature_limited)
+    delay_frames = int(np.clip(delay / self.dt, 1, self.buffer_len))
+    expected = self.curvature_buffer[-delay_frames] * cs.vEgo**2
+    self.curvature_buffer.append(curvature)
+    raw_jerk = np.clip((future - expected) / max(delay, self.dt), -MAX_LAT_JERK_UP, MAX_LAT_JERK_UP)
+    jerk = np.clip(self.jerk_filter.update(raw_jerk), -MAX_LAT_JERK_UP, MAX_LAT_JERK_UP)
+    self.last_jerk = float(jerk)
+    setpoint = expected + jerk * delay
+    unwind = (setpoint - self.previous_setpoint) / self.dt < UNWIND_D_DES_THRESHOLD and abs(setpoint) < UNWIND_LAT_ACCEL_NEAR_ZERO
+    self.previous_setpoint = setpoint
+    rate = np.clip(self.measurement_filter.update((measurement - self.previous_measurement) / self.dt), -MAX_LAT_JERK_UP, MAX_LAT_JERK_UP)
+    self.previous_measurement = measurement
+    lsf = (np.interp(cs.vEgo, LOW_SPEED_X, LOW_SPEED_Y) / max(cs.vEgo, MIN_SPEED)) ** 2
+    kp = np.interp(cs.vEgo, parent.pid._k_p[0], parent.pid._k_p[1])
+    error = (setpoint - measurement) * (1 + lsf / max(kp, 1e-3))
+    gravity_adjusted = self._accord_feedforward(future, setpoint, cs, curvature_limited) - roll
+    ff = gravity_adjusted - parent.torque_params.latAccelOffset * fade
+    ff = self.feedforward_context(ff, setpoint, jerk, measurement, cs.vEgo)
+    threshold, friction_scale = self.friction_context(setpoint, jerk, measurement, cs.vEgo)
+    jerk_deadzone = center_chatter_friction_jerk_deadzone(cs.vEgo, setpoint, self.jerk_deadzone(setpoint, jerk, measurement, cs.vEgo))
+    friction_jerk = math.copysign(max(abs(jerk) - jerk_deadzone, 0.0), jerk)
+    ff, threshold = auto_stages.apply_stages(parent, cs, setpoint, jerk, ff, threshold,
+      active=active, limited=safety_limited or curvature_limited, curvature_limited=curvature_limited)
+    selected_friction = friction_scale * parent.friction(error + JERK_GAIN * friction_jerk, deadzone, threshold, cs, setpoint)
+    ff += auto_stages.apply_selected_friction(parent, cs, setpoint, float(selected_friction),
+      active=active, limited=safety_limited or curvature_limited, curvature_limited=curvature_limited)
+    if cs.vEgo < self.low_speed_reset_threshold:
+      parent.pid.reset()
+    freeze = safety_limited or cs.steeringPressed or cs.vEgo < self.low_speed_reset_threshold or unwind
+    pid_log.error = float(self.pid_error_context(error, setpoint, cs.vEgo))
+    output = parent.torque_from_lateral_accel(
+      parent.pid.update(pid_log.error, error_rate=-rate, speed=cs.vEgo, feedforward=ff, freeze_integrator=freeze), parent.torque_params
+    )
+    output = apply_turn_assist(parent, cs, vm, params, curvature, output)
+    output = self.output_context(output, setpoint, jerk, measurement, cs.vEgo)
+    self.previous_pressed = cs.steeringPressed
+    pid_log.active = True
+    pid_log.p, pid_log.i, pid_log.d, pid_log.f = map(float, (parent.pid.p, parent.pid.i, parent.pid.d, parent.pid.f))
+    pid_log.output = float(-output)
+    pid_log.actualLateralAccel, pid_log.desiredLateralAccel, pid_log.desiredLateralJerk = map(float, (measurement, setpoint, jerk))
+    pid_log.saturated = bool(parent._check_saturation(parent.steer_max - abs(output) < 1e-3, cs, safety_limited, curvature_limited))
+    return -float(output), 0.0, pid_log

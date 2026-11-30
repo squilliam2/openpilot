@@ -4,7 +4,7 @@ import math
 from statistics import median
 
 from openpilot.starpilot.flm.canonical_surface_adapter import NAMES, DEADBANDS, RAW_DOMAINS, WINDOWS
-from openpilot.starpilot.flm.offroad_store import MAX_ROUTE_STEP
+from openpilot.starpilot.flm.fast_tune import rate as tune_rate
 from openpilot.starpilot.flm.offroad_surface import route_bounds, route_values
 
 
@@ -20,10 +20,11 @@ def recorded_observation(bucket, direction, peak_score, speed_mps):
     or type(speed_mps) not in (int, float) or not math.isfinite(speed_mps) or speed_mps < 0
   ):
     raise ValueError('Actual finite classifier score and speed required')
+  from openpilot.starpilot.flm.offroad_stable_policy import CURVE_ERROR, TURN_IN_ERROR, UNWIND_ERROR
   scale = {
-    'understeer': 0.20, 'oversteer': 0.20,
-    'late_turn_in': 0.16, 'early_turn_in': 0.16,
-    'unwind_too_slow': 0.14, 'unwind_too_fast': 0.14,
+    'understeer': CURVE_ERROR, 'oversteer': CURVE_ERROR,
+    'late_turn_in': TURN_IN_ERROR, 'early_turn_in': TURN_IN_ERROR,
+    'unwind_too_slow': UNWIND_ERROR, 'unwind_too_fast': UNWIND_ERROR,
     'low_speed_unwillingness': 0.18,
   }.get(bucket, 1.0)
   return {'bucket': bucket, 'direction': direction, 'severity': peak_score / scale, 'speed_mps': speed_mps,
@@ -39,7 +40,7 @@ def _symptom_steps(summary, previous):
     or type(severity) not in (int, float) or not math.isfinite(severity) or severity <= 0
   ):
     return {}
-  strength = 0.005 * min(severity, 1.2)
+  strength = tune_rate().vote_strength * min(severity, 1.2)
   steps = {}
   if bucket == 'center_chatter':
     steps['highway_center_taper_max' if speed >= 25 else 'center_taper_max'] = strength
@@ -91,6 +92,8 @@ def coordinate_candidates(observations, previous):
   to vehicle degrees/torque/m/s and enforce the unchanged original hard limits.
   """
   previous = route_values(previous)
+  current_rate = tune_rate()
+  max_step, min_windows = current_rate.route_step, current_rate.min_windows
   votes = {}
   symptoms = {}
   for window, summary in observations:
@@ -101,11 +104,11 @@ def coordinate_candidates(observations, previous):
   for name in NAMES:
     windows = votes.get(name, {})
     all_steps = [step for steps in windows.values() for step in steps]
-    if len(windows) < 3 or not all_steps or min(all_steps) * max(all_steps) <= 0:
+    if len(windows) < min_windows or not all_steps or min(all_steps) * max(all_steps) <= 0:
       continue
     step = median(median(steps) for steps in windows.values())
     low, high = route_bounds(name)
-    target = round(max(low, min(high, previous[name] + max(-MAX_ROUTE_STEP, min(MAX_ROUTE_STEP, step)))), 12)
+    target = round(max(low, min(high, previous[name] + max(-max_step, min(max_step, step)))), 12)
     if target == previous[name]:
       continue
     changed = dict(previous, **{name: target})
@@ -113,7 +116,7 @@ def coordinate_candidates(observations, previous):
       'values': changed,
       'parameter': 'stable:' + name,
       'delta': target - previous[name],
-      'policy': 'original_stable_recommended_bounded_route_v1',
+      'policy': 'original_stable_recommended_bounded_route_v1' if not current_rate.fast else 'fast_auto_tune_bounded_route_v1',
       'coordinate_policy': 'symptom_bound_all30_v1',
       'original_windows': sorted(windows),
       'symptoms': [list(row) for row in sorted(symptoms[name])],

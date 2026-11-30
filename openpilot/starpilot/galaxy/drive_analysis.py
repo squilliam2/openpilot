@@ -28,6 +28,15 @@ MAX_SPEED_MPS = 70.0
 # Admit long recordings above the old 256 MiB cap without unbounded offroad work.
 MAX_ROUTE_COMPRESSED_BYTES = 1024 * 1024 * 1024
 ANALYSIS_VERSION = 8
+# Long drives (hundreds of one-minute segments) need a budget that scales with
+# their length. The previous fixed 120 s ceiling cancelled every attempt for
+# multi-hour routes, so they never appeared on the dashboard. Bump the revision
+# when the budget changes so routes that failed only on time are retried.
+ANALYSIS_BUDGET_REVISION = 2
+SECONDS_PER_SEGMENT = 12.0
+MIN_ROUTE_ANALYSIS_SECONDS = 60.0
+MAX_ROUTE_ANALYSIS_SECONDS = 3600.0
+TIME_LIMIT_REASON = 'Analysis time limit reached'
 MAX_MODEL_METADATA_SECONDS = 4.0
 DISTRACTED_EVENT = 'driverDistracted2'
 UNRESPONSIVE_EVENT = 'driverUnresponsive3'
@@ -313,6 +322,11 @@ def _rlog_model_loads(root, route, names, allowed):
     return []
 
 
+def analysis_budget_seconds(segment_count: int) -> float:
+  """Scale the offroad analysis budget with route length (bounded)."""
+  return min(MAX_ROUTE_ANALYSIS_SECONDS, max(MIN_ROUTE_ANALYSIS_SECONDS, max(segment_count, 0) * SECONDS_PER_SEGMENT))
+
+
 def analyze_route(root: Path, route: dict, *, permitted: Callable[[], bool], prefer_rlog: bool = False,
                   allow_partial: bool = False) -> dict:
   """Return a complete route only when every selected source and sample span is sound."""
@@ -322,9 +336,12 @@ def analyze_route(root: Path, route: dict, *, permitted: Callable[[], bool], pre
             'distractedMoments': None, 'unresponsiveMoments': None,
             'complete': False, 'partial': False, 'reason': None, 'segmentCount': 0, 'analysisVersion': ANALYSIS_VERSION}
   segment_count = len(route.get('segments', [])) if isinstance(route, dict) else 0
-  deadline = time.monotonic() + min(120.0, max(60.0, segment_count * 14.0))
+  deadline = time.monotonic() + analysis_budget_seconds(segment_count)
+  timed_out = False
   def allowed() -> bool:
+    nonlocal timed_out
     if time.monotonic() > deadline:
+      timed_out = True
       return False
     try:
       return permitted()
@@ -546,7 +563,7 @@ def analyze_route(root: Path, route: dict, *, permitted: Callable[[], bool], pre
       result['reason'] = 'Recorded portion only; final segment unreadable' if omitted_tail else 'End of route was not recorded'
     return result
   except (_Incomplete, LocalLogUnavailable, LogDecodeError, OSError, ValueError) as error:
-    result['reason'] = str(error) or 'Route analysis unavailable'
+    result['reason'] = TIME_LIMIT_REASON if timed_out else (str(error) or 'Route analysis unavailable')
     if (not prefer_rlog and result['reason'] in ('Route samples are missing or gapped', 'Route has no observed duration', 'End of route was not recorded') and
         isinstance(route, dict) and route.get('segments') and
         all(segment.get('files', {}).get('rlog') is True for segment in route['segments']) and permitted()):

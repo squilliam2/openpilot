@@ -86,6 +86,27 @@ def generic_torque_supported(cp) -> bool:
 class ControllerMode(StrEnum):
   STANDARD = 'standard'
   STARPILOT = 'starpilot'
+  SONATA = 'sonata'
+
+
+STARPILOT_FAMILY = frozenset((ControllerMode.STARPILOT, ControllerMode.SONATA))
+SONATA_POLICY = 'sonata'
+
+
+def starpilot_family(mode) -> bool:
+  """Modes that run a StarPilot torque extension instead of the stock law."""
+  try:
+    return ControllerMode(mode) in STARPILOT_FAMILY
+  except ValueError:
+    return False
+
+
+def sonata_supported(cp) -> bool:
+  try:
+    from openpilot.starpilot.lateral.sonata_policy import supported_cp
+    return bool(supported_cp(cp))
+  except (AttributeError, TypeError, ValueError, ImportError):
+    return False
 
 
 @dataclass(frozen=True)
@@ -214,6 +235,8 @@ def _golf_torque_default(cp) -> bool:
 def default_selection(CP) -> ControllerSelection:
   if _golf_torque_default(CP) and torque_choice_cp(CP) is not None:
     return ControllerSelection(ControllerMode.STANDARD, 'generic', 'default', force_torque=True)
+  if sonata_supported(CP):
+    return ControllerSelection(ControllerMode.SONATA, SONATA_POLICY, 'default')
   policy = policy_for(CP)
   use_starpilot = policy is not None and CP.brand != 'ford'
   mode = ControllerMode.STARPILOT if use_starpilot else ControllerMode.STANDARD
@@ -244,7 +267,8 @@ def parse_document(raw: bytes) -> dict:
     if (fingerprint not in KNOWN_POLICIES or not isinstance(choice, dict) or set(choice) not in ({'brand', 'mode'}, {'brand', 'mode', 'forceTorque'}) or
         ('forceTorque' in choice and type(choice['forceTorque']) is not bool) or
         choice['brand'] != KNOWN_POLICIES[fingerprint] or type(choice['mode']) is not str or
-        choice['mode'] not in (ControllerMode.STANDARD, ControllerMode.STARPILOT)):
+        choice['mode'] not in (ControllerMode.STANDARD, ControllerMode.STARPILOT, ControllerMode.SONATA) or
+        choice['mode'] == ControllerMode.SONATA and fingerprint != 'HYUNDAI_SONATA_HYBRID'):
       raise ValueError('Invalid controller selection choice')
   return document
 
@@ -255,6 +279,8 @@ def replace_mode(raw: bytes | None, CP, mode: ControllerMode, *, force_torque: b
   if type(force_torque) is not bool or choice_cp is None or policy_for(choice_cp) is None:
     raise ValueError('No calibrated torque controller for CarParams')
   mode = ControllerMode(mode)
+  if mode == ControllerMode.SONATA and not sonata_supported(CP):
+    raise ValueError('The Sonata controller supports only the Sonata Hybrid')
   if CP.lateralTuning.which() == 'pid' and mode == ControllerMode.STARPILOT and not force_torque:
     raise ValueError('PID cars require an explicit torque controller choice')
   document = {'version': DOCUMENT_VERSION, 'vehicles': {}} if raw is None else parse_document(raw)
@@ -282,6 +308,10 @@ def selection_from_bytes(CP, raw: bytes | None) -> ControllerSelection:
     if default.force_torque and choice['mode'] == ControllerMode.STANDARD and 'forceTorque' not in choice:
       return default
     force_torque = choice.get('forceTorque', False)
+    if choice['mode'] == ControllerMode.SONATA:
+      if not sonata_supported(CP):
+        return ControllerSelection(default.mode, default.policy, 'invalid')
+      return ControllerSelection(ControllerMode.SONATA, SONATA_POLICY, 'saved')
     choice_cp = torque_choice_cp(CP) if force_torque else CP
     policy = policy_for(choice_cp) if choice_cp is not None else None
     if policy is None and not (not force_torque and choice['mode'] == ControllerMode.STANDARD and torque_choice_cp(CP) is not None):
@@ -306,7 +336,7 @@ def read_selection(params, CP) -> ControllerSelection:
 
 
 def controller_uses_native_learning(selection: ControllerSelection) -> bool:
-  return selection.mode in (ControllerMode.STANDARD, ControllerMode.STARPILOT) and selection.source != 'invalid'
+  return selection.mode in (ControllerMode.STANDARD, ControllerMode.STARPILOT, ControllerMode.SONATA) and selection.source != 'invalid'
 
 
 def learning_allowed(params, CP, *, selection: ControllerSelection | None = None) -> bool:
@@ -332,7 +362,10 @@ def learning_allowed(params, CP, *, selection: ControllerSelection | None = None
   if geometry.force_auto:
     return selected.source != 'invalid'
   from openpilot.starpilot.lateral.torque_runtime import manual_overrides_present
-  if manual_overrides_present(CP, params):
+  # The Sonata controller keeps learning with manual values: TorqueHost still
+  # applies the user's factor/friction where set, and Auto Learn keeps tuning
+  # the rest instead of being switched off by the first manual edit.
+  if manual_overrides_present(CP, params) and selected.mode != ControllerMode.SONATA:
     return False
   # Reuse the native estimator only in its existing brand scope. Actual
   # controller parameter ownership still belongs to Controls or TorqueHost.

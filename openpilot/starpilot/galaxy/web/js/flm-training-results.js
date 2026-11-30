@@ -353,7 +353,7 @@ export function offroadView(report) {
   const partial = details['Drive analysis is partial'] === true
   const partialSegments = details['Partial drive segments']
   if (partial && (!Array.isArray(partialSegments) || partialSegments.length !== 2 || !partialSegments.every(stamp) ||
-      partialSegments[0] < 1 || partialSegments[0] >= partialSegments[1] || partialSegments[1] > 180)) return null
+      partialSegments[0] < 1 || partialSegments[0] >= partialSegments[1] || partialSegments[1] > 360)) return null
   const latestRecording = details['Latest completed recording reviewed'], earlierSource = details['Findings retained from earlier drive']
   const earlierDrive = latestRecording !== undefined || earlierSource !== undefined
   if (earlierDrive && (!text(latestRecording, 180) || !latestRecording || latestRecording === details['Completed drive analyzed'] ||
@@ -366,7 +366,14 @@ export function offroadView(report) {
   const stored = ['ready_for_next_drive', 'accepted', 'accepted_after_drive', 'retained_after_drive', 'rolled_back'].includes(configurationState)
   const savedSurface = stored ? fullCoordinates(details['Full surface coordinates']) : null
   const savedFriction = stored ? frictionCoordinates(details['Saved friction-curve adjustments']) : null
-  return { route: details['Completed drive analyzed'], samples: details['Recorded steering observations'],
+  const overallRaw = details['Overall review'], overallRows = details['Overall review coordinates'] ?? []
+  const overall = Array.isArray(overallRaw) && overallRaw.length === 2 && overallRaw.every(stamp) && overallRaw[1] <= overallRaw[0] &&
+    Array.isArray(overallRows) && overallRows.length <= 16 && overallRows.every(row => text(row, 160)) ?
+    { drives: overallRaw[0], withFindings: overallRaw[1], coordinates: overallRows.map(row => {
+      const [parameter, up, down, state] = row.split(':')
+      return { parameter, up: Number(up), down: Number(down), agreed: state === 'agreed' }
+    }).filter(row => Number.isSafeInteger(row.up) && Number.isSafeInteger(row.down)) } : null
+  return { route: details['Completed drive analyzed'], samples: details['Recorded steering observations'], overall,
     partial, partialSegments: partial ? partialSegments : null,
     evidenceDrives: stamp(details['Drives in steering evidence history']) && details['Drives in steering evidence history'] <= 8 ?
       details['Drives in steering evidence history'] : null,
@@ -414,7 +421,7 @@ export function parkedAnalysisProgress(report) {
   const phase = Array.isArray(value) && value.length === 3 && Object.hasOwn(labels, value[0]) ? value[0] : fallback
   if (!Object.hasOwn(labels, phase)) return null
   const [, done, total] = Array.isArray(value) ? value : []
-  const counted = Array.isArray(value) && value.length === 3 && Object.hasOwn(labels, value[0]) && Number.isSafeInteger(done) && Number.isSafeInteger(total) && done >= 0 && total > 0 && done <= total && total <= 180
+  const counted = Array.isArray(value) && value.length === 3 && Object.hasOwn(labels, value[0]) && Number.isSafeInteger(done) && Number.isSafeInteger(total) && done >= 0 && total > 0 && done <= total && total <= 360
   const steps = { preparing: 'Starting the parked analyzer.', reading: 'Reading the recording sections.',
     verifying: 'Checking that the recording is unchanged.', checking: 'Checking the suggested changes.' }
   const detail = counted && phase === 'reading' ? `${done} of ${total} sections read in this recording` : steps[phase]

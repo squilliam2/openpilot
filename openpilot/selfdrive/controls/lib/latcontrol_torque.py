@@ -14,7 +14,7 @@ from openpilot.common.constants import ACCELERATION_DUE_TO_GRAVITY, CV
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl
 from openpilot.common.pid import PIDController
-from openpilot.starpilot.lateral.controller_selection import ControllerMode, default_selection, policy_for
+from openpilot.starpilot.lateral.controller_selection import SONATA_POLICY, ControllerMode, default_selection, policy_for, starpilot_family
 from openpilot.starpilot.lateral.torque_shaping import KP as STARPILOT_KP
 from openpilot.starpilot.lateral.torque_extension import apply_turn_assist, create_extension, create_turn_assist
 from openpilot.starpilot.flm import live as flm
@@ -64,8 +64,8 @@ class LatControlTorque(LatControl):
                                    bool(CP.flags & HondaFlags.GAS_INTERCEPTOR) and not CP.flags & HondaFlags.EPS_MODIFIED)
     self.sienna_center_friction = (self.controller_mode == ControllerMode.STANDARD and
                                   CP.carFingerprint == TOYOTA_CAR.TOYOTA_SIENNA and legacy_advert_filter.enabled(CP))
-    self.controller_policy = policy_for(CP)
-    if self.controller_mode == ControllerMode.STARPILOT and self.controller_policy is None:
+    self.controller_policy = SONATA_POLICY if self.controller_mode == ControllerMode.SONATA else policy_for(CP)
+    if starpilot_family(self.controller_mode) and self.controller_policy is None:
       raise ValueError('No StarPilot torque policy for CarParams')
     self.torque_params = CP.lateralTuning.torque.as_builder()
     self.torque_from_lateral_accel = CI.torque_from_lateral_accel()
@@ -80,7 +80,8 @@ class LatControlTorque(LatControl):
     self.turn_assist = create_turn_assist(CP, turn_assist)
     self.starpilot_extension = create_extension(self, CP, self.controller_mode, self.controller_policy, turn_assist=turn_assist)
     if self.starpilot_extension is not None:
-      self.pid._k_p = [[0.0], [STARPILOT_KP]]
+      table = getattr(self.starpilot_extension.policy, 'KP_TABLE', None)
+      self.pid._k_p = [list(table[0]), list(table[1])] if table is not None else [[0.0], [STARPILOT_KP]]
     self.flm_source = flm.GmLiveSource(CP, self.controller_mode)
     self.flm_surface = None
     self.manual_flm_effects = None

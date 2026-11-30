@@ -186,7 +186,7 @@ assert(validTrainingResults(partial))
 assert.equal(offroadView(partial).partial, true)
 assert.deepEqual(offroadView(partial).partialSegments, [9, 10])
 assert.equal(tunerStatus(partial, true, true).key, 'partial')
-for (const coverage of [[0, 10], [10, 10], [11, 10], [9, 181], [9.5, 10], [true, 10]]) {
+for (const coverage of [[0, 10], [10, 10], [11, 10], [9, 361], [9.5, 10], [true, 10]]) {
   const bad = structuredClone(partial); bad.current.details['Partial drive segments'] = coverage
   assert.equal(offroadView(bad), null, 'Partial coverage cannot imply a complete drive or invent section counts')
 }
@@ -264,7 +264,7 @@ scan.current.details['Parked analysis progress'] = ['reading', 3, 3]
 assert.equal(parkedAnalysisProgress(scan).percent, null)
 scan.current.reason = 'verifying_recorded_drive'
 assert.equal(tunerStatus(scan, true).key, 'fitting')
-for (const counts of [[11, 10], [-1, 10], [true, 10], [1, 181], [1.5, 10], [null, null]]) {
+for (const counts of [[11, 10], [-1, 10], [true, 10], [1, 361], [1.5, 10], [null, null]]) {
   scan.current.details['Parked analysis progress'] = ['reading', ...counts]
   assert.equal(parkedAnalysisProgress(scan).percent, null)
   assert.equal(parkedAnalysisProgress(scan).total, null)

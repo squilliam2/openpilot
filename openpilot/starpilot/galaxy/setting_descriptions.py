@@ -53,7 +53,8 @@ DESCRIPTIONS = {
   'AolBrakePauseSpeedMps': 'Pauses Always On Lateral during braking below this speed. Zero disables this brake-speed pause.',
   'NostalgiaMode': 'Lets the Ioniq 5 or Ioniq 6 left paddle pause acceleration and braking while Always On Lateral keeps steering.',
   'TurnAssist': 'Uses steering-angle feedback to assist rolling low-speed turns above the vehicle minimum steering speed.',
-  'LateralControllerSelection': 'Chooses the stock steering controller or the vehicle-specific StarPilot controller.',
+  'LateralControllerSelection': ('Chooses the stock steering controller, the vehicle-specific StarPilot controller, or (Sonata Hybrid only) ' +
+                                 'the Sonata controller with built-in near-center smoothing and smooth always-on lane centering.'),
   'ForceAutoTuneOff': ('StarPilot’s FLM tuning will attempt to automatically correct torque profiles as you drive. ' +
                        'On allows automatic learning; Off disables it. Manual FLM overrides lock only the settings you change.'),
   'torque_prepare_firestar': 'Prepares steering settings for a tuning-request recording. Turning it off restores the previous settings.',

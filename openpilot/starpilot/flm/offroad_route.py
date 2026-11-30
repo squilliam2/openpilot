@@ -28,11 +28,12 @@ RETAIN = frozenset(
     'sentinel',
   )
 )
-MAX_SEGMENTS = 180
-MAX_TOTAL_BYTES = 2 * 1024 * 1024 * 1024
+# Multi-hour drives (up to six hours) are reviewed whole instead of refused.
+MAX_SEGMENTS = 360
+MAX_TOTAL_BYTES = 6 * 1024 * 1024 * 1024
 # A 103-segment, 1.34 GB drive takes over 30 minutes on parked low-power cores.
 # Keep the full-drive checks and a finite one-hour ceiling; do not accept a prefix.
-MAX_ANALYSIS_SECONDS = 3600.0
+MAX_ANALYSIS_SECONDS = 5400.0
 LOCAL_ID = re.compile(r'[0-9a-f]{8}--[0-9a-f]{10}')
 
 
