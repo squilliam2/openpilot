@@ -116,7 +116,7 @@ class DriveHistoryTest(unittest.TestCase):
     self.assertTrue(capped['scanIncomplete'])
     self.assertEqual(capped['routes'][0]['segmentCount'], 64)
     with self.assertRaises(ValueError):
-      drive_history.DriveHistory(self.root, max_segments_per_route=513)
+      drive_history.DriveHistory(self.root, max_segments_per_route=drive_history.MAX_STATS_SEGMENTS_PER_ROUTE + 1)
 
   def test_stats_total_limit_keeps_competing_route_visible(self):
     long_id = '2026-09-25--12-00-00'
@@ -131,7 +131,7 @@ class DriveHistoryTest(unittest.TestCase):
     self.assertFalse(stats['scanIncomplete'])
     self.assertEqual([(route['routeId'], route['segmentCount']) for route in stats['routes']],
                      [(long_id, 512), (short_id, 1)])
-    for invalid in (True, 0, 2049):
+    for invalid in (True, 0, drive_history.MAX_ROOT_ENTRIES + 1):
       with self.assertRaises(ValueError):
         drive_history.DriveHistory(self.root, max_segments_per_route=512, max_segments=invalid)
 
@@ -144,7 +144,7 @@ class DriveHistoryTest(unittest.TestCase):
     expanded = drive_history.DriveHistory(self.root, max_routes=2048).snapshot()
     self.assertFalse(expanded['scanIncomplete'])
     self.assertEqual(len(expanded['routes']), 101)
-    for invalid in (True, 0, -1, 2049):
+    for invalid in (True, 0, -1, drive_history.MAX_ROOT_ENTRIES + 1):
       with self.assertRaises(ValueError):
         drive_history.DriveHistory(self.root, max_routes=invalid)
 

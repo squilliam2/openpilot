@@ -13,6 +13,7 @@ from openpilot.starpilot.lateral.controller_selection import (
 from openpilot.starpilot.lateral.learning_preferences import (
   KEY as LEARNING_PREFERENCES_KEY, MAX_BYTES as LEARNING_PREFERENCES_LIMIT, read_preference, replace_preference,
 )
+from openpilot.starpilot.flm import fast_tune
 from openpilot.starpilot.saved_document import commit_exact
 from openpilot.starpilot.saved_source import read_saved
 from openpilot.starpilot.lateral.lane_change_preferences import (
@@ -23,6 +24,7 @@ from openpilot.starpilot.ui.feature_settings_state import SettingLevel, FeatureR
 
 CHOICES = ('Stock Controller', 'StarPilot Controller')
 TORQUE_CHOICE = 'Torque Controller'
+FAST_TUNE_KEY = fast_tune.KEY
 MODES = dict(zip(CHOICES, (ControllerMode.STANDARD, ControllerMode.STARPILOT), strict=True))
 MODES[TORQUE_CHOICE] = ControllerMode.STANDARD
 SONATA_CHOICE = 'Sonata Controller'
@@ -229,6 +231,43 @@ class ControllerFeature:
                       reason=reason if valid else 'Saved controller or learning preference is unreadable or invalid.',
                       capability=capability, dependencies=((DOCUMENT_KEY, controller), (LEARNING_OFF_KEY, legacy)),
                       default_value="On", level=SettingLevel.ADVANCED)
+
+  def fast_tune_row(self, CP=None) -> FeatureRow | None:
+    CP = self.vehicle_params() if CP is None else CP
+    capability = self.learning_capability(CP)
+    if capability is None:
+      return None
+    raw, readable = read_saved(self.params, FAST_TUNE_KEY, fast_tune.MAX_BYTES)
+    value = ('On' if fast_tune.enabled_from_raw(raw) else 'Off') if readable else 'Unreadable saved preference'
+    reason = ('Lets StarPilot Auto Learn move each coordinate up to 4% per drive and act on two agreeing windows instead of ' +
+              'three. Off restores the original 1%-per-drive pace. Takes effect on the next drive review.')
+    return FeatureRow(FAST_TUNE_KEY, 'Fast Auto Tune', value, raw, ('Off', 'On') if readable else (),
+                      available=readable and self.authority('preferences'),
+                      reason=reason if readable else 'Saved Fast Auto Tune preference is unreadable.',
+                      capability=capability, default_value='On', level=SettingLevel.ADVANCED)
+
+  def apply_fast_tune(self, request: FeatureSettingsRequest) -> bool:
+    CP = self.vehicle_params()
+    if CP is None:
+      return False
+    row = self.fast_tune_row(CP)
+    if (row is None or not row.available or request.key != FAST_TUNE_KEY or request.value not in row.choices or
+        request.capability != row.capability or request.expected != row.source or request.dependencies != row.dependencies or
+        request.related_source is not None or request.display_unit or request.direction or
+        not request.vehicle_fingerprint or request.vehicle_fingerprint != self.vehicle_fingerprint()):
+      return False
+
+    def authorized() -> bool:
+      current = self.fast_tune_row()
+      return (self.vehicle_fingerprint() == request.vehicle_fingerprint and current is not None and current.available and
+              current.capability == request.capability)
+
+    result = commit_exact(self.params, key=FAST_TUNE_KEY, max_bytes=fast_tune.MAX_BYTES,
+                          raw=b'1' if request.value == 'On' else b'0', expected=request.expected,
+                          authorized=authorized, temp_prefix='.fast-auto-tune-')
+    if result.verified:
+      fast_tune.invalidate()
+    return result.verified
 
   def apply_learning(self, request: FeatureSettingsRequest) -> bool:
     CP = self.vehicle_params()

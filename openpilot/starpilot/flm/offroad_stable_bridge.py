@@ -348,7 +348,8 @@ class StableRouteSelector:
       recommended['frictionCurveUnits'] = 'relative_actual_selected_threshold'
     report = {'original_windows': windows, 'supported_dimensions': len(selected), 'unavailable_dimensions': unavailable, 'profile': recommended,
               'notchy_mid_curve_observed': any(row['bucket'] == 'notchy_mid_curve' for _, row in observations)}
-    report['coordinate_candidates'] = coordinate_candidates(observations, self.previous)
+    from openpilot.starpilot.flm.offroad_coordinate_policy import offsets_for
+    report['coordinate_candidates'] = coordinate_candidates(observations, self.previous, offsets=offsets_for(self.scope))
     if observations_only:
       report['coordinate_observations'] = observations
     if recommended is None:
@@ -363,7 +364,7 @@ class StableRouteSelector:
 
   def observe(self, windows):
     """Pool original symptoms across maneuvers without granting native fit credit."""
-    from openpilot.starpilot.flm.offroad_coordinate_policy import coordinate_candidates
+    from openpilot.starpilot.flm.offroad_coordinate_policy import coordinate_candidates, offsets_for
     from openpilot.starpilot.flm.offroad_observed import curve_candidates
 
     if not 1 <= len(windows) <= 4096 or len(set(windows)) != len(windows) or any(key not in self.spans for key in windows):
@@ -387,7 +388,8 @@ class StableRouteSelector:
     return {
       'original_windows': ordered,
       'unavailable_original_windows': [key for key in ordered if key not in available_ids],
-      'coordinate_candidates': coordinate_candidates(observations, self.previous) + curve_candidates(profiles, self.previous),
+      'coordinate_candidates': (coordinate_candidates(observations, self.previous, offsets=offsets_for(self.scope))
+                                + curve_candidates(profiles, self.previous)),
       'automatic_application_allowed': False,
     }
 

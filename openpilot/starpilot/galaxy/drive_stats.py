@@ -176,6 +176,14 @@ def _personal_records(drives: list[dict], zone: tzinfo) -> list[dict]:
   ]
 
 
+def retry_stopped(failure, now) -> bool:
+  """One rule for the scheduler and the dashboard: a drive that only ran out of analysis time is never
+  given up on by age (long drives need several parked sessions); unreadable sources and repeated hard
+  failures stop retrying."""
+  return (failure['reason'] in SOURCE_LIMITATIONS or failure['attempts'] >= MAX_RETRY_ATTEMPTS or
+          (failure['reason'] != TIME_LIMIT_REASON and now - failure['firstAt'] >= MAX_RETRY_AGE_SECONDS))
+
+
 class DriveStatsOwner:
   def __init__(self, root: Path | None = None, store: Path | None = None, history: DriveHistory | None = None,
                analyzer: Callable | None = None, permitted: Callable[[], bool] | None = None,
@@ -416,9 +424,7 @@ class DriveStatsOwner:
           if (failed and failed['signature'] == signature and failed.get('analysisVersion', 0) == ANALYSIS_VERSION and
               failed.get('budgetRevision', 1) == ANALYSIS_BUDGET_REVISION):
             now = self.clock()
-            if (failed['reason'] in SOURCE_LIMITATIONS or failed['attempts'] >= MAX_RETRY_ATTEMPTS or
-                (failed['reason'] != TIME_LIMIT_REASON and now - failed['firstAt'] >= MAX_RETRY_AGE_SECONDS) or
-                failed['firstAt'] <= now < failed['retryAt']):
+            if retry_stopped(failed, now) or failed['firstAt'] <= now < failed['retryAt']:
               continue
           candidates.append((route, route_id, signature, manifest))
       with self._lock:
@@ -652,19 +658,16 @@ class DriveStatsOwner:
     pending = max(self._pending, int(not self._scanned))
     state = ('analyzing' if running else 'waitingParked' if pending and not self._allowed() else
              'queued' if pending else 'retrying' if any(
-               f['reason'] not in SOURCE_LIMITATIONS and f['attempts'] < MAX_RETRY_ATTEMPTS and self.clock() - f['firstAt'] < MAX_RETRY_AGE_SECONDS
-               for f in self._failures.values()) else 'failed' if self._failures else 'ready')
+               not retry_stopped(f, self.clock()) for f in self._failures.values()) else 'failed' if self._failures else 'ready')
     def public(record):
       return {key: value for key, value in record.items() if key not in ('sourceSignature', 'sourceManifest')}
     included_recent = [record for record in recent if not record['ignored']]
     return {'schemaVersion': SCHEMA_VERSION, 'isMetric': is_metric,
             'analysis': {'running': running, 'pending': pending, 'state': state,
                          'failed': len(self._failures),
-                         'quarantined': sum(f['reason'] in SOURCE_LIMITATIONS or f['attempts'] >= MAX_RETRY_ATTEMPTS or
-                                            self.clock() - f['firstAt'] >= MAX_RETRY_AGE_SECONDS for f in self._failures.values()),
+                         'quarantined': sum(retry_stopped(f, self.clock()) for f in self._failures.values()),
                          'failures': [{'routeId': key, 'reason': f['reason'], 'attempts': f['attempts'],
-                                       'retryStopped': f['reason'] in SOURCE_LIMITATIONS or f['attempts'] >= MAX_RETRY_ATTEMPTS or
-                                                       self.clock() - f['firstAt'] >= MAX_RETRY_AGE_SECONDS}
+                                       'retryStopped': retry_stopped(f, self.clock())}
                                       for key, f in self._failures.items()],
                          'scanIncomplete': self._scan_incomplete},
             'totals': totals, 'pastWeek': past_week, 'week': week_result, 'lastDrive': public(included_recent[0]) if included_recent else None,

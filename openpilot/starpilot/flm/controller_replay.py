@@ -370,14 +370,15 @@ class SelectedControllerFactory:
 
   def __init__(self, cp, mode, *, turn_assist=False, manual_baseline=(), manual_source_epoch="", manual_kp=None):
     from opendbc.car.car_helpers import interfaces
-    from openpilot.starpilot.lateral.controller_selection import ControllerMode, policy_for
+    from openpilot.starpilot.lateral.controller_selection import ControllerMode, selected_policy
 
     if cp.carFingerprint not in interfaces or cp.lateralTuning.which() != 'torque':
       raise ValueError('unregistered torque CP')
     from opendbc.car import structs
 
     self.cp = structs.CarParams.new_message(**cp.to_dict()).as_reader()
-    self.mode, self.policy = ControllerMode(mode), policy_for(cp)
+    self.mode = ControllerMode(mode)
+    self.policy = selected_policy(cp, self.mode)
     self.turn_assist = bool(turn_assist)
     self.interface_class = interfaces[cp.carFingerprint]
     self.manual_baseline, self.manual_source_epoch = tuple(manual_baseline), manual_source_epoch

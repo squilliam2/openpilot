@@ -292,7 +292,7 @@ class DriveAnalysisTest(unittest.TestCase):
     self.assertFalse(result['partial'])
     self.assertIn('analysis limit', result['reason'])
     self.assertGreater(drive_analysis.MAX_ROUTE_COMPRESSED_BYTES, 274.9 * 1024 * 1024)
-    self.assertLessEqual(drive_analysis.MAX_ROUTE_COMPRESSED_BYTES, 1024 ** 3)
+    self.assertLessEqual(drive_analysis.MAX_ROUTE_COMPRESSED_BYTES, 64 * 1024 ** 3)
 
   def setUp(self):
     self.temp = tempfile.TemporaryDirectory()

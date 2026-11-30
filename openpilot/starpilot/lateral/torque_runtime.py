@@ -112,6 +112,35 @@ def runtime_enabled(CP, params=None) -> bool:
 development_enabled = runtime_enabled
 
 
+def sonata_auto_priority(CP, params) -> bool:
+  """Sonata controller only: live-learned torque values outrank manual ones; manual values seed the learner."""
+  if params is None or str(CP.carFingerprint) != 'HYUNDAI_SONATA_HYBRID':
+    return False
+  try:
+    from openpilot.starpilot.lateral.controller_selection import ControllerMode, read_selection
+    selected = read_selection(params, CP)
+    return selected.source != 'invalid' and selected.mode == ControllerMode.SONATA
+  except (AttributeError, OSError, TypeError, ValueError):
+    return False
+
+
+def sonata_learning_seed(CP, params) -> tuple[float, float] | None:
+  """(lat accel factor, friction) the live learner should start from, or None for upstream behavior."""
+  if not sonata_auto_priority(CP, params) or CP.lateralTuning.which() != 'torque':
+    return None
+  tune = CP.lateralTuning.torque
+  vehicle = TorqueTuning(TorqueSource.VEHICLE, str(CP.carFingerprint), float(tune.latAccelFactor), float(tune.latAccelOffset),
+                         float(tune.friction))
+  settings = read_settings(params, vehicle, CP=CP)
+  if not settings.valid or (settings.user_factor is None and settings.user_friction is None):
+    return None
+  factor = vehicle.lat_accel_factor if settings.user_factor is None else float(settings.user_factor)
+  friction = vehicle.friction if settings.user_friction is None else float(settings.user_friction)
+  if not (math.isfinite(factor) and math.isfinite(friction) and factor > 0 and friction > 0):
+    return None
+  return factor, friction
+
+
 @dataclass(frozen=True)
 class TorqueSettings:
   force_auto_off: bool = False
@@ -192,6 +221,7 @@ class TorqueHost:
         preference = read_preference(params, CP)
         allow_learning = preference.valid and preference.enabled
     self.allow_learning = allow_learning
+    self.sonata_priority = sonata_auto_priority(CP, params)
     self.settings = TorqueSettings()
     self.last_refresh_ns: int | None = None
     self.last_tick_ns: int | None = None
@@ -311,6 +341,9 @@ class TorqueHost:
     base = learned or vehicle
     if settings.user_factor is None and settings.user_friction is None:
       return base
+    if self.sonata_priority and learned is not None:
+      # Auto tune has priority: the learner started from the manual values (see sonata_learning_seed).
+      return learned
     return TorqueTuning(TorqueSource.USER, vehicle.vehicle,
                         settings.user_factor if settings.user_factor is not None else base.lat_accel_factor,
                         vehicle.lat_accel_offset if settings.user_factor is not None else base.lat_accel_offset,

@@ -1,6 +1,7 @@
 # squilliam2 `best`: Sonata Hybrid build on StarPilot `testing`
 
-Install URL: `installer.comma.ai/squilliam2/best` (branch `best`, always rebuilt
+Install URL: type `squilliam2/best` in Custom Software (the device completes it to
+`installer.comma.ai/squilliam2/best` = github.com/squilliam2/openpilot, branch `best`; always rebuilt
 on top of `StarPilotHQ/StarPilot:testing`; `.github/workflows/sonata-sync-testing.yaml`
 merges upstream every 6 hours).
 
@@ -17,27 +18,121 @@ StarPilot Auto Learn (FLM) hook. Calibrated from drives 16, 22, 25, 27, 28
 | --- | --- |
 | Right turns below 12 m/s reach ~85 % of the request (left ~94 %) | Feedforward reduction faded out below ~14 m/s; right turn-in boost 0.02 -> 0.10; low-speed KI 0.35 -> 0.5 |
 | Steady curves above 12 m/s within 2 % | Original left/right asymmetry kept at speed |
-| On straights the request itself carries the 0.5-2 Hz jitter the wheel follows | Built-in near-center request low-pass (tau 0.12-0.18 s above 20 m/s), bypassed in curves, turn-in/unwind and real manoeuvres; use 0 % Highway Smoothing |
+| On straights the request itself carries the 0.5-2 Hz jitter the wheel follows | Request low-pass available but off after the joint tune (smoothing lag worsened highway ping-pong); use 0 % Highway Smoothing |
 | 14 % output taper near center weakens centering | 4 % taper, light derivative damping (KD 0.02-0.04 at speed) |
-| Model path sits 13-33 cm left of lane center (highway/city) | Smooth always-on lane centering (no step engagement, soft deadband, low-passed target, 0.35 m/s^3 correction jerk, model authority 0.3) |
-| Manual tune values switched off learning | Learning stays on with manual values; manual factor/friction still win where set |
+| Model path sits 13-33 cm left of lane center (highway/city) | Smooth always-on lane centering from ~2 mph (no step engagement, soft deadband, low-passed target, 0.35 m/s^3 correction jerk, model authority 0.3, at most ~3 deg of wheel) |
+| Manual tune values switched off learning | Auto tune has priority; manual values are where it starts (see below) |
 
-Simulation (pure-Python closed loop, highway): same stability and steady-state
-tracking as StarPilot, 3-4x less >2 Hz torque and ~15 % less 0.5-2 Hz torque.
+### How the tune was made (Nov 30)
+
+1. **Plant identified from your logs** (23 rlog segments from drives 16/22/25/27/28, decoded in the
+   browser): torque->lateral-accel is a dead time (~0.12-0.15 s) plus a fast path in parallel with a slow
+   (~1 s) creep; symmetric left/right (an asymmetric model fit no better); steady gain ~2.1 below
+   ~27 mph and ~3.4-4 at speed, versus the ~2.6 learned factor. Validated on your car's measured
+   request->response: within ~10 % gain / ~10 deg phase up to 0.5 Hz (the ping-pong band).
+2. **Where the wobble comes from**: on straights your car's actual lateral accel follows the requested
+   0.4-3 Hz jitter almost 1:1, so most felt wobble is the controller faithfully following the model.
+   At speed full feedforward over-delivers (highway logs: feedforward only 35-65 % of the request with
+   good tracking), the car overshoots and the model corrects back: ping-pong. Below 25 mph the car
+   delivers only ~86 % of the near-center request.
+3. **Joint optimisation** (CMA-ES, 13 knobs, then a 3-83 mph refinement), every candidate scored against
+   your actual StarPilot setup (sonata_hybrid policy + your 15 saved Auto Learn coordinates + learned
+   factor 2.575) over 8 speeds x 7 road shapes (straight, gentle weave, left, right, sharp 1.4x, shallow
+   0.4x, S-bend), several plant variants and planner preview times, with a penalty whenever any scenario
+   got >15 % worse. Result: trimmed feedforward at speed, firmer speed-scheduled PI, more derivative
+   damping, symmetric left/right, request smoothing off. Things that looked good alone but lost jointly
+   (rejected): any highway request smoothing (+12 % highway ping-pong), removing the low-speed center
+   taper/friction bump (unstable at crawl speeds), lower low-speed KP.
+
+### Result vs your actual current setup (735 held-out runs: 7 speeds 5.6-83 mph x 5 road shapes x 7 plant variants x 3 planner previews)
+
+Joint score 4 % better; 38 % of speed/road/metric cases improve >10 %, 7 % get >10 % worse.
+
+| Speed | Road | Ping-pong | Wobble | Centering | Curve drift |
+| --- | --- | --- | --- | --- | --- |
+| < 10 mph | straight | -2 % | 0 % | -4 % | -1 % |
+| < 10 mph | curves | +1 % | +6 % | +7 % | +9 % |
+| 10-27 mph | straight | +2 % | -1 % | +2 % | +1 % |
+| 10-27 mph | curves | +2 % | 0 % | +1 % | +1 % |
+| 27-45 mph | straight | -2 % | +1 % | -17 % | -10 % |
+| 27-45 mph | curves | -18 % | -17 % | -43 % | -41 % |
+| 45-72 mph | straight | -4 % | +7 % | -23 % | -13 % |
+| 45-72 mph | curves | -10 % | -8 % | -46 % | -41 % |
+| 72+ mph | straight | -7 % | +10 % | -18 % | -9 % |
+| 72+ mph | curves | -13 % | -3 % | -34 % | -33 % |
+
+Limits: the simulated planner does not reproduce city ping-pong well (its city straights barely wander),
+so below 27 mph the levers are the always-on smooth centering (from ~2 mph, not in the simulation) and
+the new center-wander Auto Learn detection. The plant is validated to 0.5 Hz; above ~0.75 Hz the
+simulation is more damped than the car, so the wobble column is the least reliable. Tight curves below
+~20 mph are at the panda/EPS torque and torque-rate limits (about 2.2 m/s^2 at 15-20 mph), which no tune
+can exceed.
+
+### Your current StarPilot tune (route 28, read from the drive log)
+
+StarPilot controller, `sonata_hybrid` policy, Auto Learn on; live-learned factor 2.575, friction 0.078;
+no manual tune document; Highway Smoothing 8.38; Lane Centering off. Saved Auto Learn coordinates:
+ff_gain_right +0.04, turn_in_boost L/R +0.05/+0.04, unwind_taper L/R +0.055/+0.06, center_taper_max
++0.012, highway_center_taper_max +0.005, center deadband low/mid/fast/highway 0.006/0.011/0.017/0.021 deg,
+friction threshold low/mid/fast/highway +0.002/+0.004/+0.005/+0.006. Several of these soften the center
+(Auto Learn treated wobble as chatter), which feeds slow ping-pong. Switching to the Sonata controller
+starts a fresh chain; the validation above is against this full setup, so the Sonata baseline without
+them is the comparison you get on switching.
 
 ## Auto Learn (FLM)
 
 * Detection thresholds lowered to catch the measured symptoms (curve error
   0.20 -> 0.12, turn-in 0.16 -> 0.11, unwind 0.14 -> 0.10 m/s^2, curve windows
   from 10 m/s and 0.30 m/s^2, highway wobble from 20 m/s / 5 cycles).
-* **Fast Auto Tune** (default On; `echo 0 > /data/params/d/FastAutoTune` turns it off): up to 4 % per drive
+* **Fast Auto Tune** (default On; Galaxy/device: Steering & Torque > "Fast Auto Tune"): up to 4 % per drive
   (was 1 %), 4x vote strength, two agreeing windows (was three). Off restores
   the original policy. All envelopes, sign checks, replay checks and rollback
   are unchanged.
+* **Slow ping-pong at every speed (new "center wander")**: 10 s windows near center from ~2 mph up where the
+  request swings back and forth (one full cycle up to ~0.4 Hz) and the car delivers <85 % of it. Fix is the
+  opposite of chatter: less center taper/deadband/friction threshold for that speed band. When the car
+  already follows (gain ~1) the wander is the model's and nothing changes. Opposing chatter evidence in
+  the same drive cancels instead of fighting. On your logs it fires on 14/17 highway, 2/6 suburban and
+  1/6 city segments (city evidence is thin because overrides interrupt the windows).
+* **Coupled offsets (Sonata controller)**: when Auto Learn proposes a change whose known side effect
+  (from the closed-loop study of every coordinate across speeds and road types) makes something else
+  worse, the proposal carries the verified offsetting change, and the whole bundle goes through the same
+  held-out and controller replay checks; a coordinate with its own evidence follows that evidence.
 * **Overall review**: suggestions pool every compatible reviewed drive (up to 8);
   a direction needs 2/3 of voting drives and uses their median step. Galaxy
   shows "Overall review of your last N drives".
-* Long drives (up to 360 segments / 6 h) are reviewed whole instead of refused.
+* **No drive-length limit**: every drive is reviewed whole (the only ceiling is the drive
+  scanner's 16384 one-minute folders, more than the device stores); no 96-segment
+  sub-sampling, no 6 GB byte cap, and analysis time scales with the drive (it still stops
+  the moment you drive). A long drive with many missing segments no longer overflows its
+  review record.
+* **Manual values are starting points (Sonata controller)**: a manual FLM coordinate is no
+  longer a lock; Auto Learn starts from it and keeps moving it either way. Editing a manual
+  value starts a new chain from your values. Manual lat-accel factor/friction seed the live
+  learner (torqued) instead of the factory values, its progress is kept across drives while
+  your values are unchanged, and once it is valid the learned values outrank the manual ones.
+  Other controllers keep StarPilot's lock semantics.
+
+## Bugs found and fixed (Nov 30 review; each has a regression test)
+
+* **Auto Learn could never apply a change with the Sonata controller**: its replay safety check
+  rebuilt the controller and required the car's default policy name, so every Sonata replay was
+  refused ("selected policy mismatch").
+* **2020 (non-hybrid) Sonata crash**: the new controller reused the upstream policy name `sonata`,
+  so a non-hybrid Sonata on the StarPilot controller got the Hybrid-only policy and failed at
+  startup. The Sonata controller now has its own policy name.
+* **Overall review** (four issues in the first version): an older suggestion came back after the
+  newest drive refused it; evidence windows were summed across drives; one drive could vote twice
+  through a later checkpoint carrying its finding; a drive's own disagreement was lost once its
+  checkpoint stored the pooled view. Votes now come from each drive's own findings, once per
+  originating drive, a newest-drive refusal blocks the coordinate, and repeated polls are identical.
+* **Lowered thresholds also enlarged steps**: severity was normalised by the new (lower) detection
+  thresholds, inflating small-symptom steps up to 1.67x on top of Fast Auto Tune. Detection keeps
+  the lower thresholds; severity uses the original reference levels.
+* **Long drive with many missing segments crashed its own review** (32 KB checkpoint bound); the
+  stored omission list is now capped at 64 (exact counts kept).
+* Dashboard said "stopped" for time-limited long drives that were still being retried.
+* Five upstream tests broken by the first version's limit changes were updated or fixed.
 
 ## Galaxy dashboard
 

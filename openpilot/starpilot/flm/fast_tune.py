@@ -1,7 +1,8 @@
 """Fast Auto Tune: larger, earlier steps toward the final StarPilot Auto Learn tune.
 
-Default On. Write 0 to /data/params/d/FastAutoTune to turn it off; that restores the original conservative
-policy (0.5 % symptom steps, 1 % per drive, three agreeing windows).
+Default On. The "Fast Auto Tune" row (Galaxy and device Steering & Torque page) writes 1/0 to the
+FastAutoTune param file; Off restores the original conservative policy (0.5 % symptom steps, 1 % per
+drive, three agreeing windows).
 
 On, each drive may move a coordinate up to 4 % (four times the original), a
 symptom vote is worth four times as much, and two agreeing independent windows
@@ -18,6 +19,7 @@ import time
 
 
 KEY = 'FastAutoTune'
+MAX_BYTES = 8
 # Hard ceiling used to validate stored per-drive rows regardless of the toggle,
 # so a saved fast step stays valid if the toggle is later turned off.
 MAX_ROUTE_STEP_ANY = 0.04
@@ -38,26 +40,43 @@ _CACHE: tuple[float, TuneRate] | None = None
 _REFRESH_S = 5.0
 
 
+def enabled_from_raw(raw: bytes | None) -> bool:
+  """Absent or anything other than an explicit off value means On (the default)."""
+  if raw is None:
+    return True
+  return bytes(raw).strip() not in (b'0', b'false', b'False')
+
+
+def _read_raw() -> tuple[bytes | None, bool]:
+  # The key is deliberately not in the native key table (prebuilt releases cannot add keys), so read the
+  # param file through its path exactly as the Galaxy/device row writes it.
+  try:
+    from openpilot.common.params import Params
+    from openpilot.starpilot.saved_source import read_saved
+    return read_saved(Params(), KEY, MAX_BYTES)
+  except Exception:
+    try:
+      with open(os.path.join(os.getenv('PARAMS_ROOT', '/data/params'), 'd', KEY), 'rb') as source:
+        return source.read(MAX_BYTES + 1), True
+    except FileNotFoundError:
+      return None, True
+    except OSError:
+      return None, False
+
+
 def _read_enabled() -> bool:
   override = os.getenv('FAST_AUTO_TUNE')
   if override in ('0', '1'):
     return override == '1'
-  raw = None
-  try:
-    from openpilot.common.params import Params
-    raw = Params().get(KEY)
-  except Exception:
-    # Prebuilt releases do not register this key natively; read the param file directly.
-    try:
-      with open(os.path.join(os.getenv('PARAMS_ROOT', '/data/params'), 'd', KEY), 'rb') as source:
-        raw = source.read(8).strip()
-    except OSError:
-      return True
-  if raw is None:
+  raw, readable = _read_raw()
+  if not readable or (raw is not None and len(raw) > MAX_BYTES):
     return True
-  if isinstance(raw, (bytes, bytearray)):
-    return raw not in (b'0', b'false', b'False')
-  return bool(raw)
+  return enabled_from_raw(raw)
+
+
+def invalidate() -> None:
+  global _CACHE
+  _CACHE = None
 
 
 def rate() -> TuneRate:

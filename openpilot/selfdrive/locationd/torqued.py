@@ -54,6 +54,33 @@ class TorqueBuckets(PointBuckets):
         break
 
 
+SEED_MARKER = "SonataTorqueSeed"
+
+
+def _seed_bytes(seed) -> bytes:
+  return f"{seed[0]:.6f},{seed[1]:.6f}".encode()
+
+
+def seed_marker_matches(params, seed) -> bool:
+  try:
+    with open(params.get_param_path(SEED_MARKER), 'rb') as source:
+      return source.read(64) == _seed_bytes(seed)
+  except OSError:
+    return False
+
+
+def write_seed_marker(params, seed) -> None:
+  path = params.get_param_path(SEED_MARKER)
+  try:
+    with open(path + '.tmp', 'wb') as sink:
+      sink.write(_seed_bytes(seed))
+      sink.flush()
+      os.fsync(sink.fileno())
+    os.replace(path + '.tmp', path)
+  except OSError:
+    cloudlog.exception("failed to write Sonata torque seed marker")
+
+
 class TorqueEstimator(ParameterEstimator):
   def __init__(self, CP, decimated=False, track_all_points=False, *, allow_learning=True):
     self.hist_len = int(HISTORY / DT_MDL)
@@ -86,6 +113,17 @@ class TorqueEstimator(ParameterEstimator):
       self.offline_friction = CP.lateralTuning.torque.friction
       self.offline_latAccelFactor = CP.lateralTuning.torque.latAccelFactor
 
+    # Sonata controller: manual factor/friction are the learner's starting point (auto tune has priority).
+    self.seed = None
+    if self.learning_allowed and not decimated and not track_all_points:
+      from openpilot.starpilot.lateral.torque_runtime import sonata_learning_seed
+      try:
+        self.seed = sonata_learning_seed(CP, params)
+      except Exception:
+        cloudlog.exception("failed to read Sonata torque learning seed")
+      if self.seed is not None:
+        self.offline_latAccelFactor, self.offline_friction = self.seed
+
     self.calibrator = PoseCalibrator()
 
     self.reset()
@@ -105,7 +143,14 @@ class TorqueEstimator(ParameterEstimator):
     # try to restore cached params
     # The opt-in selector must learn from this session, never an inherited cache.
     # Other vehicles and the ordinary runtime retain upstream cache behavior.
-    fresh_session = not self.learning_allowed or torque_runtime_manual_override(CP, params)
+    if self.seed is not None:
+      # Keep learned progress across drives only while the manual starting point is unchanged.
+      fresh_session = not seed_marker_matches(params, self.seed)
+      if fresh_session:
+        params.remove("LiveTorqueParameters")
+        write_seed_marker(params, self.seed)
+    else:
+      fresh_session = not self.learning_allowed or torque_runtime_manual_override(CP, params)
     params_cache = None if fresh_session else get_cache(params, "CarParamsPrevRoute")
     torque_cache = None if fresh_session else get_cache(params, "LiveTorqueParameters")
     if params_cache is not None and torque_cache is not None:

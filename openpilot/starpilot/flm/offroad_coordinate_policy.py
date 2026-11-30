@@ -20,11 +20,12 @@ def recorded_observation(bucket, direction, peak_score, speed_mps):
     or type(speed_mps) not in (int, float) or not math.isfinite(speed_mps) or speed_mps < 0
   ):
     raise ValueError('Actual finite classifier score and speed required')
-  from openpilot.starpilot.flm.offroad_stable_policy import CURVE_ERROR, TURN_IN_ERROR, UNWIND_ERROR
+  from openpilot.starpilot.flm.offroad_stable_policy import (CURVE_SEVERITY_REFERENCE as CURVE, TURN_IN_SEVERITY_REFERENCE as TURN_IN,
+                                                             UNWIND_SEVERITY_REFERENCE as UNWIND)
   scale = {
-    'understeer': CURVE_ERROR, 'oversteer': CURVE_ERROR,
-    'late_turn_in': TURN_IN_ERROR, 'early_turn_in': TURN_IN_ERROR,
-    'unwind_too_slow': UNWIND_ERROR, 'unwind_too_fast': UNWIND_ERROR,
+    'understeer': CURVE, 'oversteer': CURVE,
+    'late_turn_in': TURN_IN, 'early_turn_in': TURN_IN,
+    'unwind_too_slow': UNWIND, 'unwind_too_fast': UNWIND,
     'low_speed_unwillingness': 0.18,
   }.get(bucket, 1.0)
   return {'bucket': bucket, 'direction': direction, 'severity': peak_score / scale, 'speed_mps': speed_mps,
@@ -49,6 +50,15 @@ def _symptom_steps(summary, previous):
       if (index == 0 and speed < knots[1] or index == 4 and speed > knots[3]
           or 0 < index < 4 and knots[index - 1] < speed < knots[index + 1]):
         steps[name] = strength
+    return steps
+  if bucket == 'center_wander':
+    # The opposite of chatter: the car under-delivered slow corrections near center, so soften less.
+    steps['highway_center_taper_max' if speed >= 25 else 'center_taper_max'] = -strength
+    knots = (0, 5, 10, 15, 25)
+    for index, name in enumerate(DEADBANDS):
+      if (index == 0 and speed < knots[1] or index == 4 and speed > knots[3]
+          or 0 < index < 4 and knots[index - 1] < speed < knots[index + 1]):
+        steps[name] = -strength
     return steps
   if side not in ('left', 'right'):
     return {}
@@ -84,7 +94,26 @@ def _window_steps(steps, previous, prefix, speed, expansion):
     steps[prefix + '_' + edge] = expansion * (-1 if edge == 'min' else 1)
 
 
-def coordinate_candidates(observations, previous):
+# Sonata controller side-effect offsets, from the closed-loop study on the identified Sonata Hybrid plant
+# (closed-loop study in SONATA.md: every coordinate moved alone across 7 speeds x straight/left/right/S roads; an offset is
+# kept only if moving both together was re-simulated and removed >=40% of the harm while keeping >=70% of
+# the intended benefit). name -> primary direction -> (offset coordinate, signed offset per unit of primary step size).
+SONATA_OFFSETS: dict[str, dict[str, tuple[str, float]]] = {
+  # Raising left feedforward over-drives left curve entry; cutting left turn-in boost 1:1 removed 69 % of the harm.
+  'ff_gain_left': {'+': ('turn_in_boost_left', -1.0)},
+  # Lowering right feedforward / right turn-in boost loosens S-bend exits into left curves; cutting left
+  # turn-in boost 1:1 removed 55-57 % of that harm and kept all of the intended benefit.
+  'ff_gain_right': {'-': ('turn_in_boost_left', -1.0)},
+  'turn_in_boost_right': {'-': ('turn_in_boost_left', -1.0)},
+}
+
+
+def offsets_for(scope):
+  """Offsets apply only to chains of the controller they were derived for."""
+  return SONATA_OFFSETS if getattr(scope, 'controller_mode', None) == 'sonata' else None
+
+
+def coordinate_candidates(observations, previous, *, offsets=None):
   """Freeze one-coordinate alternatives from at least three original windows.
 
   Deadbands/assist remain physical-normalized coordinates, and speed-window
@@ -112,7 +141,19 @@ def coordinate_candidates(observations, previous):
     if target == previous[name]:
       continue
     changed = dict(previous, **{name: target})
+    applied_offsets = {}
+    rule = (offsets or {}).get(name, {}).get('+' if target > previous[name] else '-')
+    if rule is not None and rule[0] not in votes:  # a coordinate with its own evidence in this drive follows that evidence
+      other, ratio = rule
+      other_low, other_high = route_bounds(other)
+      # The ratio carries the offset's own direction (as verified in the study): scale by the step's size only.
+      step_other = max(-max_step, min(max_step, ratio * abs(target - previous[name])))
+      other_target = round(max(other_low, min(other_high, previous[other] + step_other)), 12)
+      if other_target != previous[other]:
+        changed[other] = other_target
+        applied_offsets[other] = other_target - previous[other]
     candidates.append({
+      **({'offsets': applied_offsets} if applied_offsets else {}),
       'values': changed,
       'parameter': 'stable:' + name,
       'delta': target - previous[name],

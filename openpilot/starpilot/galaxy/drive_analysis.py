@@ -26,16 +26,16 @@ MAX_PAIR_SECONDS = 1.0
 MAX_SPEED_MPS = 70.0
 # Route bytes are processed one bounded segment at a time, never concatenated.
 # Admit long recordings above the old 256 MiB cap without unbounded offroad work.
-MAX_ROUTE_COMPRESSED_BYTES = 1024 * 1024 * 1024
+MAX_ROUTE_COMPRESSED_BYTES = 64 * 1024 * 1024 * 1024
 ANALYSIS_VERSION = 8
 # Long drives (hundreds of one-minute segments) need a budget that scales with
 # their length. The previous fixed 120 s ceiling cancelled every attempt for
 # multi-hour routes, so they never appeared on the dashboard. Bump the revision
 # when the budget changes so routes that failed only on time are retried.
-ANALYSIS_BUDGET_REVISION = 2
+ANALYSIS_BUDGET_REVISION = 3
 SECONDS_PER_SEGMENT = 12.0
 MIN_ROUTE_ANALYSIS_SECONDS = 60.0
-MAX_ROUTE_ANALYSIS_SECONDS = 3600.0
+MAX_ROUTE_ANALYSIS_SECONDS = 48 * 3600.0
 TIME_LIMIT_REASON = 'Analysis time limit reached'
 MAX_MODEL_METADATA_SECONDS = 4.0
 DISTRACTED_EVENT = 'driverDistracted2'

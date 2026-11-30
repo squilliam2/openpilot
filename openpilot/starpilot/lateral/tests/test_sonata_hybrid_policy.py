@@ -23,8 +23,13 @@ def test_frozen_phase_side_and_center_vectors(speed, accel, jerk, ff, threshold,
 def test_default_startup_raw_limits_and_live_factor_exactly_once():
   cp = interfaces[CAR.HYUNDAI_SONATA_HYBRID].get_non_essential_params(CAR.HYUNDAI_SONATA_HYBRID)
   ci = interfaces[cp.carFingerprint](cp)
-  controller = LatControlTorque(cp.as_reader(), ci, .01)
-  assert default_selection(cp).policy == 'sonata_hybrid'
+  # No saved choice: the Sonata Hybrid starts on its dedicated Sonata controller.
+  assert default_selection(cp).mode == ControllerMode.SONATA
+  from openpilot.starpilot.lateral.sonata_policy import SonataTorquePolicy
+  assert isinstance(LatControlTorque(cp.as_reader(), ci, .01).starpilot_extension.policy, SonataTorquePolicy)
+  # The StarPilot controller keeps the exact sonata_hybrid policy and limits.
+  controller = LatControlTorque(cp.as_reader(), ci, .01, controller_mode=ControllerMode.STARPILOT)
+  assert controller.controller_policy == 'sonata_hybrid'
   assert isinstance(controller.starpilot_extension.policy, SonataHybridTorquePolicy)
   assert controller.torque_params.latAccelFactor == pytest.approx(cp.lateralTuning.torque.latAccelFactor * 1.05)
   assert controller.pid.pos_limit == pytest.approx(controller.lateral_accel_from_torque(controller.steer_max, cp.lateralTuning.torque))

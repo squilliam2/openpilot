@@ -149,12 +149,16 @@ class TestRouteFaultIsolation(unittest.TestCase):
       actual = route_inventory(root)
       self.assertFalse(actual['scanIncomplete'])
       self.assertEqual([row['segmentCount'] for row in actual['routes']], [180, 180, 152, 1])
-      path = root / '00000001--aaaaaaaaaa--180'
-      path.mkdir()
-      (path / 'rlog.zst').write_bytes(b'not decoded by inventory')
+      # No per-drive length limit: a drive longer than the old cap is still listed whole.
+      for segment in range(180, 600):
+        path = root / f'00000001--aaaaaaaaaa--{segment}'
+        path.mkdir()
+        (path / 'rlog.zst').write_bytes(b'not decoded by inventory')
       actual = route_inventory(root)
-      self.assertEqual([row['routeId'] for row in actual['routes']], [f'{n:08x}--aaaaaaaaaa' for n in (2, 3, 4)])
-      self.assertEqual(actual['routeErrors'][0]['routeId'], '00000001--aaaaaaaaaa')
+      self.assertFalse(actual['scanIncomplete'])
+      self.assertEqual([(row['routeId'], row['segmentCount']) for row in actual['routes']],
+                       [('00000001--aaaaaaaaaa', 600), ('00000002--aaaaaaaaaa', 180), ('00000003--aaaaaaaaaa', 152), ('00000004--aaaaaaaaaa', 1)])
+      self.assertEqual(actual['routeErrors'], [])
 
   def setup_worker(self, directory, latest):
     root = Path(directory)

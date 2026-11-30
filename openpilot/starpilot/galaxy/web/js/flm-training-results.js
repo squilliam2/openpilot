@@ -275,7 +275,7 @@ export function learningReason(reason) {
   if (reason === 'vehicle_identity_unavailable') return 'This drive was reviewed on its own. Automatic saving is waiting for the car to identify itself.'
   if (reason === "Assessment cache full") return "FLM ran out of space in its review history. The latest analysis could not be saved; this does not mean your saved tune was erased."
   if (Object.hasOwn(REASONS, reason)) return REASONS[reason]
-  const pattern = /^observed_(understeer|oversteer|late_turn_in|early_turn_in|unwind_too_slow|unwind_too_fast|low_speed_unwillingness|center_chatter|notchy_mid_curve)_(left|right|center)$/.exec(reason)
+  const pattern = /^observed_(understeer|oversteer|late_turn_in|early_turn_in|unwind_too_slow|unwind_too_fast|low_speed_unwillingness|center_chatter|center_wander|notchy_mid_curve)_(left|right|center)$/.exec(reason)
   if (pattern) {
     const [, behavior, side] = pattern
     return {
@@ -287,6 +287,7 @@ export function learningReason(reason) {
       unwind_too_fast: `While easing out of ${side} curves, steering eased off faster than requested.`,
       low_speed_unwillingness: `At low speed, steering was slow to build into ${side} turns.`,
       center_chatter: 'Small steering corrections kept reversing on straights.',
+      center_wander: 'The car drifted slowly between the lane lines because steering near center responded too weakly.',
       notchy_mid_curve: `Steering made repeated corrections while holding ${side} curves.`,
     }[behavior]
   }
@@ -353,7 +354,7 @@ export function offroadView(report) {
   const partial = details['Drive analysis is partial'] === true
   const partialSegments = details['Partial drive segments']
   if (partial && (!Array.isArray(partialSegments) || partialSegments.length !== 2 || !partialSegments.every(stamp) ||
-      partialSegments[0] < 1 || partialSegments[0] >= partialSegments[1] || partialSegments[1] > 360)) return null
+      partialSegments[0] < 1 || partialSegments[0] >= partialSegments[1] || partialSegments[1] > 16384)) return null
   const latestRecording = details['Latest completed recording reviewed'], earlierSource = details['Findings retained from earlier drive']
   const earlierDrive = latestRecording !== undefined || earlierSource !== undefined
   if (earlierDrive && (!text(latestRecording, 180) || !latestRecording || latestRecording === details['Completed drive analyzed'] ||
@@ -421,7 +422,7 @@ export function parkedAnalysisProgress(report) {
   const phase = Array.isArray(value) && value.length === 3 && Object.hasOwn(labels, value[0]) ? value[0] : fallback
   if (!Object.hasOwn(labels, phase)) return null
   const [, done, total] = Array.isArray(value) ? value : []
-  const counted = Array.isArray(value) && value.length === 3 && Object.hasOwn(labels, value[0]) && Number.isSafeInteger(done) && Number.isSafeInteger(total) && done >= 0 && total > 0 && done <= total && total <= 360
+  const counted = Array.isArray(value) && value.length === 3 && Object.hasOwn(labels, value[0]) && Number.isSafeInteger(done) && Number.isSafeInteger(total) && done >= 0 && total > 0 && done <= total && total <= 16384
   const steps = { preparing: 'Starting the parked analyzer.', reading: 'Reading the recording sections.',
     verifying: 'Checking that the recording is unchanged.', checking: 'Checking the suggested changes.' }
   const detail = counted && phase === 'reading' ? `${done} of ${total} sections read in this recording` : steps[phase]

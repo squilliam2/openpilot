@@ -8,13 +8,12 @@ import time
 
 from openpilot.starpilot.flm.log_decode import decode_full_rlog_segment, LogDecodeError, LogDecodeCancelled
 from openpilot.starpilot.flm.offroad_route import (
-  LOCAL_ID, MAX_SEGMENTS, MAX_TOTAL_BYTES, MAX_ANALYSIS_SECONDS, RETAIN, PartialRouteReceipt,
+  LOCAL_ID, MAX_TOTAL_BYTES, MAX_ANALYSIS_SECONDS, RETAIN, PartialRouteReceipt,
   RouteInputError, RouteInputCancelled, route_reader, source_revisions, _reading_progress,
 )
 from openpilot.starpilot.galaxy.drive_analysis import _route_names, _closed_source, _Incomplete
 from openpilot.starpilot.galaxy.drive_history import _segment_files, DIR_FLAGS, SEGMENT_NAME, MAX_ROOT_ENTRIES
 
-MAX_LONG_REVIEW_SEGMENTS = 96
 
 
 def partial_inventory(root, route_id, *, permitted):
@@ -61,9 +60,7 @@ def walk_partial_route(root, route, *, permitted, consume, on_progress=None):
   receipts, decoded, omitted, contexts, seen = [], [], [], set(), set()
   cp_hash, first, last, wall, total = None, None, 0, 0, 0
   available = [row['number'] for row in route['segments'] if not row['unavailable']]
-  selected = set(available)
-  if len(route['segments']) > MAX_SEGMENTS and len(available) > MAX_LONG_REVIEW_SEGMENTS:
-    selected = {available[i * (len(available) - 1) // (MAX_LONG_REVIEW_SEGMENTS - 1)] for i in range(MAX_LONG_REVIEW_SEGMENTS)}
+  selected = set(available)  # every available segment of a long drive is reviewed; no sub-sampling
   byte_bound = False
 
   def allowed():

@@ -637,6 +637,18 @@ class StablePolicy:
     asymmetric_nonlinear_map = bool(isinstance(nonlinear_map, dict) and nonlinear_map.get('asymmetric'))
     if bucket == 'model_limited':
       return None
+    if bucket == 'center_wander':
+      current_curve = self._current_family_curve(family, current)
+      scale = min(max(severity, 0.4), 1.2)
+      suggested = [round(max(0.05, value - 0.02 * scale), 4) for value in current_curve]
+      return {
+        'type': 'friction_curve',
+        'symbol': f'base_friction_threshold.{family}',
+        'family': family,
+        'current': current_curve,
+        'suggested': suggested,
+        'delta': [round(suggested[idx] - current_curve[idx], 4) for idx in range(len(current_curve))],
+      }
     if strategy == 'baseline':
       if bucket in ('center_chatter', 'notchy_mid_curve'):
         current_curve = self._current_family_curve(family, current)
@@ -1280,12 +1292,82 @@ def _current_stable_direction_reversal_count(values: np.ndarray, min_step: float
 CURVE_ERROR = 0.12
 TURN_IN_ERROR = 0.11
 UNWIND_ERROR = 0.10
+# Severity references (the original StarPilot detection levels). Detection uses the lower thresholds
+# above so smaller symptoms are noticed, but a step stays proportional to the actual error: lowering a
+# detection threshold must not also enlarge every step.
+CURVE_SEVERITY_REFERENCE = 0.20
+TURN_IN_SEVERITY_REFERENCE = 0.16
+UNWIND_SEVERITY_REFERENCE = 0.14
 STEADY_CURVE_MIN_LAT_ACCEL = 0.30
 NOTCHY_CURVE_MIN_SPEED = 10.0
 NOTCHY_CURVE_AMPLITUDE = 0.16
 TRACKING_OSCILLATION_MIN_SPEED = 20.0
 TRACKING_OSCILLATION_ERROR = 0.08
 TRACKING_OSCILLATION_CYCLES = 5
+
+
+CENTER_WANDER_MIN_SPEED = 1.0
+CENTER_WANDER_WINDOW = 100  # ~10 s at the 10 Hz analysis rate (city driving rarely gives longer clean stretches)
+CENTER_WANDER_GAIN = 0.85
+CENTER_WANDER_REVERSALS = (2, 8)  # one full back-and-forth up to ~0.4 Hz: slow ping-pong, not fast chatter
+
+
+def _center_wander_windows(samples: list[FLMSample], eligibility: list[bool]) -> list[dict[str, Any]]:
+  """Slow ping-pong near center at any speed where the car under-delivers the requested corrections.
+
+  Fast chatter keeps its own detector and fix (more center taper/deadband). Here the car follows a slowly
+  oscillating request too weakly, so the fix is the opposite (less center taper/deadband/friction threshold).
+  When the car already delivers the request (gain near 1), the wander is the model's and nothing is changed.
+  """
+  def reversals(series, threshold):
+    previous, count = 0, 0
+    for value in series:
+      side = 1 if value >= threshold else -1 if value <= -threshold else 0
+      if side:
+        count += int(previous != 0 and side != previous)
+        previous = side
+    return count
+
+  events = []
+  n = CENTER_WANDER_WINDOW
+  for start in range(1, len(samples) - n + 1, 25):
+    window = samples[start:start + n]
+    if not all(eligibility[start:start + n]) or any(s.saturated or s.v_ego < CENTER_WANDER_MIN_SPEED for s in window):
+      continue
+    if window[-1].t - window[0].t < 9.0 or any(b.t - a.t > .15 for a, b in zip(window, window[1:], strict=False)):
+      continue
+    desired = np.array([s.desired_la for s in window])
+    actual = np.array([s.actual_la for s in window])
+    if float(np.mean(np.abs(desired))) > .35:
+      continue
+    speed = float(np.mean([s.v_ego for s in window]))
+    # Slow wander has a lower frequency at city speed, so its lateral accel is smaller there.
+    threshold = min(.06, max(.015, .0008 * speed * speed))
+    trend = np.linspace(0.0, 1.0, n)
+    desired = desired - np.polyval(np.polyfit(trend, desired, 1), trend)
+    actual = actual - np.polyval(np.polyfit(trend, actual, 1), trend)
+    count = reversals(desired, threshold)
+    if float(np.ptp(desired)) < 2 * threshold or not CENTER_WANDER_REVERSALS[0] <= count <= CENTER_WANDER_REVERSALS[1]:
+      continue
+    power = float(np.dot(desired, desired))
+    best = None
+    for lag in range(9):  # the car's response lags the request by up to ~0.8 s
+      d, a = desired[:n - lag], actual[lag:]
+      denominator = float(np.sqrt(np.dot(d, d) * np.dot(a, a)))
+      correlation = float(np.dot(d, a)) / denominator if denominator > 0 else 0.0
+      if best is None or correlation > best[0]:
+        best = (correlation, float(np.dot(d, a)) / max(float(np.dot(d, d)), 1e-9))
+    if power <= 0 or best is None or best[0] < .5 or best[1] >= CENTER_WANDER_GAIN:
+      continue
+    events.append({
+      'startIdx': start, 'endIdx': start + n - 1, 'peakIdx': start + int(np.argmax(np.abs(desired))),
+      'peakScore': min(1.5, (1.0 - best[1]) / (1.0 - CENTER_WANDER_GAIN)),
+      'route': window[0].route, 'segment': window[0].segment, 'speedBand': _current_stable_speed_band_label(speed),
+      'direction': 'center', 'supportCount': n,
+      'metrics': {'detector': 'center_wander_underdelivery', 'responseGain': round(best[1], 4), 'correlation': round(best[0], 4),
+                  'requestReversals': count, 'speed': round(speed, 2)},
+    })
+  return events
 
 
 def _tracking_oscillation_windows(samples: list[FLMSample], eligibility: list[bool]) -> list[dict[str, Any]]:
@@ -1488,6 +1570,9 @@ def _current_stable_build_event_summaries(samples: list[FLMSample]) -> tuple[lis
     summaries.extend(_current_stable_summaries_from_events('center_chatter', samples, straight_windows, eligibility))
   if curve_windows:
     summaries.extend(_current_stable_summaries_from_events('notchy_mid_curve', samples, curve_windows, eligibility))
+  wander_windows = _center_wander_windows(samples, eligibility)
+  if wander_windows:
+    summaries.extend(_current_stable_summaries_from_events('center_wander', samples, wander_windows, eligibility))
   left_errors = [abs(sample.actual_la) - abs(sample.desired_la) for sample in active_samples if sample.desired_la > 0.25]
   right_errors = [abs(sample.actual_la) - abs(sample.desired_la) for sample in active_samples if sample.desired_la < -0.25]
   summary_stats = {
@@ -1524,7 +1609,7 @@ def _current_stable_summaries_from_events(
 ) -> list[dict[str, Any]]:
   grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
   for event in events:
-    event_speed_band = event['speedBand'] if bucket == 'center_chatter' else 'mixed'
+    event_speed_band = event['speedBand'] if bucket in ('center_chatter', 'center_wander') else 'mixed'
     key = (bucket, event['direction'], event_speed_band)
     grouped.setdefault(key, []).append(event)
   summaries = []

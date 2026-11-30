@@ -49,7 +49,16 @@ class ManualCoordinates:
     return bool(self.compatibility) or self.automatic is not None
 
   @property
+  def seeds_auto_tune(self):
+    # Sonata controller: auto tune has priority. A manual value is where Auto Learn starts for that
+    # coordinate, never a lock; Auto Learn may move it further either way. Editing a manual value changes
+    # the saved settings identity, so the next review starts a new chain from the edited values.
+    return self.context[1] == 'sonata'
+
+  @property
   def locked(self):
+    if self.seeds_auto_tune:
+      return ()
     # Zero has always meant Default in the editor, including older documents.
     return tuple(name for name, value in self.values if value != 0 and name not in (self.automatic or ()))
 

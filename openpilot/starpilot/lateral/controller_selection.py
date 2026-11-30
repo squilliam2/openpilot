@@ -90,7 +90,18 @@ class ControllerMode(StrEnum):
 
 
 STARPILOT_FAMILY = frozenset((ControllerMode.STARPILOT, ControllerMode.SONATA))
-SONATA_POLICY = 'sonata'
+# Distinct from the upstream 'sonata' policy, which belongs to the non-hybrid HYUNDAI_SONATA.
+SONATA_POLICY = 'sonata_hybrid_controller'
+
+
+def selected_policy(CP, mode) -> str | None:
+  """The torque policy a controller built for this mode uses (also what replay must reconstruct)."""
+  try:
+    if ControllerMode(mode) == ControllerMode.SONATA:
+      return SONATA_POLICY
+  except ValueError:
+    pass
+  return policy_for(CP)
 
 
 def starpilot_family(mode) -> bool:

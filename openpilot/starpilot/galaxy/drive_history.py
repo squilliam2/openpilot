@@ -22,7 +22,9 @@ MAX_ROOT_ENTRIES = 16384
 MAX_ROUTES = 100
 MAX_SEGMENTS = 512
 MAX_SEGMENTS_PER_ROUTE = MAX_SEGMENTS
-MAX_STATS_SEGMENTS_PER_ROUTE = 512
+# Explicit callers (Auto Learn's drive review, dashboard statistics) may list a long drive whole:
+# the scanner's root ceiling is the only per-route bound for them. The browser default stays 512.
+MAX_STATS_SEGMENTS_PER_ROUTE = MAX_ROOT_ENTRIES
 MAX_SEGMENT_ENTRIES = 32
 # logger_get_identifier emits the local v2 form without a dongle ID. Older
 # local timestamp names and downloaded route-directory names may coexist.

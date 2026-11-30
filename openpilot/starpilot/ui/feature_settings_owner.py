@@ -1080,6 +1080,9 @@ class FeatureSettingsOwner:
       learning_row = self.controller.learning_row()
       if learning_row is not None:
         rows.append(learning_row)
+      fast_tune_row = self.controller.fast_tune_row()
+      if fast_tune_row is not None:
+        rows.append(fast_tune_row)
     elif page == FeaturePage.DEVELOPER_LONGITUDINAL:
       level = SettingLevel.ADVANCED
       from openpilot.starpilot.ui.longitudinal_developer import rows as longitudinal_developer_rows
@@ -1465,6 +1468,8 @@ class FeatureSettingsOwner:
       return self.controller.apply_setup(request)
     if key == 'ForceAutoTuneOff':
       return self.controller.apply_learning(request)
+    if key == 'FastAutoTune':
+      return self.controller.apply_fast_tune(request)
     if key == "RemapCancelToDistance":
       return self.gm_cancel_remap.apply(request)
     if key == "GMPedalLongitudinal":

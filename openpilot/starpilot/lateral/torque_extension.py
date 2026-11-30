@@ -25,7 +25,9 @@ class TorqueExtension:
 def create_extension(parent, cp, mode, selected, *, turn_assist=False):
   if not starpilot_family(mode):
     return None
-  if ControllerMode(mode) == ControllerMode.SONATA or selected == SONATA_POLICY:
+  if ControllerMode(mode) == ControllerMode.SONATA:
+    if selected != SONATA_POLICY:
+      raise ValueError('Sonata controller selection does not match its policy')
     from openpilot.starpilot.lateral.sonata_policy import SonataTorquePolicy
     policy = SonataTorquePolicy(parent, cp)
     return TorqueExtension(policy, parameter_factor=policy.FACTOR_MULT)

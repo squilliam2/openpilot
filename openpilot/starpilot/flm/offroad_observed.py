@@ -84,7 +84,7 @@ def curve_candidates(profiles, previous):
       for window, observation in observations:
         bucket, speed = observation['bucket'], observation['speed_mps']
         if (delta > 0 and bucket not in ('center_chatter', 'notchy_mid_curve')
-            or delta < 0 and bucket != 'low_speed_unwillingness'):
+            or delta < 0 and bucket not in ('low_speed_unwillingness', 'center_wander')):
           continue
         supported = (
           index == 0 and speed < CURVE_SPEEDS[1] or index == 4 and speed > CURVE_SPEEDS[3]

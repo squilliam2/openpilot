@@ -501,6 +501,11 @@ def _candidate_order(choice):
           cohort['cohort'], group['original_context_sha256'])
 
 
+# Long drives may omit hundreds of unavailable segments; partial_segments carries the exact counts and
+# the checkpoint document is size-bounded, so only the first omissions are listed (the UI shows 16).
+MAX_LISTED_OMISSIONS = 64
+
+
 def _save_route_trial(params, cp, trial, *, expected, authorized):
   storage = RouteStorage(params)
   from openpilot.starpilot.flm.offroad_store import MAX_SCOPES, validate_row
@@ -631,10 +636,10 @@ def recent_findings(cache, results, display):
       compatible.append((stamp, index, partial, value))
   # Overall review: pool every compatible reviewed drive (newest first, up to
   # MAX_CHECKPOINTS) instead of showing one drive's findings at a time. Each
-  # drive casts one vote per coordinate. A direction backed by at least two
-  # thirds of the voting drives is shown with the median of its proposed steps;
-  # otherwise the coordinate is reported as conflicting. Abstentions (a drive's
-  # own conflicting/refused candidate) do not count against the majority.
+  # originating drive casts one vote per coordinate. A direction backed by at least
+  # two thirds of the voting drives is shown with the median of its proposed steps;
+  # otherwise the coordinate is reported as conflicting. A refusal from the newest
+  # drive blocks the coordinate; older abstentions do not count against the majority.
   votes, seen, contributing = {}, [], set()
   for _, _, _partial, value in sorted(compatible, key=lambda row: (-row[0], row[1])):
     if value['source_sha256'] in seen:
@@ -642,10 +647,18 @@ def recent_findings(cache, results, display):
     if len(seen) >= MAX_CHECKPOINTS:
       break
     seen.append(value['source_sha256'])
-    recommendations = value.get('recommendations', ())
-    if type(recommendations) not in (list, tuple):
-      continue
-    for row in recommendations:
+    # A stored checkpoint's 'recommendations' is the pooled view: it carries older drives' findings
+    # forward (with provenance) but drops coordinates its own drive disagreed on. The drive's own findings
+    # vote first, then the carried ones; checkpoints written before this field use the pooled view only.
+    groups = [('recommendations', 'recommendation_assessments', 'recommendation_sources')]
+    if 'drive_recommendations' in value:
+      groups.insert(0, ('drive_recommendations', 'drive_recommendation_assessments', 'drive_recommendation_sources'))
+    rows_with_keys = []
+    for row_key, link_key, source_key in groups:
+      group = value.get(row_key, ())
+      if type(group) in (list, tuple):
+        rows_with_keys.extend((row, link_key, source_key) for row in group)
+    for row, link_key, source_key in rows_with_keys:
       if type(row) is not dict:
         continue
       name = row.get('parameter')
@@ -654,11 +667,11 @@ def recent_findings(cache, results, display):
           or type(row.get('reason')) is not str or len(row['reason']) > 240):
         continue
       try:
-        provenance = value.get('recommendation_assessments', ())
+        provenance = value.get(link_key, ())
         links = [link for link in provenance if type(link) in (list, tuple) and len(link) == 3 and link[0] == name]
         if len(links) > 1:
           continue
-        routes = dict(value.get('recommendation_sources', ()))
+        routes = dict(value.get(source_key, ()))
         origin = dict(value, assessment_sha256=links[0][1], source_sha256=links[0][2], completed_route=routes[name]) if links else value
         if links:
           origin['partial_drive'] = cache.get(links[0][1])['kind'] == 'partial_assessment'
@@ -667,28 +680,36 @@ def recent_findings(cache, results, display):
           continue
       except (KeyError, OSError, TypeError, ValueError):
         continue
-      if any(entry[3] == value['source_sha256'] for entry in votes.get(name, ())):
-        continue  # one vote per drive
+      # One vote per ORIGINATING drive: a checkpoint carries earlier drives' findings forward with
+      # provenance links, and counting the carrier as well would let one drive vote twice.
+      origin_source = origin['source_sha256']
+      if any(entry[3] == origin_source for entry in votes.get(name, ())):
+        continue
       target = row.get('target')
       if target is None or row.get('reason') in (
         'conflicting_recorded_candidates', 'heldout_profile_does_not_support_training_step', 'controller_checks_did_not_support_change'
       ):
-        votes.setdefault(name, []).append((None, row, origin, value['source_sha256'], origin_partial))
+        votes.setdefault(name, []).append((None, row, origin, origin_source, origin_partial))
         continue
       low, high = route_bounds(name)
       if (type(target) not in (int, float) or not math.isfinite(target) or not low <= target <= high
           or not 1e-12 < abs(target - current[name]) <= MAX_ROUTE_STEP + 1e-12
           or type(row.get('whole_windows')) is not int or not 0 < row['whole_windows'] < 2**63):
         continue
-      votes.setdefault(name, []).append((target - current[name], row, origin, value['source_sha256'], origin_partial))
-      contributing.add(value['source_sha256'])
+      votes.setdefault(name, []).append((target - current[name], row, origin, origin_source, origin_partial))
+      contributing.add(origin_source)
   found, origins, assessments, support = {}, {}, {}, []
   for name in NAMES:
-    entries = [entry for entry in votes.get(name, ()) if entry[0] is not None]
+    ordered = votes.get(name, ())
+    entries = [entry for entry in ordered if entry[0] is not None]
     if not entries:
       continue
     up = [entry for entry in entries if entry[0] > 0]
     down = [entry for entry in entries if entry[0] < 0]
+    if ordered[0][0] is None:
+      # The newest drive refused or could not support this change: older suggestions are not resurrected.
+      support.append([name, len(up), len(down), 'refused'])
+      continue
     major, minor = (up, down) if len(up) >= len(down) else (down, up)
     if len(major) < 2 * len(minor):
       support.append([name, len(up), len(down), 'conflicting'])
@@ -699,20 +720,26 @@ def recent_findings(cache, results, display):
     if not 1e-12 < abs(target - current[name]):
       continue
     newest = major[0]
-    row = dict(newest[1], target=target, whole_windows=min(sum(entry[1]['whole_windows'] for entry in major), 2**62))
+    # Evidence is the newest agreeing drive's own windows: drives are never summed into stronger evidence.
+    row = dict(newest[1], target=target)
     if all(entry[4] for entry in major):
       row['reason'] = 'partial_drive_provisional_only'
-    elif len(major) >= 2 and row.get('reason') == 'training_candidate_not_independently_confirmed':
-      row['reason'] = 'independent_support_for_frozen_training_profile'
     found[name] = row
     origins[name] = newest[2]['completed_route']
     assessments[name] = [name, newest[2]['assessment_sha256'], newest[2]['source_sha256']]
     support.append([name, len(up), len(down), 'agreed'])
   rows = [found[name] for name in NAMES if name in found]
+  # Count the current drive and every drive that actually voted or refused, so the summary is the same
+  # whichever checkpoint list a caller passes (fresh review or a repeated poll of the same drive).
+  voters = {latest['source_sha256']} | {entry[3] for entries in votes.values() for entry in entries}
+  own = 'drive_recommendations' in display
   return dict(display, recommendations=rows, recommendation_count=len(rows),
+              drive_recommendations=list(display['drive_recommendations'] if own else display.get('recommendations', ())),
+              drive_recommendation_assessments=list(display.get('drive_recommendation_assessments' if own else 'recommendation_assessments', ())),
+              drive_recommendation_sources=list(display.get('drive_recommendation_sources' if own else 'recommendation_sources', ())),
               recommendation_sources=[[row['parameter'], origins[row['parameter']]] for row in rows],
               recommendation_assessments=[assessments[row['parameter']] for row in rows],
-              overall_review={'drives_reviewed': len(seen), 'drives_with_findings': len(contributing), 'coordinates': support})
+              overall_review={'drives_reviewed': len(voters), 'drives_with_findings': len(contributing), 'coordinates': support})
 
 
 def reported_checkpoint(cache, results):
@@ -1045,7 +1072,7 @@ class OffroadWorker:
     if partial:
       recorded.update(partial_drive=True,
                       partial_segments=[len(assessment.receipt.decoded_segments), len(assessment.receipt.segments)],
-                      omitted_segments=[list(row) for row in assessment.receipt.omitted_segments])
+                      omitted_segments=[list(row) for row in assessment.receipt.omitted_segments[:MAX_LISTED_OMISSIONS]])
     report = assessment.report()
     report.update(policy=POLICY, road_improvement_confirmed=False, vehicle=recorded['vehicle'])
     if scope is not None:
@@ -1219,7 +1246,7 @@ class OffroadWorker:
       recommendations = recorded['recommendations']
       result = {**recorded, 'status': 'collecting', 'reason': 'partial_drive_provisional_only',
                 'partial_drive': True, 'partial_segments': [len(assessment.receipt.decoded_segments), len(assessment.receipt.segments)],
-                'omitted_segments': [list(row) for row in assessment.receipt.omitted_segments],
+                'omitted_segments': [list(row) for row in assessment.receipt.omitted_segments[:MAX_LISTED_OMISSIONS]],
                 'configuration_changed': False, 'actual_application_proven': False, 'road_improvement_confirmed': False,
                 'recommendations': recommendations, 'recommendation_count': len(recommendations),
                 'assessment_sha256': self.cache.put({'kind': 'partial_assessment', 'assessment': report})}

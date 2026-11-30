@@ -57,6 +57,9 @@ DESCRIPTIONS = {
                                  'the Sonata controller with built-in near-center smoothing and smooth always-on lane centering.'),
   'ForceAutoTuneOff': ('StarPilot’s FLM tuning will attempt to automatically correct torque profiles as you drive. ' +
                        'On allows automatic learning; Off disables it. Manual FLM overrides lock only the settings you change.'),
+  'FastAutoTune': ('Speeds up StarPilot Auto Learn: each drive may move a tuning coordinate up to 4% (instead of 1%) and two ' +
+                   'agreeing windows are enough to propose a change. All safety envelopes, replay checks and rollback still apply. ' +
+                   'On by default.'),
   'torque_prepare_firestar': 'Prepares steering settings for a tuning-request recording. Turning it off restores the previous settings.',
   'SteerLatAccel': 'Sets the legacy lateral-acceleration-to-torque conversion. Review the vehicle-specific tuning profile before applying it.',
   'SteerFriction': 'Sets legacy steering friction compensation. Review the vehicle-specific tuning profile before applying it.',

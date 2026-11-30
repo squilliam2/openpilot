@@ -23,18 +23,28 @@ import numpy as np
 
 from openpilot.starpilot.lateral.torque_shaping import get_standard_friction_threshold
 
-SONATA_BASE_LAT_ACCEL_FACTOR_MULT = 1.05
+SONATA_BASE_LAT_ACCEL_FACTOR_MULT = 0.994
 
-# Speed-scheduled PID (m/s breakpoints).
+# Speed-scheduled PID (m/s breakpoints). Values below come from the closed-loop optimisation on the
+# identified Sonata Hybrid plant (see SONATA.md: 23 logged segments, frequency-response validated), scored
+# jointly against the owner's actual StarPilot setup across 3-83 mph and straight/curved/S/weaving roads.
 SONATA_GAIN_SPEEDS = [0.0, 10.0, 20.0, 30.0]
-SONATA_KP = [0.6, 0.6, 0.62, 0.65]
-SONATA_KI = [0.5, 0.45, 0.38, 0.35]
-SONATA_KD = [0.0, 0.0, 0.02, 0.04]
+SONATA_KP = [0.835, 0.893, 0.983, 1.093]
+SONATA_KI = [0.551, 0.496, 0.419, 0.386]
+SONATA_KD = [0.0, 0.0, 0.029, 0.058]
 
-# Side-dependent feedforward reduction, faded out at low speed.
+# Feedforward reduction, faded out at low speed. The identified steering is symmetric, so left and
+# right are now nearly equal (StarPilot's right side cut 26 % and right curves drifted wide).
 SONATA_FF_SPEEDS = [5.0, 9.0, 14.0, 20.0, 27.0]
-SONATA_FF_REDUCTION_LEFT = [0.0, 0.01, 0.07, 0.08, 0.09]
-SONATA_FF_REDUCTION_RIGHT = [0.0, 0.04, 0.20, 0.24, 0.26]
+SONATA_FF_REDUCTION_LEFT = [0.0, 0.012, 0.086, 0.098, 0.110]
+SONATA_FF_REDUCTION_RIGHT = [0.0, 0.015, 0.076, 0.091, 0.098]
+# Speed-dependent feedforward gain. The identified steering plant's torque->lateral-accel gain
+# changes with speed while the learned factor is a single number; this table carries the difference.
+SONATA_FF_GAIN_SPEEDS = [8.0, 18.0, 30.0]
+# The car's steady-state gain at speed is ~1.3-1.5x what the learned factor implies (logged highway
+# feedforward is only 35-65 % of the request with good tracking), so full feedforward overshoots and
+# the model corrects back: ping-pong. Feedback (KP/KI above) carries the rest.
+SONATA_FF_GAIN = [0.90, 0.650, 0.752]
 SONATA_FF_ONSET = 0.18
 SONATA_FF_ONSET_WIDTH = 0.08
 SONATA_FF_CUTOFF = 1.35
@@ -68,11 +78,13 @@ SONATA_CHATTER_THRESHOLD_BUMP = [0.02, 0.04, 0.04, 0.02, 0.0]
 SONATA_CHATTER_THRESHOLD_CENTER = 0.20
 SONATA_CHATTER_THRESHOLD_CENTER_WIDTH = 0.05
 
-# Request smoothing near center (replaces Highway Smoothing for this controller).
+# Request smoothing near center. Off: with the car's real response modelled, any smoothing lag made
+# the model's lane-keeping loop overshoot more (highway ping-pong +12 % at 0.28 s). The mechanism stays
+# for experiments; keep Highway Smoothing at 0 % with this controller.
 SONATA_REQUEST_TAU_SPEEDS = [12.0, 20.0, 28.0]
-SONATA_REQUEST_TAU = [0.0, 0.12, 0.18]
-SONATA_REQUEST_CENTER_LAT = [0.30, 0.70]
-SONATA_REQUEST_JERK = [0.25, 0.6]
+SONATA_REQUEST_TAU = [0.0, 0.0, 0.0]
+SONATA_REQUEST_CENTER_LAT = [0.237, 0.554]
+SONATA_REQUEST_JERK = [0.284, 0.681]
 # A real manoeuvre moves the request away from its smoothed value much faster
 # than model jitter (~0.02 m/s^2 RMS); bypass the filter for those.
 SONATA_REQUEST_DEVIATION = [0.03, 0.08]
@@ -104,9 +116,13 @@ def ff_reduction(desired_lateral_accel: float, v_ego: float) -> float:
   return float(np.interp(max(v_ego, 0.0), SONATA_FF_SPEEDS, table))
 
 
+def ff_gain(v_ego: float) -> float:
+  return float(np.interp(max(float(v_ego), 0.0), SONATA_FF_GAIN_SPEEDS, SONATA_FF_GAIN))
+
+
 def get_ff_scale(desired_lateral_accel: float, desired_lateral_jerk: float, v_ego: float) -> float:
   if desired_lateral_accel == 0.0:
-    return 1.0
+    return ff_gain(v_ego)
   abs_accel = abs(desired_lateral_accel)
   onset = _sigmoid((abs_accel - SONATA_FF_ONSET) / SONATA_FF_ONSET_WIDTH)
   cutoff = _sigmoid((SONATA_FF_CUTOFF - abs_accel) / SONATA_FF_CUTOFF_WIDTH)
@@ -116,7 +132,7 @@ def get_ff_scale(desired_lateral_accel: float, desired_lateral_jerk: float, v_eg
   turn_in = 1.0 + _side(desired_lateral_accel, SONATA_TURN_IN_BOOST_LEFT, SONATA_TURN_IN_BOOST_RIGHT) * max(phase, 0.0) * low_speed
   unwind = 1.0 - (_side(desired_lateral_accel, SONATA_UNWIND_TAPER_LEFT, SONATA_UNWIND_TAPER_RIGHT) *
                   max(-phase, 0.0) * (0.35 + 0.65 * low_speed))
-  return (1.0 - base_reduction) * turn_in * max(unwind, 0.0)
+  return (1.0 - base_reduction) * turn_in * max(unwind, 0.0) * ff_gain(v_ego)
 
 
 def get_center_taper_scale(desired_lateral_accel: float, v_ego: float) -> float:

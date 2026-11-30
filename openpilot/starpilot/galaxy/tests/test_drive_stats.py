@@ -362,7 +362,7 @@ class DriveStatsTest(unittest.TestCase):
   def test_default_store_inventory_uses_bounded_long_route_limit(self):
     owner = DriveStatsOwner(root=self.root, store=self.store, analyzer=analyzed, permitted=lambda: False)
     self.addCleanup(owner.close)
-    self.assertEqual(owner.history.max_segments_per_route, 512)
+    self.assertEqual(owner.history.max_segments_per_route, drive_history.MAX_STATS_SEGMENTS_PER_ROUTE)  # long drives whole
     self.assertEqual(owner.history.max_segments, drive_history.MAX_ROOT_ENTRIES)
 
   def test_cleaned_logs_retain_complete_records_and_changed_logs_invalidate(self):

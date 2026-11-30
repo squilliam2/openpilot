@@ -63,9 +63,14 @@ def test_every_registered_torque_tune_can_save_both_choices():
     if not generic_torque_supported(cp):
       continue
     assert policy_for(cp) is not None, identity
+    from openpilot.starpilot.lateral.controller_selection import sonata_supported
+    sonata = sonata_supported(cp)
     if cp.brand != "ford":
-      assert default_selection(cp).mode == ControllerMode.STARPILOT, identity
-    for mode in ControllerMode:
+      assert default_selection(cp).mode == (ControllerMode.SONATA if sonata else ControllerMode.STARPILOT), identity
+    if not sonata:
+      with pytest.raises(ValueError):
+        replace_mode(None, cp, ControllerMode.SONATA)
+    for mode in (m for m in ControllerMode if sonata or m != ControllerMode.SONATA):
       raw = replace_mode(None, cp, mode)
       assert parse_document(raw)['vehicles'][str(identity)]['brand'] == str(cp.brand)
       from openpilot.starpilot.lateral.controller_selection import selection_from_bytes

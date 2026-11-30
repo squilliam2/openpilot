@@ -14,7 +14,7 @@ from openpilot.common.constants import ACCELERATION_DUE_TO_GRAVITY, CV
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl
 from openpilot.common.pid import PIDController
-from openpilot.starpilot.lateral.controller_selection import SONATA_POLICY, ControllerMode, default_selection, policy_for, starpilot_family
+from openpilot.starpilot.lateral.controller_selection import ControllerMode, default_selection, selected_policy, starpilot_family
 from openpilot.starpilot.lateral.torque_shaping import KP as STARPILOT_KP
 from openpilot.starpilot.lateral.torque_extension import apply_turn_assist, create_extension, create_turn_assist
 from openpilot.starpilot.flm import live as flm
@@ -64,7 +64,7 @@ class LatControlTorque(LatControl):
                                    bool(CP.flags & HondaFlags.GAS_INTERCEPTOR) and not CP.flags & HondaFlags.EPS_MODIFIED)
     self.sienna_center_friction = (self.controller_mode == ControllerMode.STANDARD and
                                   CP.carFingerprint == TOYOTA_CAR.TOYOTA_SIENNA and legacy_advert_filter.enabled(CP))
-    self.controller_policy = SONATA_POLICY if self.controller_mode == ControllerMode.SONATA else policy_for(CP)
+    self.controller_policy = selected_policy(CP, self.controller_mode)
     if starpilot_family(self.controller_mode) and self.controller_policy is None:
       raise ValueError('No StarPilot torque policy for CarParams')
     self.torque_params = CP.lateralTuning.torque.as_builder()

@@ -32,7 +32,7 @@ from openpilot.starpilot.lateral.torque_shaping import (
 )
 
 SONATA_CARS = frozenset((CAR.HYUNDAI_SONATA_HYBRID,))
-POLICY = 'sonata'
+POLICY = 'sonata_hybrid_controller'  # == controller_selection.SONATA_POLICY
 
 
 def supported_cp(cp):

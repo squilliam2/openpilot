@@ -28,12 +28,14 @@ RETAIN = frozenset(
     'sentinel',
   )
 )
-# Multi-hour drives (up to six hours) are reviewed whole instead of refused.
-MAX_SEGMENTS = 360
-MAX_TOTAL_BYTES = 6 * 1024 * 1024 * 1024
-# A 103-segment, 1.34 GB drive takes over 30 minutes on parked low-power cores.
-# Keep the full-drive checks and a finite one-hour ceiling; do not accept a prefix.
-MAX_ANALYSIS_SECONDS = 5400.0
+# Every drive is reviewed whole regardless of length. The only segment ceiling is the drive
+# scanner's own (16384 one-minute segment folders, more than the device can store), and
+# segments are streamed one at a time, so total bytes are not a memory bound.
+from openpilot.starpilot.galaxy.drive_history import MAX_ROOT_ENTRIES as MAX_SEGMENTS
+MAX_TOTAL_BYTES = 1 << 50
+# A 103-segment, 1.34 GB drive takes over 30 minutes on parked low-power cores. Analysis stops
+# as soon as driving resumes (permission callback); this only guards a stuck reader.
+MAX_ANALYSIS_SECONDS = 7 * 24 * 3600.0
 LOCAL_ID = re.compile(r'[0-9a-f]{8}--[0-9a-f]{10}')
 
 
@@ -101,7 +103,7 @@ def route_inventory(root):
 
   try:
     # FLM reviews the bounded local library, beyond the route browser's first page.
-    inventory = DriveHistory(Path(root), max_segments_per_route=MAX_SEGMENTS,
+    inventory = DriveHistory(Path(root), max_segments_per_route=min(MAX_SEGMENTS, MAX_ROOT_ENTRIES),
                              max_segments=MAX_ROOT_ENTRIES, max_routes=MAX_ROOT_ENTRIES).snapshot(isolate_route_errors=True)
   except DriveHistoryUnavailable as error:
     raise ValueError('Local drive inventory is unavailable') from error

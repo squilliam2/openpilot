@@ -54,6 +54,8 @@ SMOOTH_TARGET_TAU = 0.5
 SMOOTH_TRIM_DECAY_TAU = 0.6
 SMOOTH_DEADBAND = 0.05
 SMOOTH_E2E_AUTHORITY = 0.3
+# Smooth (Sonata) centering also holds the lane in slow traffic; the standard controller keeps MIN_SPEED.
+SMOOTH_MIN_SPEED = 1.0  # ~2 mph: keeps the lane in crawling traffic; MAX_CORRECTION bounds it to ~3 deg of steering wheel
 
 
 def _soft_deadband(error: float, deadband: float) -> float:
@@ -200,7 +202,7 @@ def raw_correction(model: Any, speed_mps: float, offset_m: float, e2e_authority:
   speed = _finite_number(speed_mps)
   offset = _finite_number(offset_m)
   authority = _finite_number(e2e_authority)
-  if speed is None or offset is None or authority is None or speed < MIN_SPEED:
+  if speed is None or offset is None or authority is None or speed < (SMOOTH_MIN_SPEED if soft else MIN_SPEED):
     return None
   try:
     lines = model.laneLines
@@ -410,7 +412,7 @@ class LaneCenteringController:
       self.reset()
       return self._result(base, "time_discontinuity")
     if not observation.mode.lateral_authority or not settings.enabled or not observation.lateral_active or \
-       not observation.model_valid or speed < MIN_SPEED:
+       not observation.model_valid or speed < (SMOOTH_MIN_SPEED if self._smooth else MIN_SPEED):
       self.reset()
       return self._result(base, "inactive")
     if observation.driver_override:

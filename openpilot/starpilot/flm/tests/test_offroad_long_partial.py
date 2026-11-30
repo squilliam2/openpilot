@@ -1,21 +1,23 @@
-"""Declared long recordings: bounded suggestions, never automatic qualification."""
+"""Long recordings are reviewed whole regardless of length."""
 
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
-from openpilot.starpilot.flm.offroad_partial import MAX_LONG_REVIEW_SEGMENTS, partial_inventory, walk_partial_route
+from openpilot.starpilot.flm.offroad_partial import partial_inventory, walk_partial_route
 from openpilot.starpilot.flm.offroad_route import MAX_SEGMENTS, PartialRouteReceipt, RouteInputError, latest_route, source_revisions
-from openpilot.starpilot.flm.offroad_store import KEY, RouteStorage
+from openpilot.starpilot.flm.offroad_store import RouteStorage
 from openpilot.starpilot.flm.tests import test_offroad_coordinate_policy as fixtures
 from openpilot.starpilot.flm.tests import test_offroad_fault_isolation as recordings
 
 
-LONG = MAX_SEGMENTS + 15
+OLD_SEGMENT_CAP = 360
+LONG = OLD_SEGMENT_CAP + 15  # longer than the old six-hour cap
 
 
-def test_long_drive_gets_bounded_partial_review_and_preserves_saved_tune(tmp_path):
+def test_drives_longer_than_the_old_cap_are_reviewed_whole(tmp_path):
+  assert MAX_SEGMENTS >= 16384
   root = tmp_path / 'logs'
   maker = recordings.TestPartialDriveReview()
   for number in range(LONG):
@@ -23,27 +25,19 @@ def test_long_drive_gets_bounded_partial_review_and_preserves_saved_tune(tmp_pat
   params, worker = recordings.TestRouteFaultIsolation().setup_worker(str(tmp_path), name)
   saved = fixtures.TestSavedSetupCapacity.row(1)
   assert RouteStorage(params).save(saved, expected=None, authorized=lambda: True)
-  before = params.get(KEY)
   inventory = latest_route(params, root, permitted=lambda: True, inventory_only=True)
-  assert inventory['selection_error'] == 'Latest drive is open, incomplete or unavailable'
-  revisions = source_revisions(root, inventory)
+  assert inventory.get('selection_error') is None, inventory.get('selection_error')
+  assert len(inventory['segments']) == LONG
   result = worker.run_once()
-  assert result['partial_drive'] and result['partial_segments'] == [MAX_LONG_REVIEW_SEGMENTS, LONG]
-  assert result['analysis_counts']['recorded_lateral_request_rows'] == MAX_LONG_REVIEW_SEGMENTS * 50
-  assert result['configuration_changed'] is False and params.get(KEY) == before
-  document = worker.cache.get(result['assessment_sha256'])
-  receipt = document['assessment']['route']
-  assert receipt['decoded_segments'][0] == 0 and receipt['decoded_segments'][-1] == LONG - 1
-  assert len(receipt['omitted_segments']) == LONG - MAX_LONG_REVIEW_SEGMENTS
-  assert receipt['completed_wall_ns'] == 0 and document['kind'] == 'partial_assessment'
-  # An unchanged long route is cached, while a late repair/damage is noticed.
-  with patch('openpilot.starpilot.flm.offroad_partial.analyze_partial', side_effect=AssertionError('Unchanged input was repeated')):
-    assert worker.run_once()['partial_drive']
+  assert not result.get('partial_drive'), result
+  assert result['analysis_counts']['recorded_lateral_request_rows'] == LONG * 50
+  # One damaged late segment costs only that segment: every other segment is still reviewed (no sub-sampling).
+  revisions = source_revisions(root, inventory)
   path.write_bytes(b'damaged late segment')
   assert source_revisions(root, inventory) != revisions
   later = worker.run_once()
-  assert later['partial_segments'] == [MAX_LONG_REVIEW_SEGMENTS - 1, LONG]
-  assert params.get(KEY) == before and worker.cache.get(result['assessment_sha256']) == document
+  assert later['partial_drive'] and later['partial_segments'] == [LONG - 1, LONG]
+  assert later['analysis_counts']['recorded_lateral_request_rows'] == (LONG - 1) * 50
 
 
 def test_byte_limit_retains_only_already_decoded_complete_segments(tmp_path):
@@ -66,3 +60,21 @@ def test_real_duplicate_segment_numbers_still_refuse(tmp_path):
   (alias / first.name).write_bytes(first.read_bytes())
   with pytest.raises(RouteInputError, match='Duplicate original segment number'):
     partial_inventory(tmp_path, name, permitted=lambda: True)
+
+
+def test_many_missing_segments_still_record_the_review(tmp_path):
+  from openpilot.starpilot.flm.offroad_worker import MAX_LISTED_OMISSIONS
+  root = tmp_path / 'logs'
+  maker = recordings.TestPartialDriveReview()
+  total, missing = 1300, 1250  # far more omissions than one 32 KB checkpoint document could list
+  paths = []
+  for number in range(total):
+    name, path, _ = maker.segment(root, 18, number, ending='endOfRoute' if number == total - 1 else 'endOfSegment')
+    paths.append(path)
+  for path in paths[20:20 + missing]:
+    path.write_bytes(b'damaged')
+  params, worker = recordings.TestRouteFaultIsolation().setup_worker(str(tmp_path), name)
+  result = worker.run_once()
+  assert result['partial_drive'] and result['partial_segments'] == [total - missing, total]
+  assert len(result['omitted_segments']) == MAX_LISTED_OMISSIONS
+  assert worker.cache.latest()['result']['partial_segments'] == [total - missing, total]

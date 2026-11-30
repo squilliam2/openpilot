@@ -71,8 +71,10 @@ class TorqueFeature:
       accepted = () if saved is None else saved.automatic or ()
       common = {"source": raw, "capability": capability, "related_source": token,
         "dependencies": self._dependents(SELECTION_KEY, *TORQUE_NUMBERS, "ForceAutoTuneOff")}
+      seeds = current is not None and len(current) > 1 and current[1] == 'sonata'
       reason = ("Parked only. Saved for the next drive; zero restores this stage's original baseline. " +
-                "Only changed settings are locked; the other settings continue Auto Learn.") if matches else (
+                ("Sonata controller: your value is where Auto Learn starts, and Auto Learn may keep moving it either way."
+                 if seeds else "Only changed settings are locked; the other settings continue Auto Learn.")) if matches else (
                 "Vehicle tune, controller or effect definition changed. Reset this manual tune before editing.")
       rows = []
       for name in NAMES:
