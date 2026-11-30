@@ -49,6 +49,43 @@ def _sine_action(amplitude, period, duration):
 
 
 MANEUVERS = [
+  # low-speed band: where the Sonata tuning targets wander/ping-pong
+  Maneuver(
+    "step right 5mph",
+    [Action([0.5], [1.0]), Action([-0.5], [1.5])],
+    repeat=2,
+    initial_speed=5. * CV.MPH_TO_MS,
+  ),
+  Maneuver(
+    "step left 5mph",
+    [Action([-0.5], [1.0]), Action([0.5], [1.5])],
+    repeat=2,
+    initial_speed=5. * CV.MPH_TO_MS,
+  ),
+  Maneuver(
+    "sine 0.5Hz 5mph",
+    [_sine_action(1.0, 2.0, 2.0), Action([0.0], [0.5])],
+    repeat=2,
+    initial_speed=5. * CV.MPH_TO_MS,
+  ),
+  Maneuver(
+    "step right 10mph",
+    [Action([0.5], [1.0]), Action([-0.5], [1.5])],
+    repeat=2,
+    initial_speed=10. * CV.MPH_TO_MS,
+  ),
+  Maneuver(
+    "step left 10mph",
+    [Action([-0.5], [1.0]), Action([0.5], [1.5])],
+    repeat=2,
+    initial_speed=10. * CV.MPH_TO_MS,
+  ),
+  Maneuver(
+    "sine 0.5Hz 10mph",
+    [_sine_action(1.0, 2.0, 2.0), Action([0.0], [0.5])],
+    repeat=2,
+    initial_speed=10. * CV.MPH_TO_MS,
+  ),
   Maneuver(
     "step right 20mph",
     [Action([0.5], [1.0]), Action([-0.5], [1.5])],

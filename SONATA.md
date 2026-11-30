@@ -195,3 +195,24 @@ Honest limits: the simulator's plant model is too coarse to resolve small
 shaping deltas; these moves follow the measured deficits in the drive logs and
 the paired-change analysis from round 1. Real-world validation needs a few
 drives with route IDs sent back for review.
+
+## Tuning round 3 (optimizer campaign)
+
+A balanced-score optimizer (every band and metric normalized against the
+StarPilot controller's simulated performance) ran coordinate descent over the
+Sonata shaping constants and delay compensation. Result: ~18% composite
+improvement, lane-centering error lower in every band (largest, -21%, at
+27-45 mph; -3% at 10-27 and laneless; -6% at highway), highway ping-pong and
+laneless unchanged-or-better. The low-speed ping-pong count in the simulator
+is planner-limited and could not be resolved further (raising center chatter
+deadbands only traded it against centering error).
+
+Final constants: feedforward reductions left/right 0 (removed - they cut
+authority without measurable benefit), turn-in boost left 0.13, right 0.02,
+unwind tapers 0.06/0.04, low-speed center taper 0 (removed), transition speed
+5 m/s, chatter threshold center 0.30, delay compensation 0.27 s (sim-optimal;
+device still learns delay automatically, this only sets the shaping band).
+
+Also: added 5 and 10 mph maneuvers (steps + sines) to tools/lateral_maneuvers
+so the on-device lateral maneuvers test covers the wander band. The repo's
+lateral maneuvers tool runs without the driving model, per upstream guidance.
