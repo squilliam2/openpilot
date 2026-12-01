@@ -56,6 +56,8 @@ def _explanation(reason):
       'The saved steering settings do not match the vehicle configuration or controller for this recording.',
     'partial_drive_provisional_only': 'Intact portions were analyzed. This partial recording can provide suggestions, not automatic changes.',
     'bounded_trial_configured_for_next_drive': 'A bounded adjustment was saved for the next drive.',
+    'pooled_agreement_trial_configured_for_next_drive':
+      'Two or more drives agreed on a bounded adjustment; it was saved for the next drive and is rolled back if that drive steers worse.',
     'no_consistent_adjustment_in_completed_drive': 'The analyzed evidence did not support a consistent adjustment.',
   }
   if reason.startswith('waiting_for_valid_'):

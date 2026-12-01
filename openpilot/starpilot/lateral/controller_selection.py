@@ -237,8 +237,14 @@ def turn_assist_supported(CP) -> bool:
                   for config in CP.safetyConfigs))
 
 
+# Model turn assist (signaled-turn curvature hold, turn lead, stop hold) was Ioniq 6 only. The Sonata Hybrid
+# has the same HKG torque prerequisites and its torque-side Turn Assist was already active, so without this the
+# curvature half of the feature never ran on it.
+MODEL_TURN_ASSIST_POLICIES = frozenset(('ioniq6', 'sonata_hybrid'))
+
+
 def model_turn_assist_supported(CP) -> bool:
-  return turn_assist_supported(CP) and policy_for(CP) == 'ioniq6'
+  return turn_assist_supported(CP) and policy_for(CP) in MODEL_TURN_ASSIST_POLICIES
 
 
 def _golf_torque_default(cp) -> bool:

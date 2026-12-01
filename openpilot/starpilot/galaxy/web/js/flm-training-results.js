@@ -235,6 +235,7 @@ const REASONS = {
   no_consistent_adjustment_in_completed_drive: "The independent parts of this drive did not support the same adjustment. The saved tune was kept.",
   more_independent_eligible_tracking_required: "The drive was analyzed. More complete independent steering windows are needed before saving a tune.",
   bounded_trial_configured_for_next_drive: "Auto Learn saved your steering adjustments for the next drive.",
+  pooled_agreement_trial_configured_for_next_drive: "Two or more of your drives agreed on this change, so Auto Learn saved it for the next drive. It is rolled back if that drive steers worse.",
   recorded_steering_window_inputs_unavailable: "The recording is missing inputs needed to verify its recommendations. The saved tune was kept.",
   saved_gm_flm_profile_blocks_learning: "Auto Learn is paused while an older manual FLM tune is active.",
   saved_gm_force_off_blocks_learning: "A saved GM steering setting turns off Auto Learn for this vehicle.",

@@ -1,0 +1,165 @@
+"""Overall review: a change two or more independent drives agree on is tried automatically.
+
+It still has to pass the controller/encoder checks on the newest drive's own windows and is then a normal
+next-drive trial (compared and rolled back if tracking gets worse). One drive, or any disagreeing drive, is
+never enough.
+"""
+from pathlib import Path
+from types import SimpleNamespace
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import pytest
+
+from openpilot.common.params import Params
+from openpilot.starpilot.flm.learned_lifecycle import decode
+from openpilot.starpilot.flm.offroad_store import KEY, MAX_BYTES, NAMESPACE
+from openpilot.starpilot.flm.offroad_surface import REVISION
+from openpilot.starpilot.flm.offroad_worker import pooled_agreement_proposals
+from openpilot.starpilot.flm.tests import test_offroad_coordinate_policy as policy_tests
+from openpilot.starpilot.flm.tests.test_offroad_backend import scope, trial, values
+from openpilot.starpilot.saved_source import read_saved
+
+SONATA = SimpleNamespace(controller_mode='sonata')
+STARPILOT = SimpleNamespace(controller_mode='starpilot')
+ZERO = values()
+
+
+@pytest.fixture
+def review():
+  fixture = policy_tests.TestLatestUsefulDriveReport()
+  fixture.setUp()
+  yield fixture
+  fixture.doCleanups()
+
+
+def drive(review, number, targets, reason='recorded_candidate_requires_automatic_checks'):
+  value = review.result(number, windows=6, findings=0, drives=1)
+  value['recommendations'] = [{'parameter': name, 'baseline': 0, 'target': target, 'whole_windows': 6, 'reason': reason}
+                              for name, target in targets.items()]
+  return value
+
+
+def proposals(review, drives, scope_=STARPILOT, locked=(), step=0.01):
+  return pooled_agreement_proposals(review.cache, drives[0], drives, ZERO, set(locked), scope_, step)
+
+
+def test_two_agreeing_drives_including_this_one_give_a_bounded_proposal(review):
+  found = proposals(review, [drive(review, 6, {'friction_threshold_low': .004}), drive(review, 5, {'friction_threshold_low': .006})])
+  assert len(found) == 1
+  assert found[0]['parameter'] == 'stable:friction_threshold_low' and found[0]['drives'] == 2
+  assert found[0]['delta'] == pytest.approx(.005)  # agreed median
+  assert {k: v for k, v in found[0]['values'].items() if v} == {'friction_threshold_low': pytest.approx(.005)}
+  capped = proposals(review, [drive(review, 6, {'friction_threshold_low': .03}), drive(review, 5, {'friction_threshold_low': .03})])
+  assert capped[0]['delta'] == pytest.approx(.01)  # never more than the per-drive step
+
+
+def test_one_drive_or_any_disagreement_is_not_enough(review):
+  assert proposals(review, [drive(review, 6, {'friction_threshold_low': .004})]) == []
+  split = [drive(review, 7, {'friction_threshold_low': .004}), drive(review, 6, {'friction_threshold_low': .004}),
+           drive(review, 5, {'friction_threshold_low': -.004})]
+  assert proposals(review, split) == []  # 2-to-1 is shown as agreed in the review, but never auto-applied
+
+
+def test_this_drive_must_itself_support_the_change(review):
+  older = [drive(review, 6, {'friction_threshold_mid': .004}), drive(review, 5, {'friction_threshold_mid': .004})]
+  assert proposals(review, [drive(review, 7, {}), *older]) == []
+  refused = drive(review, 7, {'friction_threshold_mid': .004}, reason='controller_checks_did_not_support_change')
+  assert proposals(review, [refused, *older]) == []
+
+
+def test_manual_locks_are_never_moved(review):
+  drives = [drive(review, 6, {'friction_threshold_fast': .004}), drive(review, 5, {'friction_threshold_fast': .004})]
+  assert proposals(review, drives, locked={'friction_threshold_fast'}) == []
+
+
+def test_sonata_pairing_follows_the_agreed_change_only_on_the_sonata_controller(review):
+  drives = [drive(review, 6, {'ff_gain_left': .006}), drive(review, 5, {'ff_gain_left': .006})]
+  paired = proposals(review, drives, SONATA)[0]['values']
+  assert paired['ff_gain_left'] == pytest.approx(.006) and paired['turn_in_boost_left'] == pytest.approx(-.006)
+  plain = proposals(review, drives, STARPILOT)[0]['values']
+  assert plain['turn_in_boost_left'] == 0
+  both = [drive(review, 6, {'ff_gain_left': .006, 'turn_in_boost_left': .004}),
+          drive(review, 5, {'ff_gain_left': .006, 'turn_in_boost_left': .004})]
+  for proposal in proposals(review, both, SONATA):
+    if proposal['parameter'] == 'stable:ff_gain_left':
+      assert proposal['values']['turn_in_boost_left'] == 0  # its own agreed evidence wins over the pairing
+
+
+def test_most_supported_change_is_tried_first(review):
+  drives = [drive(review, 7, {'friction_threshold_low': .004, 'friction_threshold_mid': .004}),
+            drive(review, 6, {'friction_threshold_low': .004, 'friction_threshold_mid': .004}),
+            drive(review, 5, {'friction_threshold_mid': .004})]
+  assert [p['parameter'] for p in proposals(review, drives)] == ['stable:friction_threshold_mid', 'stable:friction_threshold_low']
+
+
+class TestPooledAgreementWorker(unittest.TestCase):
+  """The worker saves a pooled change only after checks pass on the newest drive's windows."""
+
+  def assessment(self, route_id, source, completed, delta):
+    from openpilot.starpilot.flm.offroad_processor import CompletedAssessment
+    from openpilot.starpilot.flm.offroad_route import RouteReceipt
+
+    declared = trial()
+    roles = declared['before']
+    baseline = declared['gross_baseline']
+    proposed = {'values': values(delta), 'parameter': 'center_taper_max', 'delta': delta}
+    cohort = dict(roles, cohort='2:both:center', whole_windows=6, proposal=proposed, qualification_roles=roles)
+    metadata = {'route_values': tuple(values().items()), 'route_revision': REVISION, 'controller_mode': 'starpilot', 'route_scope': scope().key()}
+    group = {'original_metadata': metadata, 'original_context_sha256': 'f' * 64, 'cohorts': [cohort],
+             'qualification_original_windows': baseline, 'selected_original_windows': baseline, 'tracking_source_grade': 'declared-unit-only'}
+    cp = SimpleNamespace(carFingerprint='declared-torque-unit')
+    receipt = RouteReceipt(route_id, source, (), 'a' * 64, 1, 2, completed, ())
+    return CompletedAssessment(receipt, (group,), {}, cp, (), {'routeId': route_id})
+
+  def run_drives(self, deltas, *, checks_pass=True):
+    def declared_checks(actual, original, ids, trial_values, root, *, permitted):
+      # Declared protocol responses only, not a native qualification claim.
+      return [{'window': wid, 'qualified': checks_pass, 'numerical': {'qualified': checks_pass, 'changed_frames': 1},
+               'registered_encoder': {'qualified': checks_pass, 'candidate_changed_emissions': 1}} for wid in ids]
+
+    def refuse_training(*args, **kwargs):
+      return None, {'declared_training_refusal': True}
+
+    results = []
+    with tempfile.TemporaryDirectory() as directory:
+      params = Params(directory)
+      from openpilot.starpilot.flm.offroad_worker import OffroadWorker
+      for index, delta in enumerate(deltas):
+        assessment = self.assessment(f'declared-drive-{index}', '%x' % (index + 10) * 64, 10 + index, delta)
+
+        def assessed(params, root, previous, *, permitted, assessment=assessment):
+          previous(assessment.cp)
+          return assessment
+
+        with (
+          patch('openpilot.starpilot.flm.offroad_worker.latest_route', return_value={'routeId': assessment.receipt.route_id}),
+          patch('openpilot.starpilot.flm.offroad_checks._original_results', new=declared_checks),
+          patch('openpilot.starpilot.flm.offroad_checks.fit_training_step', new=refuse_training),
+          patch('openpilot.starpilot.flm.runtime_adapter_registry.car_params_digest', return_value='a' * 64),
+        ):
+          worker = OffroadWorker(params, directory, Path(directory) / 'cache', permitted=lambda: True,
+                                 assessor=assessed, scope_for=lambda cp, params: scope())
+          results.append(worker.run_once())
+      saved = read_saved(params, KEY, MAX_BYTES)
+    return results, saved
+
+  def test_second_agreeing_drive_saves_a_next_drive_trial(self):
+    results, (raw, readable) = self.run_drives([0.005, 0.005])
+    self.assertFalse(results[0]['configuration_changed'])  # one drive never applies
+    self.assertEqual(results[1]['reason'], 'pooled_agreement_trial_configured_for_next_drive')
+    self.assertTrue(results[1]['configuration_changed'])
+    self.assertTrue(readable)
+    row = decode(raw)[NAMESPACE][scope().key()]
+    self.assertEqual(row['state'], 'ready_for_next_drive')
+    self.assertAlmostEqual(row['values']['center_taper_max'], 0.005)
+    self.assertEqual(sum(value != 0 for value in row['values'].values()), 1)
+
+  def test_disagreeing_drives_or_failed_checks_save_nothing(self):
+    for deltas, checks in (([0.005, -0.005], True), ([0.005, 0.005], False)):
+      with self.subTest(deltas=deltas, checks=checks):
+        results, saved = self.run_drives(deltas, checks_pass=checks)
+        self.assertFalse(any(r['configuration_changed'] for r in results))
+        self.assertNotEqual(results[-1]['reason'], 'pooled_agreement_trial_configured_for_next_drive')
+        self.assertEqual(saved, (None, True))

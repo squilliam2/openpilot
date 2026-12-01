@@ -20,7 +20,7 @@ StarPilot Auto Learn (FLM) hook. Calibrated from drives 16, 22, 25, 27, 28
 | Steady curves above 12 m/s within 2 % | Original left/right asymmetry kept at speed |
 | On straights the request itself carries the 0.5-2 Hz jitter the wheel follows | Request low-pass available but off after the joint tune (smoothing lag worsened highway ping-pong); use 0 % Highway Smoothing |
 | 14 % output taper near center weakens centering | 4 % taper, light derivative damping (KD 0.02-0.04 at speed) |
-| Model path sits 13-33 cm left of lane center (highway/city) | Smooth always-on lane centering from ~2 mph (no step engagement, soft deadband, low-passed target, 0.35 m/s^3 correction jerk, model authority 0.3, at most ~3 deg of wheel) |
+| Model path sits 13-33 cm left of lane center (highway/city) | Not handled in the controller. Lane centering is only what the Galaxy Lane Centering toggle turns on (the always-on centering of Nov 30 was removed on Dec 1, see round 4) |
 | Manual tune values switched off learning | Auto tune has priority; manual values are where it starts (see below) |
 
 ### How the tune was made (Nov 30)
@@ -62,8 +62,8 @@ Joint score 4 % better; 38 % of speed/road/metric cases improve >10 %, 7 % get >
 | 72+ mph | curves | -13 % | -3 % | -34 % | -33 % |
 
 Limits: the simulated planner does not reproduce city ping-pong well (its city straights barely wander),
-so below 27 mph the levers are the always-on smooth centering (from ~2 mph, not in the simulation) and
-the new center-wander Auto Learn detection. The plant is validated to 0.5 Hz; above ~0.75 Hz the
+so below 27 mph the remaining lever is the center-wander Auto Learn detection. The tune was optimised
+with no lane centering in the loop, so removing centering (round 4) does not invalidate it. The plant is validated to 0.5 Hz; above ~0.75 Hz the
 simulation is more damped than the car, so the wobble column is the least reliable. Tight curves below
 ~20 mph are at the panda/EPS torque and torque-rate limits (about 2.2 m/s^2 at 15-20 mph), which no tune
 can exceed.
@@ -101,6 +101,15 @@ them is the comparison you get on switching.
 * **Overall review**: suggestions pool every compatible reviewed drive (up to 8);
   a direction needs 2/3 of voting drives and uses their median step. Galaxy
   shows "Overall review of your last N drives".
+* **Applied automatically when 2+ drives agree (Dec 1)**: if two or more independent drives, the newest
+  included, point the same way on a setting and no drive disagrees, Auto Learn tries the agreed median
+  step (bounded by the per-drive step and the setting's limits, with the Sonata pairing) as a normal
+  next-drive trial: it must pass the controller/encoder checks on the newest drive's windows, and the
+  next drive compares the same windows and rolls it back if tracking got worse. One drive, a split
+  vote, a refusal, a manual lock or a partial recording only ever produces a suggestion.
+* **No evidence from an uncalibrated camera (Dec 1)**: driving recorded while camera calibration is
+  not complete (fresh install, recalibrating) is never used, and no window spans such a gap. Your
+  first drive on a fresh install therefore produces no suggestions.
 * **No drive-length limit**: every drive is reviewed whole (the only ceiling is the drive
   scanner's 16384 one-minute folders, more than the device stores); no 96-segment
   sub-sampling, no 6 GB byte cap, and analysis time scales with the drive (it still stops
@@ -163,7 +172,14 @@ camera connector/harness side, not software: reseat and inspect the harness at
 the windshield camera and the harness box, and check the 12 V supply (panda
 read 10.4-13.0 V while driving).
 
-## Tuning round 2 (this session)
+## Tuning rounds 2 and 3 (other chat, Nov 30 - Dec 1): StarPilot controller only
+
+These two rounds edited `sonata_hybrid_shaping.py`, which is the **StarPilot controller's** Sonata
+Hybrid profile (`sonata_hybrid_policy.py`). The **Sonata Controller** (Developer > Steering Controller,
+the default and what you drive) reads `sonata_shaping.py`, which those rounds did not change. They are
+kept as the StarPilot-controller fallback; they have no effect while the Sonata Controller is selected.
+
+## Tuning round 2
 
 Scope: upstream `testing` had no new commits beyond the merge already in
 `best` (a5e77e643), so no merge was needed. A fresh closed-loop simulator was
@@ -216,3 +232,36 @@ device still learns delay automatically, this only sets the shaping band).
 Also: added 5 and 10 mph maneuvers (steps + sines) to tools/lateral_maneuvers
 so the on-device lateral maneuvers test covers the wander band. The repo's
 lateral maneuvers tool runs without the driving model, per upstream guidance.
+
+## Round 4 (Dec 1)
+
+* **Lane centering removed from the Sonata controller.** The Nov 30 build forced the lane-centering
+  feature on (with a smooth profile) whenever the Sonata controller was selected, even with the Galaxy
+  Lane Centering toggle off: that was the pull toward the blue lane lines. Lane centering, its runtime
+  host and controlsd are back to plain StarPilot: the toggle alone decides it. The controller follows
+  the driving model's path; how tightly is the tune's job.
+* **Tune re-checked without centering.** The Sonata tune was always optimised with no centering in the
+  loop. A new low-speed study (360 runs per candidate: 2-27 mph, five road shapes, five plant variants,
+  with and without model latency and a road-crown push) tried more low-speed feedforward (x1.0 to x1.24
+  of the identified need), more low-speed KI (x1.3) and KP (x1.2), and combinations: none beat the
+  current tune (all within a few percent per band, all slightly worse on the joint score), so the tune
+  is unchanged.
+* **Turns.** Two things kept the car from starting signaled turns: (1) with Automatic Turn Initiation
+  off (the StarPilot default), a signaled turn never reaches the driving model as a turn, so the model
+  keeps going straight until you turn the wheel; (2) model turn assist (turn hold, turn lead, stop hold)
+  was Ioniq 6 only. The Sonata Hybrid now gets model turn assist, and Automatic Turn Initiation is
+  switched on once for this car (Galaxy > Lane Change > Automatic Turn Initiation; turning it off
+  sticks). StarPilot's turn hold and lead still only start after slowing to 2 mph or less with the
+  signal on; rolling turns rely on the model turning once it is told.
+  Corrections to the other chat's plan: the setting already had a Galaxy row; the "absent means on"
+  change it proposed would never have run (the device writes "0" for that setting at every start);
+  `bind_turn_assist` it relied on is unused code; and the torque-side Turn Assist already applied to
+  the Sonata controller.
+* **Auto Learn:** applies changes 2+ drives agree on; ignores uncalibrated driving (see Auto Learn).
+* **Fast Update:** the two commits of rounds 2/3 did not refresh the prebuilt receipt, so Fast Update
+  refused them ("use a full validated update"). The receipt is refreshed again.
+
+Round 4 test status: the StarPilot steering, Auto Learn, Galaxy and UI test folders plus the
+controls and torque-learning tests were run on this build and on plain StarPilot `testing` in the
+same container: everything that passes upstream passes here, and the remaining failures are the same
+on both with the same errors (compiled modules and device services the container lacks).

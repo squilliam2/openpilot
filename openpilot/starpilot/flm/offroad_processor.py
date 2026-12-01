@@ -284,7 +284,8 @@ class RecordedInputs:
 def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segments=False, on_progress=None):
   from openpilot.starpilot.flm.offroad_control_metadata import read_control_metadata as read_control
 
-  state = {'cp': None, 'cp_sha': None, 'context': None}
+  # calibrated: None until the log reports a calibration status, then the latest liveCalibration status.
+  state = {'cp': None, 'cp_sha': None, 'context': None, 'calibrated': None}
   windows = {}
   stable_windows = {}
   baseline_tracking = {}
@@ -305,6 +306,7 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
     'controller_fit_refusals': 0,
     'omitted_control_metadata': 0,
     'whole_control_window_refusals': 0,
+    'uncalibrated_tracking_rows': 0,
   }
   quality_stops = []
 
@@ -329,7 +331,12 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
   def consume(segment, events):
     if isolate_segments:
       state['context'] = None  # Partial sections cannot inherit metadata across a missing section.
+      state['calibrated'] = None
     baseline_qualified = {}
+    # Rows recorded while the camera calibration is not complete (fresh install, recalibrating) come from an
+    # uncalibrated driving model: they are never tuning evidence, and windows never span such a gap.
+    calibration_gap = 0
+    gap_of = {}
     segment_windows = {}
     companions = {}
     rows = {}
@@ -379,8 +386,17 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
           if len(quality_stops) >= 8:
             raise ValueError('Route quality marker bound')
           quality_stops.append({'original_ns': int(event.logMonoTime), 'reason': reason})
+      elif kind == 'liveCalibration':
+        try:
+          state['calibrated'] = str(event.liveCalibration.calStatus) == 'calibrated'
+        except (AttributeError, TypeError, ValueError):
+          state['calibrated'] = False
       elif kind == 'controlsState':
         counts['recorded_tracking'] += 1
+        if state['calibrated'] is False:
+          counts['uncalibrated_tracking_rows'] += 1
+          calibration_gap += 1
+          continue
         if state['cp'] is None:
           counts['missing_join'] += 1
           continue
@@ -397,8 +413,9 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
           continue
         counts['joined_tracking'] += 1
         groups = rows.setdefault(key, [])
-        if not groups or point.mono_ns <= groups[-1][-1].mono_ns:
+        if not groups or point.mono_ns <= groups[-1][-1].mono_ns or gap_of.get(key, calibration_gap) != calibration_gap:
           groups.append([])
+        gap_of[key] = calibration_gap
         groups[-1].append(point)
         point_count += 1
         if point_count > 60000:

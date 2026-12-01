@@ -742,6 +742,61 @@ def recent_findings(cache, results, display):
               overall_review={'drives_reviewed': len(voters), 'drives_with_findings': len(contributing), 'coordinates': support})
 
 
+POOLED_POLICY = 'pooled_agreement_v1'
+POOLED_MIN_DRIVES = 2
+POOLED_MAX_GUARD_COHORTS = 4
+POOLED_REFUSALS = ('conflicting_recorded_candidates', 'heldout_profile_does_not_support_training_step',
+                   'controller_checks_did_not_support_change', 'partial_drive_provisional_only')
+
+
+def pooled_agreement_proposals(cache, display, results, current, locked, scope, step):
+  """Changes that two or more independent reviewed drives agree on, this drive included, with none disagreeing.
+
+  This is the overall review's own vote (recent_findings): a coordinate counts only when every drive that
+  voted on it points the same way. The step is the agreed median, bounded by the per-drive step (Fast Auto
+  Tune sets it) and the coordinate's envelope; on the Sonata controller the verified paired offset is added.
+  A proposal is only a candidate: it still has to pass the controller/encoder checks on this drive's own
+  windows and then the next-drive comparison, which rolls it back if tracking gets worse.
+  """
+  from openpilot.starpilot.flm.offroad_coordinate_policy import offsets_for
+  from openpilot.starpilot.flm.offroad_surface import route_bounds
+
+  pooled = recent_findings(cache, results, display)
+  overall = pooled.get('overall_review')
+  if type(overall) is not dict or type(overall.get('coordinates')) is not list:
+    return []
+  own = {row['parameter']: row for row in display.get('recommendations', ()) if type(row) is dict and row.get('parameter') in NAMES}
+  rows = {row['parameter']: row for row in pooled.get('recommendations', ()) if type(row) is dict and row.get('parameter') in NAMES}
+  offsets = offsets_for(scope) or {}
+  found = []
+  for entry in overall['coordinates']:
+    if type(entry) not in (list, tuple) or len(entry) != 4:
+      continue
+    name, up, down, verdict = entry
+    if verdict != 'agreed' or name not in rows or name in locked or min(up, down) != 0 or max(up, down) < POOLED_MIN_DRIVES:
+      continue
+    row, mine = rows[name], own.get(name)
+    target = row.get('target')
+    if (type(target) not in (int, float) or not math.isfinite(target) or row.get('reason') in POOLED_REFUSALS or mine is None
+        or type(mine.get('target')) not in (int, float) or mine.get('reason') in POOLED_REFUSALS
+        or (mine['target'] - current[name]) * (target - current[name]) <= 0):
+      continue  # This drive must itself support the same direction.
+    low, high = route_bounds(name)
+    target = round(max(low, min(high, current[name] + max(-step, min(step, target - current[name])))), 12)
+    if not 1e-12 < abs(target - current[name]):
+      continue
+    values = dict(current, **{name: target})
+    rule = offsets.get(name, {}).get('+' if target > current[name] else '-')
+    if rule is not None and rule[0] not in rows and rule[0] not in locked:
+      other, ratio = rule
+      other_low, other_high = route_bounds(other)
+      values[other] = round(max(other_low, min(other_high, current[other] + max(-step, min(step, ratio * abs(target - current[name]))))), 12)
+    found.append((-max(up, down), NAMES.index(name), {
+      'values': values, 'parameter': 'stable:' + name, 'delta': target - current[name], 'policy': POOLED_POLICY, 'drives': max(up, down),
+    }))
+  return [proposal for *_, proposal in sorted(found, key=lambda item: item[:2])]
+
+
 def reported_checkpoint(cache, results):
   """Display useful current-profile evidence without changing any saved decision."""
   skipped = [row for row in results if row.get('route_skipped') is True]
@@ -1275,6 +1330,75 @@ class OffroadWorker:
         trial_document(self.cache, row['analysis_sha256']), actual_drive, scope, recorded_backlog=route != latest,
         previous_segments=trial_segment_history(self.cache, row['analysis_sha256']),
       )
+    def configure_trial(group, cohort, proposal, checked, independent_checks):
+      """Save a qualified bounded change as the next-drive trial (shared by every automatic path)."""
+      record = {
+        'kind': 'next_drive_trial',
+        'configured_after_route': latest['routeId'],
+        'policy': POLICY,
+        'assessment': report,
+        'parameter': proposal['parameter'],
+        'delta': proposal['delta'],
+        'values': proposal['values'],
+        'previous': current,
+        'cohort': cohort['cohort'],
+        'original_metadata': group['original_metadata'],
+        'before': {role: cohort[role] for role in ('training', 'heldout')},
+        'all_original_window_checks': checked,
+        'confirmed_improvement': False,
+        'proposal_policy': proposal.get('policy', 'observed_tracking_v1'),
+        'stable_profile_proof': cohort.get('stable_profile_proof'),
+        'native_training_feasibility': report.get('native_training_feasibility'),
+        'gross_policy': 'fixed_input_matched_2s_v1' if cohort.get('stable_profile_proof') is not None else 'original_2s_v1',
+        'gross_baseline': [
+          (w.get('gross_reference') if cohort.get('stable_profile_proof') is not None else w)
+          for w in group['selected_original_windows']
+          if w['identity'] in set(cohort['training']['windows']) | set(cohort['heldout']['windows'])
+        ],
+      }
+      if 'qualification_roles' in cohort:
+        roles = cohort['qualification_roles']
+        ids = set(roles['training']['windows']) | set(roles['heldout']['windows'])
+        record.update(
+          gross_policy='separate_original_2s_v1',
+          gross_original_roles=roles,
+          tracking_source_grade=group['tracking_source_grade'],
+          gross_baseline=[w for w in group['qualification_original_windows'] if w['identity'] in ids],
+        )
+      from openpilot.starpilot.flm.offroad_quality import TrialGuard
+
+      if TrialGuard(scope.key(), proposal['values'], record).stopped is not None:
+        raise ValueError('Original onroad gross-guard baseline unavailable')
+      digest = self.cache.put(record)
+      new: dict[str, Any] = {
+        'scope': scope.document(),
+        'values': proposal['values'],
+        'previous': current,
+        'route_sha256s': sorted({w['source_sha256'] for w in checked['windows']})
+        if assessment.evidence_sources else [assessment.receipt.source_sha256]
+        + ([] if independent_checks is None else [independent_checks['source_partitions']['heldout']]),
+        'source_start_ns': assessment.receipt.original_start_ns,
+        'source_end_ns': assessment.receipt.original_end_ns,
+        'completed_wall_ns': max(
+          [assessment.receipt.completed_wall_ns] + [source.receipt.completed_wall_ns for source in assessment.evidence_sources.values()]
+        ),
+        'analysis_sha256': digest,
+        'sequence': 1 if row is None else row['sequence'] + 1,
+        'state': 'ready_for_next_drive',
+      }
+      def original_sources_current(new=new):
+        if not authorized():
+          return False
+        required = [s.source_inventory for s in assessment.evidence_sources.values() if s.receipt.source_sha256 in new['route_sha256s']]
+        if not required:
+          return True
+        inventory = route_inventory(self.root)
+        return not inventory['scanIncomplete'] and all(sum(r == source for r in inventory['routes']) == 1 for source in required)
+
+      if not _save_route_trial(self.params, assessment.cp, new, expected=expected, authorized=original_sources_current):
+        raise ValueError('Next-drive tune compare-and-swap refused')
+      return True
+
     if row is not None and assessment.receipt.source_sha256 in row['route_sha256s']:
       reason = 'this_completed_drive_already_assessed'
     elif row is not None and (row['state'] == 'ready_for_next_drive' or quality_withdrawn(actual_drive, scope, row['values'])
@@ -1459,72 +1583,7 @@ class OffroadWorker:
             )
             report['all_original_window_checks'] = checked
             if checked['qualified']:
-              record = {
-                'kind': 'next_drive_trial',
-                'configured_after_route': latest['routeId'],
-                'policy': POLICY,
-                'assessment': report,
-                'parameter': proposal['parameter'],
-                'delta': proposal['delta'],
-                'values': proposal['values'],
-                'previous': current,
-                'cohort': cohort['cohort'],
-                'original_metadata': group['original_metadata'],
-                'before': {role: cohort[role] for role in ('training', 'heldout')},
-                'all_original_window_checks': checked,
-                'confirmed_improvement': False,
-                'proposal_policy': proposal.get('policy', 'observed_tracking_v1'),
-                'stable_profile_proof': cohort.get('stable_profile_proof'),
-                'native_training_feasibility': report.get('native_training_feasibility'),
-                'gross_policy': 'fixed_input_matched_2s_v1' if cohort.get('stable_profile_proof') is not None else 'original_2s_v1',
-                'gross_baseline': [
-                  (w.get('gross_reference') if cohort.get('stable_profile_proof') is not None else w)
-                  for w in group['selected_original_windows']
-                  if w['identity'] in set(cohort['training']['windows']) | set(cohort['heldout']['windows'])
-                ],
-              }
-              if 'qualification_roles' in cohort:
-                roles = cohort['qualification_roles']
-                ids = set(roles['training']['windows']) | set(roles['heldout']['windows'])
-                record.update(
-                  gross_policy='separate_original_2s_v1',
-                  gross_original_roles=roles,
-                  tracking_source_grade=group['tracking_source_grade'],
-                  gross_baseline=[w for w in group['qualification_original_windows'] if w['identity'] in ids],
-                )
-              from openpilot.starpilot.flm.offroad_quality import TrialGuard
-
-              if TrialGuard(scope.key(), proposal['values'], record).stopped is not None:
-                raise ValueError('Original onroad gross-guard baseline unavailable')
-              digest = self.cache.put(record)
-              new: dict[str, Any] = {
-                'scope': scope.document(),
-                'values': proposal['values'],
-                'previous': current,
-                'route_sha256s': sorted({w['source_sha256'] for w in checked['windows']})
-                if assessment.evidence_sources else [assessment.receipt.source_sha256]
-                + ([] if independent_checks is None else [independent_checks['source_partitions']['heldout']]),
-                'source_start_ns': assessment.receipt.original_start_ns,
-                'source_end_ns': assessment.receipt.original_end_ns,
-                'completed_wall_ns': max(
-                  [assessment.receipt.completed_wall_ns] + [source.receipt.completed_wall_ns for source in assessment.evidence_sources.values()]
-                ),
-                'analysis_sha256': digest,
-                'sequence': 1 if row is None else row['sequence'] + 1,
-                'state': 'ready_for_next_drive',
-              }
-              def original_sources_current(new=new):
-                if not authorized():
-                  return False
-                required = [s.source_inventory for s in assessment.evidence_sources.values() if s.receipt.source_sha256 in new['route_sha256s']]
-                if not required:
-                  return True
-                inventory = route_inventory(self.root)
-                return not inventory['scanIncomplete'] and all(sum(r == source for r in inventory['routes']) == 1 for source in required)
-
-              saved = _save_route_trial(self.params, assessment.cp, new, expected=expected, authorized=original_sources_current)
-              if not saved:
-                raise ValueError('Next-drive tune compare-and-swap refused')
+              saved = configure_trial(group, cohort, proposal, checked, independent_checks)
               status = 'ready_for_next_drive'
               reason = 'bounded_trial_configured_for_next_drive'
             else:
@@ -1532,6 +1591,37 @@ class OffroadWorker:
               if any(name in ('candidate encoder clipping regression', 'candidate changed an actual limiter/support')
                      for name, _ in qualification_summary(checked)['refusals']):
                 report['refused_parameters'] = [name for name in NAMES if proposal['values'][name] != current[name]]
+            break
+      if not saved and status == 'collecting' and choices:
+        # Overall review: when two or more independent drives (this one included) agree on a change and none
+        # disagrees, try it automatically. It still needs the controller/encoder checks on this drive's windows,
+        # and the next drive compares the same windows and rolls it back if tracking got worse.
+        from openpilot.starpilot.flm.fast_tune import rate as tune_rate
+
+        guards, seen_guards = [], set()
+        for group, cohort, _ in choices:
+          if (id(group), cohort['cohort']) not in seen_guards:
+            seen_guards.add((id(group), cohort['cohort']))
+            guards.append((group, cohort))
+        display = {**recorded, 'status': 'collecting', 'manual_locked_parameters': list(locked),
+                   'recommendations': [r for r in recorded['recommendations'] if r['parameter'] not in locked],
+                   'assessment_sha256': self.cache.put({'kind': 'completed_assessment', 'assessment': report})}
+        history = [r['result'].get('pending_review', r['result']) for r in self.cache.checkpoints()]
+        for proposal in pooled_agreement_proposals(self.cache, display, [display, *history], current, locked, scope, tune_rate().route_step):
+          if (rejected_trial_change(self.cache, row, proposal)
+              or newer_original_refusal(self.cache, assessment.receipt, scope, proposal['values']) is not None):
+            continue
+          for group, cohort in guards[:POOLED_MAX_GUARD_COHORTS]:
+            checked = self.checker(assessment, group, cohort, proposal['values'], self.root, permitted=self.permitted)
+            if not checked['qualified']:
+              continue
+            report['all_original_window_checks'] = checked
+            report['pooled_agreement'] = {'parameter': proposal['parameter'], 'drives': proposal['drives'], 'cohort': cohort['cohort']}
+            saved = configure_trial(group, cohort, proposal, checked, None)
+            status, reason = 'ready_for_next_drive', 'pooled_agreement_trial_configured_for_next_drive'
+            offered = {'values': proposal['values'], 'parameter': proposal['parameter'], 'delta': proposal['delta']}
+            break
+          if saved:
             break
       parameter = offered['parameter'] if offered is not None else None
       if not saved and offered is not None and isinstance(parameter, str) and parameter.startswith('stable:'):
