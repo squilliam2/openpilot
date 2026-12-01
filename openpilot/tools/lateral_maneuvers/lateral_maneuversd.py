@@ -19,6 +19,7 @@ TIMER = 2.0 # sec stable conditions before starting maneuver
 
 @dataclass
 class Maneuver(_Maneuver):
+  pedal_speed: bool = False  # the driver holds the speed with the accelerator (below the cruise minimum)
   _baseline_curvature: float = 0.0
 
   def get_accel(self, v_ego: float, lat_active: bool, curvature: float, roll: float) -> float:
@@ -49,43 +50,6 @@ def _sine_action(amplitude, period, duration):
 
 
 MANEUVERS = [
-  # low-speed band: where the Sonata tuning targets wander/ping-pong
-  Maneuver(
-    "step right 5mph",
-    [Action([0.5], [1.0]), Action([-0.5], [1.5])],
-    repeat=2,
-    initial_speed=5. * CV.MPH_TO_MS,
-  ),
-  Maneuver(
-    "step left 5mph",
-    [Action([-0.5], [1.0]), Action([0.5], [1.5])],
-    repeat=2,
-    initial_speed=5. * CV.MPH_TO_MS,
-  ),
-  Maneuver(
-    "sine 0.5Hz 5mph",
-    [_sine_action(1.0, 2.0, 2.0), Action([0.0], [0.5])],
-    repeat=2,
-    initial_speed=5. * CV.MPH_TO_MS,
-  ),
-  Maneuver(
-    "step right 10mph",
-    [Action([0.5], [1.0]), Action([-0.5], [1.5])],
-    repeat=2,
-    initial_speed=10. * CV.MPH_TO_MS,
-  ),
-  Maneuver(
-    "step left 10mph",
-    [Action([-0.5], [1.0]), Action([0.5], [1.5])],
-    repeat=2,
-    initial_speed=10. * CV.MPH_TO_MS,
-  ),
-  Maneuver(
-    "sine 0.5Hz 10mph",
-    [_sine_action(1.0, 2.0, 2.0), Action([0.0], [0.5])],
-    repeat=2,
-    initial_speed=10. * CV.MPH_TO_MS,
-  ),
   Maneuver(
     "step right 20mph",
     [Action([0.5], [1.0]), Action([-0.5], [1.5])],
@@ -134,6 +98,52 @@ MANEUVERS = [
     repeat=2,
     initial_speed=30. * CV.MPH_TO_MS,
   ),
+  # Low-speed band (Sonata wander/ping-pong). Runs AFTER the standard suite so it can never block it, and the
+  # driver holds the speed with the accelerator: most cars (Hyundai SCC included) cannot set cruise below
+  # 20 mph. Amplitudes are scaled down so the wheel motion stays like real low-speed driving: the curvature
+  # for a given lateral accel grows with 1/v^2 (0.5 m/s^2 at 5 mph would be a ~200 deg wheel swing).
+  Maneuver(
+    "step right 10mph",
+    [Action([0.3], [1.0]), Action([-0.3], [1.5])],
+    repeat=2,
+    initial_speed=10. * CV.MPH_TO_MS,
+    pedal_speed=True,
+  ),
+  Maneuver(
+    "step left 10mph",
+    [Action([-0.3], [1.0]), Action([0.3], [1.5])],
+    repeat=2,
+    initial_speed=10. * CV.MPH_TO_MS,
+    pedal_speed=True,
+  ),
+  Maneuver(
+    "sine 0.5Hz 10mph",
+    [_sine_action(0.6, 2.0, 2.0), Action([0.0], [0.5])],
+    repeat=2,
+    initial_speed=10. * CV.MPH_TO_MS,
+    pedal_speed=True,
+  ),
+  Maneuver(
+    "step right 5mph",
+    [Action([0.15], [1.0]), Action([-0.15], [1.5])],
+    repeat=2,
+    initial_speed=5. * CV.MPH_TO_MS,
+    pedal_speed=True,
+  ),
+  Maneuver(
+    "step left 5mph",
+    [Action([-0.15], [1.0]), Action([0.15], [1.5])],
+    repeat=2,
+    initial_speed=5. * CV.MPH_TO_MS,
+    pedal_speed=True,
+  ),
+  Maneuver(
+    "sine 0.5Hz 5mph",
+    [_sine_action(0.15, 2.0, 2.0), Action([0.0], [0.5])],
+    repeat=2,
+    initial_speed=5. * CV.MPH_TO_MS,
+    pedal_speed=True,
+  ),
 ]
 
 
@@ -176,7 +186,7 @@ def main():
     elif maneuver is not None:
       # any driver input aborts the maneuver
       CS = sm['carState']
-      if CS.steeringPressed or CS.gasPressed:
+      if CS.steeringPressed or (CS.gasPressed and not maneuver.pedal_speed):
         aborted_cnt = int(1.0 / DT_MDL)
         abort_reason = ('steering pressed' if CS.steeringPressed else 'gas pressed').ljust(20)
       aborted = aborted_cnt > 0
@@ -203,7 +213,8 @@ def main():
         aborted_cnt -= 1
         alert_msg.alertDebug.alertText1 = abort_reason
       elif not (abs(v_ego - maneuver.initial_speed) < MAX_SPEED_DEV and sm['carControl'].latActive):
-        alert_msg.alertDebug.alertText1 = f'Set speed to {maneuver.initial_speed * CV.MS_TO_MPH:0.0f} mph'
+        action = 'Hold' if maneuver.pedal_speed else 'Set speed to'
+        alert_msg.alertDebug.alertText1 = f'{action} {maneuver.initial_speed * CV.MS_TO_MPH:0.0f} mph'
       elif maneuver._ready_cnt > 0:
         ready_time = max(TIMER - maneuver._ready_cnt * DT_MDL, 0)
         alert_msg.alertDebug.alertText1 = f'Starting: {int(ready_time) + 1}'
@@ -217,7 +228,7 @@ def main():
       alert_msg.alertDebug.alertText1 = 'Maneuvers Finished'
 
     # prevent flickering text
-    setup = ('Set speed', 'Starting', 'Waiting')
+    setup = ('Set speed', 'Hold', 'Starting', 'Waiting')
     text = alert_msg.alertDebug.alertText1
     same = text == prev_text or (text.startswith('Starting') and prev_text.startswith('Starting'))
     if not same and text.startswith(setup) and prev_text.startswith(setup) and display_holdoff > 0:

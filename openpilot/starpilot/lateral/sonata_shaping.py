@@ -89,6 +89,64 @@ SONATA_REQUEST_JERK = [0.284, 0.681]
 # than model jitter (~0.02 m/s^2 RMS); bypass the filter for those.
 SONATA_REQUEST_DEVIATION = [0.03, 0.08]
 
+# Low-speed response predictor (a Smith predictor on the identified steering plant). Below ~10 mph most of
+# the car's response to steering torque arrives through a slow (~1 s) path after a ~0.12 s dead time, so the
+# feedback kept pushing for response that was already on its way, then overshot: slow wander and wobble.
+# The feedback now sees the measured lateral accel plus what the identified plant says is still coming from
+# torque already sent. Simulated as implemented here on the identified plant (2-83 mph, five road shapes,
+# ten plant variants incl. +-30 % gain, +0.08 s delay and a 0.6-1.8x slow path): below 10 mph centering
+# error -11 to -46 %, wobble -34 to -63 %, tracking error -18 to -53 %; 10-16 mph blends it out (centering
+# -7 to -14 %); from 16 mph up it is off, so nothing changes there; no new instability. Weight 0 disables it.
+SONATA_PREDICTOR_SPEEDS = [4.5, 7.0]
+SONATA_PREDICTOR_WEIGHT = [1.0, 0.0]
+# Identified torque -> lateral-accel plant (frequency-response fit, 23 logged segments, Nov 30):
+# [fast-path gain, fast-path tau (s), slow-path gain, slow-path tau (s), dead time (s)], below 21 m/s and from 31 m/s.
+SONATA_PLANT_MID = [0.42787197715050634, 6.635198443483153e-07, 3.540521284160145, 1.064050434358237, 0.12074471096458399]
+SONATA_PLANT_HIGH = [0.5861790360476435, 3.958305098975342e-06, 2.7592119180995818, 1.0022862535935404, 0.1542331426674396]
+# Steady-state gain (m/s^2 per unit torque) by speed; the last two follow the fitted paths.
+SONATA_PLANT_DC_SPEEDS = [5.0, 12.0, 21.0, 31.0]
+SONATA_PLANT_DC = [2.1, 2.4, SONATA_PLANT_MID[0] + SONATA_PLANT_MID[2], SONATA_PLANT_HIGH[0] + SONATA_PLANT_HIGH[2]]
+PREDICTOR_MAX_DELAY_FRAMES = 64
+
+
+def predictor_weight(v_ego: float) -> float:
+  return float(np.interp(max(float(v_ego), 0.0), SONATA_PREDICTOR_SPEEDS, SONATA_PREDICTOR_WEIGHT))
+
+
+def plant_parameters(v_ego: float) -> tuple[float, float, float, float, float]:
+  """(fast gain, fast tau, slow gain, slow tau, dead time) of the identified plant at this speed."""
+  v = max(float(v_ego), 0.0)
+  w = min(max((v - 21.0) / 10.0, 0.0), 1.0)
+  fast, fast_tau, slow, slow_tau, delay = [(1.0 - w) * m + w * h for m, h in zip(SONATA_PLANT_MID, SONATA_PLANT_HIGH, strict=True)]
+  scale = float(np.interp(v, SONATA_PLANT_DC_SPEEDS, SONATA_PLANT_DC)) / (fast + slow)
+  return fast * scale, max(fast_tau, 0.02), slow * scale, slow_tau, delay
+
+
+class ResponsePredictor:
+  """Lateral accel still to come from torque already sent: undelayed model minus delayed model."""
+
+  def __init__(self, dt: float):
+    self.dt = dt
+    self.reset()
+
+  def reset(self) -> None:
+    self.history = [0.0] * PREDICTOR_MAX_DELAY_FRAMES
+    self.delayed_fast = self.delayed_slow = 0.0
+    self.now_fast = self.now_slow = 0.0
+
+  def step(self, torque: float, v_ego: float) -> float:
+    fast, fast_tau, slow, slow_tau, delay = plant_parameters(v_ego)
+    self.history.append(float(torque))
+    self.history.pop(0)
+    delayed = self.history[-1 - min(int(round(delay / self.dt)), len(self.history) - 1)]
+    fast_alpha = min(self.dt / fast_tau, 1.0)
+    slow_alpha = self.dt / slow_tau
+    self.delayed_fast += (fast * delayed - self.delayed_fast) * fast_alpha
+    self.delayed_slow += (slow * delayed - self.delayed_slow) * slow_alpha
+    self.now_fast += (fast * torque - self.now_fast) * fast_alpha
+    self.now_slow += (slow * torque - self.now_slow) * slow_alpha
+    return (self.now_fast + self.now_slow) - (self.delayed_fast + self.delayed_slow)
+
 
 def _sigmoid(x: float) -> float:
   if x >= 0.0:

@@ -8,7 +8,9 @@ Test your vehicle's lateral control tuning with this tool. The tool will test th
 ## Instructions
 
 1. Check out a development branch such as `master` on your comma device.
-2. The full maneuver suite runs at 20 and 30 mph.
+2. The full maneuver suite runs at 20 and 30 mph, then at 10 and 5 mph. Cruise cannot be set that low on most cars, so
+   hold 10 and 5 mph with the accelerator (the pedal does not abort these; touching the wheel still does). Their
+   amplitudes are smaller so the steering-wheel motion stays like normal low-speed driving.
 3. Enable "Lateral Maneuver Mode" in Settings > Developer on the device while offroad. Alternatively, set the parameter manually:
 
    ```sh

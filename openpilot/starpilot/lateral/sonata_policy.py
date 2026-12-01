@@ -51,7 +51,38 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     self.request = 0.0
     self.request_initialized = False
     self.last_jerk = 0.0
+    self.predictor = shaping.ResponsePredictor(self.dt)
+    self.applied = 0  # torque the car is actually sent (CAN units, after the rate limits), for the predictor
+    self.applied_output = 0.0
+    try:
+      from opendbc.car.hyundai.values import CarControllerParams
+      limits = CarControllerParams(cp)
+      self.torque_limits = (int(limits.STEER_MAX), int(limits.STEER_DELTA_UP), int(limits.STEER_DELTA_DOWN))
+    except Exception:
+      self.torque_limits = (384, 3, 7)
     self._apply_gains()
+
+  def _predicted_correction(self, cs, reset):
+    """Advance the predictor with last frame's applied torque; zero while it is reset or off."""
+    if reset:
+      self.predictor.reset()
+      self.applied = 0
+      self.applied_output = 0.0
+      return 0.0
+    correction = self.predictor.step(self.applied_output, cs.vEgo)
+    return shaping.predictor_weight(cs.vEgo) * correction
+
+  def _track_applied(self, output):
+    # Same rate limits the Hyundai car controller applies (no driver torque: the predictor resets on override).
+    maximum, up, down = self.torque_limits
+    want = int(round(float(np.clip(output, -1.0, 1.0)) * maximum))
+    last = self.applied
+    if last > 0:
+      want = int(np.clip(want, max(last - down, -up), last + up))
+    else:
+      want = int(np.clip(want, last - up, min(last + down, up)))
+    self.applied = want
+    self.applied_output = want / maximum
 
   def _apply_gains(self):
     pid = self.parent.pid
@@ -86,7 +117,9 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     pid_log = log.ControlsState.LateralTorqueState.new_message()
     pid_log.version = 2
     curvature = self._smoothed_curvature(active, curvature, cs.vEgo)
-    measurement = -vm.calc_curvature(math.radians(cs.steeringAngleDeg - params.angleOffsetDeg), cs.vEgo, params.roll) * cs.vEgo**2
+    actual = -vm.calc_curvature(math.radians(cs.steeringAngleDeg - params.angleOffsetDeg), cs.vEgo, params.roll) * cs.vEgo**2
+    # Feedback (not the log) sees the measured response plus what is still coming from torque already sent.
+    measurement = actual + self._predicted_correction(cs, reset=not active or cs.steeringPressed)
     future = curvature * cs.vEgo**2
     if not active:
       parent.pid.reset()
@@ -141,10 +174,14 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     )
     output = apply_turn_assist(parent, cs, vm, params, curvature, output)
     output = self.output_context(output, setpoint, jerk, measurement, cs.vEgo)
+    if cs.steeringPressed:
+      self.applied, self.applied_output = 0, 0.0
+    else:
+      self._track_applied(output)
     self.previous_pressed = cs.steeringPressed
     pid_log.active = True
     pid_log.p, pid_log.i, pid_log.d, pid_log.f = map(float, (parent.pid.p, parent.pid.i, parent.pid.d, parent.pid.f))
     pid_log.output = float(-output)
-    pid_log.actualLateralAccel, pid_log.desiredLateralAccel, pid_log.desiredLateralJerk = map(float, (measurement, setpoint, jerk))
+    pid_log.actualLateralAccel, pid_log.desiredLateralAccel, pid_log.desiredLateralJerk = map(float, (actual, setpoint, jerk))
     pid_log.saturated = bool(parent._check_saturation(parent.steer_max - abs(output) < 1e-3, cs, safety_limited, curvature_limited))
     return -float(output), 0.0, pid_log

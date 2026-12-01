@@ -1,0 +1,84 @@
+"""Low-speed response predictor in the Sonata controller (Smith predictor on the identified plant)."""
+import math
+from types import SimpleNamespace
+
+import pytest
+
+from opendbc.car import structs
+from opendbc.car.car_helpers import interfaces
+from opendbc.car.hyundai.values import CAR
+from opendbc.car.vehicle_model import VehicleModel
+from openpilot.common.realtime import DT_CTRL
+from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
+from openpilot.starpilot.lateral import sonata_shaping as shaping
+from openpilot.starpilot.lateral.controller_selection import ControllerMode
+
+
+def test_predictor_reports_only_response_still_to_come():
+  predictor = shaping.ResponsePredictor(DT_CTRL)
+  assert predictor.step(0.0, 3.0) == 0.0
+  corrections = [predictor.step(0.3, 3.0) for _ in range(800)]
+  assert corrections[0] > 0.0  # torque sent, response not measured yet
+  assert max(corrections) == pytest.approx(max(corrections[:150]))  # largest while the slow path is still building
+  assert abs(corrections[-1]) < 1e-3 * max(corrections)  # steady torque: nothing left to come
+  predictor.reset()
+  assert predictor.step(0.0, 3.0) == 0.0
+
+
+def test_predictor_matches_the_identified_steady_gain():
+  for speed in (2.0, 5.0, 12.0, 25.0, 35.0):
+    fast, _, slow, _, delay = shaping.plant_parameters(speed)
+    import numpy as np
+    assert fast + slow == pytest.approx(float(np.interp(speed, shaping.SONATA_PLANT_DC_SPEEDS, shaping.SONATA_PLANT_DC)))
+    assert 0.1 < delay < 0.2
+
+
+def test_predictor_is_full_at_low_speed_and_off_from_16_mph():
+  assert shaping.predictor_weight(0.0) == shaping.predictor_weight(4.5) == 1.0
+  assert 0.0 < shaping.predictor_weight(5.75) < 1.0
+  assert shaping.predictor_weight(7.0) == shaping.predictor_weight(30.0) == 0.0
+
+
+def controller():
+  cp = interfaces[CAR.HYUNDAI_SONATA_HYBRID].get_non_essential_params(CAR.HYUNDAI_SONATA_HYBRID)
+  ci = interfaces[CAR.HYUNDAI_SONATA_HYBRID](cp)
+  return LatControlTorque(cp.as_reader(), ci, DT_CTRL, controller_mode=ControllerMode.SONATA), VehicleModel(cp)
+
+
+def drive(speed, frames=300, pressed_at=None, weight=None, monkeypatch=None):
+  if weight is not None:
+    monkeypatch.setattr(shaping, 'SONATA_PREDICTOR_WEIGHT', weight)
+  lac, vm = controller()
+  params = SimpleNamespace(angleOffsetDeg=0.0, roll=0.0)
+  outputs, logs = [], []
+  for frame in range(frames):
+    cs = structs.CarState.new_message()
+    cs.vEgo = speed
+    cs.steeringAngleDeg = 2.0 * math.sin(frame * 0.05)
+    cs.steeringPressed = pressed_at is not None and frame >= pressed_at
+    curvature = 0.01 * math.sin(frame * 0.03)
+    output, _, log = lac.update(True, cs, vm, params, False, curvature, False, 0.3)
+    outputs.append(output)
+    logs.append(log)
+  return lac, outputs, logs
+
+
+def test_off_above_16_mph_is_exactly_the_previous_controller(monkeypatch):
+  _, on, _ = drive(12.0)
+  _, off, _ = drive(12.0, weight=[0.0, 0.0], monkeypatch=monkeypatch)
+  assert on == off
+
+
+def test_low_speed_changes_the_command_but_never_the_logged_measurement(monkeypatch):
+  lac, on, logs_on = drive(3.0)
+  _, off, logs_off = drive(3.0, weight=[0.0, 0.0], monkeypatch=monkeypatch)
+  assert on != off and all(math.isfinite(x) and abs(x) <= lac.steer_max for x in on)
+  # Auto Learn reads actualLateralAccel: it must stay the car's measured response, not the prediction.
+  assert [l.actualLateralAccel for l in logs_on] == [l.actualLateralAccel for l in logs_off]
+
+
+def test_driver_override_resets_the_prediction():
+  lac, _, _ = drive(3.0, frames=200, pressed_at=150)
+  policy = lac.starpilot_extension.policy
+  assert policy.applied == 0 and policy.applied_output == 0.0
+  assert policy.predictor.step(0.0, 3.0) == 0.0

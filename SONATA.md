@@ -176,8 +176,17 @@ read 10.4-13.0 V while driving).
 
 These two rounds edited `sonata_hybrid_shaping.py`, which is the **StarPilot controller's** Sonata
 Hybrid profile (`sonata_hybrid_policy.py`). The **Sonata Controller** (Developer > Steering Controller,
-the default and what you drive) reads `sonata_shaping.py`, which those rounds did not change. They are
-kept as the StarPilot-controller fallback; they have no effect while the Sonata Controller is selected.
+the default and what you drive) reads `sonata_shaping.py`, which those rounds did not change.
+
+**Reverted on Dec 1.** In the simulator built from your own logs (600 runs: 2-83 mph, five road shapes,
+five plant variants, with and without model latency and road crown, your saved Auto Learn values) the
+round-3 StarPilot profile was 6 % worse overall than StarPilot's original: curve centering 30-48 % worse
+from 27 mph up and 11 % more wobble at 5-10 mph, with small gains only at 10-27 mph. Its simulator had a
+generic plant, not one fitted to this car. The StarPilot profile is back to StarPilot's own values, so
+switching controllers compares against the setup you drove for months. Each round-3 idea was also tried
+on the Sonata Controller (no feedforward reductions, no low-speed center taper, unwind 0.06/0.04, turn-in
+0.13/0.02, chatter bump 0.01, transition 5 m/s, all together): none improved it (all together: 2.4 %
+worse), so the Sonata tune is unchanged.
 
 ## Tuning round 2
 
@@ -226,8 +235,9 @@ deadbands only traded it against centering error).
 Final constants: feedforward reductions left/right 0 (removed - they cut
 authority without measurable benefit), turn-in boost left 0.13, right 0.02,
 unwind tapers 0.06/0.04, low-speed center taper 0 (removed), transition speed
-5 m/s, chatter threshold center 0.30, delay compensation 0.27 s (sim-optimal;
-device still learns delay automatically, this only sets the shaping band).
+5 m/s. (Correction, Dec 1: the code was checked against this list. The chatter
+threshold center is still 0.20 and no delay-compensation constant was changed;
+the "0.30" and "0.27 s" in the original write-up were never committed.)
 
 Also: added 5 and 10 mph maneuvers (steps + sines) to tools/lateral_maneuvers
 so the on-device lateral maneuvers test covers the wander band. The repo's
@@ -260,8 +270,31 @@ lateral maneuvers tool runs without the driving model, per upstream guidance.
 * **Auto Learn:** applies changes 2+ drives agree on; ignores uncalibrated driving (see Auto Learn).
 * **Fast Update:** the two commits of rounds 2/3 did not refresh the prebuilt receipt, so Fast Update
   refused them ("use a full validated update"). The receipt is refreshed again.
+* **Lateral maneuvers (round-3 addition fixed):** the 5 and 10 mph maneuvers were placed first, but
+  Hyundai cruise cannot be set below 20 mph and pressing the accelerator aborted a maneuver, so the
+  suite waited at "Set speed to 5 mph" forever and the 20/30 mph tests could never run. They now run
+  after the standard suite, are held with the accelerator (touching the wheel still aborts), and use
+  smaller steps (0.5 m/s^2 at 5 mph was a ~200 degree steering-wheel swing).
 
 Round 4 test status: the StarPilot steering, Auto Learn, Galaxy and UI test folders plus the
 controls and torque-learning tests were run on this build and on plain StarPilot `testing` in the
 same container: everything that passes upstream passes here, and the remaining failures are the same
 on both with the same errors (compiled modules and device services the container lacks).
+
+## Round 4b (Dec 1): second pass over the other chat's work
+
+* **Low-speed response predictor (new, Sonata controller).** The other chat asked whether a Smith
+  predictor (the Lincoln Aviator approach) could work here. In the plant identified from your logs,
+  ~85 % of the car's response to torque arrives through a slow (~1 s) path after a ~0.12 s dead time,
+  so below ~10 mph the feedback kept pushing for response that was already coming, then overshot. The
+  controller's feedback now adds what the identified plant says is still coming from torque already
+  sent (the log and Auto Learn still see the real measurement). Tested as implemented, against the same
+  controller without it: below 10 mph centering error -11 to -46 %, wobble -34 to -63 %, tracking error
+  -18 to -53 %; it fades out between 10 and 16 mph (centering -7 to -14 %) and is off above 16 mph, so
+  nothing changes there. Robust across ten plant variants (+-30 % gain, +0.08 s delay, slow path
+  0.6-1.8x) with no new instability. Used at all speeds it helped below 10 mph but cost 4-18 % centering
+  at 10-27 mph, which is why it is speed-limited. Real-car behaviour still needs your drives.
+* **Round-3 StarPilot profile reverted** and every round-3 idea tested on the Sonata controller (see
+  "Tuning rounds 2 and 3" above).
+* **Round-3 write-up corrected** (two constants it listed were never committed).
+* **Low-speed lateral maneuvers fixed** (see round 4).
