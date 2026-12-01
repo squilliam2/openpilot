@@ -11,17 +11,19 @@ def test_low_speed_turns_have_no_side_reduction():
     assert np.isclose(shaping.get_ff_scale(side, 0.0, 5.0), shaping.ff_gain(5.0))
 
 
-def test_left_and_right_are_nearly_symmetric():
-  # The identified steering is symmetric; StarPilot's 9 % / 26 % split made right curves drift wide.
+def test_right_curves_keep_more_feedforward_and_both_sides_stay_small():
+  # The car's own Auto Learn asked for more right-side feed-forward; StarPilot's 26 % right cut drifted wide.
   for v in (14.0, 20.0, 30.0):
-    assert abs(shaping.ff_reduction(0.8, v) - shaping.ff_reduction(-0.8, v)) < 0.015
+    left, right = shaping.ff_reduction(0.8, v), shaping.ff_reduction(-0.8, v)
+    assert 0.0 <= right < left <= 0.12
 
 
 def test_feedforward_gain_follows_the_identified_plant():
-  # Steady-state steering gain at speed exceeds the learned factor, so feedforward is trimmed there.
-  assert shaping.ff_gain(5.0) == shaping.ff_gain(8.0) == 0.90
-  assert 0.6 < shaping.ff_gain(18.0) < shaping.ff_gain(30.0) < shaping.ff_gain(8.0)
-  assert shaping.ff_gain(40.0) == shaping.ff_gain(30.0)
+  # The identified steady-state gain rises to ~21 m/s and eases off at highway speed; feed-forward mirrors it.
+  assert shaping.ff_gain(8.0) > shaping.ff_gain(18.0) > shaping.ff_gain(24.0) < shaping.ff_gain(30.0)
+  assert shaping.ff_gain(5.0) < shaping.ff_gain(8.0)  # below ~11 mph feedback and the predictor carry more
+  assert shaping.ff_gain(0.0) == shaping.ff_gain(5.0) and shaping.ff_gain(40.0) == shaping.ff_gain(30.0)
+  assert all(0.5 < shaping.ff_gain(v) < 1.0 for v in np.linspace(0.0, 40.0, 81))
 
 
 def test_scales_are_bounded_and_finite():
@@ -30,14 +32,14 @@ def test_scales_are_bounded_and_finite():
       for j in (-2.0, 0.0, 2.0):
         ff = shaping.get_ff_scale(a, j, v)
         assert np.isfinite(ff) and 0.0 <= ff <= 1.2
-      assert 0.85 <= shaping.get_center_taper_scale(a, v) <= 1.0
-      assert 0.95 <= shaping.get_center_output_scale(a, v) <= 1.0
+      assert 0.75 <= shaping.get_center_taper_scale(a, v) <= 1.0
+      assert 0.85 <= shaping.get_center_output_scale(a, v) <= 1.0
       assert 0.29 <= shaping.get_friction_threshold(v, a) <= 0.35
 
 
-def test_request_smoothing_is_off_by_default():
+def test_request_smoothing_is_negligible_by_default():
   for v in np.linspace(0.0, 40.0, 41):
-    assert shaping.request_tau(v, 0.0, 0.0) == 0.0
+    assert 0.0 <= shaping.request_tau(v, 0.0, 0.0) < 0.02
 
 
 def test_request_smoothing_gates_when_enabled(monkeypatch):
@@ -49,8 +51,7 @@ def test_request_smoothing_gates_when_enabled(monkeypatch):
   assert shaping.request_tau(30.0, 0.0, 0.0, 0.2) == 0.0  # real manoeuvre
 
 
-def test_gains_are_monotonic_schedules():
+def test_gains_are_bounded_schedules():
   kp, ki, kd = zip(*(shaping.gains(v) for v in (0, 10, 20, 30, 40)), strict=True)
-  assert all(k > 0 for k in kp) and kd[0] == 0.0 and kd[-1] > 0.0
-  assert list(ki) == sorted(ki, reverse=True)
-  assert list(kp) == sorted(kp)  # firmer feedback at speed carries what the trimmed feedforward no longer does
+  assert all(0.5 < k < 3.0 for k in kp) and all(0.3 < k < 0.8 for k in ki) and all(k == 0.0 for k in kd)
+  assert list(kp) == sorted(kp, reverse=True)  # low speed leans on feedback (with the response predictor)

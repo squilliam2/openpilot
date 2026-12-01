@@ -23,28 +23,30 @@ import numpy as np
 
 from openpilot.starpilot.lateral.torque_shaping import get_standard_friction_threshold
 
-SONATA_BASE_LAT_ACCEL_FACTOR_MULT = 0.994
+SONATA_BASE_LAT_ACCEL_FACTOR_MULT = 1.058
 
-# Speed-scheduled PID (m/s breakpoints). Values below come from the closed-loop optimisation on the
-# identified Sonata Hybrid plant (see SONATA.md: 23 logged segments, frequency-response validated), scored
-# jointly against the owner's actual StarPilot setup across 3-83 mph and straight/curved/S/weaving roads.
+# Round 5 tune (Dec 1). Every value below comes from a joint optimisation in the simulator built on the
+# identified Sonata Hybrid plant (SONATA.md), scored worst-area-first against the owner's StarPilot setup
+# (with its learned Auto Learn values) over 1-90 mph, straights, curves, S-bends, weaving roads, intersection
+# turns and road crown, on four plant variants; validated on ten more (+-30 % gain, +0.08 s delay, slow path
+# 0.6-1.8x and combinations). Low speed leans on feedback plus the response predictor rather than
+# feed-forward; derivative action turned out not to help at any speed.
 SONATA_GAIN_SPEEDS = [0.0, 10.0, 20.0, 30.0]
-SONATA_KP = [0.835, 0.893, 0.983, 1.093]
-SONATA_KI = [0.551, 0.496, 0.419, 0.386]
-SONATA_KD = [0.0, 0.0, 0.029, 0.058]
+SONATA_KP = [2.772, 1.343, 1.104, 0.7489]
+SONATA_KI = [0.5894, 0.5998, 0.4371, 0.4374]
+SONATA_KD = [0.0, 0.0, 0.0, 0.0]
 
-# Feedforward reduction, faded out at low speed. The identified steering is symmetric, so left and
-# right are now nearly equal (StarPilot's right side cut 26 % and right curves drifted wide).
+# Feedforward reduction in curves, faded out at low speed. Right curves keep more feed-forward (the car's
+# own Auto Learn found the same: +4.5 % right gain on the StarPilot controller).
 SONATA_FF_SPEEDS = [5.0, 9.0, 14.0, 20.0, 27.0]
-SONATA_FF_REDUCTION_LEFT = [0.0, 0.012, 0.086, 0.098, 0.110]
-SONATA_FF_REDUCTION_RIGHT = [0.0, 0.015, 0.076, 0.091, 0.098]
+SONATA_FF_REDUCTION_LEFT = [0.0, 0.009693, 0.06947, 0.07916, 0.08886]
+SONATA_FF_REDUCTION_RIGHT = [0.0, 0.003692, 0.0187, 0.0224, 0.02412]
 # Speed-dependent feedforward gain. The identified steering plant's torque->lateral-accel gain
 # changes with speed while the learned factor is a single number; this table carries the difference.
-SONATA_FF_GAIN_SPEEDS = [8.0, 18.0, 30.0]
-# The car's steady-state gain at speed is ~1.3-1.5x what the learned factor implies (logged highway
-# feedforward is only 35-65 % of the request with good tracking), so full feedforward overshoots and
-# the model corrects back: ping-pong. Feedback (KP/KI above) carries the rest.
-SONATA_FF_GAIN = [0.90, 0.650, 0.752]
+SONATA_FF_GAIN_SPEEDS = [5.0, 8.0, 12.0, 18.0, 24.0, 30.0]
+# The car's steady-state gain at speed is ~1.3-1.5x what the learned factor implies, so full feed-forward
+# overshoots and the model corrects back (ping-pong); feedback carries the rest.
+SONATA_FF_GAIN = [0.7425, 0.8795, 0.843, 0.6544, 0.5806, 0.7343]
 SONATA_FF_ONSET = 0.18
 SONATA_FF_ONSET_WIDTH = 0.08
 SONATA_FF_CUTOFF = 1.35
@@ -52,22 +54,29 @@ SONATA_FF_CUTOFF_WIDTH = 0.40
 
 SONATA_TRANSITION_SPEED = 8.0
 SONATA_PHASE_SCALE = 0.12
-SONATA_TURN_IN_BOOST_LEFT = 0.12
-SONATA_TURN_IN_BOOST_RIGHT = 0.10
-SONATA_UNWIND_TAPER_LEFT = 0.18
-SONATA_UNWIND_TAPER_RIGHT = 0.10
+SONATA_TURN_IN_BOOST_LEFT = 0.1338
+SONATA_TURN_IN_BOOST_RIGHT = 0.1867
+SONATA_UNWIND_TAPER_LEFT = 0.1791
+SONATA_UNWIND_TAPER_RIGHT = 0.0239
 
-SONATA_CENTER_TAPER_MAX = 0.06
+SONATA_CENTER_TAPER_MAX = 0.2
 SONATA_CENTER_TAPER_LAT = 0.16
 SONATA_CENTER_TAPER_LAT_WIDTH = 0.025
 SONATA_CENTER_TAPER_SPEED = 22.0
 SONATA_CENTER_TAPER_SPEED_WIDTH = 2.5
-SONATA_LOW_SPEED_CENTER_TAPER_MAX = 0.08
+SONATA_LOW_SPEED_CENTER_TAPER_MAX = 0.2
 SONATA_LOW_SPEED_CENTER_TAPER_LAT = 0.10
 SONATA_LOW_SPEED_CENTER_TAPER_LAT_WIDTH = 0.02
 SONATA_LOW_SPEED_CENTER_TAPER_SPEED_MAX = 7.5
 SONATA_LOW_SPEED_CENTER_TAPER_SPEED_WIDTH = 1.0
-SONATA_CENTER_OUTPUT_TAPER_MAX = 0.04
+# Mid-speed center taper (16-45 mph): the two tapers above only act below ~17 mph and above ~45 mph, so
+# between them the feed-forward gain had to serve both near-center jitter and curves. This one softens only
+# small requests there, leaving curve feed-forward at full gain. Zero = no effect.
+SONATA_MID_CENTER_TAPER_SPEEDS = [6.0, 9.0, 14.0, 20.0, 24.0]
+SONATA_MID_CENTER_TAPER_MAX = [0.0, 0.0, 0.0, 0.05, 0.0]
+SONATA_MID_CENTER_TAPER_LAT = 0.14
+SONATA_MID_CENTER_TAPER_LAT_WIDTH = 0.03
+SONATA_CENTER_OUTPUT_TAPER_MAX = 0.1377
 SONATA_CENTER_OUTPUT_TAPER_LAT = 0.18
 SONATA_CENTER_OUTPUT_TAPER_LAT_WIDTH = 0.05
 SONATA_CENTER_OUTPUT_TAPER_SPEED = 12.5
@@ -75,16 +84,16 @@ SONATA_CENTER_OUTPUT_TAPER_SPEED_WIDTH = 2.5
 
 SONATA_CHATTER_THRESHOLD_SPEED_BP = [0.0, 4.5, 7.5, 11.0, 20.0]
 SONATA_CHATTER_THRESHOLD_BUMP = [0.02, 0.04, 0.04, 0.02, 0.0]
-SONATA_CHATTER_THRESHOLD_CENTER = 0.20
+SONATA_CHATTER_THRESHOLD_CENTER = 0.06334
 SONATA_CHATTER_THRESHOLD_CENTER_WIDTH = 0.05
 
 # Request smoothing near center. Off: with the car's real response modelled, any smoothing lag made
 # the model's lane-keeping loop overshoot more (highway ping-pong +12 % at 0.28 s). The mechanism stays
 # for experiments; keep Highway Smoothing at 0 % with this controller.
 SONATA_REQUEST_TAU_SPEEDS = [12.0, 20.0, 28.0]
-SONATA_REQUEST_TAU = [0.0, 0.0, 0.0]
-SONATA_REQUEST_CENTER_LAT = [0.237, 0.554]
-SONATA_REQUEST_JERK = [0.284, 0.681]
+SONATA_REQUEST_TAU = [0.0, 0.01176, 0.003534]
+SONATA_REQUEST_CENTER_LAT = [0.3481, 0.4033]
+SONATA_REQUEST_JERK = [0.3649, 0.5401]
 # A real manoeuvre moves the request away from its smoothed value much faster
 # than model jitter (~0.02 m/s^2 RMS); bypass the filter for those.
 SONATA_REQUEST_DEVIATION = [0.03, 0.08]
@@ -93,12 +102,10 @@ SONATA_REQUEST_DEVIATION = [0.03, 0.08]
 # the car's response to steering torque arrives through a slow (~1 s) path after a ~0.12 s dead time, so the
 # feedback kept pushing for response that was already on its way, then overshot: slow wander and wobble.
 # The feedback now sees the measured lateral accel plus what the identified plant says is still coming from
-# torque already sent. Simulated as implemented here on the identified plant (2-83 mph, five road shapes,
-# ten plant variants incl. +-30 % gain, +0.08 s delay and a 0.6-1.8x slow path): below 10 mph centering
-# error -11 to -46 %, wobble -34 to -63 %, tracking error -18 to -53 %; 10-16 mph blends it out (centering
-# -7 to -14 %); from 16 mph up it is off, so nothing changes there; no new instability. Weight 0 disables it.
-SONATA_PREDICTOR_SPEEDS = [4.5, 7.0]
-SONATA_PREDICTOR_WEIGHT = [1.0, 0.0]
+# torque already sent. Strongest below 10 mph; round 5 also uses a light weight around 27-45 mph. Weights
+# come from the round-5 optimisation (see above); weight 0 disables it.
+SONATA_PREDICTOR_SPEEDS = [1.0, 4.5, 7.0, 12.0, 20.0, 30.0]
+SONATA_PREDICTOR_WEIGHT = [0.92, 1.2, 0.0, 0.2794, 0.1779, 0.0]
 # Identified torque -> lateral-accel plant (frequency-response fit, 23 logged segments, Nov 30):
 # [fast-path gain, fast-path tau (s), slow-path gain, slow-path tau (s), dead time (s)], below 21 m/s and from 31 m/s.
 SONATA_PLANT_MID = [0.42787197715050634, 6.635198443483153e-07, 3.540521284160145, 1.064050434358237, 0.12074471096458399]
@@ -201,6 +208,9 @@ def get_center_taper_scale(desired_lateral_accel: float, v_ego: float) -> float:
   reduction += (SONATA_LOW_SPEED_CENTER_TAPER_MAX *
                 _sigmoid((SONATA_LOW_SPEED_CENTER_TAPER_SPEED_MAX - v_ego) / SONATA_LOW_SPEED_CENTER_TAPER_SPEED_WIDTH) *
                 _sigmoid((SONATA_LOW_SPEED_CENTER_TAPER_LAT - abs_accel) / SONATA_LOW_SPEED_CENTER_TAPER_LAT_WIDTH))
+  mid = float(np.interp(max(v_ego, 0.0), SONATA_MID_CENTER_TAPER_SPEEDS, SONATA_MID_CENTER_TAPER_MAX))
+  if mid:
+    reduction += mid * _sigmoid((SONATA_MID_CENTER_TAPER_LAT - abs_accel) / SONATA_MID_CENTER_TAPER_LAT_WIDTH)
   return 1.0 - reduction
 
 

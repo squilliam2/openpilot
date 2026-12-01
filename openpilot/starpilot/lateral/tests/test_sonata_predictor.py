@@ -2,6 +2,7 @@
 import math
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from opendbc.car import structs
@@ -28,15 +29,18 @@ def test_predictor_reports_only_response_still_to_come():
 def test_predictor_matches_the_identified_steady_gain():
   for speed in (2.0, 5.0, 12.0, 25.0, 35.0):
     fast, _, slow, _, delay = shaping.plant_parameters(speed)
-    import numpy as np
     assert fast + slow == pytest.approx(float(np.interp(speed, shaping.SONATA_PLANT_DC_SPEEDS, shaping.SONATA_PLANT_DC)))
     assert 0.1 < delay < 0.2
 
 
-def test_predictor_is_full_at_low_speed_and_off_from_16_mph():
-  assert shaping.predictor_weight(0.0) == shaping.predictor_weight(4.5) == 1.0
-  assert 0.0 < shaping.predictor_weight(5.75) < 1.0
-  assert shaping.predictor_weight(7.0) == shaping.predictor_weight(30.0) == 0.0
+def test_predictor_is_strongest_at_low_speed_and_off_on_the_highway():
+  weights = [shaping.predictor_weight(v) for v in np.linspace(0.0, 40.0, 81)]
+  assert all(0.0 <= w <= 1.2 for w in weights)
+  assert shaping.predictor_weight(4.5) == max(weights) and shaping.predictor_weight(1.0) > 0.5
+  assert shaping.predictor_weight(30.0) == shaping.predictor_weight(40.0) == 0.0
+
+
+OFF = [0.0] * len(shaping.SONATA_PREDICTOR_SPEEDS)
 
 
 def controller():
@@ -63,15 +67,15 @@ def drive(speed, frames=300, pressed_at=None, weight=None, monkeypatch=None):
   return lac, outputs, logs
 
 
-def test_off_above_16_mph_is_exactly_the_previous_controller(monkeypatch):
-  _, on, _ = drive(12.0)
-  _, off, _ = drive(12.0, weight=[0.0, 0.0], monkeypatch=monkeypatch)
+def test_off_on_the_highway_is_exactly_the_controller_without_it(monkeypatch):
+  _, on, _ = drive(32.0)
+  _, off, _ = drive(32.0, weight=OFF, monkeypatch=monkeypatch)
   assert on == off
 
 
 def test_low_speed_changes_the_command_but_never_the_logged_measurement(monkeypatch):
   lac, on, logs_on = drive(3.0)
-  _, off, logs_off = drive(3.0, weight=[0.0, 0.0], monkeypatch=monkeypatch)
+  _, off, logs_off = drive(3.0, weight=OFF, monkeypatch=monkeypatch)
   assert on != off and all(math.isfinite(x) and abs(x) <= lac.steer_max for x in on)
   # Auto Learn reads actualLateralAccel: it must stay the car's measured response, not the prediction.
   assert [l.actualLateralAccel for l in logs_on] == [l.actualLateralAccel for l in logs_off]

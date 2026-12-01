@@ -298,3 +298,38 @@ on both with the same errors (compiled modules and device services the container
   "Tuning rounds 2 and 3" above).
 * **Round-3 write-up corrected** (two constants it listed were never committed).
 * **Low-speed lateral maneuvers fixed** (see round 4).
+
+## Round 5 (Dec 1): optimised against StarPilot, 1-90 mph
+
+Goal from the owner: better than the StarPilot controller everywhere from 1 to 90 mph, on straights,
+curves and turns. Method: the simulator built on this car's identified steering (SONATA.md above),
+compared case by case against the StarPilot controller **with your own learned Auto Learn values**
+(Galaxy, Dec 1), scored on six measures (centering, curve drift, ping-pong, wobble, tracking, torque
+smoothness) in every speed band x road type, worst area first. Speeds 1, 2, 6, 10, 16, 20, 27, 40, 56, 72,
+83 and 90 mph; straights, left/right curves, S-bends, weaving roads, road crown and 90-degree
+intersection turns (14 m radius). CMA-ES then greedy coordinate descent; two structural additions:
+six-knot feed-forward schedule and a mid-speed center taper.
+
+Validation (720 cases: five versions of the car x two model latencies; then 390 cases on five extreme
+versions: +-30 % steering gain, +0.08 s delay, slow path 0.6x and 1.8x), average change per band vs
+StarPilot:
+
+| Speed | Shipped Sonata (round 4b) | Round 5 | Worst single area, round 5 |
+|---|---|---|---|
+| 1-5 mph | -31.5 % | -32.3 % | -0.6 % (all better) |
+| 5-10 mph | -35.2 % | -37.6 % | +1.3 % straight ping-pong |
+| 10-27 mph | -1.7 % | -1.9 % | +0.4 % straight tracking |
+| 27-45 mph | -22.3 % | -26.0 % | -0.8 % (all better) |
+| 45-72 mph | -13.4 % | -24.0 % | -0.3 % (all better) |
+| 72-90 mph | -9.1 % | -17.6 % | +2.0 % curve tracking |
+
+Areas worse than StarPilot: shipped 14 of 72 (up to +51 %, highway torque smoothness); round 5: 6 of
+72 on the main set, all within +2 %, and 1 of 72 (+0.1 %) on the extreme set. No new lane departures
+in any variant, including combined extremes (stronger + later, weaker + slower). 10-27 mph is still
+only on par with StarPilot: both controllers are limited there by the model's own request jitter in
+the simulator, so that band needs real drives to judge.
+
+Main changes: more feedback and less feed-forward at low speed (with the response predictor, which
+now also runs lightly around 27-45 mph), feed-forward following the identified gain curve at six
+speeds, firmer center tapers (less reaction to near-center jitter), no derivative action, right curves
+keep more feed-forward than left.
