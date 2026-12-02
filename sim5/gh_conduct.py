@@ -4,9 +4,10 @@ in both directions; round b tries combinations of the improving moves and keeps 
 point. Nothing here touches the car software; a result is only shipped after a separate validation.
 
 Stops by itself (the owner's rule: run only until the Sonata controller is clearly better than StarPilot):
-- target reached: the current point is better than StarPilot in every one of the ~98 areas scored (1-90 mph by
-  speed band and road shape, turn and curve stress, every road scenario: lane changes, roundabouts, hairpins,
-  ramps, winding roads, gusts, banked curves, speed bumps); or
+- target reached: the current point is better than StarPilot by at least TARGET_MARGIN in every one of the ~98
+  areas scored (1-90 mph by speed band and road shape, turn and curve stress, every road scenario: lane changes,
+  roundabouts, hairpins, ramps, winding roads, gusts, banked curves, speed bumps), so no area is ahead only by a
+  hair that rounding or noise could undo; or
 - no longer improving: the last STALL_ITERS iterations together improved the score by less than STALL_GAIN, so
   more of the same search would only burn time (a person then decides what to try next).
 State lives on branch sim-results under conductor/ (state.json, log.txt, best.json).
@@ -18,6 +19,7 @@ sys.path.insert(0, '/home/claude/sim5')
 import opt14 as O
 
 N = len(O.NAMES)
+TARGET_MARGIN = 0.005  # 0.5 % better than StarPilot in every area
 STALL_ITERS = 5
 STALL_GAIN = 0.005  # 0.5 % of the score
 LIM = np.array([10.0 if name.startswith('tdb') else 5.0 if name.startswith('es') else 4.0 for name in O.NAMES])
@@ -115,8 +117,11 @@ def main(round_path, res_dir, next_path):
       cur = st.get('current_tab')
       hist = st.setdefault('history', [])
       hist.append(st['f'])
-      if cur is not None and worse_count({'tab': cur}) == 0:
-        log(f'TARGET REACHED: better than StarPilot in all {len(cur)} areas (score {st["f"]:.4f}); stopping')
+      closest = max(row[-1] for row in cur) if cur else None
+      if cur is not None:
+        log(f'  closest area to StarPilot: {100 * (closest - 1):+.2f}% (target: {-100 * TARGET_MARGIN:.1f}% or better everywhere)')
+      if cur is not None and closest <= 1.0 - TARGET_MARGIN:
+        log(f'TARGET REACHED: at least {100 * TARGET_MARGIN:.1f}% better than StarPilot in all {len(cur)} areas (score {st["f"]:.4f}); stopping')
         st['active'] = False; st['stopped'] = 'target reached'
       elif len(hist) > STALL_ITERS and hist[-1 - STALL_ITERS] - hist[-1] < STALL_GAIN * hist[-1 - STALL_ITERS]:
         log(f'no longer improving: {STALL_ITERS} iterations gained {100 * (1 - hist[-1] / hist[-1 - STALL_ITERS]):.2f} %; stopping')
