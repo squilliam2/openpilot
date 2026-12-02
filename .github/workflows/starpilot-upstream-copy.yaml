@@ -1,0 +1,47 @@
+name: starpilot-upstream-copy
+
+# Copies StarPilot testing into this repository as branch `starpilot-testing`. It never merges into or
+# pushes to `best`: best is updated with upstream only by hand, when the owner asks (or asks for any change
+# to best), after the merge is resolved with best's own changes taking priority and tested.
+# Source: StarPilot's GitHub first; only when GitHub is unreachable (or behind what best already has) the
+# official GitLab backup (the address the official Mayday page gives comma devices).
+# Runs only on request: manually, or by a push to branch `fetch-upstream`.
+on:
+  workflow_dispatch:
+  push:
+    branches: [fetch-upstream]
+
+permissions:
+  contents: write
+
+jobs:
+  copy:
+    if: github.repository == 'squilliam2/openpilot'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: best
+          fetch-depth: 300
+      - name: Copy upstream testing to starpilot-testing
+        run: |
+          # Never go backwards: the source must contain the last upstream commit merged into best
+          # (updated by hand with each upstream merge).
+          KNOWN=4363daf51d3b120acdbac99e5e84bef25d35487d
+          for url in https://github.com/StarPilotHQ/StarPilot.git https://gitlab.com/StarPilotHQ/starpilot.git; do
+            git remote remove upstream 2>/dev/null || true
+            git remote add upstream "$url"
+            if GIT_TERMINAL_PROMPT=0 git fetch --depth=300 upstream testing && \
+               git merge-base --is-ancestor "$KNOWN" upstream/testing; then
+              echo "Using $url: testing $(git rev-parse upstream/testing)"; break
+            fi
+            echo "::warning::$url unavailable or behind $KNOWN"
+            git remote remove upstream
+          done
+          git rev-parse --verify -q upstream/testing >/dev/null || { echo "::error::No StarPilot testing source reachable"; exit 1; }
+          git push -f origin refs/remotes/upstream/testing:refs/heads/starpilot-testing
+          if git merge-base --is-ancestor upstream/testing HEAD; then
+            echo "best already contains upstream testing"
+          else
+            echo "starpilot-testing has $(git rev-list --count HEAD..upstream/testing) upstream commits not yet in best"
+          fi
