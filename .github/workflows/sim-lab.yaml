@@ -1,7 +1,7 @@
 name: sim-lab
 
 # Sonata controller tuning simulator (not part of the car software). Each push of rounds/current.json
-# evaluates that round on 20 standard GitHub runners and publishes the results to branch sim-results.
+# evaluates that round in 40 chunks on standard GitHub runners (20 at a time) and publishes the results to branch sim-results.
 on:
   push:
     branches: [sim-lab]
@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        chunk: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+        chunk: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -35,7 +35,7 @@ jobs:
           cp -r sim sim4 sim5 sysid /home/claude/
           mkdir -p /home/claude/openpilot && cp -r openpilot /home/claude/openpilot/
       - name: Evaluate chunk
-        run: python3 /home/claude/sim5/gh_eval.py rounds/current.json ${{ matrix.chunk }} 20 out/chunk_${{ matrix.chunk }}.json
+        run: python3 /home/claude/sim5/gh_eval.py rounds/current.json ${{ matrix.chunk }} 40 out/chunk_${{ matrix.chunk }}.json
       - uses: actions/upload-artifact@v4
         with:
           name: chunk-${{ matrix.chunk }}
