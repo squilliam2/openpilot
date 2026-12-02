@@ -93,3 +93,6 @@ iter 5: current objective 3.4303 penalty 0.878 areas worse 0
   round u005b: 45/45 candidates
   accepted rand10: objective 3.4229 penalty 0.877 areas worse 0 worst ['10-27mph', 'straight', 'pingpong'] -0.20%
   closest area to StarPilot: -0.20% (target: -5.0% or better everywhere, never worse than -2%); areas not yet 5% better: 22, not yet 2% better: 9
+  round u006a: 297/297 candidates
+iter 6: current objective 3.4229 penalty 0.877 areas worse 0
+  improving single moves: 11 [('pw3', 3.4223), ('cl3', 3.4224), ('tdb3', 3.4224), ('ffr_l', 3.4226), ('kp1', 3.4226), ('kp2', 3.4226), ('tdl', 3.4226), ('tdb5', 3.4227)]
