@@ -180,6 +180,8 @@ def metrics(ys, acts, dess, tqs, road, skip=4.0):
   # wobbly. This measures the 0.4-3 Hz motion of (actual - asked for) instead.
   k = int(skip / C.DT)
   m['unasked_wobble'] = C.band_rms(np.asarray(acts)[k:] - np.asarray(road)[k:], 0.4, 3.0)
+  if 'last' in TS.CUR:  # the copy kept for runs that leave the lane (used instead of the 1e3 placeholders)
+    TS.CUR['last']['unasked_wobble'] = m['unasked_wobble']
   if TS.CUR.get('bump'):
     k0, k1 = int(BUMP_T / DT), int((BUMP_T + 4.0) / DT)
     m['bump_wheel_rate'] = float(np.sqrt(np.mean((np.diff(acts[k0:k1]) / DT) ** 2)))
