@@ -1,0 +1,71 @@
+name: sim-lab
+
+# Sonata controller tuning simulator (not part of the car software). Each push of rounds/current.json
+# evaluates that round on 20 standard GitHub runners and publishes the results to branch sim-results.
+on:
+  push:
+    branches: [sim-lab]
+    paths: ['rounds/current.json']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sim-lab
+  cancel-in-progress: false
+
+jobs:
+  eval:
+    if: github.repository == 'squilliam2/openpilot'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        chunk: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install --quiet numpy==2.5.3
+      - name: Lay out the simulator
+        run: |
+          sudo mkdir -p /home/claude && sudo chown "$USER" /home/claude
+          cp -r sim sim4 sim5 sysid /home/claude/
+          mkdir -p /home/claude/openpilot && cp -r openpilot /home/claude/openpilot/
+      - name: Evaluate chunk
+        run: python3 /home/claude/sim5/gh_eval.py rounds/current.json ${{ matrix.chunk }} 20 out/chunk_${{ matrix.chunk }}.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chunk-${{ matrix.chunk }}
+          path: out/
+          retention-days: 3
+
+  gather:
+    needs: eval
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: chunks
+          pattern: chunk-*
+          merge-multiple: true
+      - run: python3 gh_gather.py rounds/current.json chunks /tmp/results.json
+      - name: Publish to sim-results
+        env:
+          TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          round=$(python3 -c "import json; print(json.load(open('rounds/current.json'))['round'])")
+          mkdir -p /tmp/pub && cd /tmp/pub && git init -q
+          git config user.name sim-lab && git config user.email sim-lab@users.noreply.github.com
+          git remote add origin "https://x-access-token:${TOKEN}@github.com/${REPO}.git"
+          for attempt in 1 2 3 4 5; do
+            if git fetch -q --depth=1 origin sim-results; then git checkout -q -B sim-results FETCH_HEAD; else git checkout -q --orphan sim-results; fi
+            mkdir -p results && cp /tmp/results.json "results/${round}.json"
+            git add results && git commit -q -m "results ${round}" && git push -q origin HEAD:sim-results && break
+            sleep $((attempt * 5)); git reset -q --hard
+          done

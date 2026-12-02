@@ -1,0 +1,20 @@
+"""Round 6 parameterisation: opt11 (centred on the shipped round-5 values) plus the turn demand boost."""
+import math, sys
+import numpy as np
+sys.path.insert(0, '/home/claude/sim5')
+import frame as F, opt11 as O
+B = F.B
+NAMES = list(O.NAMES) + ['tdb%d' % i for i in range(6)] + ['tdl']
+
+def overrides(x):
+  x = np.asarray(x, dtype=float)
+  out = O.overrides(x[:len(O.NAMES)])
+  d = dict(zip(NAMES, x))
+  clip = lambda v, lo, hi: float(min(max(v, lo), hi))
+  out['SONATA_TURN_DEMAND_BOOST'] = [clip(B['SONATA_TURN_DEMAND_BOOST'][i] + 0.1 * d['tdb%d' % i], 0.0, 1.0) for i in range(6)]
+  out['SONATA_TURN_DEMAND_LAT'] = clip(B['SONATA_TURN_DEMAND_LAT'] * math.exp(0.2 * d['tdl']), 0.4, 2.0)
+  # Interpolation tables must stay increasing (an inverted pair turns a smooth blend into a hard switch).
+  for key in ('SONATA_REQUEST_CENTER_LAT', 'SONATA_REQUEST_JERK'):
+    lo, hi = out[key]
+    out[key] = [min(lo, hi - 0.02), hi]
+  return out
