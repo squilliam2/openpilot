@@ -4,8 +4,8 @@ in both directions; round b tries combinations of the improving moves and keeps 
 point. Nothing here touches the car software; a result is only shipped after a separate validation.
 
 Stops by itself (the owner's rule: run only until the Sonata controller is clearly better than StarPilot):
-- target reached: the current point is better than StarPilot by at least TARGET_MARGIN (5 %) in every one of the ~98
-  areas scored (1-90 mph by speed band and road shape, turn and curve stress, every road scenario: lane changes,
+- target reached: the current point is better than StarPilot by at least TARGET_MARGIN (5 %) in every one of the ~162
+  areas scored (1-90 mph in 11 speed bands by road shape, turn and curve stress, every road scenario: lane changes,
   roundabouts, hairpins, ramps, winding roads, gusts, banked curves, speed bumps), so no area is ahead only by a
   hair that rounding or noise could undo; or
 - no longer improving: the last STALL_ITERS iterations together improved the score by less than STALL_GAIN, even
@@ -17,7 +17,7 @@ Exit 0: a next round was written. Exit 3: nothing to do (not a conducted round, 
 import sys, os, json, time
 import numpy as np
 sys.path.insert(0, '/home/claude/sim5')
-import opt16 as O
+import opt17 as O
 
 N = len(O.NAMES)
 TARGET_MARGIN = 0.05  # owner: 5 % better than StarPilot in every area if possible (never accept under 2 %)

@@ -3,7 +3,7 @@ Round file: {"round": id, "mode": "base" | "eval", "sets": "ALL" | "SUB", "candi
 import sys, os, json, time
 sys.path.insert(0, '/home/claude/sim5')
 from multiprocessing import Pool
-import cd14, frame as F, opt16 as O
+import cd14, frame as F, opt17 as O
 
 import lowspeed as L
 # Extreme plants for validation; registered before the worker pool starts so every worker has them.
@@ -38,7 +38,7 @@ def main(round_path, chunk, chunks, out):
     res = pool.map(cd14.job, [(t, 'old', None, F.STARPILOT_COORDS, cd14.SETS[t][i]) for t, i in mine], chunksize=2)
     result = {'base': [[t, i, m] for (t, i), m in zip(mine, res)]}
   else:
-    base = {t: {int(i): m for i, m in d.items()} for t, d in json.load(open('/home/claude/sim5/base15.json')).items()}
+    base = {t: {int(i): m for i, m in d.items()} for t, d in json.load(open('/home/claude/sim5/base16.json')).items()}
     idx = cd14.ALL if rd.get('sets', 'ALL') == 'ALL' else cd14.SUB
     mine = rd['candidates'][chunk::chunks]
     rows = []

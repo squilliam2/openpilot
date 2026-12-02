@@ -4,7 +4,9 @@ import numpy as np
 sys.path.insert(0, '/home/claude/sim4')
 import lowspeed as L
 C = L.C
-B = C.SHAPING_DEFAULTS
+# The search's settings are offsets from these values. Frozen (Dec 2) at the controller the search started from, so a
+# point means the same controller after new values are written into the car's file.
+B = json.load(open('/home/claude/sim5/param_base.json'))
 
 # Your StarPilot Auto Learn values (Galaxy, Nov 30 / Dec 1 export).
 STARPILOT_COORDS = dict(C.USER_COORDINATES)
@@ -37,6 +39,24 @@ def make_cases(plants, lags, seeds=1, turns=True):
 OPT_CASES = make_cases(['nominal', 'slowfast', 'heavy', 'light'], [0.15])
 FULL_CASES = make_cases(['nominal', 'heavy', 'light', 'slowfast', 'creep'], [0.0, 0.15])
 
+# Dec 2 (owner): narrower speed bands, each with at least two test speeds, so no speed range can hide behind a better
+# one in the same band. Added after the original cases so their order (and the stored StarPilot results) is kept.
+EXTRA_SPEEDS = [5.5, 6.5, 8.0, 10.5, 13.5, 15.0, 20.0, 21.5, 24.0, 28.0, 30.5]  # 12, 15, 18, 23, 30, 34, 45, 48, 54, 63, 68 mph
+EXTRA_TURN_SPEEDS = [5.5, 6.5]  # turns taken at 12 and 15 mph (common in the owner's drives)
+
+def make_extra(plants, lags, start):
+  out = []
+  i = start
+  for v, road, plant, lag in itertools.product(EXTRA_SPEEDS, ROADS, plants, lags):
+    out.append((v, road, plant, lag, 0.0, i % 7)); i += 1
+  for v, plant in itertools.product(EXTRA_SPEEDS, plants):
+    out.append((v, 'straight', plant, lags[-1], 0.03, i % 7)); i += 1
+  for v, road, plant, lag in itertools.product(EXTRA_TURN_SPEEDS, ('turn_left', 'turn_right'), plants, lags):
+    out.append((v, road, plant, lag, 0.0, i % 7)); i += 1
+  return out
+
+FULL_CASES = FULL_CASES + make_extra(['nominal', 'heavy', 'light', 'slowfast', 'creep'], [0.0, 0.15], len(FULL_CASES))
+
 def run1(a):
   kind, over, coords, (v, road, plant, lag, bias, seed) = a
   T = 20.0
@@ -50,8 +70,11 @@ def evaluate(pool, cases, kind='sonata', over=None, coords=None):
 METRICS = ('center_rms', 'curve_drift', 'pingpong', 'wobble', 'track_rms', 'torque_rate')
 EPS = {'center_rms': 0.005, 'curve_drift': 0.01, 'pingpong': 0.002, 'wobble': 0.003, 'track_rms': 0.01, 'torque_rate': 0.05}
 
+BANDS = [(2.25, '1-5mph'), (4.6, '5-10mph'), (6.75, '10-15mph'), (9.1, '15-20mph'), (12.1, '20-27mph'), (15.7, '27-35mph'),
+         (20.2, '35-45mph'), (24.6, '45-55mph'), (29.1, '55-65mph'), (33.6, '65-75mph'), (float('inf'), '75-90mph')]
+
 def band_of(v):
-  return '1-5mph' if v < 2 else '5-10mph' if v < 5 else '10-27mph' if v < 12.1 else '27-45mph' if v < 20 else '45-72mph' if v < 32.1 else '72-90mph'
+  return next(name for top, name in BANDS if v < top)
 
 def kind_of(road):
   return 'straight' if road == 'straight' else 'turns' if road.startswith('turn') else 'curves'

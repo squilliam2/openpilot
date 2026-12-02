@@ -41,7 +41,7 @@ def score(r, base, idx):
   tab = F.table(g('full', r), g('full', base), cases('full'))
   rows = {}
   for c, a, b in zip(cases('stress'), g('stress', r), g('stress', base)):
-    k = ('turns-stress' if c[0] == 'turn' else 'curves-stress', '1-10mph' if c[1] < 5 else '10-27mph' if c[1] < 12.1 else '27-45mph' if c[1] < 20 else '45-72mph')
+    k = ('turns-stress' if c[0] == 'turn' else 'curves-stress', F.band_of(c[1]))
     rows.setdefault(k, []).append((min(a['center_peak'], 3.0) + 0.05) / (min(b['center_peak'], 3.0) + 0.05))
   tab.update({(k[1], k[0], 'peak_error'): float(np.exp(np.mean(np.log(v)))) for k, v in rows.items()})
   tab.update(SC.table(g('scen', r), g('scen', base), cases('scen')))
