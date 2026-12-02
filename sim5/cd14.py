@@ -55,7 +55,10 @@ def score(r, base, idx):
   # Every area worse than StarPilot is pushed hard toward parity or better.
   above = float(sum(max(v - 1.0, 0.0) for v in tab.values()))
   count = sum(v > 1.0 for v in tab.values())
-  return F.objective(tab, max(unstable, 0)) + 5.0 * above + 0.03 * count + 2.0 * pen, tab, pen
+  # Owner's targets (Dec 2): every area at least 5 % better than StarPilot where possible, never less than 2 %.
+  short5 = float(np.mean([max(v - 0.95, 0.0) for v in tab.values()]))
+  short2 = float(sum(max(v - 0.98, 0.0) for v in tab.values()))
+  return F.objective(tab, max(unstable, 0)) + 5.0 * above + 0.03 * count + 2.0 * pen + 2.0 * short5 + 3.0 * short2, tab, pen
 
 if __name__ == '__main__':
   pool = Pool(2)

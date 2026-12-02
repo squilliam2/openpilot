@@ -4,7 +4,7 @@ in both directions; round b tries combinations of the improving moves and keeps 
 point. Nothing here touches the car software; a result is only shipped after a separate validation.
 
 Stops by itself (the owner's rule: run only until the Sonata controller is clearly better than StarPilot):
-- target reached: the current point is better than StarPilot by at least TARGET_MARGIN in every one of the ~98
+- target reached: the current point is better than StarPilot by at least TARGET_MARGIN (5 %) in every one of the ~98
   areas scored (1-90 mph by speed band and road shape, turn and curve stress, every road scenario: lane changes,
   roundabouts, hairpins, ramps, winding roads, gusts, banked curves, speed bumps), so no area is ahead only by a
   hair that rounding or noise could undo; or
@@ -19,7 +19,7 @@ sys.path.insert(0, '/home/claude/sim5')
 import opt14 as O
 
 N = len(O.NAMES)
-TARGET_MARGIN = 0.005  # 0.5 % better than StarPilot in every area
+TARGET_MARGIN = 0.05  # owner: 5 % better than StarPilot in every area if possible (never accept under 2 %)
 STALL_ITERS = 5
 STALL_GAIN = 0.005  # 0.5 % of the score
 LIM = np.array([10.0 if name.startswith('tdb') else 5.0 if name.startswith('es') else 4.0 for name in O.NAMES])
@@ -119,7 +119,8 @@ def main(round_path, res_dir, next_path):
       hist.append(st['f'])
       closest = max(row[-1] for row in cur) if cur else None
       if cur is not None:
-        log(f'  closest area to StarPilot: {100 * (closest - 1):+.2f}% (target: {-100 * TARGET_MARGIN:.1f}% or better everywhere)')
+        log(f'  closest area to StarPilot: {100 * (closest - 1):+.2f}% (target: {-100 * TARGET_MARGIN:.1f}% or better everywhere, '
+            f'never worse than -2%); areas not yet 5% better: {sum(row[-1] > 0.95 for row in cur)}, not yet 2% better: {sum(row[-1] > 0.98 for row in cur)}')
       if cur is not None and closest <= 1.0 - TARGET_MARGIN:
         log(f'TARGET REACHED: at least {100 * TARGET_MARGIN:.1f}% better than StarPilot in all {len(cur)} areas (score {st["f"]:.4f}); stopping')
         st['active'] = False; st['stopped'] = 'target reached'
