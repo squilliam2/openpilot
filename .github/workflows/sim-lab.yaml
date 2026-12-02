@@ -2,13 +2,18 @@ name: sim-lab
 
 # Sonata controller tuning simulator (not part of the car software). Each push of rounds/current.json
 # evaluates that round in 40 chunks on standard GitHub runners (20 at a time) and publishes the results to branch sim-results.
+# After each round the conduct job picks the next round of the coordinate search (sim5/gh_conduct.py, state on
+# sim-results under conductor/) and starts it, so the search runs with no local machine. To stop it, set
+# "active": false in conductor/state.json on sim-results.
 on:
   push:
     branches: [sim-lab]
     paths: ['rounds/current.json']
+  workflow_dispatch:
 
 permissions:
   contents: write
+  actions: write
 
 jobs:
   eval:
@@ -65,3 +70,51 @@ jobs:
             git add results && git commit -q -m "results ${round}" && git push -q origin HEAD:sim-results && break
             sleep $((attempt * 5)); git reset -q --hard
           done
+
+  conduct:
+    needs: gather
+    if: always() && needs.gather.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install --quiet numpy==2.5.3
+      - name: Lay out the simulator
+        run: |
+          sudo mkdir -p /home/claude && sudo chown "$USER" /home/claude
+          cp -r sim sim4 sim5 sysid /home/claude/
+          mkdir -p /home/claude/openpilot && cp -r openpilot /home/claude/openpilot/
+      - name: Pick and start the next round
+        env:
+          TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          git config --global user.name sim-lab && git config --global user.email sim-lab@users.noreply.github.com
+          url="https://x-access-token:${TOKEN}@github.com/${REPO}.git"
+          git clone -q --depth=1 --branch sim-results "$url" /tmp/res
+          set +e; python3 /home/claude/sim5/gh_conduct.py rounds/current.json /tmp/res /tmp/next.json; code=$?; set -e
+          if [ "$code" = 3 ]; then
+            if git -C /tmp/res status --porcelain | grep -q .; then
+              git -C /tmp/res add conductor && git -C /tmp/res commit -q -m "conductor: stopped" && git -C /tmp/res push -q origin HEAD:sim-results
+            fi
+            exit 0
+          fi
+          [ "$code" = 0 ]
+          next=$(python3 -c "import json; print(json.load(open('/tmp/next.json'))['round'])")
+          pushed=0
+          for attempt in 1 2 3 4 5; do
+            if git clone -q --depth=1 --branch sim-lab "$url" /tmp/lab && cp /tmp/next.json /tmp/lab/rounds/current.json &&
+              git -C /tmp/lab add rounds/current.json && git -C /tmp/lab commit -q -m "round ${next}" &&
+              git -C /tmp/lab push -q origin HEAD:sim-lab; then pushed=1; break; fi
+            rm -rf /tmp/lab; sleep $((attempt * 5))
+          done
+          [ "$pushed" = 1 ]
+          git -C /tmp/res add conductor && git -C /tmp/res commit -q -m "conductor: next ${next}"
+          for attempt in 1 2 3 4 5; do
+            git -C /tmp/res push -q origin HEAD:sim-results && break
+            git -C /tmp/res pull -q --rebase origin sim-results || true; sleep $((attempt * 5))
+          done
+          gh workflow run sim-lab.yaml --repo "$REPO" --ref sim-lab
