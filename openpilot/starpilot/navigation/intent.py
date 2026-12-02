@@ -118,14 +118,6 @@ def _location_gated(cp) -> bool:
     return False
 
 
-# Sonata (owner's car): the steering wheel is turned this far toward the signalled side by the driver, so the car is in
-# the turn itself, not changing lanes or drifting toward a turn lane (a lane shift needs well under half of this).
-SONATA_TURN_START_ANGLE_DEG = 90.
-# The turn is over once the wheel is back within this angle of centre for this long.
-SONATA_TURN_DONE_ANGLE_DEG = 20.
-SONATA_TURN_DONE_NS = 500_000_000
-
-
 class TurnIntent:
   def __init__(self, params=None, cp=None):
     from openpilot.starpilot.lateral.auto_lane_change import steering_capable
@@ -139,17 +131,18 @@ class TurnIntent:
     self.key = None
     self.stop_hold = False
     # Sonata (owner's car): neither the turn signal nor a route instruction nor the model's guess ever starts a turn.
-    # The driver starts it (steering into it well past a lane change); the car then helps finish it. The help ends
-    # when the wheel comes back to centre, and steering against it cancels it until the signal is switched off and on.
+    # The driver starts it; the car then helps finish it (lateral/sonata_turn_start.py has the exact rule).
     self.location_gated = _location_gated(cp)
-    self.armed_direction = 0
-    self.armed = False
-    self.blocked = False
-    self.straight_since_ns = None
+    self.turn_start = None
+    if self.location_gated:
+      from openpilot.starpilot.lateral.sonata_turn_start import DriverTurnStart
+      self.turn_start = DriverTurnStart(cp)
 
   def select(self, sm, now_ns: int, current_desire, *, supported: bool, model_stop: bool, waiting_for_lane: bool = False):
     try:
       cs = sm['carState']
+      if self.location_gated:
+        self.turn_start.update(cs, now_ns)
       signaling = bool(cs.leftBlinker or cs.rightBlinker)
       preferred = self.guidance.sample(now_ns, signaling=signaling,
                                        maneuver_active=current_desire != log.Desire.none) if self.guidance is not None else False
@@ -190,40 +183,10 @@ class TurnIntent:
       return selected
     return self.signal_desire(sm, now_ns, current_desire, supported=supported, model_stop=model_stop)
 
-  def track_signal(self, cs):
-    direction = -1 if cs.leftBlinker and not cs.rightBlinker else 1 if cs.rightBlinker and not cs.leftBlinker else 0
-    if direction != self.armed_direction:
-      self.armed_direction, self.armed, self.blocked, self.straight_since_ns = direction, False, False, None
-    return direction
-
   def location_armed(self, sm, now_ns, cs) -> bool:
-    direction = self.track_signal(cs)
-    if direction == 0:
-      return False
-    try:
-      pressed = bool(cs.steeringPressed)
-      torque = float(cs.steeringTorque)
-      into = float(cs.steeringAngleDeg) * -direction  # positive angle and torque are to the left; direction -1 is left
-    except (AttributeError, TypeError, ValueError):
-      self.armed = False
-      return False
-    if not (math.isfinite(torque) and math.isfinite(into)):
-      self.armed = False
-      return False
-    if pressed and torque * direction > 0:  # the driver steers against the turn
-      self.armed, self.blocked, self.straight_since_ns = False, True, None
-    if self.blocked:
-      return False
-    if self.armed:
-      if into >= SONATA_TURN_DONE_ANGLE_DEG:
-        self.straight_since_ns = None
-      elif self.straight_since_ns is None:
-        self.straight_since_ns = now_ns
-      elif now_ns - self.straight_since_ns >= SONATA_TURN_DONE_NS:
-        self.armed, self.straight_since_ns = False, None  # turn finished; another turn needs the driver again
-    elif pressed and torque * direction < 0 and into >= SONATA_TURN_START_ANGLE_DEG:
-      self.armed, self.straight_since_ns = True, None
-    return self.armed
+    if self.turn_start.last_ns != now_ns:
+      self.turn_start.update(cs, now_ns)
+    return self.turn_start.armed and not self.turn_start.blocked
 
   def signal_desire(self, sm, now_ns, current_desire, *, supported, model_stop):
     if self.guidance is None:
@@ -231,8 +194,8 @@ class TurnIntent:
     try:
       cs, cc, device, plan = (sm[name] for name in ('carState', 'carControl', 'deviceState', 'longitudinalPlan'))
       signaling = bool(cs.leftBlinker or cs.rightBlinker)
-      if self.location_gated:
-        self.track_signal(cs)
+      if self.location_gated and self.turn_start.last_ns != now_ns:
+        self.turn_start.update(cs, now_ns)
       if (not supported or not self.steering_capable or not self.automatic_turn_enabled or
           current_desire != log.Desire.none or not cc.latActive or
           not cs.canValid or cs.canTimeout or str(cs.gearShifter) != 'drive' or

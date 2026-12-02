@@ -2,6 +2,7 @@
 model's own guess. Once the driver has steered into the turn well past a lane change, the car helps finish it; the
 help ends when the wheel comes back to centre, and steering against it cancels it until the signal is switched off
 and on again. Other cars keep StarPilot's behaviour."""
+import math
 from types import SimpleNamespace as NS
 
 import pytest
@@ -73,110 +74,117 @@ def driver_steers(sm, left, angle, torque=200.):
   cs.steeringAngleDeg = angle if left else -angle
 
 
+STEP = 50_000_000  # model frames
+
+
+class Drive:
+  """Moves the clock and the car together, one model frame at a time."""
+  def __init__(self, owner, sm, left):
+    self.owner, self.sm, self.left, self.now = owner, sm, left, NOW
+    self.turn = signal(sm, left)
+
+  def frame(self, speed, angle, torque=0., forecast=False):
+    cs = self.sm['carState']
+    cs.vEgo = speed
+    driver_steers(self.sm, self.left, angle, torque)
+    self.now += STEP
+    return select(self.owner, self.sm, forecast=forecast, now=self.now)
+
+  def hold(self, seconds, speed, angle, torque=0., forecast=False):
+    return [self.frame(speed, angle, torque, forecast) for _ in range(round(seconds / .05))]
+
+
+def heading_deg(owner):
+  return math.degrees(owner.turn_start.heading)
+
+
 def test_signal_alone_never_turns_at_any_speed_below_20_mph(sonata):
   owner, sm = sonata
   for mph in (1, 3, 8, 12, 15, 19):
     for left in (True, False):
-      sm['carState'].vEgo = mph * 0.44704
-      signal(sm, left)
-      for _ in range(50):
-        assert select(owner, sm) == log.Desire.none
-
-
-def test_the_models_own_turn_guess_never_starts_a_turn(sonata):
-  owner, sm = sonata
-  for left in (True, False):
-    signal(sm, left)
-    for _ in range(50):
-      assert select(owner, sm, forecast=True) == log.Desire.none
+      d = Drive(owner, sm, left)
+      assert set(d.hold(3., mph * 0.44704, 0., forecast=True)) == {log.Desire.none}
 
 
 def test_stopped_in_a_queue_then_rolling_does_not_turn(sonata):
   owner, sm = sonata
-  sm['carState'].standstill, sm['carState'].vEgo = True, 0.
-  assert select(owner, sm) == log.Desire.none
-  sm['carState'].standstill, sm['carState'].vEgo = False, 2.
-  for _ in range(50):
-    assert select(owner, sm, forecast=True) == log.Desire.none
+  d = Drive(owner, sm, True)
+  sm['carState'].standstill = True
+  assert set(d.hold(2., 0., 0.)) == {log.Desire.none}
+  sm['carState'].standstill = False
+  assert set(d.hold(3., 2., 3., forecast=True)) == {log.Desire.none}
 
 
 @pytest.mark.parametrize('left', [True, False])
-def test_nudging_toward_a_turn_lane_is_not_the_turn(sonata, left):
+@pytest.mark.parametrize('length', [9., 10., 12., 15., 25.])
+def test_swerving_into_a_turn_lane_is_never_the_turn(sonata, left, length):
+  """A 3.5 m sideways move over `length` metres at walking-to-town speeds, the driver pushing the whole way and not
+  counter-steering on the way out. 9 m needs the wheel at full lock (about 480 degrees, far more than a real turn);
+  none of them arms."""
   owner, sm = sonata
-  signal(sm, left)
-  for angle in (5., 20., 45., 80.):  # moving over into a turn lane or around a parked car
-    driver_steers(sm, left, angle)
-    assert select(owner, sm) == log.Desire.none
-  driver_steers(sm, left, 0., torque=0.)
-  for _ in range(50):
-    assert select(owner, sm, forecast=True) == log.Desire.none
+  for speed in (2., 4., 7.):
+    d = Drive(owner, sm, left)
+    t, out = 0., []
+    while speed * t <= length:
+      x = speed * t
+      curvature = 1.75 * (math.pi / length) ** 2 * math.cos(math.pi * x / length)
+      angle = math.degrees(math.atan(curvature * owner.turn_start.wheelbase)) * owner.turn_start.steer_ratio
+      out.append(d.frame(speed, angle, torque=200.))
+      t += .05
+    assert set(out) == {log.Desire.none}, (speed, length, max(heading_deg(owner), 0))
+    sm['carState'].leftBlinker = sm['carState'].rightBlinker = False
+    select(owner, sm, now=d.now + STEP)
 
 
 @pytest.mark.parametrize('left', [True, False])
 def test_wheel_turned_without_the_driver_does_not_arm(sonata, left):
   owner, sm = sonata
-  signal(sm, left)
-  driver_steers(sm, left, 120., torque=0.)  # a tight bend the car is following on its own
-  for _ in range(50):
-    assert select(owner, sm, forecast=True) == log.Desire.none
+  d = Drive(owner, sm, left)
+  assert set(d.hold(5., 4., 200., forecast=True)) == {log.Desire.none}  # a tight bend the car follows on its own
+  assert heading_deg(owner) > 40.
 
 
 @pytest.mark.parametrize('left', [True, False])
-def test_driver_starting_the_turn_arms_it_until_the_wheel_is_back_to_centre(sonata, left):
+def test_driver_starting_a_real_turn_arms_it_once_the_car_is_turning(sonata, left):
   owner, sm = sonata
-  turn = signal(sm, left)
-  assert select(owner, sm) == log.Desire.none
-  driver_steers(sm, left, 95.)
-  assert select(owner, sm) == turn
-  driver_steers(sm, left, 150., torque=0.)  # driver lets go mid-turn: the car keeps turning
-  now = NOW
-  for _ in range(40):
-    now += 50_000_000
-    assert select(owner, sm, now=now) == turn
-  driver_steers(sm, left, 10., torque=0.)  # coming out of the turn; the signal has not cancelled itself
-  for _ in range(9):
-    now += 50_000_000
-    assert select(owner, sm, now=now) == turn
-  for _ in range(3):
-    now += 50_000_000
-    select(owner, sm, now=now)
-  for _ in range(100):  # half a second straight: finished, and it stays finished with the signal still on
-    now += 50_000_000
-    assert select(owner, sm, now=now, forecast=True) == log.Desire.none
-  driver_steers(sm, left, 100.)  # only the driver can start another one
-  now += 50_000_000
-  assert select(owner, sm, now=now) == turn
+  d = Drive(owner, sm, left)
+  assert set(d.hold(2., 4., 0.)) == {log.Desire.none}
+  out = d.hold(4., 4., 180., torque=200.)  # the driver turns in at 9 mph
+  first = out.index(d.turn)
+  assert set(out[:first]) == {log.Desire.none} and set(out[first:]) == {d.turn}
+  assert 2. < first * .05 < 3.  # not before the car has swung round about 40 degrees
+  assert set(d.hold(3., 4., 170.)) == {d.turn}  # driver lets go mid-turn: the car keeps turning
+  assert set(d.hold(.45, 4., 10.)) == {d.turn}  # coming out of the turn; the signal has not cancelled itself
+  d.hold(.1, 4., 10.)
+  assert set(d.hold(5., 8., 0., forecast=True)) == {log.Desire.none}  # finished, and stays finished
+  assert set(d.hold(.5, 4., 100., torque=200.)) == {log.Desire.none}  # a nudge on the straight is not a new turn
+  assert d.turn in d.hold(4., 4., 180., torque=200.)  # only the driver can start another one
 
 
 @pytest.mark.parametrize('left', [True, False])
 def test_steering_against_the_turn_cancels_it_until_the_signal_is_reset(sonata, left):
   owner, sm = sonata
-  turn = signal(sm, left)
-  driver_steers(sm, left, 95.)
-  assert select(owner, sm) == turn
-  driver_steers(sm, left, 60., torque=-200.)
-  assert select(owner, sm) == log.Desire.none
-  for angle in (60., 120., 150.):  # nothing brings it back while the same signal stays on, not even the driver
-    driver_steers(sm, left, angle)
-    assert select(owner, sm, forecast=True) == log.Desire.none
+  d = Drive(owner, sm, left)
+  assert d.turn in d.hold(4., 4., 180., torque=200.)
+  assert d.frame(4., 150., torque=-200.) == log.Desire.none
+  assert set(d.hold(3., 4., 180., torque=200., forecast=True)) == {log.Desire.none}  # not even the driver
   sm['carState'].leftBlinker = sm['carState'].rightBlinker = False
-  driver_steers(sm, left, 0., torque=0.)
-  assert select(owner, sm) == log.Desire.none
-  signal(sm, left)
-  assert select(owner, sm, forecast=True) == log.Desire.none  # re-signalling clears the cancel, still needs the driver
-  driver_steers(sm, left, 95.)
-  assert select(owner, sm) == turn
+  d.now += STEP
+  assert select(owner, sm, now=d.now) == log.Desire.none
+  now = d.now
+  d = Drive(owner, sm, left)
+  d.now = now
+  assert set(d.hold(1., 4., 0., forecast=True)) == {log.Desire.none}  # re-signalled: still needs the driver
+  assert d.turn in d.hold(4., 4., 180., torque=200.)
 
 
 def test_signal_switched_to_the_other_side_starts_over(sonata):
   owner, sm = sonata
-  signal(sm, True)
-  driver_steers(sm, True, 95.)
-  assert select(owner, sm) == LEFT
-  signal(sm, False)
-  driver_steers(sm, False, 0., torque=0.)
-  for _ in range(20):
-    assert select(owner, sm, forecast=True) == log.Desire.none
+  d = Drive(owner, sm, True)
+  assert LEFT in d.hold(4., 4., 180., torque=200.)
+  d2 = Drive(owner, sm, False)
+  d2.now = d.now
+  assert set(d2.hold(2., 4., 0., forecast=True)) == {log.Desire.none}
 
 
 def test_other_cars_keep_starpilot_behaviour(tmp_path):
@@ -192,12 +200,11 @@ def navigating(monkeypatch, distance, modifier='left'):
 
 def test_route_instruction_with_signal_waits_for_the_driver(sonata, monkeypatch):
   owner, sm = sonata
+  d = Drive(owner, sm, True)
   for distance in (85., 60., 40., 20., 5., 0.):
     navigating(monkeypatch, distance)
-    for _ in range(20):
-      assert select(owner, sm, forecast=True) == log.Desire.none
-  driver_steers(sm, True, 95.)
-  assert select(owner, sm) == LEFT
+    assert set(d.hold(1., 4., 0., forecast=True)) == {log.Desire.none}
+  assert LEFT in d.hold(4., 4., 180., torque=200.)
 
 
 def test_other_cars_keep_starpilot_route_turns(tmp_path, monkeypatch):
