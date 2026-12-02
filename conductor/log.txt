@@ -24,3 +24,4 @@ iter 25: current objective 3.6067 penalty 0.822 areas worse 6
   round r025b: 45/45 candidates
   accepted top3x0.6: objective 3.5035 penalty 0.822 areas worse 4 worst ['5-10mph', 'straight', 'pingpong'] +2.83%
 paused: switching to round 7 (predictor scaled on near-straight requests, echo-smoothing lead, lane-change shake measured as motion the request did not ask for)
+=== round 7 search (s series): 60 settings, StarPilot baseline b15b, lane-change shake = motion not asked for
