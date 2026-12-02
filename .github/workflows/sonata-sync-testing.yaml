@@ -1,12 +1,18 @@
 name: sonata-sync-testing
 
-# Keep squilliam2/openpilot:best on top of StarPilotHQ/StarPilot:testing.
-# Runs every 6 hours (and on demand). A clean merge is pushed to `best`; a
+# Keep squilliam2/openpilot:best on top of StarPilot testing.
+# Source: StarPilot's GitHub repository first. Only when GitHub is unreachable (or
+# behind what best already has) is StarPilot's official GitLab backup used, the
+# address the official Mayday page writes to comma devices. Runs every 6 hours, on
+# demand, and when this file changes. A clean merge is pushed to `best`; a
 # conflicting merge is left alone and reported in the run log.
 on:
   schedule:
     - cron: '17 */6 * * *'
   workflow_dispatch:
+  push:
+    branches: [best]
+    paths: ['.github/workflows/sonata-sync-testing.yaml']
 
 permissions:
   contents: write
@@ -24,8 +30,19 @@ jobs:
         run: |
           git config user.name "sonata-sync"
           git config user.email "sonata-sync@users.noreply.github.com"
-          git remote add upstream https://github.com/StarPilotHQ/StarPilot.git
-          git fetch --depth=300 upstream testing
+          # Never go backwards: the source must contain the last upstream commit best was built on.
+          KNOWN=7970e92c408cbec9bbb1bf3923f09541f1e1d675
+          for url in https://github.com/StarPilotHQ/StarPilot.git https://gitlab.com/StarPilotHQ/starpilot.git; do
+            git remote remove upstream 2>/dev/null || true
+            git remote add upstream "$url"
+            if GIT_TERMINAL_PROMPT=0 git fetch --depth=300 upstream testing && \
+               git merge-base --is-ancestor "$KNOWN" upstream/testing; then
+              echo "Using $url: testing $(git rev-parse upstream/testing)"; break
+            fi
+            echo "::warning::$url unavailable or behind $KNOWN"
+            git remote remove upstream
+          done
+          git rev-parse --verify -q upstream/testing >/dev/null || { echo "::error::No StarPilot testing source reachable"; exit 1; }
           if git merge-base --is-ancestor upstream/testing HEAD; then
             echo "best already contains upstream testing"; exit 0
           fi
