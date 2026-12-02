@@ -10,6 +10,9 @@ MAX_SPEED_MPS = 14.
 
 
 class SignalTurnEvidence:
+  START_PROBABILITY = .6
+  KEEP_PROBABILITY = .6  # a forecast already being followed may dip to this without starting over (same by default)
+
   def __init__(self):
     self.reset()
 
@@ -66,7 +69,9 @@ class SignalTurnEvidence:
           self.reset()
           return False
       # Forecasts, rather than desireState, avoid reusing an injected desire as evidence.
-      if any(prediction[offset + direction] < .6 or prediction[offset + opposite] > .2 or
+      following = self.key is not None and key == self.key and 0 < self.model_ns <= model_ns <= self.model_ns + MAX_AGE_NS
+      floor = self.KEEP_PROBABILITY if following else self.START_PROBABILITY
+      if any(prediction[offset + direction] < floor or prediction[offset + opposite] > .2 or
              prediction[offset + int(log.Desire.laneChangeLeft)] + prediction[offset + int(log.Desire.laneChangeRight)] > .2
              for offset in (0, 8, 16)):
         self.reset()

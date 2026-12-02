@@ -387,9 +387,10 @@ Now, on the Sonata only (lateral/sonata_turn_start.py):
 - The signal (or a route instruction) alone never starts a turn.
 - With the signal on, the car starts the turn by itself and finishes it once the driving model detects the turn:
   its own forecast (not the signal fed back to it) says a turn toward the signalled side is happening now and over
-  the next seconds, held for half a second, below 15 mph, while the car is slowing or rolling below 10 mph (pulling
-  away from a stop at the line), and the model is not asking to stop. StarPilot's own check only looks while braking,
-  so it misses turns made after stopping at the line.
+  the next seconds, held for half a second, below 15 mph, and the model is not asking to stop. Once the forecast has
+  reached 60 %, a dip to 40 % does not restart the half-second count. StarPilot's own check only looks while braking
+  and restarts at every dip below 60 %, so it misses turns taken without braking, turns made after stopping at the
+  line, and turns where the forecast wavers.
 - If the model has not detected it, the driver can start the turn (pushing the wheel toward the turn, wheel at 90
   degrees or more, car already swung round 40 degrees); the car then finishes it. A swerve into a turn lane never
   counts (even at full lock it turns the car only about 31 degrees).
@@ -413,10 +414,22 @@ Checked against the owner's drives (Nov 29 - Dec 1, 44 signalled turns taken wit
   turn request active, which can colour the model's forecast, so the first drives on this build are the clean
   check: every start, finish, cancel and false alarm is logged (`sonata_turn`).
 
+Dec 2 drive ("the model did not want to turn, I started all of them"): the car was last online at 9:01 AM and the
+version that lets the model start a turn was published at 9:35 AM, so that drive ran the earlier version, where only
+the driver could start a turn. Then, replaying the rule frame by frame over 36 signalled turns from the Nov 28 - Nov 30
+drives: the Dec 2 rule (braking or below 10 mph, forecast held above 60 %) would have started 17 of 36 by itself; the
+forecast often wavers around 60 % and many turns are taken at 10-15 mph without braking. With any speed up to 15 mph
+and the 40 % dip allowance: 32 of 36, every start followed by a real turn (no false starts), and all but two within
+2 s of the car beginning to turn (the two: 4 m and 9 m before it, at a crawl). The 4 it misses: two where the model
+never got above 57 %, one where it reached 60 % for a single frame, and one taken at 16-18 mph; for those the driver
+starts the turn and the car finishes it.
+
 Tests: navigation/tests/test_sonata_turn_gate.py (signal alone at 1-19 mph; model detection starting and finishing
 a turn; a short flicker of detection; detection above 20 mph; false alarm after 50 m; a stop at the line restarting
 that count; cancelling; swerves over 9-25 m; a bend the car follows on its own; a driver-started turn; switching
-sides; route instructions 85 m to 0 m; the forecast check also looking while pulling away); lateral/tests/
+sides; route instructions 85 m to 0 m; the forecast check also looking while pulling away and up to 15 mph without
+braking; a wavering forecast kept through dips to 40 % but not one that never reaches 60 % or falls below 40 %);
+lateral/tests/
 test_sonata_turn_override.py (the real control loop: no help from the signal alone or a push of the wheel, help
 while the model makes the turn, letting go when it ends, steering against ends it until re-signalled); the press
 guard in test_sonata_predictor.py.

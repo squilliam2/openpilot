@@ -295,3 +295,43 @@ def test_sonata_forecast_also_looks_when_pulling_away_slowly():
   stopping = forecast_sm(3., -1.)
   stopping['longitudinalPlan'].shouldStop = True
   assert sonata_check.context(stopping, NOW) is None
+
+
+def forecast_frames(check, left_turn_probabilities, speed=5.4, accel=0.):
+  """Feeds a forecast check one driving-model frame every 50 ms; returns what it said after each frame."""
+  out = []
+  for i, p in enumerate(left_turn_probabilities):
+    now = NOW + i * 50_000_000
+    sm = forecast_sm(speed, accel)
+    sm.logMonoTime = dict.fromkeys(SERVICES, now)
+    sm.recv_time = dict.fromkeys(SERVICES, now / 1e9)
+    sm['longitudinalPlan'].modelMonoTime = now
+    horizon = [1. - p, p, 0., 0., 0., 0., 0., 0.]
+    model = NS(meta=NS(desirePrediction=horizon * 4, laneChangeState=log.LaneChangeState.off), timestampEof=now,
+               action=NS(shouldStop=False))
+    out.append(check.observe(sm, model, model_ns=now, now_ns=now, now_boot_ns=now, valid=True, enabled=True))
+  return out
+
+
+def test_sonata_forecast_keeps_counting_through_a_dip():
+  from openpilot.starpilot.lateral.signal_turn import SignalTurnEvidence
+  from openpilot.starpilot.lateral.sonata_turn_start import SonataTurnForecast
+  wavering = [.65, .62, .55, .48, .58, .61, .52, .45, .5, .57, .6, .53, .49, .55, .62, .58]  # a real-turn shape
+  sonata = forecast_frames(SonataTurnForecast(), wavering)
+  assert all(sonata[2:])  # confirmed after 100 ms and kept through the dips
+  assert not any(forecast_frames(SignalTurnEvidence(), wavering)[3:])  # StarPilot's check starts over at every dip
+  # Never reaching 60 % never counts, and a drop below 40 % starts over.
+  assert not any(forecast_frames(SonataTurnForecast(), [.55] * 20))
+  dropped = forecast_frames(SonataTurnForecast(), [.65, .62, .6, .35, .5, .55])
+  assert dropped[2] and not any(dropped[3:])
+
+
+def test_sonata_forecast_looks_up_to_15_mph_without_braking():
+  from openpilot.starpilot.lateral.signal_turn import SignalTurnEvidence
+  from openpilot.starpilot.lateral.sonata_turn_start import SonataTurnForecast
+  rolling_13_mph = forecast_sm(13 * 0.44704, 0.)
+  assert SonataTurnForecast().context(rolling_13_mph, NOW) == (1, -1)
+  assert SignalTurnEvidence().context(rolling_13_mph, NOW) is None
+  assert SonataTurnForecast().context(forecast_sm(16 * 0.44704, 0.), NOW) is None
+  assert SonataTurnForecast().context(forecast_sm(16 * 0.44704, -1.), NOW) == (1, -1)  # braking: as StarPilot (the turn
+  # start itself still waits for 15 mph)

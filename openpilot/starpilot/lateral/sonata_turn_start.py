@@ -4,8 +4,9 @@ The turn signal alone never starts a turn (StarPilot asks the driving model to "
 below 20 mph, which is what made the car cut across solid lines before the end of the road). With the signal on, the
 car starts the turn by itself only when the driving model itself detects the turn: its own forecast (not the signal
 fed back to it) says a turn toward the signalled side is happening now and over the next seconds, held for 0.5 s,
-below 15 mph, while the car is slowing or rolling below 10 mph (pulling away from a stop at the turn), and not
-stopping (SonataTurnForecast below; StarPilot's own check only looks while braking). The driver
+below 15 mph, and not stopping (SonataTurnForecast below; StarPilot's own check only looks while braking). Once the
+forecast has reached 60 %, a dip to 40 % does not restart the 0.5 s count (the forecast wavers around 60 % in many real
+turns). The driver
 can also start it: pushing the wheel toward the turn with the wheel at 90 degrees or more and the car already swung
 round 40 degrees (a lane change or swerve never does both). Either way the car then finishes the turn.
 
@@ -20,9 +21,14 @@ import math
 
 from openpilot.starpilot.lateral.signal_turn import MAX_AGE_NS, MAX_SPEED_MPS, SignalTurnEvidence
 
-FORECAST_ROLLING_MPS = 10 * 0.44704
 # Owner's drives (Nov 29 - Dec 1): the one model detection that came 15 m early was at 18 mph; turns are taken slower.
 MODEL_MAX_SPEED = 15 * 0.44704
+# Owner's drives (Nov 28 - Nov 30, 36 signalled turns): looking only while braking or below 10 mph, with the
+# forecast held above 60 %, the car would have started 17 of them by itself. Looking at any speed up to 15 mph and
+# letting a followed forecast dip to 40 %: 32 of 36, still no start that was not followed by a turn, and all but
+# two within 2 s of the turn (those two: 4 m and 9 m before it, at a crawl).
+FORECAST_ROLLING_MPS = MODEL_MAX_SPEED
+FORECAST_KEEP_PROBABILITY = .4
 MODEL_HOLD_NS = 500_000_000
 START_ANGLE_DEG = 90.
 START_HEADING_DEG = 40.
@@ -138,8 +144,9 @@ class SonataTurnStart:
 
 class SonataTurnForecast(SignalTurnEvidence):
   """StarPilot's turn forecast check (the driving model's own prediction, not the signal fed back to it), which only
-  looks while braking. On the Sonata it also looks while rolling below 10 mph, so a turn made after stopping at the
-  line (stop sign, red light, waiting for traffic) can be detected as the car pulls away."""
+  looks while braking. On the Sonata it looks at any speed up to 15 mph (turns taken without braking, and pulling away
+  from the line), and a forecast it is already following may dip to 40 % without starting the count over."""
+  KEEP_PROBABILITY = FORECAST_KEEP_PROBABILITY
   def context(self, sm, now_ns):
     try:
       car, control, device, plan = (sm[name] for name in ('carState', 'carControl', 'deviceState', 'longitudinalPlan'))
