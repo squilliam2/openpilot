@@ -1,5 +1,5 @@
 {
- "active": true,
+ "active": false,
  "pending": "r026a",
  "phase": "a",
  "x": [
@@ -707,5 +707,6 @@
  ],
  "history": [
   3.503458206649295
- ]
+ ],
+ "stopped": "paused for round 7 (new controller options and the lane-change shake measurement)"
 }
