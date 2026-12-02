@@ -127,3 +127,55 @@ def test_turn_torque_boost_is_off_while_and_just_after_the_driver_touches_the_wh
   plain = policy.feedforward(1.0, 2.0, 0.0, 4.0)
   assert plain < boosted
   assert plain == pytest.approx(boosted / shaping.turn_demand_scale(2.0, 4.0))
+
+
+def largest_step(outputs):
+  return max(abs(b - a) for a, b in zip(outputs, outputs[1:], strict=False))
+
+
+def test_crawl_torque_smoothing_steadies_the_command_and_is_off_from_10_mph(monkeypatch):
+  assert shaping.output_smoothing(1.0) > 0.05 and shaping.output_smoothing(0.0) == shaping.output_smoothing(1.0)
+  assert shaping.output_smoothing(4.5) == shaping.output_smoothing(30.0) == 0.0
+  lac, smoothed, _ = drive(1.0)
+  monkeypatch.setattr(shaping, 'SONATA_OUTPUT_SMOOTH', [0.0] * len(shaping.SONATA_OUTPUT_SMOOTH_SPEEDS))
+  _, plain, _ = drive(1.0)
+  assert largest_step(smoothed) < largest_step(plain)
+  assert all(math.isfinite(x) and abs(x) <= lac.steer_max for x in smoothed)
+  # From 10 mph up nothing changes.
+  _, faster_plain, _ = drive(4.5)
+  monkeypatch.undo()
+  _, faster_now, _ = drive(4.5)
+  assert faster_now == faster_plain
+
+
+def test_crawl_torque_smoothing_lets_go_at_once_when_the_driver_takes_over():
+  lac, _, _ = drive(1.0, frames=150 + int(shaping.SONATA_PRESS_RESET_S / DT_CTRL) + 5, pressed_at=150)
+  assert lac.starpilot_extension.policy.output_filter is None
+  lac, vm = controller()
+  policy = lac.starpilot_extension.policy
+  cs = structs.CarState.new_message()
+  cs.vEgo = 1.0
+  lac.update(True, cs, vm, SimpleNamespace(angleOffsetDeg=0.0, roll=0.0), False, 0.01, False, 0.3)
+  assert policy.output_filter is not None
+  lac.update(False, cs, vm, SimpleNamespace(angleOffsetDeg=0.0, roll=0.0), False, 0.01, False, 0.3)
+  assert policy.output_filter is None  # disengaged: nothing carried over to the next engagement
+
+
+def test_curve_look_ahead_only_in_curves_and_only_above_city_speeds():
+  assert shaping.curve_lead(30.0, 0.0) < 0.05 * max(shaping.SONATA_CURVE_LEAD)  # straight road: (almost) off
+  assert shaping.curve_lead(30.0, 1.0) == pytest.approx(float(np.interp(30.0, shaping.SONATA_CURVE_LEAD_SPEEDS, shaping.SONATA_CURVE_LEAD)), rel=0.01)
+  assert shaping.curve_lead(5.0, 2.0) == 0.0  # town speeds: off
+  assert all(0.0 <= shaping.curve_lead(v, a) <= 0.05 for v in (0.0, 10.0, 20.0, 40.0) for a in (-3.0, 0.5, 3.0))
+
+
+def test_straight_road_predictor_scale_is_full_strength_in_turns():
+  for v in (1.0, 4.5, 7.0):
+    low = float(np.interp(v, shaping.SONATA_PREDICTOR_SPEEDS, shaping.SONATA_PREDICTOR_STRAIGHT_SCALE))
+    assert low <= shaping.predictor_demand_scale(0.0, v) <= low + 0.05 * (1.0 - low)  # straight road: (almost) the knot
+    assert shaping.predictor_demand_scale(0.05 * v * v, v) > 0.999  # a tight turn (20 m radius)
+  assert shaping.predictor_demand_scale(0.0, 20.0) == 1.0
+
+
+def test_look_ahead_on_slow_changes_is_bounded():
+  for v in np.linspace(0.0, 40.0, 41):
+    assert 0.0 <= shaping.expected_lead(v) <= 0.2

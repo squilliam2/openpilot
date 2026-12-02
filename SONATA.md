@@ -373,6 +373,56 @@ Validation (constants exactly as written, vs StarPilot; round 5 in brackets):
 Still behind StarPilot in the simulator: 5-10 mph straight-road weave (+3.0 %), 10-27 mph straight weave and
 tracking (under +1 %), highway lane-change wheel wobble (+1.9 %), 6 of 71 tight-turn cases. Tuning continues.
 
+## Rounds 7 and 8 (Dec 2): on the car
+
+What changed (lateral/sonata_shaping.py and sonata_policy.py; every new piece is 0 = off, and the search chose how much):
+- Crawling (under about 5 mph): the final steering torque is smoothed over about 0.12 s, so it changes less abruptly
+  for the same accuracy. Off from 10 mph, and it lets go at once when the driver takes the wheel.
+- Highway curves (from about 30 mph): the controller looks a little further ahead (6-12 ms) while in a curve,
+  so it is not late into and out of bends. Off on straight roads.
+- Slow changes in the requested path: a small look-ahead gives back the time lost to the smoothing that keeps
+  speed-bump jolts out.
+- Around 10 mph on near-straight roads the delay compensation is turned down to about a third (it answered every
+  small wiggle); in curves and turns it stays at full strength.
+- All the existing settings re-tuned together with these (search series u, GitHub).
+
+Checked as written in the file (not just inside the search), against StarPilot's controller with the owner's
+current settings, over all 98 areas: none worse than StarPilot; 77 at least 5 % better; 89 at least 2 % better.
+Negative = better than StarPilot.
+
+| speed | road | centering | ping-pong | wobble | path following | torque changes | curve drift |
+|---|---|---|---|---|---|---|---|
+| 1-5 mph | straight | -25 % | -9 % | -49 % | -43 % | -34 % | - |
+| 1-5 mph | curves | -13 % | -8 % | -50 % | -44 % | -33 % | -11 % |
+| 5-10 mph | straight | -7 % | -2 % | -41 % | -33 % | -41 % | - |
+| 5-10 mph | curves | -47 % | -37 % | -50 % | -44 % | -26 % | -46 % |
+| 5-10 mph | turns | -55 % | -50 % | -40 % | -34 % | -27 % | -56 % |
+| 10-27 mph | straight | -0.4 % | -0.2 % | -3 % | -0.7 % | -19 % | - |
+| 10-27 mph | curves | -1.0 % | -3 % | -3 % | -2 % | -14 % | -2 % |
+| 27-45 mph | straight | -12 % | -5 % | -5 % | -2 % | -4 % | - |
+| 27-45 mph | curves | -58 % | -48 % | -14 % | -7 % | -7 % | -56 % |
+| 45-72 mph | straight | -15 % | -7 % | -9 % | -2 % | -12 % | - |
+| 45-72 mph | curves | -57 % | -44 % | -14 % | -2 % | -7 % | -53 % |
+| 72-90 mph | straight | -12 % | -7 % | -9 % | -1 % | -12 % | - |
+| 72-90 mph | curves | -45 % | -27 % | -10 % | -2 % | -3 % | -41 % |
+
+| scenario | worst position error | ping-pong | unasked wobble |
+|---|---|---|---|
+| lane change | -18 % | -17 % | -8 % |
+| hairpin | -28 % | -23 % | -32 % |
+| ramp | -33 % | -28 % | -28 % |
+| winding | -15 % | -37 % | -20 % |
+| gusts | -5 % | -2 % | -11 % |
+| banked | -17 % | -10 % | -20 % |
+| speed bump (peak sideways jolt / wheel speed / torque changes) | -18 % | -26 % | -17 % 
+
+Not yet where the owner wants them (5 % better everywhere, never under 2 %): straight roads at 10-27 mph are only
+0.2-0.7 % better on centering, ping-pong and path following (both controllers already stay within about 1 cm of the
+lane centre there; what is left is mostly the driving model's own small path noise). Under 2 % better also: highway
+straight path following (1.3-1.5 %), 10-27 mph turn and curve stress (1.7 %), 5-10 mph straight ping-pong (1.8 %),
+10-27 mph curves path following (1.9 %). The search keeps running (series u, now with extra set points at 10 and
+16 mph); later results replace these settings only after the same check.
+
 ## Turns with the signal (Dec 2): the model must detect the turn
 
 The owner's report: with the StarPilot controller, switching on the turn signal below 20 mph made the car start
