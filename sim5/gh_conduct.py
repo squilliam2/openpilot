@@ -8,15 +8,16 @@ Stops by itself (the owner's rule: run only until the Sonata controller is clear
   areas scored (1-90 mph by speed band and road shape, turn and curve stress, every road scenario: lane changes,
   roundabouts, hairpins, ramps, winding roads, gusts, banked curves, speed bumps), so no area is ahead only by a
   hair that rounding or noise could undo; or
-- no longer improving: the last STALL_ITERS iterations together improved the score by less than STALL_GAIN, so
-  more of the same search would only burn time (a person then decides what to try next).
+- no longer improving: the last STALL_ITERS iterations together improved the score by less than STALL_GAIN, even
+  after taking bigger steps MAX_KICKS times to get out of a local best (the owner: keep tuning until the best values
+  are found, since tuning one area moves others).
 State lives on branch sim-results under conductor/ (state.json, log.txt, best.json).
 Usage: gh_conduct.py <finished round file> <sim-results checkout> <next round file to write>
 Exit 0: a next round was written. Exit 3: nothing to do (not a conducted round, stopped, or finished)."""
 import sys, os, json, time
 import numpy as np
 sys.path.insert(0, '/home/claude/sim5')
-import opt15 as O
+import opt16 as O
 
 N = len(O.NAMES)
 TARGET_MARGIN = 0.05  # owner: 5 % better than StarPilot in every area if possible (never accept under 2 %)
@@ -62,6 +63,10 @@ def main(round_path, res_dir, next_path):
     print('no conductor state'); return 3
   st = json.load(open(st_path))
   rd = json.load(open(round_path))
+  # A search started with fewer settings carries on: new settings start at 0 (no change), with a normal step.
+  st['x'] = O.pad(st['x']); st['steps'] = list(map(float, st['steps'])) + [1.0] * (N - len(st['steps']))
+  for c in rd['candidates']:
+    c['x'] = O.pad(c['x'])
   if not st.get('active') or rd['round'] != st.get('pending'):
     print('not a conducted round:', rd['round'], st.get('pending'), st.get('active')); return 3
   log_lines = []
