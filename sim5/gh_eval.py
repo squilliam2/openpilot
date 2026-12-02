@@ -24,7 +24,7 @@ def main(round_path, chunk, chunks, out):
     mine = flat[chunk::chunks]
     def unit(c, t, i):
       kind = 'old' if c.get('kind') == 'old' else 'sonata'
-      over = None if kind == 'old' else O.overrides(c['x'])
+      over = None if kind == 'old' else (c['over'] if 'over' in c else O.overrides(c['x']))
       coords = F.STARPILOT_COORDS if kind == 'old' else None
       tag = {'turns': 'stress', 'scen': 'scen'}.get(t, 'full')
       return (tag, kind, over, coords, sets[t][i])
