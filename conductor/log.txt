@@ -99,3 +99,4 @@ iter 6: current objective 3.4229 penalty 0.877 areas worse 0
   round u006b: 35/35 candidates
   accepted rand11: objective 3.4196 penalty 0.877 areas worse 0 worst ['10-27mph', 'straight', 'pingpong'] -0.20%
   closest area to StarPilot: -0.20% (target: -5.0% or better everywhere, never worse than -2%); areas not yet 5% better: 22, not yet 2% better: 9
+=== v series (owner, Dec 2): 11 narrower speed bands (1-5, 5-10, 10-15, 15-20, 20-27, 27-35, 35-45, 45-55, 55-65, 65-75, 75-90 mph), each with 2+ test speeds (11 new speeds, turns also at 12 and 15 mph), 162 areas; steering-strength set points added at 34 and 56 mph (80 settings). Start (u006b point): objective 6.7608, behind StarPilot in 11 areas
