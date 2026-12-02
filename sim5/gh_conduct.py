@@ -3,6 +3,12 @@ local machine. Same rules as the local orchestrator (sim5/gh_cd.py): round a tri
 in both directions; round b tries combinations of the improving moves and keeps the best if it beats the current
 point. Nothing here touches the car software; a result is only shipped after a separate validation.
 
+Stops by itself (the owner's rule: run only until the Sonata controller is clearly better than StarPilot):
+- target reached: the current point is better than StarPilot in every one of the ~98 areas scored (1-90 mph by
+  speed band and road shape, turn and curve stress, every road scenario: lane changes, roundabouts, hairpins,
+  ramps, winding roads, gusts, banked curves, speed bumps); or
+- no longer improving: the last STALL_ITERS iterations together improved the score by less than STALL_GAIN, so
+  more of the same search would only burn time (a person then decides what to try next).
 State lives on branch sim-results under conductor/ (state.json, log.txt, best.json).
 Usage: gh_conduct.py <finished round file> <sim-results checkout> <next round file to write>
 Exit 0: a next round was written. Exit 3: nothing to do (not a conducted round, stopped, or finished)."""
@@ -12,6 +18,8 @@ sys.path.insert(0, '/home/claude/sim5')
 import opt13 as O
 
 N = len(O.NAMES)
+STALL_ITERS = 5
+STALL_GAIN = 0.005  # 0.5 % of the score
 LIM = np.array([10.0 if name.startswith('tdb') else 5.0 if name.startswith('es') else 4.0 for name in O.NAMES])
 
 
@@ -70,7 +78,7 @@ def main(round_path, res_dir, next_path):
     if st['phase'] == 'a' and 'x' not in res:
       log('  the current point failed to evaluate; stopping'); st['active'] = False
     elif st['phase'] == 'a':
-      f = res['x']['f']; st['f'] = f
+      f = res['x']['f']; st['f'] = f; st['current_tab'] = res['x']['tab']
       log(f'iter {it}: current objective {f:.4f} penalty {res["x"]["pen"]:.3f} areas worse {worse_count(res["x"])}')
       best = {}
       for cid, c in res.items():
@@ -95,13 +103,24 @@ def main(round_path, res_dir, next_path):
     else:
       cid, c = min(((cid, c) for cid, c in res.items() if cid in cands), key=lambda kv: kv[1]['f'])
       if c['f'] < st['f'] - 1e-4:
-        x = cands[cid]; st['f'] = c['f']; st['x'] = x.tolist()
+        x = cands[cid]; st['f'] = c['f']; st['x'] = x.tolist(); st['current_tab'] = c['tab']
         worst = max(c['tab'], key=lambda row: row[-1])
         log(f'  accepted {cid}: objective {c["f"]:.4f} penalty {c["pen"]:.3f} areas worse {worse_count(c)} worst {worst[:3]} {100 * (worst[-1] - 1):+.2f}%')
         json.dump({'f': c['f'], 'x': x.tolist(), 'overrides': O.overrides(x), 'pen': c['pen'], 'tab': c['tab'], 'round': rd['round']},
                   open(f'{res_dir}/conductor/best.json', 'w'), indent=1)
       else:
         log(f'  no combination beat the current point (best {cid} {c["f"]:.4f})')
+    if nxt is None and st.get('active'):
+      # End of an iteration: check the owner's stop rules before starting another.
+      cur = st.get('current_tab')
+      hist = st.setdefault('history', [])
+      hist.append(st['f'])
+      if cur is not None and worse_count({'tab': cur}) == 0:
+        log(f'TARGET REACHED: better than StarPilot in all {len(cur)} areas (score {st["f"]:.4f}); stopping')
+        st['active'] = False; st['stopped'] = 'target reached'
+      elif len(hist) > STALL_ITERS and hist[-1 - STALL_ITERS] - hist[-1] < STALL_GAIN * hist[-1 - STALL_ITERS]:
+        log(f'no longer improving: {STALL_ITERS} iterations gained {100 * (1 - hist[-1] / hist[-1 - STALL_ITERS]):.2f} %; stopping')
+        st['active'] = False; st['stopped'] = 'no longer improving'
     if nxt is None and st.get('active'):
       it += 1; st['it'] = it; st['phase'] = 'a'
       if it > st.get('max_it', 200):
