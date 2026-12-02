@@ -67,10 +67,19 @@ def bias_schedule(kind, v, T, p, prof):
 BUMP_T = 8.0
 
 def bump_request(v, T, p):
-  """Body pitch after the bump moves the camera, so the model's request bounces (damped ~1.5 Hz)."""
-  t = np.arange(int(T / DT) // 5 + 2) * 0.05
+  """After the bump the camera bounces: the model's request jumps from frame to frame (20 Hz) for a few seconds,
+  with one or two larger jumps (seen in the owner's drive, Nov 30: +0.07 m/s^2 in one frame at 13 mph)."""
+  n = int(T / DT) // 5 + 2
+  t = np.arange(n) * 0.05
+  rng = np.random.default_rng(int(v * 100) + int(p['request'] * 1000))
   x = np.clip(t - BUMP_T, 0, None)
-  return np.where(t >= BUMP_T, p['request'] * np.exp(-1.6 * x) * np.sin(2 * math.pi * 1.5 * x), 0.0)
+  env = np.where(t >= BUMP_T, np.exp(-x / 1.5), 0.0)
+  out = p['request'] * env * rng.standard_normal(n)
+  for k in (int((BUMP_T + 0.4) / 0.05), int((BUMP_T + 1.3) / 0.05)):
+    if k < n:
+      out[k:] += p['request'] * 1.5 * rng.choice([-1, 1]) * np.exp(-np.clip(t[k:] - t[k], 0, None) / 0.6)
+  return out
+
 
 _shaped_noise = C.shaped_noise
 def shaped_noise(n, bands, rng, dt=0.05, scale=1.0):
@@ -131,7 +140,7 @@ for v, sign, push, pl in itertools.product([12.0, 20.0, 28.0], [1, -1], [0.03, -
   SCEN.append(('banked', v, {'sign': sign, 'push': push}, pl))
 
 for v, curve, sev, pressed, pl in itertools.product([2.5, 4.0, 5.5, 7.0, 9.0, 11.0], [0.0, 0.6], ['mild', 'hard'], [False, True], PLANTS):
-  torque, request = (0.06, 0.3) if sev == 'mild' else (0.12, 0.7)
+  torque, request = (0.06, 0.025) if sev == 'mild' else (0.12, 0.05)
   SCEN.append(('speed_bump', v, {'curve': curve, 'torque': torque, 'request': request, 'kick': 1 if (v * 10) % 2 < 1 else -1,
                                  'pressed': pressed}, pl))
 
