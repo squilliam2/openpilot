@@ -78,3 +78,18 @@ def test_many_missing_segments_still_record_the_review(tmp_path):
   assert result['partial_drive'] and result['partial_segments'] == [total - missing, total]
   assert len(result['omitted_segments']) == MAX_LISTED_OMISSIONS
   assert worker.cache.latest()['result']['partial_segments'] == [total - missing, total]
+
+
+def test_long_drive_without_its_end_marker_is_still_reviewed_whole(tmp_path):
+  # Upstream (Nov 30) recovers a drive whose end marker never arrived. On best that recovery must still
+  # read every segment of a long drive (no 32-segment sample, no 180-segment cap).
+  root = tmp_path / 'logs'
+  maker = recordings.TestPartialDriveReview()
+  for number in range(LONG):
+    name, _, _ = maker.segment(root, 18, number, ending='endOfSegment')
+  params, worker = recordings.TestRouteFaultIsolation().setup_worker(str(tmp_path), name)
+  saved = fixtures.TestSavedSetupCapacity.row(1)
+  assert RouteStorage(params).save(saved, expected=None, authorized=lambda: True)
+  result = worker.run_once()
+  assert result['partial_drive'] and result['partial_segments'] == [LONG, LONG], result
+  assert result['analysis_counts']['recorded_lateral_request_rows'] == LONG * 50

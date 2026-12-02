@@ -35,8 +35,9 @@ class TestSavedTorquePage(unittest.TestCase):
   def test_retained_tune_restores_normal_and_developer_pages_and_can_save(self):
     page = self.page()
     rows = {row['label']: row for row in page['rows']}
+    # best adds the Fast Auto Tune row (default On) to this page.
     self.assertEqual(set(rows), {'Automatic Turn Initiation', 'Steering Controller', 'Turn Assist', 'Prep My Vehicle for Tuning',
-                                'Use StarPilot Auto Learn', 'Highway Smoothing'})
+                                'Use StarPilot Auto Learn', 'Highway Smoothing', 'Fast Auto Tune'})
     developer = self.page('torque/developer')
     advanced = {row['label']: row for row in developer['rows']}
     self.assertEqual(set(advanced), {'Steering Controller', 'Lat Accel', 'Friction', 'Actuator delay'})
