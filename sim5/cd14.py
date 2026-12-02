@@ -54,7 +54,8 @@ def score(r, base, idx):
     pen += max(0.0, a - 0.9) if b <= 0.9 else 0.25 * max(0.0, a - b)
   # Every area worse than StarPilot is pushed hard toward parity or better.
   above = float(sum(max(v - 1.0, 0.0) for v in tab.values()))
-  return F.objective(tab, max(unstable, 0)) + 3.0 * above + 2.0 * pen, tab, pen
+  count = sum(v > 1.0 for v in tab.values())
+  return F.objective(tab, max(unstable, 0)) + 5.0 * above + 0.03 * count + 2.0 * pen, tab, pen
 
 if __name__ == '__main__':
   pool = Pool(2)
