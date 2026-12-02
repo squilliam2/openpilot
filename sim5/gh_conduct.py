@@ -16,13 +16,14 @@ Exit 0: a next round was written. Exit 3: nothing to do (not a conducted round, 
 import sys, os, json, time
 import numpy as np
 sys.path.insert(0, '/home/claude/sim5')
-import opt14 as O
+import opt15 as O
 
 N = len(O.NAMES)
 TARGET_MARGIN = 0.05  # owner: 5 % better than StarPilot in every area if possible (never accept under 2 %)
 STALL_ITERS = 5
 STALL_GAIN = 0.005  # 0.5 % of the score
-LIM = np.array([10.0 if name.startswith('tdb') else 5.0 if name.startswith('es') else 4.0 for name in O.NAMES])
+MAX_KICKS = 4
+LIM = np.array([10.0 if name.startswith('tdb') else 5.0 if name.startswith('es') else 10.0 if name[:2] in ('kd', 'cl', 'os') and name[2:].isdigit() else 4.0 for name in O.NAMES])
 
 
 def round_a(x, steps):
@@ -125,10 +126,19 @@ def main(round_path, res_dir, next_path):
         log(f'TARGET REACHED: at least {100 * TARGET_MARGIN:.1f}% better than StarPilot in all {len(cur)} areas (score {st["f"]:.4f}); stopping')
         st['active'] = False; st['stopped'] = 'target reached'
       elif len(hist) > STALL_ITERS and hist[-1 - STALL_ITERS] - hist[-1] < STALL_GAIN * hist[-1 - STALL_ITERS]:
-        log(f'no longer improving: {STALL_ITERS} iterations gained {100 * (1 - hist[-1] / hist[-1 - STALL_ITERS]):.2f} %; stopping')
-        st['active'] = False; st['stopped'] = 'no longer improving'
+        if st.get('kicks', 0) < MAX_KICKS:
+          # Owner: keep tuning until the best values are found. Stuck in a local best: take bigger steps to get out.
+          st['kicks'] = st.get('kicks', 0) + 1
+          st['steps'] = [min(max(3.0 * s, 0.6), 1.5) for s in st['steps']]
+          st['history'] = [st['f']]
+          log(f'no longer improving: {STALL_ITERS} iterations gained {100 * (1 - hist[-1] / hist[-1 - STALL_ITERS]):.2f} %; '
+              f'taking bigger steps to break out (kick {st["kicks"]} of {MAX_KICKS})')
+        else:
+          log(f'no longer improving after {MAX_KICKS} kicks; stopping')
+          st['active'] = False; st['stopped'] = 'no longer improving'
     if nxt is None and st.get('active'):
       it += 1; st['it'] = it; st['phase'] = 'a'
+      steps = np.array(st['steps'])
       if it > st.get('max_it', 200):
         log('reached the iteration limit'); st['active'] = False
       else:

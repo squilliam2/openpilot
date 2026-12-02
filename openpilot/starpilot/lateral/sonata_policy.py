@@ -57,6 +57,7 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     self.pressed_time = 0.0
     self.released_time = shaping.SONATA_TURN_DEMAND_PRESS_HOLD  # since the driver last touched the wheel
     self.expected_filter = None
+    self.output_filter = None
     try:
       from opendbc.car.hyundai.values import CarControllerParams
       limits = CarControllerParams(cp)
@@ -133,6 +134,7 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     if not active:
       parent.pid.reset()
       self.expected_filter = None
+      self.output_filter = None
       self.curvature_buffer.append(curvature)
       self.previous_measurement = measurement
       self.measurement_filter.x = self.jerk_filter.x = 0.0
@@ -161,7 +163,7 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     raw_jerk = np.clip((future - expected) / max(delay, self.dt), -MAX_LAT_JERK_UP, MAX_LAT_JERK_UP)
     jerk = np.clip(self.jerk_filter.update(raw_jerk), -MAX_LAT_JERK_UP, MAX_LAT_JERK_UP)
     self.last_jerk = float(jerk)
-    setpoint = expected + jerk * (delay + shaping.expected_lead(cs.vEgo))
+    setpoint = expected + jerk * (delay + shaping.expected_lead(cs.vEgo) + shaping.curve_lead(cs.vEgo, expected))
     measurement = actual + correction * shaping.predictor_demand_scale(setpoint, cs.vEgo)
     unwind = (setpoint - self.previous_setpoint) / self.dt < UNWIND_D_DES_THRESHOLD and abs(setpoint) < UNWIND_LAT_ACCEL_NEAR_ZERO
     self.previous_setpoint = setpoint
@@ -190,6 +192,10 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     )
     output = apply_turn_assist(parent, cs, vm, params, curvature, output)
     output = self.output_context(output, setpoint, jerk, measurement, cs.vEgo)
+    tau = shaping.output_smoothing(cs.vEgo)
+    if tau > 0.0 and not takeover and self.output_filter is not None:
+      output = self.output_filter + (output - self.output_filter) * self.dt / (tau + self.dt)
+    self.output_filter = None if takeover else output
     if takeover:
       self.applied, self.applied_output = 0, 0.0
     else:

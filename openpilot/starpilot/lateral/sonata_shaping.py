@@ -164,6 +164,32 @@ def predictor_demand_scale(desired_lateral_accel: float, v_ego: float) -> float:
   return low + (1.0 - low) * turning
 
 
+# Round 8: in curves (not on straights, where it would only follow the request's jitter), look further ahead on
+# the filtered jerk so the car is not late into and out of bends. Seconds, per SONATA_CURVE_LEAD_SPEEDS knot, blended
+# in above SONATA_CURVE_LEAD_LAT m/s^2 of request. 0 = off.
+SONATA_CURVE_LEAD_SPEEDS = [8.0, 14.0, 25.0, 32.0]
+SONATA_CURVE_LEAD = [0.0, 0.0, 0.0, 0.0]
+SONATA_CURVE_LEAD_LAT = 0.35
+SONATA_CURVE_LEAD_WIDTH = 0.1
+
+
+def curve_lead(v_ego: float, desired_lateral_accel: float) -> float:
+  lead = float(np.clip(np.interp(max(float(v_ego), 0.0), SONATA_CURVE_LEAD_SPEEDS, SONATA_CURVE_LEAD), 0.0, 0.5))
+  if lead == 0.0:
+    return 0.0
+  return lead * _sigmoid((abs(float(desired_lateral_accel)) - SONATA_CURVE_LEAD_LAT) / SONATA_CURVE_LEAD_WIDTH)
+
+
+# Round 8: at a crawl (1-10 mph) the torque command can change quickly for little gain in accuracy; a short smoothing
+# of the final torque (time constant in seconds, per SONATA_OUTPUT_SMOOTH_SPEEDS knot) makes it steadier. 0 = off.
+SONATA_OUTPUT_SMOOTH_SPEEDS = [1.0, 2.5, 4.5]
+SONATA_OUTPUT_SMOOTH = [0.0, 0.0, 0.0]
+
+
+def output_smoothing(v_ego: float) -> float:
+  return float(np.clip(np.interp(max(float(v_ego), 0.0), SONATA_OUTPUT_SMOOTH_SPEEDS, SONATA_OUTPUT_SMOOTH), 0.0, 0.3))
+
+
 def plant_parameters(v_ego: float) -> tuple[float, float, float, float, float]:
   """(fast gain, fast tau, slow gain, slow tau, dead time) of the identified plant at this speed."""
   v = max(float(v_ego), 0.0)
