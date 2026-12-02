@@ -16,3 +16,5 @@ iter 23: current objective 3.6563 penalty 0.831 areas worse 6
   round r024a: 209/209 candidates
 iter 24: current objective 3.6154 penalty 0.819 areas worse 6
   improving single moves: 11 [('lowtaper', 3.6067), ('tdb1', 3.6125), ('ffk1', 3.6127), ('unw_l', 3.6135), ('ffk4', 3.6144), ('tdb4', 3.6147), ('tdl', 3.6147), ('ctaper', 3.6148)]
+  round r024b: 35/35 candidates
+  accepted single_best: objective 3.6067 penalty 0.822 areas worse 6 worst ['5-10mph', 'straight', 'pingpong'] +2.82%
