@@ -69,8 +69,14 @@ def analyze(windows, previous, *, permitted=lambda: True, route_order=None, comp
     _, side, phase = key.split(':')
     proposal = suggest(first, previous, side=side, phase=phase)
     replication = suggest(second, previous, side=side, phase=phase)
+    if (proposal is not None and replication is not None and proposal['parameter'] == replication['parameter']
+        and proposal['delta'] * replication['delta'] > 0 and abs(proposal['delta']) > abs(replication['delta'])):
+      # Fast Auto Tune sizes steps from the evidence: keep the training proposal within what the
+      # independent held-out windows support (the conservative rate always gives equal steps).
+      proposal = suggest(first, previous, side=side, phase=phase, max_step=abs(replication['delta']))
     agrees = (
-      proposal is not None and replication is not None and proposal['parameter'] == replication['parameter'] and proposal['delta'] == replication['delta']
+      proposal is not None and replication is not None and proposal['parameter'] == replication['parameter']
+      and proposal['delta'] * replication['delta'] > 0 and abs(proposal['delta']) <= abs(replication['delta']) + 1e-12
     )
     training_coordinates = tracking_coordinate_candidates(first, tuple(train), previous, side=side, phase=phase)
     independent_coordinates = {

@@ -265,9 +265,25 @@ def route_side(domain, side):
   return {'left': 'right', 'right': 'left'}.get(side, side) if domain == 'steering_angle' else side
 
 
-def suggest(estimate, previous, *, side, phase):
-  """A bounded NEXT-DRIVE CANDIDATE, never a confirmed tune or Params write."""
+FAST_STEP_LADDER = (0.005, 0.01, 0.02, 0.04)
+
+
+def fast_step(magnitude, ceiling):
+  """Fast Auto Tune: the largest ladder step the evidence supports, never above the per-drive ceiling."""
+  usable = [step for step in FAST_STEP_LADDER if step <= ceiling + 1e-12]
+  return max([step for step in usable if step <= magnitude + 1e-12] or [usable[0]])
+
+
+def suggest(estimate, previous, *, side, phase, max_step=None):
+  """A bounded NEXT-DRIVE CANDIDATE, never a confirmed tune or Params write.
+
+  Conservative rate (Fast Auto Tune Off): one 0.005 step, exactly as upstream. Fast Auto Tune On: the step
+  grows with the conservative end of the measured evidence (gain shortfall, extra lag, centre residual) on a
+  fixed ladder up to the 4 % per-drive ceiling; independent-window, controller/native and next-drive checks
+  are unchanged. `max_step` caps the step (used to keep a proposal within what its replication supports).
+  """
   from openpilot.starpilot.flm.canonical_surface_adapter import NAMES, coordinate_bounds
+  from openpilot.starpilot.flm.fast_tune import rate as tune_rate
 
   if (
     type(estimate) is not TrackingEstimate
@@ -280,22 +296,29 @@ def suggest(estimate, previous, *, side, phase):
   side = route_side(estimate.domain, side)
   if phase != 'center' and estimate.residual_rms > 0.25 * estimate.reference_rms:
     return None
-  name, step = None, 0.0
+  name, step, evidence = None, 0.0, 0.0
   if phase == 'center':
     floor = 0.015 if estimate.domain == 'lateral_acceleration' else 0.1
-    if estimate.error_reversal_hz >= 1.0 and estimate.residual_interval[0] >= max(floor, 0.25 * estimate.reference_rms):
+    threshold = max(floor, 0.25 * estimate.reference_rms)
+    if estimate.error_reversal_hz >= 1.0 and estimate.residual_interval[0] >= threshold:
       name = 'highway_center_taper_max' if estimate.cohort.split(':')[0] == '2' else 'center_taper_max'
-      step = 0.005
+      step, evidence = 0.005, 0.005 * estimate.residual_interval[0] / threshold
   elif phase == 'steady':
     if estimate.gain_interval[1] < 0.98:
-      name, step = 'ff_gain_' + side, 0.005
+      name, step, evidence = 'ff_gain_' + side, 0.005, 0.5 * (1.0 - estimate.gain_interval[1])
     elif estimate.gain_interval[0] > 1.02:
-      name, step = 'ff_gain_' + side, -0.005
+      name, step, evidence = 'ff_gain_' + side, -0.005, 0.5 * (estimate.gain_interval[0] - 1.0)
   elif phase == 'turn_in' and estimate.lag_interval_ns[0] >= 100_000_000 and estimate.gain_interval[1] <= 1.2:
-    name, step = 'turn_in_boost_' + side, 0.005
+    name, step, evidence = 'turn_in_boost_' + side, 0.005, 0.005 * estimate.lag_interval_ns[0] / 100_000_000
   elif phase == 'unwind' and estimate.lag_interval_ns[0] >= 100_000_000:
-    name, step = 'unwind_taper_' + side, 0.005
+    name, step, evidence = 'unwind_taper_' + side, 0.005, 0.005 * estimate.lag_interval_ns[0] / 100_000_000
   if name is None:
+    return None
+  current_rate = tune_rate()
+  if current_rate.fast:
+    ceiling = current_rate.route_step if max_step is None else min(current_rate.route_step, max_step)
+    step = (1.0 if step > 0 else -1.0) * fast_step(evidence, ceiling)
+  elif max_step is not None and abs(step) > max_step + 1e-12:
     return None
   low, high = coordinate_bounds(name)
   value = max(low, min(high, float(previous[name]) + step))
