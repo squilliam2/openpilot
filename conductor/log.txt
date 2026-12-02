@@ -38,3 +38,6 @@ iter 1: current objective 4.0731 penalty 1.001 areas worse 1
   round t001b: 45/45 candidates
   accepted top16x0.6: objective 3.8104 penalty 1.011 areas worse 0 worst ['10-27mph', 'straight', 'pingpong'] -0.16%
   closest area to StarPilot: -0.16% (target: -5.0% or better everywhere, never worse than -2%); areas not yet 5% better: 23, not yet 2% better: 14
+  round t002a: 241/241 candidates
+iter 2: current objective 3.8104 penalty 1.011 areas worse 0
+  improving single moves: 25 [('pw1', 3.7249), ('pscurv', 3.7629), ('tin_l', 3.786), ('tdb0', 3.7874), ('kp2', 3.7912), ('es3', 3.7912), ('outtaper', 3.7936), ('lead3', 3.7977)]
