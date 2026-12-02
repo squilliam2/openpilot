@@ -5,10 +5,13 @@ sys.path.insert(0, '/home/claude/sim5')
 from multiprocessing import Pool
 import cd14, frame as F, opt13 as O
 
+import lowspeed as L
+# Extreme plants for validation; registered before the worker pool starts so every worker has them.
+L.PLANTS.update({'g0.7': {'gain_scale': 0.7}, 'g1.3': {'gain_scale': 1.3}, 'late': {'delay_add': 0.08},
+                 'creep2': {'slow_tau_scale': 1.8}, 'snappy': {'slow_tau_scale': 0.6}})
+
 def validation_sets():
-  import lowspeed as L, combo as C, turns as TS, scenarios as SC
-  L.PLANTS.update({'g0.7': {'gain_scale': 0.7}, 'g1.3': {'gain_scale': 1.3}, 'late': {'delay_add': 0.08},
-                   'creep2': {'slow_tau_scale': 1.8}, 'snappy': {'slow_tau_scale': 0.6}})
+  import combo as C, turns as TS, scenarios as SC
   return {'full': F.FULL_CASES, 'extreme': F.make_cases(['g0.7', 'g1.3', 'late', 'creep2', 'snappy'], [0.15]),
           'combo': C.CASES, 'turns': TS.CASES, 'scen': SC.SCEN}
 
