@@ -3,8 +3,8 @@
 The turn signal alone never starts a turn (StarPilot asks the driving model to "turn now" the moment the signal is on
 below 20 mph, which is what made the car cut across solid lines before the end of the road). With the signal on, the
 car starts the turn by itself only when the driving model itself detects the turn: its own forecast (not the signal
-fed back to it) says a turn toward the signalled side is happening now and over the next seconds, held for 0.3 s,
-below 20 mph, while the car is slowing or rolling below 10 mph (pulling away from a stop at the turn), and not
+fed back to it) says a turn toward the signalled side is happening now and over the next seconds, held for 0.5 s,
+below 15 mph, while the car is slowing or rolling below 10 mph (pulling away from a stop at the turn), and not
 stopping (SonataTurnForecast below; StarPilot's own check only looks while braking). The driver
 can also start it: pushing the wheel toward the turn with the wheel at 90 degrees or more and the car already swung
 round 40 degrees (a lane change or swerve never does both). Either way the car then finishes the turn.
@@ -21,8 +21,9 @@ import math
 from openpilot.starpilot.lateral.signal_turn import MAX_AGE_NS, MAX_SPEED_MPS, SignalTurnEvidence
 
 FORECAST_ROLLING_MPS = 10 * 0.44704
-MODEL_MAX_SPEED = 20 * 0.44704
-MODEL_HOLD_NS = 300_000_000
+# Owner's drives (Nov 29 - Dec 1): the one model detection that came 15 m early was at 18 mph; turns are taken slower.
+MODEL_MAX_SPEED = 15 * 0.44704
+MODEL_HOLD_NS = 500_000_000
 START_ANGLE_DEG = 90.
 START_HEADING_DEG = 40.
 DRIVER_RECENT_NS = 2_000_000_000

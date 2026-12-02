@@ -114,7 +114,7 @@ def test_model_detected_turn_is_started_and_finished_by_the_car(sonata, left):
   assert set(d.hold(1., 5., 0.)) == {log.Desire.none}
   out = d.hold(1., 5., 0., forecast=True)  # the model detects the turn
   first = out.index(d.turn)
-  assert .3 <= first * .05 <= .4 and set(out[first:]) == {d.turn}
+  assert .5 <= first * .05 <= .6 and set(out[first:]) == {d.turn}
   assert owner.turn_start.reason == 'model'
   assert set(d.hold(3., 4., 220.)) == {d.turn}  # the car makes the turn; the forecast fades, the turn goes on
   assert math.degrees(owner.turn_start.turned) > 45.
@@ -130,21 +130,22 @@ def test_a_flicker_of_detection_is_not_enough(sonata):
   owner, sm = sonata
   d = Drive(owner, sm, True)
   for _ in range(20):
-    assert set(d.hold(.25, 5., 0., forecast=True)) == {log.Desire.none}
+    assert set(d.hold(.45, 5., 0., forecast=True)) == {log.Desire.none}
     assert set(d.hold(.1, 5., 0.)) == {log.Desire.none}
 
 
-def test_model_detection_above_20_mph_does_not_start_a_turn(sonata):
+def test_model_detection_above_15_mph_does_not_start_a_turn(sonata):
   owner, sm = sonata
   d = Drive(owner, sm, True)
-  assert set(d.hold(3., 25 * 0.44704, 0., forecast=True)) == {log.Desire.none}
+  for mph in (16, 18, 25):
+    assert set(d.hold(3., mph * 0.44704, 0., forecast=True)) == {log.Desire.none}
 
 
 @pytest.mark.parametrize('left', [True, False])
 def test_false_alarm_stops_after_50_m_and_stays_stopped(sonata, left):
   owner, sm = sonata
   d = Drive(owner, sm, left)
-  assert d.turn in d.hold(.5, 5., 0., forecast=True)
+  assert d.turn in d.hold(.7, 5., 0., forecast=True)
   out = d.hold(12., 5., 0.)  # no turn comes: 60 m straight
   assert d.turn in out[:150] and set(out[-30:]) == {log.Desire.none}
   assert owner.turn_start.blocked
@@ -154,13 +155,13 @@ def test_false_alarm_stops_after_50_m_and_stays_stopped(sonata, left):
   select(owner, sm, now=now)
   d = Drive(owner, sm, left)
   d.now = now
-  assert d.turn in d.hold(.5, 5., 0., forecast=True)  # a fresh signal can be detected again
+  assert d.turn in d.hold(.7, 5., 0., forecast=True)  # a fresh signal can be detected again
 
 
 def test_stopping_at_the_line_restarts_the_false_alarm_count(sonata):
   owner, sm = sonata
   d = Drive(owner, sm, True)
-  assert LEFT in d.hold(.5, 5., 0., forecast=True)  # detected while slowing toward the junction
+  assert LEFT in d.hold(.7, 5., 0., forecast=True)  # detected while slowing toward the junction
   assert set(d.hold(6., 5., 0.)) == {LEFT}  # 30 m to the line (stop-hold keeps it from turning before stopping)
   sm['carState'].standstill = True
   d.hold(3., 0., 0.)
@@ -172,7 +173,7 @@ def test_stopping_at_the_line_restarts_the_false_alarm_count(sonata):
 def test_steering_against_the_turn_cancels_it_until_the_signal_is_reset(sonata, left):
   owner, sm = sonata
   d = Drive(owner, sm, left)
-  assert d.turn in d.hold(.5, 5., 0., forecast=True)
+  assert d.turn in d.hold(.7, 5., 0., forecast=True)
   assert d.frame(5., -20., torque=-200.) == log.Desire.none
   assert owner.turn_start.event == 'cancelled'
   assert set(d.hold(3., 5., 0., forecast=True)) == {log.Desire.none}
@@ -235,7 +236,7 @@ def test_driver_starting_a_real_turn_arms_it_once_the_car_is_turning(sonata, lef
 def test_signal_switched_to_the_other_side_starts_over(sonata):
   owner, sm = sonata
   d = Drive(owner, sm, True)
-  assert LEFT in d.hold(.5, 5., 0., forecast=True)
+  assert LEFT in d.hold(.7, 5., 0., forecast=True)
   d2 = Drive(owner, sm, False)
   d2.now = d.now
   assert set(d2.hold(2., 5., 0.)) == {log.Desire.none}
@@ -258,7 +259,7 @@ def test_route_instruction_with_signal_waits_for_the_model_to_detect_the_turn(so
   for distance in (85., 60., 40., 20., 5., 0.):
     navigating(monkeypatch, distance)
     assert set(d.hold(1., 4., 0.)) == {log.Desire.none}
-  assert LEFT in d.hold(.5, 4., 0., forecast=True)
+  assert LEFT in d.hold(.7, 4., 0., forecast=True)
 
 
 def test_other_cars_keep_starpilot_route_turns(tmp_path, monkeypatch):

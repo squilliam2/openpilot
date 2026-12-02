@@ -387,8 +387,8 @@ Now, on the Sonata only (lateral/sonata_turn_start.py):
 - The signal (or a route instruction) alone never starts a turn.
 - With the signal on, the car starts the turn by itself and finishes it once the driving model detects the turn:
   its own forecast (not the signal fed back to it) says a turn toward the signalled side is happening now and over
-  the next seconds, held for 0.3 s, below 20 mph, while the car is slowing or rolling below 10 mph (pulling away
-  from a stop at the line), and the model is not asking to stop. StarPilot's own check only looks while braking,
+  the next seconds, held for half a second, below 15 mph, while the car is slowing or rolling below 10 mph (pulling
+  away from a stop at the line), and the model is not asking to stop. StarPilot's own check only looks while braking,
   so it misses turns made after stopping at the line.
 - If the model has not detected it, the driver can start the turn (pushing the wheel toward the turn, wheel at 90
   degrees or more, car already swung round 40 degrees); the car then finishes it. A swerve into a turn lane never
@@ -405,8 +405,13 @@ Now, on the Sonata only (lateral/sonata_turn_start.py):
   checked.
 - Other cars keep StarPilot's behaviour.
 
-Not yet checked against a real drive: how early the model's own detection comes before real corners (the check
-needs the owner's browser to read a drive).
+Checked against the owner's drives (Nov 29 - Dec 1, 44 signalled turns taken with the system engaged):
+- StarPilot's way started asking the model to turn a median of about 3 s (about 20 m) before the car actually
+  began to turn, and up to 50 m early - the early-turn problem the owner reported.
+- The model's own detection, where it came, was within about half a second of the car beginning to turn in most
+  turns; the one that came 15 m early was at 18 mph, hence the 15 mph limit. These drives had StarPilot's early
+  turn request active, which can colour the model's forecast, so the first drives on this build are the clean
+  check: every start, finish, cancel and false alarm is logged (`sonata_turn`).
 
 Tests: navigation/tests/test_sonata_turn_gate.py (signal alone at 1-19 mph; model detection starting and finishing
 a turn; a short flicker of detection; detection above 20 mph; false alarm after 50 m; a stop at the line restarting
