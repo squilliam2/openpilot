@@ -8,3 +8,6 @@ iter 22: current objective 3.7145 penalty 0.854 areas worse 6
   improving single moves: 17 [('tin_l', 3.675), ('tdb1', 3.683), ('ffr_r', 3.7019), ('lowtaper', 3.7035), ('tin_r', 3.7047), ('kd3', 3.7067), ('ffr_l', 3.7093), ('mct2', 3.7129)]
   round r022b: 45/45 candidates
   accepted top4x1.0: objective 3.6563 penalty 0.831 areas worse 6 worst ['5-10mph', 'straight', 'pingpong'] +2.86%
+  round r023a: 209/209 candidates
+iter 23: current objective 3.6563 penalty 0.831 areas worse 6
+  improving single moves: 20 [('lowtaper', 3.6176), ('pw0', 3.6462), ('tdb2', 3.6467), ('tin_r', 3.6489), ('kd2', 3.6515), ('unw_l', 3.6521), ('ffk2', 3.6527), ('ffk1', 3.6535)]
