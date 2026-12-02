@@ -100,7 +100,19 @@ def _update_subaru_line_visibility(prev_vis: bool | None, timer: float, prob: fl
   return False, 0.0
 
 
+def model_turn_desire_active(model_v2, direction: int) -> bool:
+  try:
+    state = model_v2.meta.desireState
+    index = int(log.Desire.turnLeft if direction < 0 else log.Desire.turnRight) if direction else None
+    return bool(index is not None and len(state) > index and state[index] > 0.5)
+  except (AttributeError, IndexError, TypeError, ValueError):
+    return False
+
+
 class Controls:
+  # Sonata only (set in __init__): the turn assist follows the model's turn or the driver, never the signal alone.
+  turn_override_ends = False
+
   def __init__(self, *, predict_lane_clearance: bool = False) -> None:
     if type(predict_lane_clearance) is not bool:
       raise TypeError("Invalid lane-clearance selection")
@@ -163,6 +175,12 @@ class Controls:
     self.desired_curvature = 0.0
     self.model_turn_assist = ModelTurnAssist()
     self.turn_unlock = TurnUnlock()
+    # Sonata (owner's car): steering against a signalled turn ends the turn assist until the signal is reset.
+    try:
+      from openpilot.starpilot.lateral.controller_selection import policy_for as _policy_for
+      self.turn_override_ends = _policy_for(self.CP) == 'sonata_hybrid'
+    except Exception:
+      self.turn_override_ends = False
     apply_sonata_turn_default(self.params, self.CP)
     self.turn_initiation_preferences = TurnInitiationPreference(self.params)
     self.subaru_twitch_guard_armed = False
@@ -613,9 +631,14 @@ class Controls:
     unlocked = self.turn_unlock.sample(CS, valid=turn_valid,
       driver_confirmed=bool(direction and not CS.standstill and CS.steeringPressed and
                             CS.steeringTorque * direction < 0 and self.curvature * direction > CURVATURE_HOLD_CONFIRM_MIN),
-      lateral_active=CC.latActive, curvature=self.curvature)
+      lateral_active=CC.latActive, curvature=self.curvature,
+      ended=bool(self.turn_override_ends and direction and CS.steeringPressed and CS.steeringTorque * direction > 0))
     automatic_turn = self.turn_initiation_preferences.sample(lane_policy_now_ns,
       signaling=bool(CS.leftBlinker or CS.rightBlinker), maneuver_active=model_v2.meta.laneChangeState != LaneChangeState.off)
+    if self.turn_override_ends and automatic_turn:
+      # Sonata: the controller only anticipates a turn the driving model is actually making, which modeld allows only
+      # after the driver has started the turn (navigation/intent.py); the signal alone never counts.
+      automatic_turn = model_turn_desire_active(model_v2, direction)
     turn_admitted = self.turn_unlock.permits(unlocked=unlocked, automatic=automatic_turn,
       lateral_ready=CC.latActive and not CS.steeringPressed and self.sm.all_checks(['modelV2', 'longitudinalPlan']),
       stopping=model_v2.action.shouldStop or long_plan.shouldStop, driver_braking=CS.brakePressed,

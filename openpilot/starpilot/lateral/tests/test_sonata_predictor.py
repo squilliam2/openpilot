@@ -114,3 +114,16 @@ def test_setpoint_echo_smoothing_removes_the_delayed_jump(monkeypatch):
       setpoints.append(log.desiredLateralAccel)
     return max(abs(b - a) for a, b in zip(setpoints[60:], setpoints[61:], strict=False))
   assert run(1.0) < 0.5 * run(0.0)
+
+
+def test_turn_torque_boost_is_off_while_and_just_after_the_driver_touches_the_wheel():
+  lac, _, _ = drive(4.0, frames=50)
+  policy = lac.starpilot_extension.policy
+  assert policy.released_time >= shaping.SONATA_TURN_DEMAND_PRESS_HOLD
+  boosted = policy.feedforward(1.0, 2.0, 0.0, 4.0)
+  lac, _, _ = drive(4.0, frames=60, pressed_at=40, pressed_until=45)
+  policy = lac.starpilot_extension.policy
+  assert 0.0 < policy.released_time < shaping.SONATA_TURN_DEMAND_PRESS_HOLD
+  plain = policy.feedforward(1.0, 2.0, 0.0, 4.0)
+  assert plain < boosted
+  assert plain == pytest.approx(boosted / shaping.turn_demand_scale(2.0, 4.0))

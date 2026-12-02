@@ -65,6 +65,9 @@ SONATA_TURN_DEMAND_SPEEDS = [2.0, 5.0, 9.0, 14.0, 22.0, 32.0]
 SONATA_TURN_DEMAND_BOOST = [0.6493, 0.3017, 0.07629, 0.0, 0.1804, 0.0]
 SONATA_TURN_DEMAND_LAT = 1.114
 SONATA_TURN_DEMAND_LAT_WIDTH = 0.2
+# The boost only follows a turn the driving model already asks for; it never starts one. It is also off while the
+# driver is touching the wheel and for this long afterwards, so it never adds force against the driver.
+SONATA_TURN_DEMAND_PRESS_HOLD = 1.0
 # Setpoint echo smoothing. The predictive setpoint is the request from one actuator delay ago plus the filtered
 # request jerk times the delay. A sudden 20 Hz jump in the model's request (the camera bounce after a speed bump)
 # therefore comes back one delay later as a sharp jump of almost the same size, because the delayed request jumps
@@ -206,7 +209,7 @@ def ff_gain(v_ego: float) -> float:
   return float(np.interp(max(float(v_ego), 0.0), SONATA_FF_GAIN_SPEEDS, SONATA_FF_GAIN))
 
 
-def get_ff_scale(desired_lateral_accel: float, desired_lateral_jerk: float, v_ego: float) -> float:
+def get_ff_scale(desired_lateral_accel: float, desired_lateral_jerk: float, v_ego: float, turn_boost: bool = True) -> float:
   if desired_lateral_accel == 0.0:
     return ff_gain(v_ego)
   abs_accel = abs(desired_lateral_accel)
@@ -218,7 +221,8 @@ def get_ff_scale(desired_lateral_accel: float, desired_lateral_jerk: float, v_eg
   turn_in = 1.0 + _side(desired_lateral_accel, SONATA_TURN_IN_BOOST_LEFT, SONATA_TURN_IN_BOOST_RIGHT) * max(phase, 0.0) * low_speed
   unwind = 1.0 - (_side(desired_lateral_accel, SONATA_UNWIND_TAPER_LEFT, SONATA_UNWIND_TAPER_RIGHT) *
                   max(-phase, 0.0) * (0.35 + 0.65 * low_speed))
-  return (1.0 - base_reduction) * turn_in * max(unwind, 0.0) * ff_gain(v_ego) * turn_demand_scale(desired_lateral_accel, v_ego)
+  boost = turn_demand_scale(desired_lateral_accel, v_ego) if turn_boost else 1.0
+  return (1.0 - base_reduction) * turn_in * max(unwind, 0.0) * ff_gain(v_ego) * boost
 
 
 def turn_demand_scale(desired_lateral_accel: float, v_ego: float) -> float:
