@@ -29,7 +29,8 @@ def main(round_path, chunk, chunks, out):
       tag = {'turns': 'stress', 'scen': 'scen'}.get(t, 'full')
       return (tag, kind, over, coords, sets[t][i])
     res = pool.map(cd14.job, [unit(c, t, i) for c, t, i in mine], chunksize=2)
-    keep = ('center_peak', 'center_rms', 'curve_drift', 'pingpong', 'wobble', 'track_rms', 'torque_rate', 'wide', 'torque_mean_turn', 'at_limit')
+    keep = ('center_peak', 'center_rms', 'curve_drift', 'pingpong', 'wobble', 'track_rms', 'torque_rate', 'wide', 'torque_mean_turn', 'at_limit',
+            'bump_peak', 'bump_wheel_rate', 'bump_torque_rate')
     result = {'units': [[c['id'], t, i, {k: m[k] for k in keep if k in m}] for (c, t, i), m in zip(mine, res)]}
   elif rd['mode'] == 'base':
     flat = [(t, i) for t in cd14.SETS for i in range(len(cd14.SETS[t]))]
