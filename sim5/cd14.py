@@ -46,10 +46,15 @@ def score(r, base, idx):
   tab.update({(k[1], k[0], 'peak_error'): float(np.exp(np.mean(np.log(v)))) for k, v in rows.items()})
   tab.update(SC.table(g('scen', r), g('scen', base), cases('scen')))
   unstable = sum(m['center_peak'] >= 1e3 for m in g('full', r)) - sum(b['center_peak'] >= 1e3 for b in g('full', base))
-  pen = (float(sum(max(0.0, min(a['center_peak'], 3.0) - max(1.3, b['center_peak'])) for a, b in zip(g('robust', r), g('robust', base))))
-         + float(sum(max(0.0, min(a['center_peak'], 3.0) - max(0.9, b['center_peak'])) for a, b in zip(g('stress', r), g('stress', base))))
-         + SC.penalty(g('scen', r), g('scen', base)))
-  return F.objective(tab, max(unstable, 0)) + 2.0 * pen, tab, pen
+  pen = float(sum(max(0.0, min(a['center_peak'], 3.0) - max(1.3, b['center_peak'])) for a, b in zip(g('robust', r), g('robust', base))))
+  for a, b in list(zip(g('stress', r), g('stress', base))) + list(zip(g('scen', r), g('scen', base))):
+    a, b = min(a['center_peak'], 3.0), min(b['center_peak'], 3.0)
+    # Leaving the lane where StarPilot stays in it counts fully; where both leave it (past the torque
+    # limit), going further than StarPilot counts a quarter.
+    pen += max(0.0, a - 0.9) if b <= 0.9 else 0.25 * max(0.0, a - b)
+  # Every area worse than StarPilot is pushed hard toward parity or better.
+  above = float(sum(max(v - 1.0, 0.0) for v in tab.values()))
+  return F.objective(tab, max(unstable, 0)) + 3.0 * above + 2.0 * pen, tab, pen
 
 if __name__ == '__main__':
   pool = Pool(2)
