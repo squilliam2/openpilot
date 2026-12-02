@@ -10,10 +10,6 @@ on:
 permissions:
   contents: write
 
-concurrency:
-  group: sim-lab
-  cancel-in-progress: false
-
 jobs:
   eval:
     if: github.repository == 'squilliam2/openpilot'

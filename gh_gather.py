@@ -8,6 +8,8 @@ if rd['mode'] == 'base':
     for t, i, m in p['base']:
       base.setdefault(t, {})[str(i)] = m
   out['base'] = base
+elif rd['mode'] == 'validate':
+  out['units'] = [u for p in parts for u in p['units']]
 else:
   out['candidates'] = [c for p in parts for c in p['candidates']]
 json.dump(out, open(sys.argv[3], 'w'))
