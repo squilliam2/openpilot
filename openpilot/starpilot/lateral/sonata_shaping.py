@@ -144,6 +144,26 @@ def predictor_weight(v_ego: float) -> float:
   return float(np.interp(max(float(v_ego), 0.0), SONATA_PREDICTOR_SPEEDS, SONATA_PREDICTOR_WEIGHT))
 
 
+# Round 7: the predictor's delay compensation is what lets slow turns track tightly, but on a near-straight road it
+# also answers every small wiggle in the request and adds a slow weave around 10 mph. When the request is close to
+# straight (curvature under about SONATA_PREDICTOR_STRAIGHT_CURV, i.e. a radius over ~80 m) it is scaled by
+# SONATA_PREDICTOR_STRAIGHT_SCALE (per SONATA_PREDICTOR_SPEEDS knot; 1 = the same as in turns), blending back to
+# full strength in curves and turns.
+SONATA_PREDICTOR_STRAIGHT_SCALE = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+SONATA_PREDICTOR_STRAIGHT_CURV = 0.012
+SONATA_PREDICTOR_STRAIGHT_CURV_WIDTH = 0.003
+
+
+def predictor_demand_scale(desired_lateral_accel: float, v_ego: float) -> float:
+  v = max(float(v_ego), 0.0)
+  low = float(np.clip(np.interp(v, SONATA_PREDICTOR_SPEEDS, SONATA_PREDICTOR_STRAIGHT_SCALE), 0.0, 1.0))
+  if low == 1.0:
+    return 1.0
+  curvature = abs(float(desired_lateral_accel)) / max(v * v, 1.0)
+  turning = _sigmoid((curvature - SONATA_PREDICTOR_STRAIGHT_CURV) / SONATA_PREDICTOR_STRAIGHT_CURV_WIDTH)
+  return low + (1.0 - low) * turning
+
+
 def plant_parameters(v_ego: float) -> tuple[float, float, float, float, float]:
   """(fast gain, fast tau, slow gain, slow tau, dead time) of the identified plant at this speed."""
   v = max(float(v_ego), 0.0)
@@ -260,6 +280,19 @@ def get_friction_threshold(v_ego: float, desired_lateral_accel: float) -> float:
 
 def expected_smoothing(v_ego: float) -> float:
   return float(np.clip(np.interp(max(float(v_ego), 0.0), SONATA_EXPECTED_SMOOTH_SPEEDS, SONATA_EXPECTED_SMOOTH), 0.0, 1.0))
+
+
+# Round 7: blending the delayed request through the 1.2 Hz filter (above) makes slow changes arrive a little late
+# (about smoothing x 0.13 s), which adds a slow weave at 10-27 mph. Looking ahead by that much more on the filtered
+# jerk gives the time back for slow changes, while a sudden jump (a bump) stays smoothed because the jerk is filtered.
+# Per speed knot of SONATA_EXPECTED_SMOOTH_SPEEDS: 0 = off, 1 = the whole lag given back.
+SONATA_EXPECTED_SMOOTH_TAU = 1.0 / (2.0 * math.pi * 1.2)
+SONATA_EXPECTED_LEAD = [0.0, 0.0, 0.0, 0.0]
+
+
+def expected_lead(v_ego: float) -> float:
+  lead = float(np.clip(np.interp(max(float(v_ego), 0.0), SONATA_EXPECTED_SMOOTH_SPEEDS, SONATA_EXPECTED_LEAD), 0.0, 2.0))
+  return lead * expected_smoothing(v_ego) * SONATA_EXPECTED_SMOOTH_TAU
 
 
 def request_tau(v_ego: float, requested_lateral_accel: float, raw_jerk: float, deviation: float = 0.0) -> float:

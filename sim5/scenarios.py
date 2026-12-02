@@ -175,6 +175,11 @@ def job(a):
 _metrics = C.metrics
 def metrics(ys, acts, dess, tqs, road, skip=4.0):
   m = _metrics(ys, acts, dess, tqs, road, skip)
+  # Round 7: shake the road did not ask for. A lane change or a hairpin itself has most of its motion at 0.25-0.8 Hz,
+  # inside the 0.4-3 Hz "wobble" band, so a car that carries out more of the asked-for manoeuvre scored as more
+  # wobbly. This measures the 0.4-3 Hz motion of (actual - asked for) instead.
+  k = int(skip / C.DT)
+  m['unasked_wobble'] = C.band_rms(np.asarray(acts)[k:] - np.asarray(road)[k:], 0.4, 3.0)
   if TS.CUR.get('bump'):
     k0, k1 = int(BUMP_T / DT), int((BUMP_T + 4.0) / DT)
     m['bump_wheel_rate'] = float(np.sqrt(np.mean((np.diff(acts[k0:k1]) / DT) ** 2)))
@@ -189,7 +194,7 @@ def table(ms, base, cases=SCEN):
   for c, a, b in zip(cases, ms, base):
     if a['center_peak'] > 1.5 and b['center_peak'] > 1.5:
       continue
-    metrics = (('peak_error', 0.05), ('pingpong', 0.002), ('wobble', 0.003))
+    metrics = (('peak_error', 0.05), ('pingpong', 0.002), ('unasked_wobble', 0.003))
     if c[0] == 'speed_bump':
       metrics = (('bump_peak', 0.02), ('bump_wheel_rate', 0.05), ('bump_torque_rate', 0.05))
     for metric, eps in metrics:

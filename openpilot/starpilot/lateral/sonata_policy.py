@@ -127,7 +127,8 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     self.released_time = 0.0 if cs.steeringPressed else self.released_time + self.dt
     # A short pressed blip (a bump jolting the column) keeps the predictor running; a real takeover resets it.
     takeover = cs.steeringPressed and self.pressed_time > shaping.SONATA_PRESS_RESET_S
-    measurement = actual + self._predicted_correction(cs, reset=not active or takeover)
+    correction = self._predicted_correction(cs, reset=not active or takeover)
+    measurement = actual + correction
     future = curvature * cs.vEgo**2
     if not active:
       parent.pid.reset()
@@ -160,7 +161,8 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     raw_jerk = np.clip((future - expected) / max(delay, self.dt), -MAX_LAT_JERK_UP, MAX_LAT_JERK_UP)
     jerk = np.clip(self.jerk_filter.update(raw_jerk), -MAX_LAT_JERK_UP, MAX_LAT_JERK_UP)
     self.last_jerk = float(jerk)
-    setpoint = expected + jerk * delay
+    setpoint = expected + jerk * (delay + shaping.expected_lead(cs.vEgo))
+    measurement = actual + correction * shaping.predictor_demand_scale(setpoint, cs.vEgo)
     unwind = (setpoint - self.previous_setpoint) / self.dt < UNWIND_D_DES_THRESHOLD and abs(setpoint) < UNWIND_LAT_ACCEL_NEAR_ZERO
     self.previous_setpoint = setpoint
     rate = np.clip(self.measurement_filter.update((measurement - self.previous_measurement) / self.dt), -MAX_LAT_JERK_UP, MAX_LAT_JERK_UP)

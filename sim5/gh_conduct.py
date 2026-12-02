@@ -15,7 +15,7 @@ Exit 0: a next round was written. Exit 3: nothing to do (not a conducted round, 
 import sys, os, json, time
 import numpy as np
 sys.path.insert(0, '/home/claude/sim5')
-import opt13 as O
+import opt14 as O
 
 N = len(O.NAMES)
 STALL_ITERS = 5
@@ -95,7 +95,7 @@ def main(round_path, res_dir, next_path):
       if order:
         st['phase'] = 'b'
         nxt_c = round_b(x, order, it)
-        nxt = {'round': f'r{it:03d}b', 'mode': 'eval', 'sets': 'ALL', 'candidates': [{'id': i, 'x': list(map(float, y))} for i, y in nxt_c]}
+        nxt = {'round': f"{st.get('prefix', 'r')}{it:03d}b", 'mode': 'eval', 'sets': 'ALL', 'candidates': [{'id': i, 'x': list(map(float, y))} for i, y in nxt_c]}
       elif steps.max() < 0.03:
         log('converged'); st['active'] = False
     elif not any(cid in cands for cid in res):
@@ -127,7 +127,7 @@ def main(round_path, res_dir, next_path):
         log('reached the iteration limit'); st['active'] = False
       else:
         nxt_c = round_a(x, steps)
-        nxt = {'round': f'r{it:03d}a', 'mode': 'eval', 'sets': 'ALL', 'candidates': [{'id': i, 'x': list(map(float, y))} for i, y in nxt_c]}
+        nxt = {'round': f"{st.get('prefix', 'r')}{it:03d}a", 'mode': 'eval', 'sets': 'ALL', 'candidates': [{'id': i, 'x': list(map(float, y))} for i, y in nxt_c]}
   if nxt is not None:
     st['pending'] = nxt['round']
     json.dump(nxt, open(next_path, 'w'))
