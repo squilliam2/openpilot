@@ -73,6 +73,9 @@ SONATA_TURN_DEMAND_LAT_WIDTH = 0.2
 # the jerk removes the echo (0 = StarPilot's setpoint, 1 = fully smoothed), scheduled by speed.
 SONATA_EXPECTED_SMOOTH_SPEEDS = [3.0, 8.0, 14.0, 25.0]
 SONATA_EXPECTED_SMOOTH = [0.0, 0.0, 0.0, 0.0]
+# Scale on StarPilot's low-speed error boost ((LOW_SPEED_Y / v)^2, ~3x at 13 mph), which multiplies every small
+# setpoint jump into torque at parking-lot speeds. 1.0 = StarPilot's boost.
+SONATA_LOW_SPEED_FACTOR_SCALE = 1.0
 # A steering-pressed blip shorter than this (a bump jolting the column) is not a driver takeover: the response
 # predictor keeps tracking the torque the car is still sending instead of restarting from zero.
 SONATA_PRESS_RESET_S = 0.3

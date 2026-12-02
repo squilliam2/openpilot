@@ -162,7 +162,7 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     self.previous_setpoint = setpoint
     rate = np.clip(self.measurement_filter.update((measurement - self.previous_measurement) / self.dt), -MAX_LAT_JERK_UP, MAX_LAT_JERK_UP)
     self.previous_measurement = measurement
-    lsf = (np.interp(cs.vEgo, LOW_SPEED_X, LOW_SPEED_Y) / max(cs.vEgo, MIN_SPEED)) ** 2
+    lsf = (np.interp(cs.vEgo, LOW_SPEED_X, LOW_SPEED_Y) / max(cs.vEgo, MIN_SPEED)) ** 2 * shaping.SONATA_LOW_SPEED_FACTOR_SCALE
     kp = np.interp(cs.vEgo, parent.pid._k_p[0], parent.pid._k_p[1])
     error = (setpoint - measurement) * (1 + lsf / max(kp, 1e-3))
     gravity_adjusted = self._accord_feedforward(future, setpoint, cs, curvature_limited) - roll
