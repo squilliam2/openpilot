@@ -55,6 +55,7 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     self.applied = 0  # torque the car is actually sent (CAN units, after the rate limits), for the predictor
     self.applied_output = 0.0
     self.pressed_time = 0.0
+    self.released_time = shaping.SONATA_TURN_DEMAND_PRESS_HOLD  # since the driver last touched the wheel
     self.expected_filter = None
     try:
       from opendbc.car.hyundai.values import CarControllerParams
@@ -95,7 +96,8 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
 
   # Shaping hooks (also used by replay helpers that call the HKG base methods).
   def feedforward(self, value, setpoint, jerk, speed):
-    return value * shaping.get_ff_scale(setpoint, jerk, speed) * shaping.get_center_taper_scale(setpoint, speed)
+    boost = self.released_time >= shaping.SONATA_TURN_DEMAND_PRESS_HOLD
+    return value * shaping.get_ff_scale(setpoint, jerk, speed, turn_boost=boost) * shaping.get_center_taper_scale(setpoint, speed)
 
   def friction(self, setpoint, jerk, speed):
     return shaping.get_friction_threshold(speed, setpoint), 1.0
@@ -122,6 +124,7 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     actual = -vm.calc_curvature(math.radians(cs.steeringAngleDeg - params.angleOffsetDeg), cs.vEgo, params.roll) * cs.vEgo**2
     # Feedback (not the log) sees the measured response plus what is still coming from torque already sent.
     self.pressed_time = self.pressed_time + self.dt if cs.steeringPressed else 0.0
+    self.released_time = 0.0 if cs.steeringPressed else self.released_time + self.dt
     # A short pressed blip (a bump jolting the column) keeps the predictor running; a real takeover resets it.
     takeover = cs.steeringPressed and self.pressed_time > shaping.SONATA_PRESS_RESET_S
     measurement = actual + self._predicted_correction(cs, reset=not active or takeover)

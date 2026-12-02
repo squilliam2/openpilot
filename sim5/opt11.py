@@ -16,7 +16,7 @@ def overrides(x):
   return {
     'SONATA_KP': [B['SONATA_KP'][i] * e('kp%d' % i, 0.2) for i in range(4)],
     'SONATA_KI': [B['SONATA_KI'][i] * e('ki%d' % i, 0.25) for i in range(4)],
-    'SONATA_KD': [0.0, 0.0, clip(0.02 * d['kd2'], 0, 0.2), clip(0.02 * d['kd3'], 0, 0.2)],
+    'SONATA_KD': [0.0, 0.0, clip(B['SONATA_KD'][2] + 0.02 * d['kd2'], 0, 0.2), clip(B['SONATA_KD'][3] + 0.02 * d['kd3'], 0, 0.2)],
     'SONATA_FF_GAIN': [B['SONATA_FF_GAIN'][i] * e('ffk%d' % i, 0.08) for i in range(6)],
     'SONATA_FF_REDUCTION_LEFT': [r * clip(1 + 0.4 * d['ffr_l'], 0, 2.5) for r in B['SONATA_FF_REDUCTION_LEFT']],
     'SONATA_FF_REDUCTION_RIGHT': [r * clip(1 + 0.4 * d['ffr_r'], 0, 2.5) for r in B['SONATA_FF_REDUCTION_RIGHT']],
