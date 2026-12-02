@@ -373,7 +373,7 @@ Validation (constants exactly as written, vs StarPilot; round 5 in brackets):
 Still behind StarPilot in the simulator: 5-10 mph straight-road weave (+3.0 %), 10-27 mph straight weave and
 tracking (under +1 %), highway lane-change wheel wobble (+1.9 %), 6 of 71 tight-turn cases. Tuning continues.
 
-## Turn safety (Dec 2): the car never starts a turn by itself
+## Turns with the signal (Dec 2): the model must detect the turn
 
 The owner's report: with the StarPilot controller, switching on the turn signal below 20 mph made the car start
 turning at once, before the end of the road, across double-yellow or solid lines and sometimes toward oncoming
@@ -381,28 +381,37 @@ traffic, and it would not stop. Cause (StarPilot `testing`, not the controller):
 the turn signal below 20 mph is passed straight to the driving model as "turn now", with no check that the car is
 at the turn (navigation/intent.py, `signal_desire`). A route instruction does the same 35-90 m before the turn. The
 model then turns where it is. It happens with either controller. A second path: the slow-turn assist (hold and
-lead, below 10 mph after slowing to 2 mph with the signal on) could latch onto a small push of the wheel and keep
-steering that way.
+lead, below 10 mph after slowing to 2 mph with the signal on) could latch onto a push of the wheel and keep steering.
 
-Now, on the Sonata only (lateral/sonata_turn_start.py, used by both paths):
-- Nothing but the driver starts a turn: not the signal, not a route instruction, not the model's own guess that a
-  turn is coming. It counts as started only when, at the same moment, the driver has pushed the wheel toward the
-  signalled side in the last 2 seconds, the wheel is turned at least 90 degrees that way, and the car has already
-  swung round at least 40 degrees that way. Moving over into a turn lane or around a parked car never does both at
-  once: the car's heading is greatest just as the wheel passes back through centre, and even a 3.5 m swerve at
-  full steering lock turns the car only about 31 degrees.
-- In a real turn the help starts about halfway round (45-55 degrees for corners of 8-20 m radius at 4-13 mph), then
-  the car finishes the turn. The help ends once the wheel has been back within 20 degrees of centre for half a
-  second, even if the signal has not cancelled itself; another turn needs the driver again.
-- Pushing the wheel against the turn cancels the help until the signal is switched off and on again.
+Now, on the Sonata only (lateral/sonata_turn_start.py):
+- The signal (or a route instruction) alone never starts a turn.
+- With the signal on, the car starts the turn by itself and finishes it once the driving model detects the turn:
+  its own forecast (not the signal fed back to it) says a turn toward the signalled side is happening now and over
+  the next seconds, held for 0.3 s, below 20 mph, while the car is slowing or rolling below 10 mph (pulling away
+  from a stop at the line), and the model is not asking to stop. StarPilot's own check only looks while braking,
+  so it misses turns made after stopping at the line.
+- If the model has not detected it, the driver can start the turn (pushing the wheel toward the turn, wheel at 90
+  degrees or more, car already swung round 40 degrees); the car then finishes it. A swerve into a turn lane never
+  counts (even at full lock it turns the car only about 31 degrees).
+- It stops: when the turn is done (swung round at least 45 degrees, then the wheel back within 20 degrees of centre
+  for half a second, even if the signal stays on); when the driver pushes the wheel against the turn (until the
+  signal is switched off and on); and on a false alarm (50 m driven since it started, or since a stop, without the
+  car turning 20 degrees; until the signal is switched off and on). After a finished turn the model cannot start
+  another on the same signal.
+- The slow-turn assist acts only while the model is making a turn started this way and lets go the moment it ends.
 - The extra turn torque (round 6) only scales up a turn the model is already asking for (above about 1.1 m/s^2,
   far beyond lane keeping), and is off while the driver touches the wheel and for 1 second after.
+- Each start, finish, cancel and false alarm is written to the drive log (`sonata_turn`), so real drives can be
+  checked.
 - Other cars keep StarPilot's behaviour.
 
-Tests: navigation/tests/test_sonata_turn_gate.py (signal alone at 1-19 mph with the model guessing a turn, queue
-stop then rolling, 3.5 m swerves over 9-25 m at 4-16 mph with the driver pushing the whole way, a bend the car
-follows on its own, route instructions 85 m to 0 m, a real turn arming about halfway round, finishing with the
-signal still on, a later nudge not re-arming, cancelling, switching sides); lateral/tests/
-test_sonata_turn_override.py (the real control loop: signal alone and the model turning give no help, a 60-degree
-push gives none, a driver-started turn gets help that ends when the wheel is straight, steering against ends it
-until re-signalled); the press guard in test_sonata_predictor.py.
+Not yet checked against a real drive: how early the model's own detection comes before real corners (the check
+needs the owner's browser to read a drive).
+
+Tests: navigation/tests/test_sonata_turn_gate.py (signal alone at 1-19 mph; model detection starting and finishing
+a turn; a short flicker of detection; detection above 20 mph; false alarm after 50 m; a stop at the line restarting
+that count; cancelling; swerves over 9-25 m; a bend the car follows on its own; a driver-started turn; switching
+sides; route instructions 85 m to 0 m; the forecast check also looking while pulling away); lateral/tests/
+test_sonata_turn_override.py (the real control loop: no help from the signal alone or a push of the wheel, help
+while the model makes the turn, letting go when it ends, steering against ends it until re-signalled); the press
+guard in test_sonata_predictor.py.

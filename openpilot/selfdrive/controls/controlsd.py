@@ -110,10 +110,9 @@ def model_turn_desire_active(model_v2, direction: int) -> bool:
 
 
 class Controls:
-  # Sonata only (set in __init__): the turn assist acts only on a turn the driver has really started, never on the
-  # signal alone (lateral/sonata_turn_start.py).
+  # Sonata only (set in __init__): the slow-turn assist acts only while the driving model is making a turn that
+  # modeld started under the Sonata rule (lateral/sonata_turn_start.py), never on the signal alone.
   turn_override_ends = False
-  turn_start = None
 
   def __init__(self, *, predict_lane_clearance: bool = False) -> None:
     if type(predict_lane_clearance) is not bool:
@@ -177,16 +176,14 @@ class Controls:
     self.desired_curvature = 0.0
     self.model_turn_assist = ModelTurnAssist()
     self.turn_unlock = TurnUnlock()
-    # Sonata (owner's car): the turn assist acts only on a turn the driver has really started (not the signal, not
-    # a small nudge), and steering against the turn ends it until the signal is reset.
+    # Sonata (owner's car): the slow-turn assist acts only while the driving model is making a turn modeld started
+    # (not on the signal alone, not on a small push of the wheel), and lets go the moment that turn ends; steering
+    # against the turn ends it until the signal is reset.
     try:
       from openpilot.starpilot.lateral.controller_selection import policy_for as _policy_for
       self.turn_override_ends = _policy_for(self.CP) == 'sonata_hybrid'
     except Exception:
       self.turn_override_ends = False
-    if self.turn_override_ends:
-      from openpilot.starpilot.lateral.sonata_turn_start import DriverTurnStart
-      self.turn_start = DriverTurnStart(self.CP)
     apply_sonata_turn_default(self.params, self.CP)
     self.turn_initiation_preferences = TurnInitiationPreference(self.params)
     self.subaru_twitch_guard_armed = False
@@ -634,25 +631,25 @@ class Controls:
       self.turn_unlock.reset()
     if direction != self.turn_unlock.direction:
       self.model_turn_assist.reset_turn()
-    driver_started = self.turn_start.update(CS, lane_policy_now_ns) if self.turn_start is not None else None
+    model_turning = model_turn_desire_active(model_v2, direction) if self.turn_override_ends else None
     unlocked = self.turn_unlock.sample(CS, valid=turn_valid,
-      driver_confirmed=bool(driver_started) if driver_started is not None else
+      driver_confirmed=bool(model_turning) if model_turning is not None else
                        bool(direction and not CS.standstill and CS.steeringPressed and
                             CS.steeringTorque * direction < 0 and self.curvature * direction > CURVATURE_HOLD_CONFIRM_MIN),
       lateral_active=CC.latActive, curvature=self.curvature,
       ended=bool(self.turn_override_ends and direction and CS.steeringPressed and CS.steeringTorque * direction > 0))
     automatic_turn = self.turn_initiation_preferences.sample(lane_policy_now_ns,
       signaling=bool(CS.leftBlinker or CS.rightBlinker), maneuver_active=model_v2.meta.laneChangeState != LaneChangeState.off)
-    if driver_started is not None:
-      # Sonata: the controller only anticipates a turn the driver has really started and the driving model is making
-      # (modeld asks the model for it only after the same driver start); the signal alone never counts.
-      automatic_turn = bool(automatic_turn and driver_started and model_turn_desire_active(model_v2, direction))
+    if model_turning is not None:
+      # Sonata: the controller only anticipates a turn the driving model is making, which modeld asks for only once
+      # the model has detected the turn or the driver has started it; the signal alone never counts.
+      automatic_turn = bool(automatic_turn and model_turning)
     turn_admitted = self.turn_unlock.permits(unlocked=unlocked, automatic=automatic_turn,
       lateral_ready=CC.latActive and not CS.steeringPressed and self.sm.all_checks(['modelV2', 'longitudinalPlan']),
       stopping=model_v2.action.shouldStop or long_plan.shouldStop, driver_braking=CS.brakePressed,
       blindspot=CS.leftBlindspot if direction < 0 else CS.rightBlindspot)
-    if driver_started is not None:
-      turn_admitted = bool(turn_admitted and driver_started)  # and it lets go as soon as that turn is over
+    if model_turning is not None:
+      turn_admitted = bool(turn_admitted and model_turning)  # and it lets go as soon as that turn is over
     rolling = math.isfinite(CS.vEgo) and CS.vEgo > max(0.1 * CV.MPH_TO_MS, self.CP.minSteerSpeed)
     assist_ready = (
       assist

@@ -130,19 +130,22 @@ class TurnIntent:
     self.signal_stop_completed = False
     self.key = None
     self.stop_hold = False
-    # Sonata (owner's car): neither the turn signal nor a route instruction nor the model's guess ever starts a turn.
-    # The driver starts it; the car then helps finish it (lateral/sonata_turn_start.py has the exact rule).
+    # Sonata (owner's car): neither the turn signal nor a route instruction ever starts a turn on its own. The car
+    # starts it when the driving model itself detects the turn (or the driver starts it) and then finishes it, with
+    # cut-offs for a finished turn, a driver steering against it, and a false alarm
+    # (lateral/sonata_turn_start.py has the exact rule).
     self.location_gated = _location_gated(cp)
     self.turn_start = None
     if self.location_gated:
-      from openpilot.starpilot.lateral.sonata_turn_start import DriverTurnStart
-      self.turn_start = DriverTurnStart(cp)
+      from openpilot.starpilot.lateral.sonata_turn_start import SonataTurnForecast, SonataTurnStart
+      self.turn_start = SonataTurnStart(cp)
+      self.signal_model = SonataTurnForecast()
 
   def select(self, sm, now_ns: int, current_desire, *, supported: bool, model_stop: bool, waiting_for_lane: bool = False):
     try:
       cs = sm['carState']
       if self.location_gated:
-        self.turn_start.update(cs, now_ns)
+        self.track_turn(sm, now_ns, cs)
       signaling = bool(cs.leftBlinker or cs.rightBlinker)
       preferred = self.guidance.sample(now_ns, signaling=signaling,
                                        maneuver_active=current_desire != log.Desire.none) if self.guidance is not None else False
@@ -183,9 +186,24 @@ class TurnIntent:
       return selected
     return self.signal_desire(sm, now_ns, current_desire, supported=supported, model_stop=model_stop)
 
+  def track_turn(self, sm, now_ns, cs):
+    try:
+      model_turn = bool(self.signal_model.current(sm, now_ns))
+    except Exception:
+      model_turn = False
+    self.turn_start.update(cs, now_ns, model_turn=model_turn)
+    if self.turn_start.event is not None and self.turn_start.last_ns == now_ns:
+      try:
+        from openpilot.common.swaglog import cloudlog
+        cloudlog.event('sonata_turn', state=self.turn_start.event, reason=self.turn_start.reason,
+                       direction=self.turn_start.direction, speed=float(cs.vEgo), angle=float(cs.steeringAngleDeg),
+                       turned_deg=math.degrees(self.turn_start.turned), travelled_m=self.turn_start.travelled)
+      except Exception:
+        pass
+
   def location_armed(self, sm, now_ns, cs) -> bool:
     if self.turn_start.last_ns != now_ns:
-      self.turn_start.update(cs, now_ns)
+      self.track_turn(sm, now_ns, cs)
     return self.turn_start.armed and not self.turn_start.blocked
 
   def signal_desire(self, sm, now_ns, current_desire, *, supported, model_stop):
@@ -195,7 +213,7 @@ class TurnIntent:
       cs, cc, device, plan = (sm[name] for name in ('carState', 'carControl', 'deviceState', 'longitudinalPlan'))
       signaling = bool(cs.leftBlinker or cs.rightBlinker)
       if self.location_gated and self.turn_start.last_ns != now_ns:
-        self.turn_start.update(cs, now_ns)
+        self.track_turn(sm, now_ns, cs)
       if (not supported or not self.steering_capable or not self.automatic_turn_enabled or
           current_desire != log.Desire.none or not cc.latActive or
           not cs.canValid or cs.canTimeout or str(cs.gearShifter) != 'drive' or
