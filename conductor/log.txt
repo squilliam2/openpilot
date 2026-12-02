@@ -31,3 +31,4 @@ iter 1: current objective 3.8787 penalty 1.216 areas worse 0
   round s001b: 45/45 candidates
   accepted top5x0.6: objective 3.4811 penalty 1.001 areas worse 1 worst ['10-27mph', 'straight', 'pingpong'] +0.04%
   closest area to StarPilot: +0.04% (target: -0.5% or better everywhere)
+=== t series: owner target 5% better than StarPilot in every area (never under 2%); score pushes every area toward -5% and hard toward -2%
