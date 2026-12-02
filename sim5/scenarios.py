@@ -38,6 +38,8 @@ def profile(kind, v, T, p):
     per, amp = p['period'], p['amp']
     env = np.minimum(_smooth((t - 4.0) / 1.0), _smooth((4.0 + 4 * per - t) / 1.0))
     return amp * np.sin(2 * math.pi * (t - 4.0) / per) * env
+  if kind == 'speed_bump':
+    return p['curve'] * _arc(t, 3.0, 14.0, 1.0, 1.0)
   if kind in ('gusts', 'banked'):
     if kind == 'gusts':
       return np.zeros_like(t)
@@ -53,7 +55,46 @@ def bias_schedule(kind, v, T, p, prof):
     return b
   if kind == 'banked':
     return p['push'] * np.abs(prof) / 1.5 * np.sign(prof + 1e-12)
+  if kind == 'speed_bump':
+    b = np.zeros(n); hit = BUMP_T
+    for axle, delay in enumerate((0.0, 2.84 / v)):
+      start = hit + delay; sign = p['kick'] * (1 if axle == 0 else -0.6)
+      w = np.clip((t - start) / 0.12, 0, None)
+      b += sign * p['torque'] * np.where(t >= start, np.exp(-3.0 * w) * np.sin(2 * math.pi * 4.0 * (t - start)), 0.0)
+    return b
   return None
+
+BUMP_T = 8.0
+
+def bump_request(v, T, p):
+  """Body pitch after the bump moves the camera, so the model's request bounces (damped ~1.5 Hz)."""
+  t = np.arange(int(T / DT) // 5 + 2) * 0.05
+  x = np.clip(t - BUMP_T, 0, None)
+  return np.where(t >= BUMP_T, p['request'] * np.exp(-1.6 * x) * np.sin(2 * math.pi * 1.5 * x), 0.0)
+
+_shaped_noise = C.shaped_noise
+def shaped_noise(n, bands, rng, dt=0.05, scale=1.0):
+  x = _shaped_noise(n, bands, rng, dt=dt, scale=scale)
+  req = TS.CUR.get('req')
+  if req is not None:
+    x = x + req[:len(x)] if len(req) >= len(x) else x + np.pad(req, (0, len(x) - len(req)))
+  return x
+C.shaped_noise = shaped_noise
+
+_make_controller = C.make_controller
+def make_controller(kind, over, laf):
+  p, pol = _make_controller(kind, over, laf)
+  window = TS.CUR.get('pressed')
+  if window is not None:
+    update, count = pol.update, [0]
+    def pressed_update(active, cs, *a, **k):
+      t = count[0] * DT; count[0] += 1
+      if window[0] <= t < window[1]:
+        cs.steeringPressed = True
+      return update(active, cs, *a, **k)
+    pol.update = pressed_update
+  return p, pol
+C.make_controller = make_controller
 
 class SchedPlant(C.Plant2):
   def __init__(self, *a, **k):
@@ -89,6 +130,11 @@ for v, seed, pl in itertools.product([25.0, 32.0, 38.0], [1, 2], PLANTS):
 for v, sign, push, pl in itertools.product([12.0, 20.0, 28.0], [1, -1], [0.03, -0.03], PLANTS):
   SCEN.append(('banked', v, {'sign': sign, 'push': push}, pl))
 
+for v, curve, sev, pressed, pl in itertools.product([2.5, 4.0, 5.5, 7.0, 9.0, 11.0], [0.0, 0.6], ['mild', 'hard'], [False, True], PLANTS):
+  torque, request = (0.06, 0.3) if sev == 'mild' else (0.12, 0.7)
+  SCEN.append(('speed_bump', v, {'curve': curve, 'torque': torque, 'request': request, 'kick': 1 if (v * 10) % 2 < 1 else -1,
+                                 'pressed': pressed}, pl))
+
 def T_of(kind, v, p):
   if kind == 'roundabout':
     return float(math.ceil(5 + (2 * math.radians(30) * 12 + math.radians(270) * 18) / v + 8))
@@ -105,6 +151,9 @@ def job(a):
   prof = profile(kind, v, T, p)
   TS.CUR['prof'] = prof
   TS.CUR['bias'] = bias_schedule(kind, v, T, p, prof)
+  if kind == 'speed_bump':
+    TS.CUR['req'] = bump_request(v, T, p); TS.CUR['bump'] = True
+    TS.CUR['pressed'] = (BUMP_T + 0.02, BUMP_T + 0.17) if p['pressed'] else None
   try:
     TS.CUR.pop('last', None)
     m = L.run(over, v, 'turn_left', plant=plant, plan_lag=0.15, seed=5, peak=1.5, T=T, laf=F.LAF, kind=kind_ctrl, coordinates=coords)
@@ -112,14 +161,29 @@ def job(a):
       m = dict(TS.CUR['last'])
     return m
   finally:
-    TS.CUR['prof'] = None; TS.CUR['bias'] = None
+    TS.CUR['prof'] = None; TS.CUR['bias'] = None; TS.CUR['req'] = None; TS.CUR['bump'] = False; TS.CUR['pressed'] = None
+
+_metrics = C.metrics
+def metrics(ys, acts, dess, tqs, road, skip=4.0):
+  m = _metrics(ys, acts, dess, tqs, road, skip)
+  if TS.CUR.get('bump'):
+    k0, k1 = int(BUMP_T / DT), int((BUMP_T + 4.0) / DT)
+    m['bump_wheel_rate'] = float(np.sqrt(np.mean((np.diff(acts[k0:k1]) / DT) ** 2)))
+    m['bump_torque_rate'] = float(np.sqrt(np.mean((np.diff(tqs[k0:k1]) / DT) ** 2)))
+    m['bump_peak'] = float(np.max(np.abs(ys[k0:k1])))
+    TS.CUR['last'] = dict(m)
+  return m
+C.metrics = metrics
 
 def table(ms, base, cases=SCEN):
   rows = {}
   for c, a, b in zip(cases, ms, base):
     if a['center_peak'] > 1.5 and b['center_peak'] > 1.5:
       continue
-    for metric, eps in (('peak_error', 0.05), ('pingpong', 0.002), ('wobble', 0.003)):
+    metrics = (('peak_error', 0.05), ('pingpong', 0.002), ('wobble', 0.003))
+    if c[0] == 'speed_bump':
+      metrics = (('bump_peak', 0.02), ('bump_wheel_rate', 0.05), ('bump_torque_rate', 0.05))
+    for metric, eps in metrics:
       key = 'center_peak' if metric == 'peak_error' else metric
       rows.setdefault((c[0], metric), []).append((min(a[key], 3) + eps) / (min(b[key], 3) + eps))
   return {(k[0], 'scenario', k[1]): float(np.exp(np.mean(np.log(v)))) for k, v in rows.items()}

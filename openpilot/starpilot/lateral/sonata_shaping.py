@@ -65,6 +65,18 @@ SONATA_TURN_DEMAND_SPEEDS = [2.0, 5.0, 9.0, 14.0, 22.0, 32.0]
 SONATA_TURN_DEMAND_BOOST = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 SONATA_TURN_DEMAND_LAT = 0.9
 SONATA_TURN_DEMAND_LAT_WIDTH = 0.2
+# Bump guard: a speed bump kicks the steering and bounces the camera, so the measured response suddenly moves
+# much faster than anything requested. For a short time after such a jolt (below ~25 mph) the feedback is
+# softened, the integrator holds and the request is smoothed, so the wheel does not chase the kick or the
+# model's bounce. SONATA_JOLT_RATE = 0 turns it off.
+SONATA_JOLT_SPEED_MAX = 11.5
+SONATA_JOLT_RATE = 0.0
+SONATA_JOLT_HOLD = 0.6
+SONATA_JOLT_FEEDBACK_CUT = 0.0
+SONATA_JOLT_REQUEST_TAU = 0.0
+# A steering-pressed blip shorter than this (a bump jolting the column) is not a driver takeover: the response
+# predictor keeps tracking the torque the car is still sending instead of restarting from zero.
+SONATA_PRESS_RESET_S = 0.3
 
 SONATA_CENTER_TAPER_MAX = 0.2
 SONATA_CENTER_TAPER_LAT = 0.16
@@ -238,6 +250,11 @@ def get_friction_threshold(v_ego: float, desired_lateral_accel: float) -> float:
   bump = np.interp(max(v_ego, 0.0), SONATA_CHATTER_THRESHOLD_SPEED_BP, SONATA_CHATTER_THRESHOLD_BUMP)
   center = _sigmoid((SONATA_CHATTER_THRESHOLD_CENTER - abs(desired_lateral_accel)) / SONATA_CHATTER_THRESHOLD_CENTER_WIDTH)
   return float(get_standard_friction_threshold(v_ego) + bump * center)
+
+
+def jolt_detected(v_ego: float, measured_rate: float, requested_jerk: float) -> bool:
+  return (SONATA_JOLT_RATE > 0.0 and v_ego < SONATA_JOLT_SPEED_MAX and
+          abs(measured_rate - requested_jerk) > SONATA_JOLT_RATE)
 
 
 def request_tau(v_ego: float, requested_lateral_accel: float, raw_jerk: float, deviation: float = 0.0) -> float:

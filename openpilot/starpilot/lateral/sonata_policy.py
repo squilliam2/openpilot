@@ -54,6 +54,8 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     self.predictor = shaping.ResponsePredictor(self.dt)
     self.applied = 0  # torque the car is actually sent (CAN units, after the rate limits), for the predictor
     self.applied_output = 0.0
+    self.pressed_time = 0.0
+    self.jolt = 0.0  # seconds of bump guard left
     try:
       from opendbc.car.hyundai.values import CarControllerParams
       limits = CarControllerParams(cp)
@@ -108,6 +110,8 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
       self.request_initialized = active
       return curvature
     tau = shaping.request_tau(v_ego, requested, self.last_jerk, requested - self.request)
+    if self.jolt > 0.0 and shaping.SONATA_JOLT_HOLD > 0.0:
+      tau = max(tau, shaping.SONATA_JOLT_REQUEST_TAU * self.jolt / shaping.SONATA_JOLT_HOLD)
     alpha = 1.0 if tau <= 0.0 else self.dt / (tau + self.dt)
     self.request += alpha * (requested - self.request)
     return self.request / (v_ego ** 2)
@@ -119,10 +123,14 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     curvature = self._smoothed_curvature(active, curvature, cs.vEgo)
     actual = -vm.calc_curvature(math.radians(cs.steeringAngleDeg - params.angleOffsetDeg), cs.vEgo, params.roll) * cs.vEgo**2
     # Feedback (not the log) sees the measured response plus what is still coming from torque already sent.
-    measurement = actual + self._predicted_correction(cs, reset=not active or cs.steeringPressed)
+    self.pressed_time = self.pressed_time + self.dt if cs.steeringPressed else 0.0
+    # A short pressed blip (a bump jolting the column) keeps the predictor running; a real takeover resets it.
+    takeover = cs.steeringPressed and self.pressed_time > shaping.SONATA_PRESS_RESET_S
+    measurement = actual + self._predicted_correction(cs, reset=not active or takeover)
     future = curvature * cs.vEgo**2
     if not active:
       parent.pid.reset()
+      self.jolt = 0.0
       self.curvature_buffer.append(curvature)
       self.previous_measurement = measurement
       self.measurement_filter.x = self.jerk_filter.x = 0.0
@@ -154,6 +162,12 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     lsf = (np.interp(cs.vEgo, LOW_SPEED_X, LOW_SPEED_Y) / max(cs.vEgo, MIN_SPEED)) ** 2
     kp = np.interp(cs.vEgo, parent.pid._k_p[0], parent.pid._k_p[1])
     error = (setpoint - measurement) * (1 + lsf / max(kp, 1e-3))
+    if shaping.jolt_detected(cs.vEgo, rate, jerk):
+      self.jolt = shaping.SONATA_JOLT_HOLD
+    else:
+      self.jolt = max(self.jolt - self.dt, 0.0)
+    guard = self.jolt / shaping.SONATA_JOLT_HOLD if shaping.SONATA_JOLT_HOLD > 0.0 else 0.0
+    error *= 1.0 - shaping.SONATA_JOLT_FEEDBACK_CUT * guard
     gravity_adjusted = self._accord_feedforward(future, setpoint, cs, curvature_limited) - roll
     ff = gravity_adjusted - parent.torque_params.latAccelOffset * fade
     ff = self.feedforward_context(ff, setpoint, jerk, measurement, cs.vEgo)
@@ -167,14 +181,15 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
       active=active, limited=safety_limited or curvature_limited, curvature_limited=curvature_limited)
     if cs.vEgo < self.low_speed_reset_threshold:
       parent.pid.reset()
-    freeze = safety_limited or cs.steeringPressed or cs.vEgo < self.low_speed_reset_threshold or unwind
+    freeze = (safety_limited or cs.steeringPressed or cs.vEgo < self.low_speed_reset_threshold or unwind
+              or (guard > 0.0 and shaping.SONATA_JOLT_FEEDBACK_CUT > 0.0))
     pid_log.error = float(self.pid_error_context(error, setpoint, cs.vEgo))
     output = parent.torque_from_lateral_accel(
       parent.pid.update(pid_log.error, error_rate=-rate, speed=cs.vEgo, feedforward=ff, freeze_integrator=freeze), parent.torque_params
     )
     output = apply_turn_assist(parent, cs, vm, params, curvature, output)
     output = self.output_context(output, setpoint, jerk, measurement, cs.vEgo)
-    if cs.steeringPressed:
+    if takeover:
       self.applied, self.applied_output = 0, 0.0
     else:
       self._track_applied(output)
