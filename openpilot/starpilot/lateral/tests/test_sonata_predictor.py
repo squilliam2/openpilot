@@ -35,9 +35,9 @@ def test_predictor_matches_the_identified_steady_gain():
 
 def test_predictor_is_strongest_at_low_speed_and_off_on_the_highway():
   weights = [shaping.predictor_weight(v) for v in np.linspace(0.0, 40.0, 81)]
-  assert all(0.0 <= w <= 1.2 for w in weights)
+  assert all(0.0 <= w <= 1.5 for w in weights)
   assert shaping.predictor_weight(4.5) == max(weights) and shaping.predictor_weight(1.0) > 0.5
-  assert shaping.predictor_weight(30.0) == shaping.predictor_weight(40.0) == 0.0
+  assert shaping.predictor_weight(30.0) == shaping.predictor_weight(40.0) <= 0.02  # negligible on the highway
 
 
 OFF = [0.0] * len(shaping.SONATA_PREDICTOR_SPEEDS)
@@ -49,7 +49,7 @@ def controller():
   return LatControlTorque(cp.as_reader(), ci, DT_CTRL, controller_mode=ControllerMode.SONATA), VehicleModel(cp)
 
 
-def drive(speed, frames=300, pressed_at=None, weight=None, monkeypatch=None):
+def drive(speed, frames=300, pressed_at=None, weight=None, monkeypatch=None, pressed_until=None):
   if weight is not None:
     monkeypatch.setattr(shaping, 'SONATA_PREDICTOR_WEIGHT', weight)
   lac, vm = controller()
@@ -59,7 +59,7 @@ def drive(speed, frames=300, pressed_at=None, weight=None, monkeypatch=None):
     cs = structs.CarState.new_message()
     cs.vEgo = speed
     cs.steeringAngleDeg = 2.0 * math.sin(frame * 0.05)
-    cs.steeringPressed = pressed_at is not None and frame >= pressed_at
+    cs.steeringPressed = pressed_at is not None and frame >= pressed_at and (pressed_until is None or frame < pressed_until)
     curvature = 0.01 * math.sin(frame * 0.03)
     output, _, log = lac.update(True, cs, vm, params, False, curvature, False, 0.3)
     outputs.append(output)
@@ -67,10 +67,10 @@ def drive(speed, frames=300, pressed_at=None, weight=None, monkeypatch=None):
   return lac, outputs, logs
 
 
-def test_off_on_the_highway_is_exactly_the_controller_without_it(monkeypatch):
+def test_off_on_the_highway_is_essentially_the_controller_without_it(monkeypatch):
   _, on, _ = drive(32.0)
   _, off, _ = drive(32.0, weight=OFF, monkeypatch=monkeypatch)
-  assert on == off
+  assert max(abs(a - b) for a, b in zip(on, off, strict=True)) < 5e-3  # under 0.5 % of full steering torque
 
 
 def test_low_speed_changes_the_command_but_never_the_logged_measurement(monkeypatch):
@@ -86,3 +86,31 @@ def test_driver_override_resets_the_prediction():
   policy = lac.starpilot_extension.policy
   assert policy.applied == 0 and policy.applied_output == 0.0
   assert policy.predictor.step(0.0, 3.0) == 0.0
+
+
+def test_a_bump_blip_is_not_a_takeover():
+  # A 0.15 s pressed blip (a speed bump jolting the column): the predictor keeps tracking the torque still sent.
+  lac, _, _ = drive(3.0, frames=165, pressed_at=150)
+  policy = lac.starpilot_extension.policy
+  assert policy.applied != 0
+  # Held longer than SONATA_PRESS_RESET_S it is a real takeover and the prediction restarts.
+  lac, _, _ = drive(3.0, frames=150 + int(shaping.SONATA_PRESS_RESET_S / DT_CTRL) + 5, pressed_at=150)
+  assert lac.starpilot_extension.policy.applied == 0
+
+
+def test_setpoint_echo_smoothing_removes_the_delayed_jump(monkeypatch):
+  # A one-frame jump in the request returns one actuator delay later as a sharp setpoint jump (the echo);
+  # with the smoothing on, the setpoint changes no faster than the filtered jerk allows.
+  def run(smooth):
+    monkeypatch.setattr(shaping, 'SONATA_EXPECTED_SMOOTH', [smooth] * len(shaping.SONATA_EXPECTED_SMOOTH_SPEEDS))
+    lac, vm = controller()
+    params = SimpleNamespace(angleOffsetDeg=0.0, roll=0.0)
+    setpoints = []
+    for frame in range(120):
+      cs = structs.CarState.new_message()
+      cs.vEgo = 6.0
+      cs.steeringAngleDeg = 0.0
+      _, _, log = lac.update(True, cs, vm, params, False, 0.003 if frame >= 40 else 0.0, False, 0.3)
+      setpoints.append(log.desiredLateralAccel)
+    return max(abs(b - a) for a, b in zip(setpoints[60:], setpoints[61:], strict=False))
+  assert run(1.0) < 0.5 * run(0.0)

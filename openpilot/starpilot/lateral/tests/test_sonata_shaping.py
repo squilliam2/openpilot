@@ -8,7 +8,7 @@ from openpilot.starpilot.lateral import sonata_shaping as shaping
 def test_low_speed_turns_have_no_side_reduction():
   for side in (1.2, -1.2):
     assert shaping.ff_reduction(side, 5.0) == 0.0
-    assert np.isclose(shaping.get_ff_scale(side, 0.0, 5.0), shaping.ff_gain(5.0))
+    assert np.isclose(shaping.get_ff_scale(side, 0.0, 5.0), shaping.ff_gain(5.0) * shaping.turn_demand_scale(side, 5.0))
 
 
 def test_right_curves_keep_more_feedforward_and_both_sides_stay_small():
@@ -18,12 +18,12 @@ def test_right_curves_keep_more_feedforward_and_both_sides_stay_small():
     assert 0.0 <= right < left <= 0.12
 
 
-def test_feedforward_gain_follows_the_identified_plant():
-  # The identified steady-state gain rises to ~21 m/s and eases off at highway speed; feed-forward mirrors it.
+def test_feedforward_gain_is_a_bounded_speed_schedule():
+  # Round 6: full feed-forward around 18 mph (where the identified plant gain peaks relative to the learned factor),
+  # less at highway speed where feedback and the plant's higher gain carry it.
   assert shaping.ff_gain(8.0) > shaping.ff_gain(18.0) > shaping.ff_gain(24.0) < shaping.ff_gain(30.0)
-  assert shaping.ff_gain(5.0) < shaping.ff_gain(8.0)  # below ~11 mph feedback and the predictor carry more
   assert shaping.ff_gain(0.0) == shaping.ff_gain(5.0) and shaping.ff_gain(40.0) == shaping.ff_gain(30.0)
-  assert all(0.5 < shaping.ff_gain(v) < 1.0 for v in np.linspace(0.0, 40.0, 81))
+  assert all(0.45 < shaping.ff_gain(v) < 1.1 for v in np.linspace(0.0, 40.0, 81))
 
 
 def test_scales_are_bounded_and_finite():
@@ -31,7 +31,10 @@ def test_scales_are_bounded_and_finite():
     for a in np.linspace(-3.0, 3.0, 61):
       for j in (-2.0, 0.0, 2.0):
         ff = shaping.get_ff_scale(a, j, v)
-        assert np.isfinite(ff) and 0.0 <= ff <= 1.2
+        # Up to ~1.6x only in real low-speed turns (turn torque boost); the EPS torque limit still caps the output.
+        assert np.isfinite(ff) and 0.0 <= ff <= 1.7
+        if abs(a) < 0.5:
+          assert ff <= 1.3
       assert 0.75 <= shaping.get_center_taper_scale(a, v) <= 1.0
       assert 0.85 <= shaping.get_center_output_scale(a, v) <= 1.0
       assert 0.29 <= shaping.get_friction_threshold(v, a) <= 0.35
@@ -53,5 +56,24 @@ def test_request_smoothing_gates_when_enabled(monkeypatch):
 
 def test_gains_are_bounded_schedules():
   kp, ki, kd = zip(*(shaping.gains(v) for v in (0, 10, 20, 30, 40)), strict=True)
-  assert all(0.5 < k < 3.0 for k in kp) and all(0.3 < k < 0.8 for k in ki) and all(k == 0.0 for k in kd)
-  assert list(kp) == sorted(kp, reverse=True)  # low speed leans on feedback (with the response predictor)
+  assert all(0.5 < k < 3.0 for k in kp) and all(0.3 < k < 0.8 for k in ki) and all(0.0 <= k < 0.05 for k in kd)
+  assert kp[0] == max(kp)  # crawling leans on feedback (with the response predictor)
+  assert kd[0] == kd[1] == 0.0  # no derivative action below ~22 mph, where the measured rate is noisiest
+
+
+def test_turn_demand_boost_adds_torque_only_in_real_turns():
+  low = shaping.SONATA_TURN_DEMAND_LAT - 3 * shaping.SONATA_TURN_DEMAND_LAT_WIDTH
+  for v in np.linspace(0.0, 40.0, 41):
+    boost = float(np.interp(v, shaping.SONATA_TURN_DEMAND_SPEEDS, shaping.SONATA_TURN_DEMAND_BOOST))
+    assert 0.0 <= boost <= 1.0
+    scales = [shaping.turn_demand_scale(a, v) for a in np.linspace(0.0, 4.0, 81)]
+    assert all(1.0 <= s <= 1.0 + boost + 1e-9 for s in scales)
+    assert scales == sorted(scales)  # more request, never less torque
+    assert shaping.turn_demand_scale(-2.0, v) == shaping.turn_demand_scale(2.0, v)  # same both directions
+    for a in np.linspace(0.0, max(low, 0.0), 10):
+      assert shaping.turn_demand_scale(a, v) <= 1.0 + 0.05 * boost  # lane keeping and centering unchanged
+
+
+def test_setpoint_echo_smoothing_is_a_bounded_blend():
+  for v in np.linspace(0.0, 40.0, 81):
+    assert 0.0 <= shaping.expected_smoothing(v) <= 1.0

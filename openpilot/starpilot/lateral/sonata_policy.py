@@ -54,6 +54,8 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     self.predictor = shaping.ResponsePredictor(self.dt)
     self.applied = 0  # torque the car is actually sent (CAN units, after the rate limits), for the predictor
     self.applied_output = 0.0
+    self.pressed_time = 0.0
+    self.expected_filter = None
     try:
       from opendbc.car.hyundai.values import CarControllerParams
       limits = CarControllerParams(cp)
@@ -119,10 +121,14 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     curvature = self._smoothed_curvature(active, curvature, cs.vEgo)
     actual = -vm.calc_curvature(math.radians(cs.steeringAngleDeg - params.angleOffsetDeg), cs.vEgo, params.roll) * cs.vEgo**2
     # Feedback (not the log) sees the measured response plus what is still coming from torque already sent.
-    measurement = actual + self._predicted_correction(cs, reset=not active or cs.steeringPressed)
+    self.pressed_time = self.pressed_time + self.dt if cs.steeringPressed else 0.0
+    # A short pressed blip (a bump jolting the column) keeps the predictor running; a real takeover resets it.
+    takeover = cs.steeringPressed and self.pressed_time > shaping.SONATA_PRESS_RESET_S
+    measurement = actual + self._predicted_correction(cs, reset=not active or takeover)
     future = curvature * cs.vEgo**2
     if not active:
       parent.pid.reset()
+      self.expected_filter = None
       self.curvature_buffer.append(curvature)
       self.previous_measurement = measurement
       self.measurement_filter.x = self.jerk_filter.x = 0.0
@@ -142,6 +148,11 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
       active=active, limited=safety_limited or curvature_limited, curvature_limited=curvature_limited)
     delay_frames = int(np.clip(delay / self.dt, 1, self.buffer_len))
     expected = self.curvature_buffer[-delay_frames] * cs.vEgo**2
+    if self.expected_filter is None:
+      self.expected_filter = type(self.jerk_filter)(expected, 1 / (2 * np.pi * 1.2), self.dt)
+      self.expected_filter.alpha = self.jerk_filter.alpha
+    smoothed_expected = self.expected_filter.update(expected)
+    expected += shaping.expected_smoothing(cs.vEgo) * (smoothed_expected - expected)
     self.curvature_buffer.append(curvature)
     raw_jerk = np.clip((future - expected) / max(delay, self.dt), -MAX_LAT_JERK_UP, MAX_LAT_JERK_UP)
     jerk = np.clip(self.jerk_filter.update(raw_jerk), -MAX_LAT_JERK_UP, MAX_LAT_JERK_UP)
@@ -151,7 +162,7 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     self.previous_setpoint = setpoint
     rate = np.clip(self.measurement_filter.update((measurement - self.previous_measurement) / self.dt), -MAX_LAT_JERK_UP, MAX_LAT_JERK_UP)
     self.previous_measurement = measurement
-    lsf = (np.interp(cs.vEgo, LOW_SPEED_X, LOW_SPEED_Y) / max(cs.vEgo, MIN_SPEED)) ** 2
+    lsf = (np.interp(cs.vEgo, LOW_SPEED_X, LOW_SPEED_Y) / max(cs.vEgo, MIN_SPEED)) ** 2 * shaping.SONATA_LOW_SPEED_FACTOR_SCALE
     kp = np.interp(cs.vEgo, parent.pid._k_p[0], parent.pid._k_p[1])
     error = (setpoint - measurement) * (1 + lsf / max(kp, 1e-3))
     gravity_adjusted = self._accord_feedforward(future, setpoint, cs, curvature_limited) - roll
@@ -174,7 +185,7 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     )
     output = apply_turn_assist(parent, cs, vm, params, curvature, output)
     output = self.output_context(output, setpoint, jerk, measurement, cs.vEgo)
-    if cs.steeringPressed:
+    if takeover:
       self.applied, self.applied_output = 0, 0.0
     else:
       self._track_applied(output)

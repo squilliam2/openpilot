@@ -333,3 +333,42 @@ Main changes: more feedback and less feed-forward at low speed (with the respons
 now also runs lightly around 27-45 mph), feed-forward following the identified gain curve at six
 speeds, firmer center tapers (less reaction to near-center jitter), no derivative action, right curves
 keep more feed-forward than left.
+
+## Round 6 (Dec 2): turns, bumps and more road scenarios
+
+What changed in the controller (all Sonata-only):
+- Turn torque boost: extra feed-forward only when the request is a real turn (above ~1.1 m/s^2), strongest
+  at parking-lot speeds (up to +65 % at 4 mph, fading out by ~20 mph; a small amount at ~50 mph). Lane keeping
+  and centering are unaffected because it is zero at lane-keeping levels.
+- Setpoint echo smoothing: found in the owner's drive (Nov 30, route 00000000--f808ef8634, segments 5-7 and
+  22-24). StarPilot's predictive setpoint is the request from one actuator delay ago plus the filtered jerk times
+  the delay, so every sudden 20 Hz jump in the model request comes back 0.3 s later as a sharp setpoint jump.
+  After a speed bump the model request jumps more, and the low-speed error boost (~3x at 13 mph) turns the
+  echoes into torque swinging every 0.1-0.2 s. The delayed request is now blended through the same filter as
+  the jerk (50-61 % by speed). Rebuilt from the logged requests, the setpoint matched the logged one to
+  0.0004 m/s^2; on the same real requests this blend cuts setpoint chatter by ~44 % after bumps
+  (full smoothing: -75 % after bumps, -64 % in normal driving).
+- A steering-pressed blip shorter than 0.3 s (a bump jolting the column) no longer restarts the response
+  predictor; a real takeover still does. (No such blips occurred in the Nov 30 drive; kept as a safeguard.)
+- Retuned gains, feed-forward, tapers and predictor weights (values in sonata_shaping.py).
+
+How it was tuned: parallel coordinate search on 20 GitHub runners (branch sim-lab; results branch
+sim-results; simulator only, never installed on the car), scored against the StarPilot controller with the
+owner's Galaxy Auto Learn values on: the 1-90 mph set (720 runs), combined-extreme cars (84), turn and curve
+stress (188), and 333 scenario runs (highway lane changes, roundabouts, hairpins, tightening ramps, winding
+roads, crosswind gusts, banked/crowned curves, 144 speed bumps modelled on the Nov 30 drive).
+
+Validation (constants exactly as written, vs StarPilot; round 5 in brackets):
+| | Round 6 | (Round 5) |
+|---|---|---|
+| 1-90 mph areas worse than StarPilot | 4 of 72, worst +3.0 % (5-10 mph straight weave) | (6, worst +2.0 %) |
+| Extreme-car areas worse | 2 of 72, both under +1 % | (1) |
+| Band averages 1-5 / 5-10 / 10-27 / 27-45 / 45-72 / 72-90 mph | -31.9 / -38.1 / -4.7 / -24.2 / -24.3 / -17.9 % | (-32.3 / -37.6 / -1.9 / -26.0 / -24.0 / -17.6) |
+| Intersection turns within 0.5 m of the path | 88.7 % (StarPilot 84.5 %) | (87.3 %) |
+| Hard curves within 0.5 m | 92.9 % (StarPilot 69.3 %) | (92.1 %) |
+| Speed bumps: steering-wheel motion / torque activity after the bump | -28 % / -18 % | (-22 % / -8 %) |
+| Crosswind gusts: lane weave | -0.2 % | (+3.6 %) |
+| Leaves the lane where StarPilot stays in it | never | (never) |
+
+Still behind StarPilot in the simulator: 5-10 mph straight-road weave (+3.0 %), 10-27 mph straight weave and
+tracking (under +1 %), highway lane-change wheel wobble (+1.9 %), 6 of 71 tight-turn cases. Tuning continues.

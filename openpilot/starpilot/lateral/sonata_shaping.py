@@ -23,7 +23,7 @@ import numpy as np
 
 from openpilot.starpilot.lateral.torque_shaping import get_standard_friction_threshold
 
-SONATA_BASE_LAT_ACCEL_FACTOR_MULT = 1.058
+SONATA_BASE_LAT_ACCEL_FACTOR_MULT = 1.076
 
 # Round 5 tune (Dec 1). Every value below comes from a joint optimisation in the simulator built on the
 # identified Sonata Hybrid plant (SONATA.md), scored worst-area-first against the owner's StarPilot setup
@@ -32,21 +32,21 @@ SONATA_BASE_LAT_ACCEL_FACTOR_MULT = 1.058
 # 0.6-1.8x and combinations). Low speed leans on feedback plus the response predictor rather than
 # feed-forward; derivative action turned out not to help at any speed.
 SONATA_GAIN_SPEEDS = [0.0, 10.0, 20.0, 30.0]
-SONATA_KP = [2.772, 1.343, 1.104, 0.7489]
-SONATA_KI = [0.5894, 0.5998, 0.4371, 0.4374]
-SONATA_KD = [0.0, 0.0, 0.0, 0.0]
+SONATA_KP = [2.825, 0.8917, 1.108, 0.9228]
+SONATA_KI = [0.5702, 0.4674, 0.435, 0.3256]
+SONATA_KD = [0.0, 0.0, 0.03335, 0.009223]
 
 # Feedforward reduction in curves, faded out at low speed. Right curves keep more feed-forward (the car's
 # own Auto Learn found the same: +4.5 % right gain on the StarPilot controller).
 SONATA_FF_SPEEDS = [5.0, 9.0, 14.0, 20.0, 27.0]
-SONATA_FF_REDUCTION_LEFT = [0.0, 0.009693, 0.06947, 0.07916, 0.08886]
+SONATA_FF_REDUCTION_LEFT = [0.0, 0.004844, 0.03471, 0.03956, 0.0444]
 SONATA_FF_REDUCTION_RIGHT = [0.0, 0.003692, 0.0187, 0.0224, 0.02412]
 # Speed-dependent feedforward gain. The identified steering plant's torque->lateral-accel gain
 # changes with speed while the learned factor is a single number; this table carries the difference.
 SONATA_FF_GAIN_SPEEDS = [5.0, 8.0, 12.0, 18.0, 24.0, 30.0]
 # The car's steady-state gain at speed is ~1.3-1.5x what the learned factor implies, so full feed-forward
 # overshoots and the model corrects back (ping-pong); feedback carries the rest.
-SONATA_FF_GAIN = [0.7425, 0.8795, 0.843, 0.6544, 0.5806, 0.7343]
+SONATA_FF_GAIN = [0.7995, 1.037, 0.839, 0.6448, 0.499, 0.7387]
 SONATA_FF_ONSET = 0.18
 SONATA_FF_ONSET_WIDTH = 0.08
 SONATA_FF_CUTOFF = 1.35
@@ -54,17 +54,38 @@ SONATA_FF_CUTOFF_WIDTH = 0.40
 
 SONATA_TRANSITION_SPEED = 8.0
 SONATA_PHASE_SCALE = 0.12
-SONATA_TURN_IN_BOOST_LEFT = 0.1338
-SONATA_TURN_IN_BOOST_RIGHT = 0.1867
-SONATA_UNWIND_TAPER_LEFT = 0.1791
-SONATA_UNWIND_TAPER_RIGHT = 0.0239
+SONATA_TURN_IN_BOOST_LEFT = 0.2094
+SONATA_TURN_IN_BOOST_RIGHT = 0.2087
+SONATA_UNWIND_TAPER_LEFT = 0.2164
+SONATA_UNWIND_TAPER_RIGHT = 0.0
+# Turn demand boost: extra feedforward only when the request is a real turn (well above lane-keeping
+# levels), so torque builds toward the EPS limit as fast as the torque rate allows. It is zero below
+# about SONATA_TURN_DEMAND_LAT, so centering and straight-road behavior are unchanged.
+SONATA_TURN_DEMAND_SPEEDS = [2.0, 5.0, 9.0, 14.0, 22.0, 32.0]
+SONATA_TURN_DEMAND_BOOST = [0.6493, 0.3017, 0.07629, 0.0, 0.1804, 0.0]
+SONATA_TURN_DEMAND_LAT = 1.114
+SONATA_TURN_DEMAND_LAT_WIDTH = 0.2
+# Setpoint echo smoothing. The predictive setpoint is the request from one actuator delay ago plus the filtered
+# request jerk times the delay. A sudden 20 Hz jump in the model's request (the camera bounce after a speed bump)
+# therefore comes back one delay later as a sharp jump of almost the same size, because the delayed request jumps
+# at once while the filtered jerk only falls slowly. In the owner's drive (Nov 30, 13 mph bump) those echoes made
+# the steering torque swing every 0.1-0.2 s for ~2 s. Blending the delayed request through the same filter as
+# the jerk removes the echo (0 = StarPilot's setpoint, 1 = fully smoothed), scheduled by speed.
+SONATA_EXPECTED_SMOOTH_SPEEDS = [3.0, 8.0, 14.0, 25.0]
+SONATA_EXPECTED_SMOOTH = [0.5, 0.528, 0.5, 0.6103]
+# Scale on StarPilot's low-speed error boost ((LOW_SPEED_Y / v)^2, ~3x at 13 mph), which multiplies every small
+# setpoint jump into torque at parking-lot speeds. 1.0 = StarPilot's boost.
+SONATA_LOW_SPEED_FACTOR_SCALE = 1.0
+# A steering-pressed blip shorter than this (a bump jolting the column) is not a driver takeover: the response
+# predictor keeps tracking the torque the car is still sending instead of restarting from zero.
+SONATA_PRESS_RESET_S = 0.3
 
-SONATA_CENTER_TAPER_MAX = 0.2
+SONATA_CENTER_TAPER_MAX = 0.2166
 SONATA_CENTER_TAPER_LAT = 0.16
 SONATA_CENTER_TAPER_LAT_WIDTH = 0.025
 SONATA_CENTER_TAPER_SPEED = 22.0
 SONATA_CENTER_TAPER_SPEED_WIDTH = 2.5
-SONATA_LOW_SPEED_CENTER_TAPER_MAX = 0.2
+SONATA_LOW_SPEED_CENTER_TAPER_MAX = 0.1645
 SONATA_LOW_SPEED_CENTER_TAPER_LAT = 0.10
 SONATA_LOW_SPEED_CENTER_TAPER_LAT_WIDTH = 0.02
 SONATA_LOW_SPEED_CENTER_TAPER_SPEED_MAX = 7.5
@@ -73,10 +94,10 @@ SONATA_LOW_SPEED_CENTER_TAPER_SPEED_WIDTH = 1.0
 # between them the feed-forward gain had to serve both near-center jitter and curves. This one softens only
 # small requests there, leaving curve feed-forward at full gain. Zero = no effect.
 SONATA_MID_CENTER_TAPER_SPEEDS = [6.0, 9.0, 14.0, 20.0, 24.0]
-SONATA_MID_CENTER_TAPER_MAX = [0.0, 0.0, 0.0, 0.05, 0.0]
+SONATA_MID_CENTER_TAPER_MAX = [0.0, 0.0001703, 0.0, 0.04952, 0.0]
 SONATA_MID_CENTER_TAPER_LAT = 0.14
 SONATA_MID_CENTER_TAPER_LAT_WIDTH = 0.03
-SONATA_CENTER_OUTPUT_TAPER_MAX = 0.1377
+SONATA_CENTER_OUTPUT_TAPER_MAX = 0.11
 SONATA_CENTER_OUTPUT_TAPER_LAT = 0.18
 SONATA_CENTER_OUTPUT_TAPER_LAT_WIDTH = 0.05
 SONATA_CENTER_OUTPUT_TAPER_SPEED = 12.5
@@ -84,7 +105,7 @@ SONATA_CENTER_OUTPUT_TAPER_SPEED_WIDTH = 2.5
 
 SONATA_CHATTER_THRESHOLD_SPEED_BP = [0.0, 4.5, 7.5, 11.0, 20.0]
 SONATA_CHATTER_THRESHOLD_BUMP = [0.02, 0.04, 0.04, 0.02, 0.0]
-SONATA_CHATTER_THRESHOLD_CENTER = 0.06334
+SONATA_CHATTER_THRESHOLD_CENTER = 0.04803
 SONATA_CHATTER_THRESHOLD_CENTER_WIDTH = 0.05
 
 # Request smoothing near center. Off: with the car's real response modelled, any smoothing lag made
@@ -92,8 +113,8 @@ SONATA_CHATTER_THRESHOLD_CENTER_WIDTH = 0.05
 # for experiments; keep Highway Smoothing at 0 % with this controller.
 SONATA_REQUEST_TAU_SPEEDS = [12.0, 20.0, 28.0]
 SONATA_REQUEST_TAU = [0.0, 0.01176, 0.003534]
-SONATA_REQUEST_CENTER_LAT = [0.3481, 0.4033]
-SONATA_REQUEST_JERK = [0.3649, 0.5401]
+SONATA_REQUEST_CENTER_LAT = [0.3833, 0.4033]
+SONATA_REQUEST_JERK = [0.5152, 0.5401]
 # A real manoeuvre moves the request away from its smoothed value much faster
 # than model jitter (~0.02 m/s^2 RMS); bypass the filter for those.
 SONATA_REQUEST_DEVIATION = [0.03, 0.08]
@@ -105,7 +126,7 @@ SONATA_REQUEST_DEVIATION = [0.03, 0.08]
 # torque already sent. Strongest below 10 mph; round 5 also uses a light weight around 27-45 mph. Weights
 # come from the round-5 optimisation (see above); weight 0 disables it.
 SONATA_PREDICTOR_SPEEDS = [1.0, 4.5, 7.0, 12.0, 20.0, 30.0]
-SONATA_PREDICTOR_WEIGHT = [0.92, 1.2, 0.0, 0.2794, 0.1779, 0.0]
+SONATA_PREDICTOR_WEIGHT = [0.6912, 1.348, 0.0, 0.0, 0.01312, 0.01281]
 # Identified torque -> lateral-accel plant (frequency-response fit, 23 logged segments, Nov 30):
 # [fast-path gain, fast-path tau (s), slow-path gain, slow-path tau (s), dead time (s)], below 21 m/s and from 31 m/s.
 SONATA_PLANT_MID = [0.42787197715050634, 6.635198443483153e-07, 3.540521284160145, 1.064050434358237, 0.12074471096458399]
@@ -197,7 +218,14 @@ def get_ff_scale(desired_lateral_accel: float, desired_lateral_jerk: float, v_eg
   turn_in = 1.0 + _side(desired_lateral_accel, SONATA_TURN_IN_BOOST_LEFT, SONATA_TURN_IN_BOOST_RIGHT) * max(phase, 0.0) * low_speed
   unwind = 1.0 - (_side(desired_lateral_accel, SONATA_UNWIND_TAPER_LEFT, SONATA_UNWIND_TAPER_RIGHT) *
                   max(-phase, 0.0) * (0.35 + 0.65 * low_speed))
-  return (1.0 - base_reduction) * turn_in * max(unwind, 0.0) * ff_gain(v_ego)
+  return (1.0 - base_reduction) * turn_in * max(unwind, 0.0) * ff_gain(v_ego) * turn_demand_scale(desired_lateral_accel, v_ego)
+
+
+def turn_demand_scale(desired_lateral_accel: float, v_ego: float) -> float:
+  boost = float(np.interp(max(float(v_ego), 0.0), SONATA_TURN_DEMAND_SPEEDS, SONATA_TURN_DEMAND_BOOST))
+  if boost == 0.0:
+    return 1.0
+  return 1.0 + boost * _sigmoid((abs(desired_lateral_accel) - SONATA_TURN_DEMAND_LAT) / SONATA_TURN_DEMAND_LAT_WIDTH)
 
 
 def get_center_taper_scale(desired_lateral_accel: float, v_ego: float) -> float:
@@ -224,6 +252,10 @@ def get_friction_threshold(v_ego: float, desired_lateral_accel: float) -> float:
   bump = np.interp(max(v_ego, 0.0), SONATA_CHATTER_THRESHOLD_SPEED_BP, SONATA_CHATTER_THRESHOLD_BUMP)
   center = _sigmoid((SONATA_CHATTER_THRESHOLD_CENTER - abs(desired_lateral_accel)) / SONATA_CHATTER_THRESHOLD_CENTER_WIDTH)
   return float(get_standard_friction_threshold(v_ego) + bump * center)
+
+
+def expected_smoothing(v_ego: float) -> float:
+  return float(np.clip(np.interp(max(float(v_ego), 0.0), SONATA_EXPECTED_SMOOTH_SPEEDS, SONATA_EXPECTED_SMOOTH), 0.0, 1.0))
 
 
 def request_tau(v_ego: float, requested_lateral_accel: float, raw_jerk: float, deviation: float = 0.0) -> float:
