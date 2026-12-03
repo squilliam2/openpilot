@@ -77,3 +77,13 @@ def test_turn_demand_boost_adds_torque_only_in_real_turns():
 def test_setpoint_echo_smoothing_is_a_bounded_blend():
   for v in np.linspace(0.0, 40.0, 81):
     assert 0.0 <= shaping.expected_smoothing(v) <= 1.0
+
+
+def test_steering_strength_set_points_fit_the_live_learning_check():
+  """flm/runtime_adapter_registry.baseline_values takes at most 32 numbers: 7 plus 4 per set point (speed and value
+  for the proportional and catch-up tables), so at most 6 set points. 8 made every Sonata controller test fail."""
+  from openpilot.starpilot.flm.runtime_adapter_registry import BASELINE_MAX
+  n = len(shaping.SONATA_GAIN_SPEEDS)
+  assert len(shaping.SONATA_KP) == len(shaping.SONATA_KI) == len(shaping.SONATA_KD) == n
+  assert 7 + 4 * n <= BASELINE_MAX
+  assert list(shaping.SONATA_GAIN_SPEEDS) == sorted(set(shaping.SONATA_GAIN_SPEEDS))

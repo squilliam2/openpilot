@@ -83,3 +83,28 @@ def test_other_vehicles_keep_automatic_turn_initiation_off(tmp_path):
     assert not apply_sonata_default(params, cp)
     assert not params.get_bool(KEY)
     assert not Path(params.get_param_path(SONATA_DEFAULT_MARKER)).exists()
+
+
+def test_sonata_starts_with_lane_centering_once_and_off_sticks(tmp_path):
+  from pathlib import Path
+  from openpilot.starpilot.lateral.lane_runtime import SONATA_LANE_CENTERING_MARKER, apply_sonata_lane_centering_default
+  params = Params(str(tmp_path))
+  params.put_bool('LaneCentering', False, block=True)
+  assert apply_sonata_lane_centering_default(params, sonata_cp())
+  assert params.get_bool('LaneCentering') and Path(params.get_param_path(SONATA_LANE_CENTERING_MARKER)).exists()
+  params.put_bool('LaneCentering', False, block=True)  # the driver turns it off in Galaxy
+  assert not apply_sonata_lane_centering_default(params, sonata_cp())
+  assert not params.get_bool('LaneCentering')
+
+
+def test_other_vehicles_keep_their_lane_centering_setting(tmp_path):
+  from pathlib import Path
+  from openpilot.starpilot.lateral.lane_runtime import SONATA_LANE_CENTERING_MARKER, apply_sonata_lane_centering_default
+  stock, _ = ioniq_candidate()
+  other = interfaces[CAR.HYUNDAI_SONATA].get_non_essential_params(CAR.HYUNDAI_SONATA)
+  for cp in (stock, other):
+    params = Params(str(tmp_path / cp.carFingerprint))
+    params.put_bool('LaneCentering', False, block=True)
+    assert not apply_sonata_lane_centering_default(params, cp)
+    assert not params.get_bool('LaneCentering')
+    assert not Path(params.get_param_path(SONATA_LANE_CENTERING_MARKER)).exists()

@@ -179,3 +179,11 @@ def test_straight_road_predictor_scale_is_full_strength_in_turns():
 def test_look_ahead_on_slow_changes_is_bounded():
   for v in np.linspace(0.0, 40.0, 41):
     assert 0.0 <= shaping.expected_lead(v) <= 0.2
+
+
+def test_full_torque_is_available():
+  """Dec 2 drives: the strongest command was 0.93 of the allowed torque (the limit was set before the lateral
+  acceleration factor was scaled), pinned there through most turns and unwinds."""
+  lac, _ = controller()
+  assert lac.pid.pos_limit == pytest.approx(lac.lateral_accel_from_torque(lac.steer_max, lac.torque_params))
+  assert lac.torque_from_lateral_accel(lac.pid.pos_limit, lac.torque_params) == pytest.approx(lac.steer_max, rel=1e-6)

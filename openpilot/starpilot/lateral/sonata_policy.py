@@ -48,6 +48,10 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
 
   def __init__(self, parent, cp):
     super().__init__(parent, cp)
+    # The base class sets the torque limit before scaling latAccelFactor by FACTOR_MULT, which left the Sonata's
+    # strongest command at 1 / 1.0745 = 93 % of the allowed torque (Dec 2 drives: pinned at 0.93 through most turns
+    # and unwinds). Set the limit again with the factor actually used, so full torque is available.
+    parent.update_limits()
     self.request = 0.0
     self.request_initialized = False
     self.last_jerk = 0.0

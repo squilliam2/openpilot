@@ -114,7 +114,7 @@ def test_model_detected_turn_is_started_and_finished_by_the_car(sonata, left):
   assert set(d.hold(1., 5., 0.)) == {log.Desire.none}
   out = d.hold(1., 5., 0., forecast=True)  # the model detects the turn
   first = out.index(d.turn)
-  assert .5 <= first * .05 <= .6 and set(out[first:]) == {d.turn}
+  assert .3 <= first * .05 <= .45 and set(out[first:]) == {d.turn}  # 0.1 s to confirm + 0.3 s held
   assert owner.turn_start.reason == 'model'
   assert set(d.hold(3., 4., 220.)) == {d.turn}  # the car makes the turn; the forecast fades, the turn goes on
   assert math.degrees(owner.turn_start.turned) > 45.
@@ -130,7 +130,7 @@ def test_a_flicker_of_detection_is_not_enough(sonata):
   owner, sm = sonata
   d = Drive(owner, sm, True)
   for _ in range(20):
-    assert set(d.hold(.45, 5., 0., forecast=True)) == {log.Desire.none}
+    assert set(d.hold(.3, 5., 0., forecast=True)) == {log.Desire.none}
     assert set(d.hold(.1, 5., 0.)) == {log.Desire.none}
 
 
@@ -174,8 +174,8 @@ def test_steering_against_the_turn_cancels_it_until_the_signal_is_reset(sonata, 
   owner, sm = sonata
   d = Drive(owner, sm, left)
   assert d.turn in d.hold(.7, 5., 0., forecast=True)
-  assert d.frame(5., -20., torque=-200.) == log.Desire.none
-  assert owner.turn_start.event == 'cancelled'
+  out = d.hold(.4, 5., -20., torque=-200.)  # held against the turn for 0.4 s
+  assert out[-1] == log.Desire.none and owner.turn_start.blocked
   assert set(d.hold(3., 5., 0., forecast=True)) == {log.Desire.none}
   assert set(d.hold(4., 4., 180., torque=200., forecast=True)) == {log.Desire.none}  # not even the driver
   sm['carState'].leftBlinker = sm['carState'].rightBlinker = False
@@ -335,3 +335,24 @@ def test_sonata_forecast_looks_up_to_15_mph_without_braking():
   assert SonataTurnForecast().context(forecast_sm(16 * 0.44704, 0.), NOW) is None
   assert SonataTurnForecast().context(forecast_sm(16 * 0.44704, -1.), NOW) == (1, -1)  # braking: as StarPilot (the turn
   # start itself still waits for 15 mph)
+
+
+@pytest.mark.parametrize('left', [True, False])
+def test_a_brief_touch_against_the_turn_does_not_cancel_it(sonata, left):
+  owner, sm = sonata
+  d = Drive(owner, sm, left)
+  assert d.turn in d.hold(.7, 5., 0., forecast=True)
+  assert set(d.hold(.2, 5., -20., torque=-200.)) == {d.turn}  # 0.2 s: a correction, not "stop turning"
+  assert set(d.hold(1., 5., 90.)) == {d.turn} and not owner.turn_start.blocked
+
+
+@pytest.mark.parametrize('left', [True, False])
+def test_steering_against_the_signal_before_the_turn_does_not_block_it(sonata, left):
+  """Dec 2 drives: a correction toward the other side on the approach (one frame to 0.8 s) blocked the car from
+  starting 4 of 22 turns for the rest of the signal. Only a turn the car is already making can be cancelled."""
+  owner, sm = sonata
+  d = Drive(owner, sm, left)
+  assert set(d.hold(1.2, 5., -10., torque=-200.)) == {log.Desire.none}
+  assert set(d.hold(1., 5., 0.)) == {log.Desire.none}
+  assert d.turn in d.hold(1., 5., 0., forecast=True)
+  assert owner.turn_start.reason == 'model'

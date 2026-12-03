@@ -423,6 +423,43 @@ straight path following (1.3-1.5 %), 10-27 mph turn and curve stress (1.7 %), 5-
 10-27 mph curves path following (1.9 %). The search keeps running (series u, now with extra set points at 10 and
 16 mph); later results replace these settings only after the same check.
 
+## Dec 2 evening drives (version 0715016) and what changed (Dec 3)
+
+Owner: more stable than before, but still ping-pong at all speeds; turns better but weak and mostly not started by the
+car; unwinds weak; route 3 (00000003--c6649929b2) end of minute 1 / start of minute 2: on the lane lines going uphill
+round a curve; with one lane line the steering lets go and comes back sharply. Checked from the drives (41 one-minute
+logs, read in the browser, nothing downloaded):
+
+1. Weak turns and unwinds: the strongest steering command was 93 % of the allowed torque. The torque limit was set
+   before the lateral acceleration factor was scaled by 1.0745, so 1 / 1.0745 = 0.93 was the ceiling. In 21 of the 22
+   turns the command sat at that ceiling for 16-92 % of the turn (turning in and unwinding), and the owner pushed the
+   wheel for much of it. Fixed: the limit is set again with the factor in use (sonata_policy.py), so full torque
+   (the car's allowed maximum) is available. The simulator already set it that way, so its results do not change;
+   the car now matches it.
+2. Turns not started: the forecast held above 60 % from 1-4 s before most turns, but 4 of the 22 were blocked for the
+   whole signal by one short push of the wheel the other way on the approach (from one frame to 0.8 s).
+   Fixed: before the turn starts, steering the other way is ignored; once the car is turning, the driver has to hold
+   the wheel against it for 0.3 s to cancel (a brief touch does not). The forecast now has to hold 0.3 s instead of
+   0.5 s. Replaying the drives: the car would have started 20 of the 22 (was 16), 4 of them before the owner touched
+   the wheel (was 1). The owner usually pushed 1-3 s before the car swung round; the car's start comes 0.3-1.3 s
+   before, so waiting a moment lets it start. On the Nov 28-30 turns: still 32 of 36, still no start without a turn.
+3. Ping-pong: in the 0.1-1 Hz band (a swing every 3-7 s) the car follows the driving model's requested path within
+   0.2-0.5 s (StarPilot's controller on the Nov 28-29 drives: 0.5-1.1 s) and the requested path itself swings: the
+   sway (6-10 cm) is mostly in what the model asks for. Lane Centering (below) pulls toward the lane centre when the
+   lines are clear.
+4. Route 3, 1:58-2:10 (uphill, curving left, 11-14 mph): the model was 3-30 % sure of the lane lines (90 % is usual)
+   and asked for a tighter left than the road; the owner pushed right. That is the driving model, not the steering.
+5. One lane line: StarPilot's Lane Centering keeps the distance to the remaining line that the car had while both
+   lines were visible (it remembers it for 5 s / 75 m), instead of following the model into the wider space. It is
+   now switched on once for the Sonata with the Sonata controller (lane_runtime.apply_sonata_lane_centering_default);
+   turning it off in Galaxy > Lane Centering sticks.
+
+Steering settings: unchanged (0715016). The search's newer result (series v, 11 narrower speed bands: behind
+StarPilot in 9 of 162 areas instead of 11) uses 8 steering-strength set points; the car's live-learning check
+(flm/runtime_adapter_registry.py, at most 32 numbers, so at most 6 set points) rejects that, and the test suite caught
+it before it reached the car. The search continues with 6 set points (16, 34, 45, 56 and 67 mph plus standstill);
+lateral/tests/test_sonata_shaping.py now fails on more than 6.
+
 ## Turns with the signal (Dec 2): the model must detect the turn
 
 The owner's report: with the StarPilot controller, switching on the turn signal below 20 mph made the car start

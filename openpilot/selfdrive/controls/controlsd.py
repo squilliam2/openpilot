@@ -61,7 +61,8 @@ from openpilot.starpilot.lateral.lane_clearance import current_delay, interface_
 from openpilot.starpilot.lateral.lane_change_preferences import LiveLaneChangePolicy
 from openpilot.starpilot.lateral.lane_change_smoothing import LaneChangeSmoother, limit_rate
 from openpilot.starpilot.lateral.auto_lane_change import paired_clocks_ns
-from openpilot.starpilot.lateral.lane_runtime import LaneCenteringHost, runtime_supported as lane_runtime_supported
+from openpilot.starpilot.lateral.lane_runtime import (LaneCenteringHost, apply_sonata_lane_centering_default,
+                                                    runtime_supported as lane_runtime_supported)
 from openpilot.starpilot.lateral.live_preferences import LiveSteeringPreferences
 from openpilot.starpilot.lateral.torque_runtime import TorqueHost, runtime_enabled as torque_runtime_enabled
 from openpilot.starpilot.feature_capabilities import lateral_supported
@@ -185,6 +186,7 @@ class Controls:
     except Exception:
       self.turn_override_ends = False
     apply_sonata_turn_default(self.params, self.CP)
+    apply_sonata_lane_centering_default(self.params, self.CP)
     self.turn_initiation_preferences = TurnInitiationPreference(self.params)
     self.subaru_twitch_guard_armed = False
     self.aol_enabled_setting = True

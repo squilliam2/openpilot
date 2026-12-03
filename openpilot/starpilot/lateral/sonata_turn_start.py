@@ -3,9 +3,9 @@
 The turn signal alone never starts a turn (StarPilot asks the driving model to "turn now" the moment the signal is on
 below 20 mph, which is what made the car cut across solid lines before the end of the road). With the signal on, the
 car starts the turn by itself only when the driving model itself detects the turn: its own forecast (not the signal
-fed back to it) says a turn toward the signalled side is happening now and over the next seconds, held for 0.5 s,
+fed back to it) says a turn toward the signalled side is happening now and over the next seconds, held for 0.3 s,
 below 15 mph, and not stopping (SonataTurnForecast below; StarPilot's own check only looks while braking). Once the
-forecast has reached 60 %, a dip to 40 % does not restart the 0.5 s count (the forecast wavers around 60 % in many real
+forecast has reached 60 %, a dip to 40 % does not restart the 0.3 s count (the forecast wavers around 60 % in many real
 turns). The driver
 can also start it: pushing the wheel toward the turn with the wheel at 90 degrees or more and the car already swung
 round 40 degrees (a lane change or swerve never does both). Either way the car then finishes the turn.
@@ -13,7 +13,8 @@ round 40 degrees (a lane change or swerve never does both). Either way the car t
 It stops helping:
 - when the turn is done: the car has swung round at least 45 degrees and the wheel has been back within 20 degrees
   of centre for half a second (even if the signal has not cancelled itself);
-- when the driver pushes the wheel against the turn, until the signal is switched off and on again;
+- when the driver holds the wheel against the turn the car is making for 0.3 s, until the signal is switched off and
+  on again (a brief touch, or steering the other way before the turn starts, does not count);
 - when nothing happens: 50 m driven since it started (or since a stop) without the car turning 20 degrees (a false
   alarm), until the signal is switched off and on again.
 After a finished turn only the driver can start another one on the same signal."""
@@ -29,7 +30,12 @@ MODEL_MAX_SPEED = 15 * 0.44704
 # two within 2 s of the turn (those two: 4 m and 9 m before it, at a crawl).
 FORECAST_ROLLING_MPS = MODEL_MAX_SPEED
 FORECAST_KEEP_PROBABILITY = .4
-MODEL_HOLD_NS = 500_000_000
+# Dec 2 drives: 0.5 s; 0.3 s starts turns 0.2 s sooner with the same results on the Nov 28-30 turns (32 of 36, no
+# start without a real turn).
+MODEL_HOLD_NS = 300_000_000
+# A driver steering against a turn the car is making cancels it only when held this long (a brief touch or a
+# correction on the approach does not).
+AGAINST_NS = 300_000_000
 START_ANGLE_DEG = 90.
 START_HEADING_DEG = 40.
 DRIVER_RECENT_NS = 2_000_000_000
@@ -64,6 +70,7 @@ class SonataTurnStart:
     self.straight_since_ns = None
     self.model_since_ns = None
     self.driver_ns = None
+    self.against_since_ns = None
     self.last_ns = None
     self.event = None         # 'armed' / 'finished' / 'cancelled' / 'false alarm' on the frame it happened
 
@@ -98,11 +105,16 @@ class SonataTurnStart:
     turn = math.tan(math.radians(into) / self.steer_ratio) / self.wheelbase * ds
     self.heading += turn - self.heading * min(ds / HEADING_FORGET_M, 1.)
 
-    if pressed and torque * direction > 0:  # the driver steers against the turn
-      if self.armed:
+    against = pressed and torque * direction > 0  # the driver steers against the signalled side
+    if against and self.armed:
+      if self.against_since_ns is None:
+        self.against_since_ns = now_ns
+      if now_ns - self.against_since_ns >= AGAINST_NS:  # held against the turn the car is making: cancel it
         self.event = 'cancelled'
-      self.armed, self.blocked = False, True
-    elif pressed and torque * direction < 0:
+        self.armed, self.blocked = False, True
+    else:
+      self.against_since_ns = None
+    if pressed and torque * direction < 0:
       self.driver_ns = now_ns
     if into >= DONE_ANGLE_DEG:
       self.straight_since_ns = None
