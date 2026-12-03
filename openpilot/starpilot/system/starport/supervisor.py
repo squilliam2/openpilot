@@ -452,7 +452,7 @@ class Supervisor:
     self.log("usb_phone_selected", enabled=bool(enabled))
 
   def set_head_unit_experiments(self, enabled: bool) -> None:
-    """The master switch for car and dongle fixes; off gives the standard connection to every car from the next session."""
+    """Enable or disable opt-in car and dongle fixes for future sessions."""
     with self._lock:
       self.config["head_unit_experiments"] = bool(enabled)
       identity_store.save_config(self.config)
@@ -2039,6 +2039,7 @@ class Supervisor:
     self._stage("negotiating")
     self._fix_context = None
     session.on_discovered = self._choose_fixes
+    session.own_address = self._adapter_address
     if config["connection"] == "wired" and config["wired_handsfree"]:
       session.connect_handsfree = self._wired_handsfree
     session.touch_units = dict(config.get("touch_units_cache", {}))

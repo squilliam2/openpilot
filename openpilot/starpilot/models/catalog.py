@@ -11,6 +11,7 @@ DEFAULT_SMALL = "ch3"
 DEFAULT_SMALL_SHA256 = "77a61c43cbd093f93626817a0b8c290116a01d562396bd2d18988308740e7c08"
 DEFAULT_SMALL_SIZE = 86370601
 GENERATION = "v26"
+MANIFEST_VERSION = 27
 COMPILER_REVISION = "9d0446a4ba8a532c8b674fb6ad795af015cd9dcf"
 ARTIFACT_ABI = "tinygrad_single_v1_arena"
 CATALOG_PATH = Path(__file__).with_name("catalog-v26.json")
@@ -46,7 +47,7 @@ CATALOG = BUNDLED + tuple(ModelEntry(
   model_id=m["id"], name=m["name"],
   source_sha256=DEFAULT_SMALL_SHA256 if m["id"] == DEFAULT_SMALL else "",
   source_path="openpilot/selfdrive/modeld/models/ch3_driving_tinygrad.pkl" if m["id"] == DEFAULT_SMALL else "",
-  compiler_revision=COMPILER_REVISION, artifact_abi=ARTIFACT_ABI, selectable=True,
+  compiler_revision=COMPILER_REVISION, artifact_abi=m.get("artifact_format", ARTIFACT_ABI), selectable=True,
   version=m["version"], uses_external_gpu=bool(m.get("uses_external_gpu", False)),
 ) for m in json.loads(CATALOG_PATH.read_text())["models"])
 

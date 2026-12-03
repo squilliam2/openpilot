@@ -172,6 +172,7 @@ class CarController(CarControllerBase):
                               if CP.carFingerprint == CAR.GENESIS_G90 and CP.openpilotLongitudinalControl else None)
     ioniq6_status = (self.ioniq6_longitudinal is not None and
                      int(CP.safetyConfigs[-1].safetyParam) in (0x8015, 0x8095, 0x8815, 0x8895))
+    self.niro_mirror_counter = 0
     self.ioniq6_bsm_enabled = ioniq6_status
     self.ioniq6_stock_aol_status = (CP.carFingerprint == CAR.HYUNDAI_IONIQ_6 and
                                   not CP.openpilotLongitudinalControl and CP.pcmCruise and
@@ -181,6 +182,7 @@ class CarController(CarControllerBase):
     self.canfd_dash_icons = CanFDDashIcons() if ioniq6_status or self.canfd_torque_aol_status else None
     self.classic_dash_icons = CanFDDashIcons() if classic_aol_dash_enabled(CP) else None
     self.classic_lfa_icon = None
+    self.i30_hud_owned = False
     self.ioniq6_bsm_counter = 0
     self.ioniq6_bsm_last_can_ns = 0
     self._ray_pedal = ray_pedal_enabled(CP)
@@ -269,6 +271,12 @@ class CarController(CarControllerBase):
 
     can_sends = []
 
+    if (self.CP.carFingerprint == CAR.KIA_NIRO_EV_2ND_GEN and self.CP.safetyConfigs[-1].safetyParam == 0x1895 and
+        self.frame % 5 == 0 and CS.out.canValid and not CS.out.canTimeout and CS.niro_mirror_side_bits is not None):
+      from opendbc.car.hyundai.niro_mirror import frame
+      can_sends.append(frame(self.niro_mirror_counter, CS.niro_mirror_side_bits))
+      self.niro_mirror_counter = (self.niro_mirror_counter + 1) & 0xff
+
     # *** common hyundai stuff ***
 
     if self.blended_longitudinal is not None:
@@ -341,7 +349,14 @@ class CarController(CarControllerBase):
       camera = CS.lkas11
       if (not (CC.enabled and CC.latActive and CS.out.cruiseState.enabled) or
           not camera or camera["CR_Lkas_StrToqReq"] != 0 or camera["CF_Lkas_ActToi"] or camera["CF_Lkas_ToiFlt"]):
+        self.i30_hud_owned = False
         return can_sends
+      healthy = (apply_steer_req and CS.out.canValid and not CS.out.canTimeout and
+                 not CS.out.steerFaultTemporary and not CS.out.steerFaultPermanent and not CS.out.brakePressed and
+                 not camera["CF_Lkas_FcwBasReq"] and not camera["CF_Lkas_FcwCollisionWarning"] and
+                 not camera["CF_Lkas_LdwsLHWarning"] and not camera["CF_Lkas_LdwsRHWarning"])
+      display = (camera["CF_Lkas_LdwsSysState"], camera["CF_Lkas_SysWarning"])
+      self.i30_hud_owned = healthy and (display == (0, 0) or (self.i30_hud_owned and display == (15, 15)))
 
     # HUD messages
     hud_enabled = CC.enabled or (self.CP.carFingerprint == CAR.KIA_STINGER_2022 and CC.latActive)
@@ -390,7 +405,8 @@ class CarController(CarControllerBase):
                                               hud_control.leftLaneVisible, hud_control.rightLaneVisible,
                                               left_lane_warning, right_lane_warning,
                                               ray_lka_icon=(self._ray_lfa_icon or 1) if self.CP.carFingerprint == CAR.KIA_RAY_EV else None,
-                                              aol_lka_icon=(self.classic_lfa_icon or 1) if self.classic_lfa_icon is not None else None))
+                                              aol_lka_icon=(self.classic_lfa_icon or 1) if self.classic_lfa_icon is not None else None,
+                                              i30_hud_owned=self.i30_hud_owned))
     if _projection is not None and can_sends:
       if not is_blended(self.CP) and (self.CP.carFingerprint != CAR.KIA_RAY_EV or self._ray_lkas11_active):
         _projection.emit('hyundai.LKAS11', apply_torque, apply_steer_req, can_sends[-1])
