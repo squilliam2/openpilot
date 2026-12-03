@@ -61,8 +61,8 @@ from openpilot.starpilot.lateral.lane_clearance import current_delay, interface_
 from openpilot.starpilot.lateral.lane_change_preferences import LiveLaneChangePolicy
 from openpilot.starpilot.lateral.lane_change_smoothing import LaneChangeSmoother, limit_rate
 from openpilot.starpilot.lateral.auto_lane_change import paired_clocks_ns
-from openpilot.starpilot.lateral.lane_runtime import (LaneCenteringHost, apply_sonata_lane_centering_default,
-                                                    runtime_supported as lane_runtime_supported)
+from openpilot.starpilot.lateral.lane_runtime import LaneCenteringHost, runtime_supported as lane_runtime_supported
+from openpilot.starpilot.lateral import sonata_lane
 from openpilot.starpilot.lateral.live_preferences import LiveSteeringPreferences
 from openpilot.starpilot.lateral.torque_runtime import TorqueHost, runtime_enabled as torque_runtime_enabled
 from openpilot.starpilot.feature_capabilities import lateral_supported
@@ -186,7 +186,6 @@ class Controls:
     except Exception:
       self.turn_override_ends = False
     apply_sonata_turn_default(self.params, self.CP)
-    apply_sonata_lane_centering_default(self.params, self.CP)
     self.turn_initiation_preferences = TurnInitiationPreference(self.params)
     self.subaru_twitch_guard_armed = False
     self.aol_enabled_setting = True
@@ -211,10 +210,14 @@ class Controls:
     )
     self.highway_correction_gain = HighwayCorrectionGain()
     self.highway_smoothing_supported = lateral_supported(self.CP)
+    # Sonata controller: its own lane keeping, independent of the Lane Centering / Highway Smoothing switches
+    # (lateral/sonata_lane.py).
+    self.sonata_lane = sonata_lane.built_in(self.lateral_controller_selection)
     self.live_steering_preferences = (
       LiveSteeringPreferences(self.params) if self.highway_smoothing_supported and os.getenv("REPLAY") != "1" else None)
     preferences = self.live_steering_preferences
-    self.highway_gain = (preferences.current.highway_gain if preferences is not None else read_gain(self.params)) if self.highway_smoothing_supported else 1.0
+    self.highway_gain = (sonata_lane.HIGHWAY_GAIN if self.sonata_lane else
+                         (preferences.current.highway_gain if preferences is not None else read_gain(self.params))) if self.highway_smoothing_supported else 1.0
     self.lateral_pause = LateralPause(read_lateral_pause(self.params), self.params)
     self.lane_change_preferences = LiveLaneChangePolicy(
       self.params, now_ns=0 if os.getenv('REPLAY') == '1' else time.monotonic_ns(),
@@ -222,8 +225,9 @@ class Controls:
     self.lane_change_policy = self.lane_change_preferences.applied
     self.lane_change_smoother = LaneChangeSmoother()
     self.lane_centering_host = LaneCenteringHost(
-      self.params, settings_reader=(lambda: preferences.current.lane_centering) if preferences is not None else None,
-    ) if lane_runtime_supported(self.CP) else None
+      self.params, settings_reader=((lambda: sonata_lane.LANE_SETTINGS) if self.sonata_lane else
+                                    (lambda: preferences.current.lane_centering) if preferences is not None else None),
+    ) if lane_runtime_supported(self.CP) or self.sonata_lane else None
     self.torque_host = (
       TorqueHost(self.params, self.CP, allow_learning=(self.torque_learning_allowed if self.lateral_controller_selection.policy is not None else None))
       if torque_runtime_enabled(self.CP, self.params)
@@ -691,7 +695,9 @@ class Controls:
 
     if self.highway_smoothing_supported:
       preferences = getattr(self, "live_steering_preferences", None)
-      if preferences is not None:
+      if getattr(self, "sonata_lane", False):
+        self.highway_gain = sonata_lane.HIGHWAY_GAIN
+      elif preferences is not None:
         self.highway_gain = preferences.current.highway_gain
       elif self.sm.frame % 100 == 0:
         self.highway_gain = read_gain(self.params)

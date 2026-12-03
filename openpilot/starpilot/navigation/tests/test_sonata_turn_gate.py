@@ -356,3 +356,58 @@ def test_steering_against_the_signal_before_the_turn_does_not_block_it(sonata, l
   assert set(d.hold(1., 5., 0.)) == {log.Desire.none}
   assert d.turn in d.hold(1., 5., 0., forecast=True)
   assert owner.turn_start.reason == 'model'
+
+
+@pytest.mark.parametrize('left', [True, False])
+def test_stopping_in_the_intersection_holds_the_wheel_until_the_car_pulls_away(sonata, left):
+  """Dec 2: the car started a left turn while the owner stopped in the middle of the intersection for oncoming cars."""
+  owner, sm = sonata
+  d = Drive(owner, sm, left)
+  cs = sm['carState']
+  cs.aEgo = -1.0
+  assert d.turn in d.hold(.6, 5., 0., forecast=True)  # rolling up to the junction: the car starts the turn
+  cs.aEgo = -2.5  # the driver brakes hard
+  assert set(d.hold(1., 4., 0., forecast=True)) == {log.Desire.none} and owner.turn_start.waiting
+  cs.aEgo = -0.5
+  assert set(d.hold(3., 0.5, 0., forecast=True)) == {log.Desire.none}  # creeping / stopped: still waiting
+  assert owner.turn_start.armed and not owner.turn_start.blocked
+  cs.aEgo = 1.2  # a gap: the driver pulls away
+  out = d.hold(1., 2., 0.)
+  assert out[-1] == d.turn and not owner.turn_start.waiting
+  assert set(d.hold(3., 4., 220.)) == {d.turn}  # and once into the turn, braking never stops it halfway
+  cs.aEgo = -2.5
+  assert set(d.hold(1., 2., 220.)) == {d.turn}
+
+
+def test_a_gentle_approach_is_not_waiting(sonata):
+  owner, sm = sonata
+  d = Drive(owner, sm, True)
+  sm['carState'].aEgo = -1.0
+  assert set(d.hold(1., 5., 0., forecast=True)[-4:]) == {d.turn} and not owner.turn_start.waiting
+
+
+def forecast_frames_lr(check, pairs, speed=5.4):
+  """Like forecast_frames, with (left, right) turn forecasts; the signal is on to the left."""
+  out = []
+  for i, (pl, pr) in enumerate(pairs):
+    now = NOW + i * 50_000_000
+    sm = forecast_sm(speed, 0.)
+    sm.logMonoTime = dict.fromkeys(SERVICES, now)
+    sm.recv_time = dict.fromkeys(SERVICES, now / 1e9)
+    sm['longitudinalPlan'].modelMonoTime = now
+    horizon = [1. - pl - pr, pl, pr, 0., 0., 0., 0., 0.]
+    model = NS(meta=NS(desirePrediction=horizon * 4, laneChangeState=log.LaneChangeState.off), timestampEof=now,
+               action=NS(shouldStop=False))
+    out.append(check.observe(sm, model, model_ns=now, now_ns=now, now_boot_ns=now, valid=True, enabled=True))
+  return out
+
+
+def test_sonata_forecast_counts_a_turn_the_model_expects_the_other_way():
+  """Dec 2: at 8 of 22 junctions the model first expected the other side (up to 81 %); the signal picks the side."""
+  from openpilot.starpilot.lateral.signal_turn import SignalTurnEvidence
+  from openpilot.starpilot.lateral.sonata_turn_start import SonataTurnForecast
+  other_way = [(.15, .55)] * 10  # signalling left; the model leans right
+  assert all(forecast_frames_lr(SonataTurnForecast(), other_way)[2:])
+  assert not any(forecast_frames_lr(SignalTurnEvidence(), other_way))
+  assert not any(forecast_frames_lr(SonataTurnForecast(), [(.05, .7)] * 10))  # signalled side not even 10 %
+  assert not any(forecast_frames_lr(SonataTurnForecast(), [(.25, .25)] * 10))  # no turn expected (50 % together)

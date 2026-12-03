@@ -449,16 +449,45 @@ logs, read in the browser, nothing downloaded):
    lines are clear.
 4. Route 3, 1:58-2:10 (uphill, curving left, 11-14 mph): the model was 3-30 % sure of the lane lines (90 % is usual)
    and asked for a tighter left than the road; the owner pushed right. That is the driving model, not the steering.
-5. One lane line: StarPilot's Lane Centering keeps the distance to the remaining line that the car had while both
-   lines were visible (it remembers it for 5 s / 75 m), instead of following the model into the wider space. It is
-   now switched on once for the Sonata with the Sonata controller (lane_runtime.apply_sonata_lane_centering_default);
-   turning it off in Galaxy > Lane Centering sticks.
+5. One lane line: see the next section (built into the Sonata Controller, not the Lane Centering switch).
 
 Steering settings: unchanged (0715016). The search's newer result (series v, 11 narrower speed bands: behind
 StarPilot in 9 of 162 areas instead of 11) uses 8 steering-strength set points; the car's live-learning check
 (flm/runtime_adapter_registry.py, at most 32 numbers, so at most 6 set points) rejects that, and the test suite caught
 it before it reached the car. The search continues with 6 set points (16, 34, 45, 56 and 67 mph plus standstill);
 lateral/tests/test_sonata_shaping.py now fails on more than 6.
+
+## Owner's follow-up (Dec 3): turns and lane keeping
+
+Owner: turns did not start because the model showed a turn to the other side, or started too late (hence pushing the
+wheel early); one turn started on its own while stopped in the middle of the intersection for oncoming cars and had to
+be held back; one started a little early. "I want this one lane line feature specifically built into the sonata
+controller. I dont want to rely on the lane centering toggle and highway smoothing toggle."
+
+Turns (lateral/sonata_turn_start.py), checked against the drives:
+- The other side: at 8 of the 22 Dec 2 turns the model first expected a turn the other way (up to 81 %). The car now
+  counts a turn either way (left and right together at least 60 %, the signalled side at least 10 %) and the signal
+  picks the side. Dec 2 replay: the car would start 7 turns before the owner touched the wheel (was 4), about 0.6 s
+  sooner on average (median 1.2 s before the car swings round, was 0.6 s). Nov 28-30: 33 of 36 (was 32), still no
+  start without a turn.
+- Stopping in the intersection: before the car has swung round 15 degrees, it does not steer into the turn while the
+  driver is stopping (below 3 mph and not pulling away, or below 12 mph braking harder than 1.5 m/s^2); it goes on
+  once the car pulls away. The Dec 2 oncoming-cars turn (route 2, 5:46) would have held the wheel straight from the
+  start (the car had steered 35-40 degrees in) and gone on 4.3 s later when the owner pulled away. It held 2 of the
+  20 Dec 2 starts (that one, and a 10 s wait at a stop line) and 4 of 39 Nov 28-30 starts (one a 14 s wait at the
+  line, the others 0.1-1.4 s of hard braking).
+- Too early: the earlier start makes this a little more likely (Nov 28-30: 6 of 39 starts came more than 2 s before
+  the car swung round, 3-13 m before it; 3 of them at a crawl); the car still follows the model's own turn path from there, and holding the wheel
+  against it for 0.3 s cancels it.
+
+Lane keeping (lateral/sonata_lane.py): with the Sonata Controller selected, controlsd always runs StarPilot's
+lane-centering correction with fixed settings (on, no offset, model authority 0.5, paused on a signal, normal
+strength) and Highway Smoothing at full strength, whatever the Lane Centering and Highway Smoothing switches say.
+With one lane line it keeps the distance to that line the car had while both were visible (remembered for 5 s /
+75 m, otherwise 1.7 m). Other controllers keep following the switches. The one-time switch flip of 5ff756dfe is gone
+(if that version ran, the Lane Centering switch was turned on once; it no longer matters with the Sonata Controller).
+Tests: lateral/tests/test_sonata_lane.py (one line kept with the switch off, both sides; StarPilot's controller still
+off with the switch off). The simulator does not model lane lines, so the first real drive is the check.
 
 ## Turns with the signal (Dec 2): the model must detect the turn
 

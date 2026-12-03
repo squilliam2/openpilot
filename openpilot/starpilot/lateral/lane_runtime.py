@@ -42,43 +42,6 @@ def read_settings(params) -> LaneCenteringSettings:
     return LaneCenteringSettings()
 
 
-SONATA_LANE_CENTERING_MARKER = "SonataLaneCenteringDefault"
-
-
-def apply_sonata_lane_centering_default(params, CP) -> bool:
-  """Sonata Hybrid with the Sonata controller (owner's request, Dec 2): start with Lane Centering on, once.
-
-  When two lane lines become one (the lane widens or splits), the driving model's path drifts into the wider space and
-  comes back sharply when the second line returns. Lane Centering keeps the distance to the remaining line that the car
-  had while both were visible. The switch is flipped on a single time (the marker records it); turning it off again in
-  Galaxy (Lane Centering) sticks. Other vehicles and controllers are never touched.
-  """
-  import os
-  from openpilot.starpilot.lateral.controller_selection import policy_for
-  from openpilot.starpilot.saved_source import read_saved
-
-  try:
-    if policy_for(CP) != 'sonata_hybrid':
-      return False
-    marker = params.get_param_path(SONATA_LANE_CENTERING_MARKER)
-    if os.path.lexists(marker):
-      return False
-    raw, readable = read_saved(params, 'LaneCentering', 8)
-    if not readable or raw not in (None, b'0', b'1'):
-      return False
-    if raw in (None, b'0'):
-      params.put_bool('LaneCentering', True, block=True)
-    temporary = marker + '.tmp'
-    with open(temporary, 'wb') as sink:
-      sink.write(b'1')
-      sink.flush()
-      os.fsync(sink.fileno())
-    os.replace(temporary, marker)
-    return True
-  except (OSError, AttributeError, TypeError, ValueError):
-    return False
-
-
 def runtime_supported(CP) -> bool:
   """Keep the preference reader available for every configured steering owner."""
   return os.getenv('LANE_CENTERING_REPLAY_RUNTIME') == '1' or lateral_supported(CP)
