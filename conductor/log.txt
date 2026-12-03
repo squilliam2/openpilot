@@ -115,3 +115,6 @@ iter 2: current objective 6.4753 penalty 0.882 areas worse 9
   round v003a: 321/321 candidates
 iter 3: current objective 6.3702 penalty 0.897 areas worse 9
   improving single moves: 36 [('ki_34mph', 6.3602), ('kd_56mph', 6.3628), ('kd_34mph', 6.363), ('kp0', 6.3646), ('ki_56mph', 6.3646), ('chatter', 6.3663), ('ffk4', 6.3667), ('ffk2', 6.3668)]
+  round v003b: 45/45 candidates
+  accepted rand7: objective 6.3440 penalty 0.884 areas worse 9 worst ['15-20mph', 'curves', 'center_rms'] +4.68%
+  closest area to StarPilot: +4.68% (target: -5.0% or better everywhere, never worse than -2%); areas not yet 5% better: 46, not yet 2% better: 28
