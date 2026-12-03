@@ -4,17 +4,15 @@ The turn signal alone never starts a turn (StarPilot asks the driving model to "
 below 20 mph, which is what made the car cut across solid lines before the end of the road). With the signal on, the
 car starts the turn by itself only when the driving model itself detects a turn: its own forecast (not the signal fed
 back to it) says a turn is happening now and over the next seconds, held for 0.3 s, below 15 mph, and not stopping
-(SonataTurnForecast below; StarPilot's own check only looks while braking). The forecast may lean to the other side
-(Dec 2: at 8 of 22 junctions the model first expected the other way, up to 81 %): left and right together must reach
-60 %, the signalled side at least 10 %, and the driver's signal picks the side. Once followed, together they may dip to
-40 % without restarting the count. The driver can also start it: pushing the wheel toward the turn with the wheel at
+(SonataTurnForecast below; StarPilot's own check only looks while braking). The signalled side must lead at every
+checked forecast horizon. A forecast already being followed can dip below the initial confidence threshold.
+The driver can also start it: pushing the wheel toward the turn with the wheel at
 90 degrees or more and the car already swung round 40 degrees (a lane change or swerve never does both). Either way the
 car then finishes the turn.
 
-While the car has not yet swung round 15 degrees, it waits instead of steering into the turn when the driver is
-stopping: below 3 mph and not pulling away, or below 12 mph braking harder than 1.5 m/s^2 (Dec 2: the car started a
-left turn while the owner stopped in the middle of the intersection for oncoming cars). It goes on with the turn once
-the car pulls away (not braking harder than 0.3 m/s^2, and above 3 mph or speeding up).
+Before the car has turned 15 degrees, brake input or stopping motion pauses the automatic turn. After a pause the
+automatic turn needs fresh model evidence, pull-away motion and either accelerator input or steering toward the turn.
+Opposing steering pauses the turn request immediately.
 
 It stops helping:
 - when the turn is done: the car has swung round at least 45 degrees and the wheel has been back within 20 degrees
@@ -38,10 +36,8 @@ MODEL_MAX_SPEED = 15 * 0.44704
 # two within 2 s of the turn (those two: 4 m and 9 m before it, at a crawl).
 FORECAST_ROLLING_MPS = MODEL_MAX_SPEED
 FORECAST_KEEP_PROBABILITY = .4
-# Dec 2 drives: the model first expected the other side at 8 of 22 junctions. Counting either side (the signal picks
-# the side): Dec 2, 7 of 22 turns started before the owner touched the wheel (was 4), about 0.6 s sooner; Nov 28-30,
-# 33 of 36 (was 32), still no start without a turn.
-FORECAST_SIGNALLED_MIN = .1
+# A forecast split between two turns can qualify only when the signalled side clearly leads.
+FORECAST_SIGNALLED_SHARE = 2 / 3
 # Dec 2 drives: 0.5 s; 0.3 s starts turns 0.2 s sooner with the same results on the Nov 28-30 turns (32 of 36, no
 # start without a real turn).
 MODEL_HOLD_NS = 300_000_000
@@ -91,6 +87,7 @@ class SonataTurnStart:
     self.driver_ns = None
     self.against_since_ns = None
     self.waiting = False      # armed, but holding the wheel straight while the driver stops (see above)
+    self.opposed = False
     self.last_ns = None
     self.event = None         # 'armed' / 'finished' / 'cancelled' / 'false alarm' on the frame it happened
 
@@ -110,6 +107,8 @@ class SonataTurnStart:
       speed, angle = float(cs.vEgo), float(cs.steeringAngleDeg)
       pressed, torque = bool(cs.steeringPressed), float(cs.steeringTorque)
       accel = float(getattr(cs, 'aEgo', 0.))
+      braking = bool(getattr(cs, 'brakePressed', False))
+      driver_resuming = bool(getattr(cs, 'gasPressed', False)) or (pressed and torque * direction < 0)
     except (AttributeError, TypeError, ValueError, OverflowError):
       self.armed = False
       return False
@@ -127,6 +126,7 @@ class SonataTurnStart:
     self.heading += turn - self.heading * min(ds / HEADING_FORGET_M, 1.)
 
     against = pressed and torque * direction > 0  # the driver steers against the signalled side
+    self.opposed = against
     if against and self.armed:
       if self.against_since_ns is None:
         self.against_since_ns = now_ns
@@ -153,7 +153,7 @@ class SonataTurnStart:
       elif self.travelled >= FALSE_ALARM_M and self.turned < math.radians(FALSE_ALARM_TURNED_DEG):
         self.armed, self.blocked, self.event = False, True, 'false alarm'
       if self.armed:
-        waiting = self._waiting(speed, accel)
+        waiting = self._waiting(speed, accel, braking, model_turn, driver_resuming)
         if waiting != self.waiting and self.event is None:
           self.event = 'waiting' if waiting else 'going'
         self.waiting = waiting
@@ -163,7 +163,7 @@ class SonataTurnStart:
     if self.blocked:
       return False
 
-    model_ok = bool(model_turn) and not self.model_used and speed <= MODEL_MAX_SPEED
+    model_ok = bool(model_turn) and not against and not self.model_used and speed <= MODEL_MAX_SPEED
     if model_ok:
       if self.model_since_ns is None:
         self.model_since_ns = now_ns
@@ -180,15 +180,17 @@ class SonataTurnStart:
     self.armed, self.event = True, 'armed'
     self.turned, self.travelled, self.straight_since_ns = 0., 0., None
     self.waiting = False
-    self.waiting = self._waiting(speed, accel)
+    self.waiting = self._waiting(speed, accel, braking, model_turn, driver_resuming)
     return True
 
-  def _waiting(self, speed, accel) -> bool:
+  def _waiting(self, speed, accel, braking, model_turn, driver_resuming) -> bool:
     if self.turned >= math.radians(WAIT_TURNED_DEG):
       return False  # already into the turn: never stop steering it halfway
     creeping = speed < WAIT_CREEP_MPS and accel < WAIT_CREEP_ACCEL
+    if braking:
+      return True
     if self.waiting:
-      return creeping or accel < WAIT_RESUME_ACCEL
+      return creeping or accel < WAIT_RESUME_ACCEL or (self.reason == 'model' and not (model_turn and driver_resuming))
     return creeping or (speed < WAIT_BRAKE_MPS and accel < WAIT_BRAKE_ACCEL)
 
 
@@ -200,10 +202,11 @@ class SonataTurnForecast(SignalTurnEvidence):
 
   @staticmethod
   def forecast_ok(prediction, offset, direction, opposite, floor):
-    """A turn either way (left and right together), the signalled side at least plausible, not a lane change."""
-    turn = prediction[offset + direction] + prediction[offset + opposite]
+    """Require directional agreement even when the turn probabilities are split."""
+    signalled = prediction[offset + direction]
+    turn = signalled + prediction[offset + opposite]
     lane_change = prediction[offset + int(log.Desire.laneChangeLeft)] + prediction[offset + int(log.Desire.laneChangeRight)]
-    return turn >= floor and prediction[offset + direction] >= FORECAST_SIGNALLED_MIN and lane_change <= .2
+    return turn >= floor and signalled >= FORECAST_SIGNALLED_SHARE * turn and lane_change <= .2
   def context(self, sm, now_ns):
     try:
       car, control, device, plan = (sm[name] for name in ('carState', 'carControl', 'deviceState', 'longitudinalPlan'))

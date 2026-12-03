@@ -4,6 +4,7 @@ A stored proposal is explicitly provisional. It never means live confirmation,
 a native permission, physical causal proof, or a thirty-parameter identification.
 """
 
+from collections import Counter
 from dataclasses import asdict, replace
 import hashlib
 import json
@@ -217,7 +218,7 @@ def quality_withdrawn(assessment, scope, values):
 
 
 def pending_routes(root, latest, *, on_skip=None):
-  """Review the eight most recent logger inputs, newest first; no fit selection."""
+  """Review retained local logger inputs in chronological order, newest first."""
   name = latest['routeId']
   if type(name) is not str or not LOCAL_ID.fullmatch(name):
     if type(latest.get('loggerCounter')) is not int:
@@ -228,24 +229,25 @@ def pending_routes(root, latest, *, on_skip=None):
   inventory = route_inventory(root)
   if on_skip is not None:
     for row in inventory.get('routeErrors', ()):
-      if LOCAL_ID.fullmatch(row['routeId']) and (counter - int(row['routeId'].split('--')[0], 16)) % 2**32 < MAX_CHECKPOINTS:
+      if LOCAL_ID.fullmatch(row['routeId']) and (counter - int(row['routeId'].split('--')[0], 16)) % 2**32 < 2**31:
         on_skip(row['routeId'], row['reason'])
   candidates = []
   for error in inventory.get('routeErrors', ()):
     if LOCAL_ID.fullmatch(error['routeId']):
       distance = (counter - int(error['routeId'].split('--')[0], 16)) % 2**32
-      if 1 <= distance < MAX_CHECKPOINTS:
+      if 0 < distance < 2**31:
         candidates.append((distance, error['routeId'], {'routeId': error['routeId'], 'segments': [], 'selection_error': error['reason']}))
   for route in inventory['routes']:
     if not LOCAL_ID.fullmatch(route['routeId']):
       continue
     distance = (counter - int(route['routeId'].split('--')[0], 16)) % 2**32
-    if 1 <= distance < MAX_CHECKPOINTS:
-      if route.get('segments') and all(s['files']['rlog'] for s in route['segments']):
+    if 0 < distance < 2**31:
+      if any(s['files']['rlog'] for s in route.get('segments', ())):
         candidates.append((distance, route['routeId'], route))
       elif on_skip is not None:
         on_skip(route['routeId'], 'Original dense recording is incomplete')
-  ambiguous = {distance for distance, _, _ in candidates if sum(row[0] == distance for row in candidates) > 1}
+  counts = Counter(distance for distance, _, _ in candidates)
+  ambiguous = {distance for distance, count in counts.items() if count > 1}
   if on_skip is not None:
     for distance, name, _ in candidates:
       if distance in ambiguous:
@@ -890,6 +892,8 @@ class OffroadWorker:
     self.pending_logger = None
     self.skipped_routes = []
     self.pending_failure_data = None
+    self.reviewed_inputs = {}
+    self.backfill_input = False
     self.on_analysis = on_analysis
     self.on_assessment = on_assessment
     self.on_recommendations = on_recommendations
@@ -939,6 +943,14 @@ class OffroadWorker:
     if fault not in self.skipped_routes and len(self.skipped_routes) < 16:
       self.skipped_routes.append(fault)
 
+  def _checkpoint(self, route, fingerprint, result):
+    if not self.backfill_input:
+      self.cache.checkpoint({'input_fingerprint': fingerprint, 'result': result})
+    route_id = route['routeId']
+    if isinstance(route_id, str) and LOCAL_ID.fullmatch(route_id) and self.reviewed_inputs.get(route_id) != fingerprint:
+      self.reviewed_inputs[route_id] = fingerprint
+      self.cache.mark_reviewed(self.reviewed_inputs)
+
   def record_failure(self, error):
     # Preserve a failed immutable input without re-decoding it every poll.
     # Settings/source/code changes create a different fingerprint. Onroad
@@ -987,7 +999,7 @@ class OffroadWorker:
         if type(review) is dict and 'assessment_sha256' in review and review.get('recommendations'):
           result['pending_review'] = {key: review[key] for key in (*REVIEW_FIELDS, 'status', 'reason') if key in review}
           break
-    self.cache.checkpoint({'input_fingerprint': fingerprint, 'result': result})
+    self._checkpoint(route, fingerprint, result)
     return result
 
   def run_once(self):
@@ -1008,12 +1020,18 @@ class OffroadWorker:
     self.pending_latest = latest
     checkpoints = {row['input_fingerprint']: row['result'] for row in self.cache.checkpoints()}
     queue = pending_routes(self.root, latest, on_skip=self._skip_route)
+    reviewed = self.cache.reviewed_inputs()
+    self.reviewed_inputs = {route['routeId']: reviewed[route['routeId']] for route in queue if route['routeId'] in reviewed}
+    self.backfill_input = False
     fingerprints = []
-    for route in queue:
+    for position, route in enumerate(queue, start=1):
       fingerprint = self._snapshot(route)
-      fingerprints.append(fingerprint)
-      if fingerprint not in checkpoints:
-        position = len(fingerprints)
+      if position <= MAX_CHECKPOINTS:
+        fingerprints.append(fingerprint)
+        if fingerprint not in checkpoints:
+          break
+      elif self.reviewed_inputs.get(route['routeId']) != fingerprint and fingerprint not in checkpoints:
+        self.backfill_input = True
         break
     else:
       # Finish discovering the backlog before refreshing the newest review with the pooled evidence.
@@ -1167,7 +1185,7 @@ class OffroadWorker:
                 'assessment_sha256': self.cache.put({'kind': 'identity_review', 'assessment': report})}
       if not authorized() or read_saved(self.params, KEY, MAX_BYTES) != (expected, True):
         raise RouteInputCancelled('Recording or settings changed before identity-limited review')
-      self.cache.checkpoint({'input_fingerprint': self._snapshot(route), 'result': result})
+      self._checkpoint(route, self._snapshot(route), result)
       self.pending_failure_data = None
       return result  # No fit, persistent evidence, trial resolution, profile load or Params write.
 
@@ -1330,7 +1348,7 @@ class OffroadWorker:
       if not authorized() or read_saved(self.params, KEY, MAX_BYTES) != (expected, True):
         raise RouteInputCancelled('Partial source or settings changed before checkpoint')
       result = recent_findings(self.cache, [result, *[r['result'].get('pending_review', r['result']) for r in self.cache.checkpoints()]], result)
-      self.cache.checkpoint({'input_fingerprint': self._snapshot(route), 'result': result})
+      self._checkpoint(route, self._snapshot(route), result)
       self.pending_failure_data = None
       return result  # No native fit, trial resolution, evidence-bank insertion or Params write.
     reason = 'more_independent_eligible_tracking_required'
@@ -1716,7 +1734,7 @@ class OffroadWorker:
       result['evidence_revision'] = self.evidence_bank.revision()
     result = recent_findings(self.cache, [result, *[r['result'].get('pending_review', r['result']) for r in self.cache.checkpoints()]], result)
     completed_fingerprint = self._snapshot(route)
-    self.cache.checkpoint({'input_fingerprint': completed_fingerprint, 'result': result})
+    self._checkpoint(route, completed_fingerprint, result)
     if retained_input is not None and completed_fingerprint == fingerprint:
       self._refresh_recording = (fingerprint, retained_input)
     self.pending_failure_data = None

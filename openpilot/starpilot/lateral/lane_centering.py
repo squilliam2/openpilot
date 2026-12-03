@@ -64,6 +64,7 @@ class LaneCenteringSettings:
   e2e_authority: float = 0.5
   pause_on_signal: bool = True
   strength: float = STRENGTH_BASELINE
+  single_line_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -381,7 +382,7 @@ class LaneCenteringController:
         type(observation.model_valid) is not bool or type(observation.lateral_active) is not bool or
         type(observation.turn_signal_active) is not bool or type(observation.driver_override) is not bool or
         type(observation.time_discontinuity) is not bool or
-        type(settings.enabled) is not bool or type(settings.pause_on_signal) is not bool):
+        type(settings.enabled) is not bool or type(settings.pause_on_signal) is not bool or type(settings.single_line_only) is not bool):
       self.reset()
       return LaneCenteringResult(base, 0.0, 0, "invalid_input")
     if observation.time_discontinuity:
@@ -423,6 +424,8 @@ class LaneCenteringController:
     else:
       self._geometry_cache = None
     tracked = self._tracker.target(observation.model, observation.model_sample_id, speed, dt, offset, revision=geometry)
+    if settings.single_line_only and (self._tracker.side is None or tracked.y is None):
+      return self._fade(base, dt, "single_line_unavailable")
     raw = None if tracked.blocked else raw_correction(observation.model, speed, offset, authority,
                                                      _paths=paths, _single_target=tracked.y)
     if raw is None or not math.isfinite(raw):

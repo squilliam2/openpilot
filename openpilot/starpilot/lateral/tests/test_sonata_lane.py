@@ -22,7 +22,7 @@ def make_controls(mode):
   params.put('CarParams', cp.to_bytes(), block=True)
   params.put(DOCUMENT_KEY, json.loads(replace_mode(None, cp, mode)), block=True)
   params.put_bool('LaneCentering', False, block=True)  # the switch is off
-  params.put('HighwaySmoothingLevel', 1.0, block=True)  # and smoothing turned nearly all the way down
+  params.put('HighwaySmoothingLevel', 1.0, block=True)
   return Controls()
 
 
@@ -48,6 +48,30 @@ def test_sonata_controller_keeps_to_the_one_line_with_the_switch_off(missing_rig
     assert controls.lane_centering_applied != 0.
     assert (controls.lane_centering_applied > 0.) == missing_right  # away from the line it is too close to
     assert controls.highway_gain == sonata_lane.HIGHWAY_GAIN
+
+
+def test_sonata_keeps_the_model_path_when_two_lines_are_available():
+  from openpilot.starpilot.lateral.tests.test_lane_centering import model
+  with OpenpilotPrefix(), mock.patch.dict(os.environ, {'SIMULATION': '1', 'REPLAY': '1',
+       'LANE_CENTERING_REPLAY_RUNTIME': '0', 'AOL_REPLAY_RUNTIME': '0'}), \
+       mock.patch('openpilot.selfdrive.controls.controlsd.messaging.PubMaster'):
+    controls = make_controls(ControllerMode.SONATA)
+    Params().put_bool('LaneCentering', True, block=True)
+    Params().put('HighwaySmoothingLevel', 1.0, block=True)
+    with mock.patch('openpilot.starpilot.lateral.tests.test_lane_runtime.model',
+                    side_effect=lambda: model(left=-1.3, right=2.3)):
+      for tick in range(100):
+        feed(controls, 2_000_000_000 + tick * 10_000_000, tick)
+        command, _ = controls.state_control()
+    assert command.latActive
+    assert controls.last_lane_centering_result.reason == 'single_line_unavailable'
+    assert controls.lane_centering_applied == 0.
+    assert controls.highway_gain == 1.
+    # A unity correction gain leaves small highway steering requests unfiltered.
+    for tick in range(100):
+      request = .00005 if tick % 2 else -.00005
+      actual = controls.highway_correction_gain.update(request, 30., True, controls.highway_gain, bypass=False)
+      assert actual == request
 
 
 def test_starpilot_controller_still_follows_the_switches():

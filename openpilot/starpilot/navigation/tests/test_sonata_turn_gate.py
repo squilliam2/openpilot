@@ -165,7 +165,8 @@ def test_stopping_at_the_line_restarts_the_false_alarm_count(sonata):
   assert set(d.hold(6., 5., 0.)) == {LEFT}  # 30 m to the line (stop-hold keeps it from turning before stopping)
   sm['carState'].standstill = True
   d.hold(3., 0., 0.)
-  assert set(d.hold(6., 5., 0.)) == {LEFT}  # pulling away: another 30 m without a cancel
+  sm['carState'].gasPressed = True
+  assert set(d.hold(6., 5., 0., forecast=True)) == {LEFT}  # confirmed pull-away: another 30 m without a cancel
   assert set(d.hold(3., 4., 220.)) == {LEFT}
 
 
@@ -342,7 +343,8 @@ def test_a_brief_touch_against_the_turn_does_not_cancel_it(sonata, left):
   owner, sm = sonata
   d = Drive(owner, sm, left)
   assert d.turn in d.hold(.7, 5., 0., forecast=True)
-  assert set(d.hold(.2, 5., -20., torque=-200.)) == {d.turn}  # 0.2 s: a correction, not "stop turning"
+  assert set(d.hold(.2, 5., -20., torque=-200.)) == {log.Desire.none}
+  assert not owner.turn_start.blocked
   assert set(d.hold(1., 5., 90.)) == {d.turn} and not owner.turn_start.blocked
 
 
@@ -366,13 +368,17 @@ def test_stopping_in_the_intersection_holds_the_wheel_until_the_car_pulls_away(s
   cs = sm['carState']
   cs.aEgo = -1.0
   assert d.turn in d.hold(.6, 5., 0., forecast=True)  # rolling up to the junction: the car starts the turn
-  cs.aEgo = -2.5  # the driver brakes hard
+  cs.brakePressed = True  # even light pedal pressure pauses automatic turn initiation
   assert set(d.hold(1., 4., 0., forecast=True)) == {log.Desire.none} and owner.turn_start.waiting
   cs.aEgo = -0.5
   assert set(d.hold(3., 0.5, 0., forecast=True)) == {log.Desire.none}  # creeping / stopped: still waiting
   assert owner.turn_start.armed and not owner.turn_start.blocked
-  cs.aEgo = 1.2  # a gap: the driver pulls away
-  out = d.hold(1., 2., 0.)
+  cs.brakePressed = False
+  cs.aEgo = 1.2
+  assert set(d.hold(.5, 2., 0., forecast=True)) == {log.Desire.none} and owner.turn_start.waiting
+  cs.gasPressed = True
+  assert set(d.hold(.5, 2., 0.)) == {log.Desire.none} and owner.turn_start.waiting
+  out = d.hold(1., 2., 0., forecast=True)
   assert out[-1] == d.turn and not owner.turn_start.waiting
   assert set(d.hold(3., 4., 220.)) == {d.turn}  # and once into the turn, braking never stops it halfway
   cs.aEgo = -2.5
@@ -402,12 +408,11 @@ def forecast_frames_lr(check, pairs, speed=5.4):
   return out
 
 
-def test_sonata_forecast_counts_a_turn_the_model_expects_the_other_way():
-  """Dec 2: at 8 of 22 junctions the model first expected the other side (up to 81 %); the signal picks the side."""
+def test_sonata_forecast_requires_the_signalled_side_to_lead():
   from openpilot.starpilot.lateral.signal_turn import SignalTurnEvidence
   from openpilot.starpilot.lateral.sonata_turn_start import SonataTurnForecast
   other_way = [(.15, .55)] * 10  # signalling left; the model leans right
-  assert all(forecast_frames_lr(SonataTurnForecast(), other_way)[2:])
+  assert not any(forecast_frames_lr(SonataTurnForecast(), other_way))
   assert not any(forecast_frames_lr(SignalTurnEvidence(), other_way))
-  assert not any(forecast_frames_lr(SonataTurnForecast(), [(.05, .7)] * 10))  # signalled side not even 10 %
-  assert not any(forecast_frames_lr(SonataTurnForecast(), [(.25, .25)] * 10))  # no turn expected (50 % together)
+  assert not any(forecast_frames_lr(SonataTurnForecast(), [(.35, .35)] * 10))
+  assert all(forecast_frames_lr(SonataTurnForecast(), [(.5, .21)] * 10)[2:])

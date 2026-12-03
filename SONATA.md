@@ -549,3 +549,22 @@ lateral/tests/
 test_sonata_turn_override.py (the real control loop: no help from the signal alone or a push of the wheel, help
 while the model makes the turn, letting go when it ends, steering against ends it until re-signalled); the press
 guard in test_sonata_predictor.py.
+
+## Chat branch follow-up
+
+Before a requested change or update, check StarPilot's GitHub `testing` branch first and use the official GitLab
+mirror if GitHub is unavailable or behind the last verified upstream commit. Merge upstream into `chat` and
+verify the combined tree. This round merged StarPilot `1bc5b7c`.
+
+The Sonata Controller uses 0% Galaxy Highway Smoothing and keeps the lane reference when one reliable line
+remains. When both lines return, the correction fades and the model resumes ordinary two-line path tracking.
+When both lines are uncertain, the single-line correction has no reliable reference.
+
+An automatic turn start requires a forecast that favors the signalled direction. Opposing driver steering pauses
+the turn request on that frame. After waiting at a stop or on the brake, the turn requires renewed model agreement,
+pull-away motion, and input from the accelerator or steering wheel in the direction of the turn. These conditions
+measure driver intent and vehicle motion. Cross-traffic clearance remains unverified.
+
+Galaxy accepts recommendation steps up to the 4% already allowed by Fast Auto Tune. The parked analyzer
+checks the retained local recording queue, including drives outside the eight used in the recent evidence history.
+Recorded steering evidence and the existing eligibility checks determine whether an adjustment can be saved.

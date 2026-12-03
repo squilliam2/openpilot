@@ -418,11 +418,11 @@ class TestCompletedDriveBacklog(unittest.TestCase):
     routes = [self.route(i) for i in (16, 18, 17, 14, 19, 9)]
     inventory = {'scanIncomplete': False, 'routes': routes}
     with patch('openpilot.starpilot.galaxy.drive_history.DriveHistory.snapshot', return_value=inventory):
-      self.assertEqual(pending_routes('.', self.route(18)), [self.route(i) for i in (18, 17, 16, 14)])
+      self.assertEqual(pending_routes('.', self.route(18)), [self.route(i) for i in (18, 17, 16, 14, 9)])
       inventory['routes'].append(dict(self.route(17), routeId='00000011--bbbbbbbbbb'))
       skipped = []
       self.assertEqual(pending_routes('.', self.route(18), on_skip=lambda *args: skipped.append(args)),
-                       [self.route(i) for i in (18, 16, 14)])
+                       [self.route(i) for i in (18, 16, 14, 9)])
       self.assertEqual(len(skipped), 2)
       self.assertTrue(all(reason == 'Ambiguous logger counter' for _, reason in skipped))
       inventory['scanIncomplete'] = True
@@ -471,7 +471,8 @@ class TestCompletedDriveBacklog(unittest.TestCase):
     from openpilot.starpilot.flm.offroad_processor import CompletedAssessment
     from openpilot.starpilot.flm.offroad_route import RouteReceipt
 
-    latest, older = self.route(18), self.route(17)
+    routes = [self.route(counter) for counter in (28, 27, 26, 25, 24, 23, 22, 21, 18, 17, 10)]
+    latest = routes[0]
     calls = []
 
     def assess(params, root, previous, *, permitted, selected_route=None):
@@ -479,24 +480,27 @@ class TestCompletedDriveBacklog(unittest.TestCase):
       calls.append(route)
       cp = SimpleNamespace(carFingerprint='declared-queue-car')
       previous(cp)
-      receipt = RouteReceipt(route['routeId'], ('d' if route == latest else 'e') * 64, (), 'a' * 64, 1, 2, 3, ())
+      receipt = RouteReceipt(route['routeId'], f'{len(calls):064x}', (), 'a' * 64, 1, 2, 3, ())
       return CompletedAssessment(receipt, (), {}, cp, (), route)
 
-    with tempfile.TemporaryDirectory() as directory, patch.object(module, 'latest_route', return_value=latest), patch.object(
-      module, 'pending_routes', return_value=[latest, older]
-    ), patch('openpilot.starpilot.galaxy.drive_history.DriveHistory.snapshot', return_value={'scanIncomplete': False, 'routes': [latest, older]}):
+    with tempfile.TemporaryDirectory() as directory, patch.object(module, 'latest_route', return_value=latest), patch(
+      'openpilot.starpilot.galaxy.drive_history.DriveHistory.snapshot', return_value={'scanIncomplete': False, 'routes': routes}
+    ):
       params = Params(directory)
       worker = module.OffroadWorker(params, directory, Path(directory) / 'cache', permitted=lambda: True, assessor=assess,
                                     scope_for=lambda cp, params: scope())
-      for route in (latest, older):
+      for route in routes:
         result = worker.run_once()
         self.assertEqual(result['completed_route'], route['routeId'])
         self.assertEqual(result['source_is_latest'], route == latest)
         self.assertFalse(result['configuration_changed'])
-      reported = worker.run_once()
+      restarted = module.OffroadWorker(params, directory, worker.cache, permitted=lambda: True, assessor=assess,
+                                      scope_for=lambda cp, params: scope())
+      reported = restarted.run_once()
       self.assertEqual(reported['completed_route'], latest['routeId'], 'A backlog checkpoint is not the newest recording')
       self.assertTrue(reported['source_is_latest'])
-      self.assertEqual(calls, [latest, older])
+      self.assertEqual(calls, routes)
+      self.assertEqual(len(worker.cache.checkpoints()), module.MAX_CHECKPOINTS)
       self.assertEqual(read_saved(params, KEY, MAX_BYTES), (None, True))
 
   def test_checkpoint_history_is_bounded_and_cannot_reset_a_consumed_trial(self):

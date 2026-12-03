@@ -204,7 +204,7 @@ class TurnIntent:
   def location_armed(self, sm, now_ns, cs) -> bool:
     if self.turn_start.last_ns != now_ns:
       self.track_turn(sm, now_ns, cs)
-    return self.turn_start.armed and not self.turn_start.blocked and not self.turn_start.waiting
+    return self.turn_start.armed and not self.turn_start.blocked and not self.turn_start.waiting and not self.turn_start.opposed
 
   def signal_desire(self, sm, now_ns, current_desire, *, supported, model_stop):
     if self.guidance is None:
