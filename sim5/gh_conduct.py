@@ -17,7 +17,7 @@ Exit 0: a next round was written. Exit 3: nothing to do (not a conducted round, 
 import sys, os, json, time
 import numpy as np
 sys.path.insert(0, '/home/claude/sim5')
-import opt17 as O
+import opt18 as O
 
 N = len(O.NAMES)
 TARGET_MARGIN = 0.05  # owner: 5 % better than StarPilot in every area if possible (never accept under 2 %)
