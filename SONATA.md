@@ -1,9 +1,32 @@
 # squilliam2 `best`: Sonata Hybrid build on StarPilot `testing`
 
 Install URL: type `squilliam2/best` in Custom Software (the device completes it to
-`installer.comma.ai/squilliam2/best` = github.com/squilliam2/openpilot, branch `best`; always rebuilt
-on top of `StarPilotHQ/StarPilot:testing`; `.github/workflows/sonata-sync-testing.yaml`
-merges upstream every 6 hours).
+`installer.comma.ai/squilliam2/best` = github.com/squilliam2/openpilot, branch `best`; always built
+on top of StarPilot `testing`. Upstream is merged by hand, not automatically: since Dec 1
+`.github/workflows/starpilot-upstream-copy.yaml` only copies upstream `testing` to branch `starpilot-testing`;
+GitHub's StarPilotHQ/StarPilot is no longer reachable, so the source is the official GitLab mirror
+gitlab.com/StarPilotHQ/starpilot).
+
+## `besttest` (Dec 4)
+
+Branch `besttest` = `best` (4e0942e9e) + StarPilot `testing` up to dba2871fe (15 newer upstream commits:
+offline maps, Speed Limit Maps errors in Galaxy, Hyundai factory-cruise speed limits, End to End/Extra Boost
+testing defaults, UI borders). Install URL: `squilliam2/besttest`. Nothing in the code depends on the branch
+name (only `stable`/`testing`/`StarPilot`/`Dom` are special-cased), so it installs like `best`.
+
+* One conflict, Galaxy drive scanner (`galaxy/drive_stats.py`): upstream now scans newest drives first
+  **and** rotates through every stored drive (100 per pass), which supersedes best's newest-first-only fix
+  (that one could still never reach drives past the newest 100). Upstream's version is kept; best's
+  long-drive time budget and retry rule are unchanged.
+* Prebuilt receipt recomputed for the merged tree (`valid_receipt` checked on the commit).
+* Tests (WSL, Python 3.12): the StarPilot, controls and locationd suites were run on `besttest` and on plain
+  upstream `testing` side by side (about 17,500 tests each). Nothing fails on `besttest` that passes upstream.
+  Every failure left is the same on both: the comma-only ARM binaries this PC cannot load. Built x86
+  `libparams_c.so` and `msgq/_ipc.so` locally for the run (not committed). The five Sonata files that import
+  controlsd or the Galaxy page also needed stand-ins for the ARM-only acados solver and renderer (test run
+  only). With those: Sonata lane, turn assist, turn override and lane runtime 46 passed; Fast Auto Tune row 4
+  passed; center wander, coupled offsets, overall review, pooled agreement, Fast Auto Tune policy and worker,
+  manual-value priority, predictor, turn gate, shaping and low-speed maneuvers all pass.
 
 Vehicle: 2022 Hyundai Sonata Hybrid Limited (`HYUNDAI_SONATA_HYBRID`), comma four,
 Michelin CrossClimate 2 stock size, AOL + stock cruise.
