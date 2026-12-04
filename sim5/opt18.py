@@ -15,6 +15,10 @@ _ref = json.load(open('/home/claude/sim5/opt18_ref.json'))  # v002b: its x (opt1
 REF_X = _ref['x']
 BASE = {key: [float(u) for u in np.interp(SPEEDS, _ref['speeds'], _ref[key])] for key in ('SONATA_KP', 'SONATA_KI', 'SONATA_KD')}
 
+def pad(x):
+  x = [float(v) for v in x]
+  return x + [0.0] * (len(NAMES) - len(x))
+
 def from_opt17(x17):
   d = dict(zip(O17.NAMES, O17.pad(x17)))
   return [d[n] for n in KEEP] + [0.0] * (len(NAMES) - len(KEEP))
