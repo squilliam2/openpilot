@@ -119,3 +119,6 @@ iter 3: current objective 6.3702 penalty 0.897 areas worse 9
   accepted rand7: objective 6.3440 penalty 0.884 areas worse 9 worst ['15-20mph', 'curves', 'center_rms'] +4.68%
   closest area to StarPilot: +4.68% (target: -5.0% or better everywhere, never worse than -2%); areas not yet 5% better: 46, not yet 2% better: 28
 === w series (Dec 3): at most 6 steering-strength set points (0, 16, 34, 45, 56, 67 mph) - the car's live-learning check takes at most 32 numbers and rejected the 8 of series v. Start: v003b sampled at the 6 points, objective 6.8571, behind StarPilot in 9 areas
+  round w001a: 301/301 candidates
+iter 1: current objective 6.8571 penalty 1.096 areas worse 9
+  improving single moves: 47 [('kd_34mph', 6.7573), ('laf', 6.7871), ('pw1', 6.7883), ('pss1', 6.7901), ('pscurv', 6.7909), ('outtaper', 6.7914), ('tin_l', 6.7916), ('lowtaper', 6.7916)]
