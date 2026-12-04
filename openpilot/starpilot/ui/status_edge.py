@@ -8,12 +8,13 @@ import numpy as np
 from openpilot.starpilot.ui.raylib import rl
 from openpilot.system.ui.lib.application import GL_VERSION
 
-LAP = 2.05
+LAP = 1.025
 TAIL = 0.48
 BOOST_DURATION = 1.2
 BOOST_BODY = np.array((255, 220, 83), dtype=np.float32)
 BOOST_GLINT = np.array((255, 250, 219), dtype=np.float32)
 SAMPLES = 1024
+OVERRIDE = (145, 155, 149)
 OFF = (18, 40, 57)
 COLORS = {
   (10, 186, 181): ('07364D', '007FA4', '00CFD7', '77FFF0'),
@@ -61,12 +62,21 @@ class Sweep:
       self.role = role
     elif not resized:
       return
+    self.diagonal = diagonal
     self.static = ramp(role)[((1.0 - diagonal) * 511).astype(int)] if role in COLORS else role
+    if self.boosting:
+      self.set_boost_gradient()
     if self.started is None:
-      self.pixels[:, :3] = self.static
+      self.pixels[:, :3] = self.boost_static if self.boosting else self.static
+
+  def set_boost_gradient(self):
+    shade = np.array((133, 89, 48))
+    light = np.array((255, 234, 189))
+    self.boost_static = np.rint(light + (shade - light) * self.diagonal[:, None]).astype(np.uint8)
 
   def start_boost(self, now):
     self.boosting = True
+    self.set_boost_gradient()
     self.started = now
 
   def stop_boost(self):
@@ -80,15 +90,17 @@ class Sweep:
     elapsed = max(0.0, now - self.started)
     if self.boosting:
       if elapsed >= BOOST_DURATION:
-        self.stop_boost()
+        self.started = None
+        self.pixels[:, :3] = self.boost_static
         return
-      head = elapsed / BOOST_DURATION * 1.10
+      head = elapsed / BOOST_DURATION * 1.12
       behind = head - PHASE
       onset = smooth(behind / 0.026)
       tail = onset * (1 - smooth(behind / 0.115))
       glint = onset * np.clip(sum(strength * np.exp(-((behind - offset) / 0.017) ** 2)
                                  for offset, strength in ((.014, .9), (.061, .42), (.09, .25))), 0, 1)
-      color = self.static + (BOOST_BODY - self.static) * (.85 * tail[:, None])
+      base = self.static + (self.boost_static.astype(float) - self.static) * smooth(behind / 0.115)[:, None]
+      color = base + (BOOST_BODY - base) * (.85 * tail[:, None])
       self.pixels[:, :3] = np.rint(color + (BOOST_GLINT - color) * glint[:, None])
       return
     n = elapsed / LAP
@@ -156,6 +168,10 @@ void main() { fragTexCoord=vertexTexCoord; gl_Position=mvp*vec4(vertexPosition,1
 class StatusEdge:
   def __init__(self):
     self.shader = self.texture = self.bounds = None
+    self.corner_mask = self.corner_key = None
+    self.established_role = None
+    self.release_sweep = False
+    self.solid_role = None
     self.failed = False
     self.sweep = Sweep()
     self.boost_active = False
@@ -196,36 +212,86 @@ class StatusEdge:
     py = np.interp(distance, [0, w, w + h, 2 * w + h, 2 * (w + h)], [0, 0, 1, 1, 0])
     self.diagonal = 0.74 * px + 0.26 * py
 
-  def draw(self, rect, segments, stroke, color, warning, *, boost=False, roundness=0.12):
+  def draw_solid(self, rect, roundness, segments, stroke, color):
+    # The stock outline leaves its exterior transparent over the live camera.
+    radius = min(rect.width, rect.height) * roundness / 2 + stroke
+    key = rect.x, rect.y, rect.width, rect.height, stroke, radius
+    if self.corner_key != key:
+      side = math.ceil(radius)
+      y, x = np.ogrid[:side, :side]
+      distance = np.hypot(radius - x - 0.5, radius - y - 0.5) - radius
+      mask = np.zeros((side, side, 4), dtype=np.uint8)
+      mask[:, :, 3] = np.rint(255 * np.clip(distance + 0.5, 0, 1))
+      if self.corner_mask is not None:
+        rl.unload_texture(self.corner_mask)
+      image = rl.gen_image_color(side, side, rl.BLACK)
+      try:
+        self.corner_mask = rl.load_texture_from_image(image)
+      finally:
+        rl.unload_image(image)
+      rl.update_texture(self.corner_mask, mask)
+      self.corner_tiles = []
+      for right in (False, True):
+        for bottom in (False, True):
+          left = rect.x + rect.width + stroke - side if right else rect.x - stroke
+          top = rect.y + rect.height + stroke - side if bottom else rect.y - stroke
+          source = rl.Rectangle(0, 0, -side if right else side, -side if bottom else side)
+          self.corner_tiles.append((source, rl.Rectangle(left, top, side, side)))
+      self.corner_origin = rl.Vector2(0, 0)
+      self.corner_key = key
+    rl.draw_rectangle_rounded_lines_ex(rect, roundness, segments, stroke, color)
+    for source, target in self.corner_tiles:
+      rl.draw_texture_pro(self.corner_mask, source, target, self.corner_origin, 0, rl.WHITE)
+
+  def draw(self, rect, segments, stroke, color, warning, *, boost=False, finish_boost=True, roundness=0.12):
     role = color.r, color.g, color.b
     boost_changed = self.boost_active != boost
     self.boost_active = boost
-    if warning or role not in COLORS and role != OFF or self.failed:
-      self.sweep.role = self.sweep.started = None
-      self.sweep.boosting = False
-      rl.draw_rectangle_rounded_lines_ex(rect, roundness, segments, stroke, color)
-      return
     self.prepare()
     if self.texture is None:
-      rl.draw_rectangle_rounded_lines_ex(rect, roundness, segments, stroke, color)
+      if not rl.is_window_ready():
+        return
+      self.draw_solid(rect, roundness, segments, stroke, color)
       return
     bounds = rect.x, rect.y, rect.width, rect.height, stroke
     resized = bounds != self.bounds
     if resized:
       self.bounds = bounds
       self.layout(rect, stroke, roundness)
-    if resized or role != self.sweep.role or self.sweep.started is not None or boost_changed:
+    if warning or (role not in COLORS and role != OFF):
+      self.release_sweep = False
+      if warning or role != OVERRIDE:
+        self.established_role = None
+      if role != self.solid_role:
+        self.sweep.role = self.sweep.started = None
+        self.sweep.boosting = False
+        self.sweep.pixels[:, :3] = role
+        rl.update_texture(self.texture, self.sweep.pixels)
+        self.solid_role = role
+    elif resized or role != self.sweep.role or self.sweep.started is not None or boost_changed:
+      from_override = self.solid_role == OVERRIDE
+      self.solid_role = None
       now = rl.get_time()
-      self.sweep.select(role, self.diagonal, now, resized=resized)
-      if boost_changed and boost and role in COLORS:
-        self.sweep.start_boost(now)
-      elif boost_changed and not boost and self.sweep.boosting:
+      if self.sweep.boosting and (not finish_boost or role != self.sweep.role):
         self.sweep.stop_boost()
+      if self.sweep.role != role:
+        self.release_sweep = False
+      self.sweep.select(role, self.diagonal, now, resized=resized)
+      if from_override and role in COLORS and self.established_role not in (None, role):
+        self.release_sweep = True
+        self.sweep.started = now
+        self.established_role = role
+      if boost and not self.sweep.boosting and role in COLORS and not self.release_sweep:
+        self.sweep.start_boost(now)
       self.sweep.advance(now)
+      if self.sweep.started is None:
+        if self.sweep.boosting and not boost:
+          self.sweep.stop_boost()
+        self.established_role = role
+        if self.release_sweep and boost:
+          self.sweep.start_boost(now)
+        self.release_sweep = False
       rl.update_texture(self.texture, self.sweep.pixels)
-    if role == OFF:
-      rl.draw_rectangle_rounded_lines_ex(rect, roundness, segments, stroke, color)
-      return
     rl.begin_shader_mode(self.shader)
     try:
       if resized or getattr(self, '_uploaded_geometry', None) is not self.geometry:
@@ -238,8 +304,14 @@ class StatusEdge:
 
   def close(self):
     if rl.is_window_ready():
+      if self.corner_mask is not None:
+        rl.unload_texture(self.corner_mask)
       if self.texture is not None:
         rl.unload_texture(self.texture)
       if self.shader is not None:
         rl.unload_shader(self.shader)
     self.shader = self.texture = self.bounds = None
+    self.corner_mask = self.corner_key = None
+    self.established_role = None
+    self.release_sweep = False
+    self.solid_role = None

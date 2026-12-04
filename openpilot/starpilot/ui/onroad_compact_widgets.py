@@ -283,6 +283,9 @@ class MiciSidebarWidgets:
 
   def _cue_name(self, state: OnroadState) -> str:
     conditional = conditional_status(state)
+    experimental = state.experimental_enabled if state.e2e_selected is None else state.e2e_selected
+    full_e2e = experimental and state.conditional_configured in (None, ModeChoice.STOCK)
+    resting = 'gibbous' if full_e2e else 'chill'
     preview = state.visual_preview
     if state.e2e_slowdown == 'Stopping' or stop_active(state) or stop_observed(state):
       return 'stop'
@@ -311,15 +314,10 @@ class MiciSidebarWidgets:
       if icon:
         return icon
       elif family in ('CEM', 'E2E'):
-        return 'chill'
+        return resting
       else:
         return 'active'
-    elif (state.experimental_enabled and state.conditional_configured in (None, ModeChoice.STOCK)
-          and (state.conditional_effective is None or state.conditional_effective.choice == ModeChoice.STOCK)
-          and not state.traffic_mode and state.alert.size == AlertSize.NONE):
-      return 'gibbous'
-    else:
-      return 'chill'
+    return resting
 
   def _conditional(self, center: rl.Rectangle, state: OnroadState) -> None:
     name = self._cue_name(state)
