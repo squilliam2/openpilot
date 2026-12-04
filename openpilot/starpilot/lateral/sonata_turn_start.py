@@ -91,7 +91,7 @@ class SonataTurnStart:
     self.last_ns = None
     self.event = None         # 'armed' / 'finished' / 'cancelled' / 'false alarm' on the frame it happened
 
-  def update(self, cs, now_ns, *, model_turn=False) -> bool:
+  def update(self, cs, now_ns, *, model_turn=False, driver_path=True) -> bool:
     """Call every frame. model_turn: the driving model's own forecast currently detects the signalled turn."""
     try:
       direction = -1 if cs.leftBlinker and not cs.rightBlinker else 1 if cs.rightBlinker and not cs.leftBlinker else 0
@@ -169,7 +169,7 @@ class SonataTurnStart:
         self.model_since_ns = now_ns
     else:
       self.model_since_ns = None
-    driver = (self.driver_ns is not None and now_ns - self.driver_ns <= DRIVER_RECENT_NS and
+    driver = (driver_path and self.driver_ns is not None and now_ns - self.driver_ns <= DRIVER_RECENT_NS and
               into >= START_ANGLE_DEG and self.heading >= math.radians(START_HEADING_DEG))
     if driver:
       self.reason = 'driver'

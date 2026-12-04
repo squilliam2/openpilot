@@ -65,6 +65,7 @@ class LatControlTorque(LatControl):
     self.sienna_center_friction = (self.controller_mode == ControllerMode.STANDARD and
                                   CP.carFingerprint == TOYOTA_CAR.TOYOTA_SIENNA and legacy_advert_filter.enabled(CP))
     self.controller_policy = selected_policy(CP, self.controller_mode)
+    self.reported_steering_torque: float | None = None
     if starpilot_family(self.controller_mode) and self.controller_policy is None:
       raise ValueError('No StarPilot torque policy for CarParams')
     self.torque_params = CP.lateralTuning.torque.as_builder()

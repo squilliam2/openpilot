@@ -9,7 +9,7 @@ import unittest
 
 from openpilot.cereal import log
 import openpilot.cereal.messaging as messaging
-from openpilot.starpilot.lateral.adjacent_lane_evidence import adjacent_lane_available
+from openpilot.starpilot.lateral.adjacent_lane_evidence import adjacent_lane_available, nearby_adjacent_lane_available
 from openpilot.starpilot.lateral.auto_lane_change import ClockEpochGuard, auto_evidence, session_policy, steering_capable
 from openpilot.starpilot.lateral.lane_change_preferences import LaneChangePolicy, decode as decode_policy
 from openpilot.selfdrive.modeld.constants import ModelConstants
@@ -45,6 +45,25 @@ def submaster(now):
 
 
 class TestAutoLaneChange(unittest.TestCase):
+  def test_nearby_corridor_has_a_signaled_visible_boundary_and_road_clearance(self):
+    for direction, inner, outer, edge in ((-1, 1, 0, 0), (1, 2, 3, 1)):
+      with self.subTest(direction=direction):
+        good = model()
+        self.assertTrue(nearby_adjacent_lane_available(good, direction, 2.7, 5.))
+        bad = copy.deepcopy(good)
+        bad.laneLineProbs[outer] = .11
+        self.assertFalse(nearby_adjacent_lane_available(bad, direction, 2.7, 5.))
+        bad = copy.deepcopy(good)
+        bad.laneLines[inner] = line(-direction * 1.8)
+        bad.laneLines[outer] = line(direction * 1.9)
+        self.assertFalse(nearby_adjacent_lane_available(bad, direction, 2.7, 5.))
+        bad = copy.deepcopy(good)
+        bad.laneLines[outer] = line(direction * 3.0)
+        self.assertFalse(nearby_adjacent_lane_available(bad, direction, 2.7, 5.))
+        bad = copy.deepcopy(good)
+        bad.roadEdges[edge] = line(direction * 4.8)
+        self.assertFalse(nearby_adjacent_lane_available(bad, direction, 2.7, 5.))
+
   def test_four_startup_modes(self):
     old = decode_policy(b'{"version":1,"enabled":true,"minimumSpeedMps":8.9408,"onePerSignal":false}')
     self.assertIsNotNone(old)

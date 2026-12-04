@@ -63,7 +63,6 @@ from openpilot.starpilot.lateral.lane_change_preferences import LiveLaneChangePo
 from openpilot.starpilot.lateral.lane_change_smoothing import LaneChangeSmoother, limit_rate
 from openpilot.starpilot.lateral.auto_lane_change import paired_clocks_ns
 from openpilot.starpilot.lateral.lane_runtime import LaneCenteringHost, runtime_supported as lane_runtime_supported
-from openpilot.starpilot.lateral import sonata_lane
 from openpilot.starpilot.lateral.live_preferences import LiveSteeringPreferences
 from openpilot.starpilot.lateral.torque_runtime import TorqueHost, runtime_enabled as torque_runtime_enabled
 from openpilot.starpilot.feature_capabilities import lateral_supported
@@ -211,13 +210,11 @@ class Controls:
     )
     self.highway_correction_gain = HighwayCorrectionGain()
     self.highway_smoothing_supported = lateral_supported(self.CP)
-    # Sonata controller: its own lane keeping, independent of the Lane Centering / Highway Smoothing switches
-    # (lateral/sonata_lane.py).
-    self.sonata_lane = sonata_lane.built_in(self.lateral_controller_selection)
+    self.sonata_controller = self.lateral_controller_selection.mode == ControllerMode.SONATA
     self.live_steering_preferences = (
       LiveSteeringPreferences(self.params) if self.highway_smoothing_supported and os.getenv("REPLAY") != "1" else None)
     preferences = self.live_steering_preferences
-    self.highway_gain = (sonata_lane.HIGHWAY_GAIN if self.sonata_lane else
+    self.highway_gain = (1.0 if self.sonata_controller else
                          (preferences.current.highway_gain if preferences is not None else read_gain(self.params))) if self.highway_smoothing_supported else 1.0
     self.lateral_pause = LateralPause(read_lateral_pause(self.params), self.params)
     self.lane_change_preferences = LiveLaneChangePolicy(
@@ -226,9 +223,8 @@ class Controls:
     self.lane_change_policy = self.lane_change_preferences.applied
     self.lane_change_smoother = LaneChangeSmoother()
     self.lane_centering_host = LaneCenteringHost(
-      self.params, settings_reader=((lambda: sonata_lane.LANE_SETTINGS) if self.sonata_lane else
-                                    (lambda: preferences.current.lane_centering) if preferences is not None else None),
-    ) if lane_runtime_supported(self.CP) or self.sonata_lane else None
+      self.params, settings_reader=(lambda: preferences.current.lane_centering) if preferences is not None else None,
+    ) if lane_runtime_supported(self.CP) else None
     self.torque_host = (
       TorqueHost(self.params, self.CP, allow_learning=(self.torque_learning_allowed if self.lateral_controller_selection.policy is not None else None))
       if torque_runtime_enabled(self.CP, self.params)
@@ -648,8 +644,7 @@ class Controls:
     automatic_turn = self.turn_initiation_preferences.sample(lane_policy_now_ns,
       signaling=bool(CS.leftBlinker or CS.rightBlinker), maneuver_active=model_v2.meta.laneChangeState != LaneChangeState.off)
     if model_turning is not None:
-      # Sonata: the controller only anticipates a turn the driving model is making, which modeld asks for only once
-      # the model has detected the turn or the driver has started it; the signal alone never counts.
+      # Follow the active model turn. With the custom controller, modeld waits for a driver-established turn.
       automatic_turn = bool(automatic_turn and model_turning)
     turn_admitted = self.turn_unlock.permits(unlocked=unlocked, automatic=automatic_turn,
       lateral_ready=CC.latActive and not CS.steeringPressed and self.sm.all_checks(['modelV2', 'longitudinalPlan']),
@@ -696,8 +691,8 @@ class Controls:
 
     if self.highway_smoothing_supported:
       preferences = getattr(self, "live_steering_preferences", None)
-      if getattr(self, "sonata_lane", False):
-        self.highway_gain = sonata_lane.HIGHWAY_GAIN
+      if getattr(self, "sonata_controller", False):
+        self.highway_gain = 1.0
       elif preferences is not None:
         self.highway_gain = preferences.current.highway_gain
       elif self.sm.frame % 100 == 0:
@@ -835,6 +830,10 @@ class Controls:
     if cycle_timing is not None:
       cycle_timing.mark()
     self.LaC.turn_assist_maneuver = turn_admitted and direction * self.desired_curvature > 0.0
+    if getattr(self, 'sonata_controller', False):
+      stamp = self.sm.logMonoTime['carOutput']
+      output_is_current = self.sm.valid['carOutput'] and self.sm.alive['carOutput'] and 0 <= lane_policy_now_ns - stamp <= 50_000_000 and stamp > 0
+      self.LaC.reported_steering_torque = self.sm['carOutput'].actuatorsOutput.torque if output_is_current else None
     steer, lateral_output, lac_log = self.LaC.update(
       CC.latActive, CS, self.VM, lp, self.steer_limited_by_safety, self.desired_curvature, curvature_limited, lat_delay
     )

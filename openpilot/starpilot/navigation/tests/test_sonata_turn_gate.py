@@ -20,7 +20,7 @@ LEFT, RIGHT = log.Desire.turnLeft, log.Desire.turnRight
 SERVICES = ('carState', 'carControl', 'deviceState', 'longitudinalPlan')
 
 
-def make(tmp_path, cp):
+def make(tmp_path, cp, *, allow_model_start=True):
   params = Params(str(tmp_path))
   params.put_bool(TURN_KEY, True, block=True)
 
@@ -33,7 +33,7 @@ def make(tmp_path, cp):
                       steeringAngleDeg=0.),
           carControl=NS(latActive=True), deviceState=NS(started=True, startedMonoTime=1),
           longitudinalPlan=NS(shouldStop=False, modelMonoTime=NOW))
-  owner = TurnIntent(params, cp)
+  owner = TurnIntent(params, cp, allow_model_start=allow_model_start)
   owner.guidance.sample(NOW - 1)
   return owner, sm
 
@@ -232,6 +232,30 @@ def test_driver_starting_a_real_turn_arms_it_once_the_car_is_turning(sonata, lef
   d.hold(.1, 4., 10.)
   assert set(d.hold(5., 8., 0.)) == {log.Desire.none}  # finished, and stays finished
   assert set(d.hold(.5, 4., 100., torque=200.)) == {log.Desire.none}  # a nudge on the straight is not a new turn
+
+
+@pytest.mark.parametrize("left", [True, False])
+@pytest.mark.parametrize("path", ["same", "opposite", "stale", "conditioned"])
+def test_custom_sonata_requires_physical_turn_and_fresh_neutral_path(tmp_path, left, path):
+  cp = interfaces[CAR.HYUNDAI_SONATA_HYBRID].get_non_essential_params(CAR.HYUNDAI_SONATA_HYBRID)
+  owner, sm = make(tmp_path, cp, allow_model_start=False)
+  d = Drive(owner, sm, left)
+  assert set(d.hold(2., 4., 0., forecast=True)) == {log.Desire.none}
+  assert not owner.turn_start.armed
+
+  curvature = -.03 if left else .03
+  if path == "opposite":
+    curvature *= -1
+  out = []
+  for _ in range(80):
+    model = NS(timestampEof=d.now - (200_000_000 if path == "stale" else 0), action=NS(desiredCurvature=curvature))
+    owner.observe_driver_path(model, desire=d.turn if path == "conditioned" else log.Desire.none, model_ns=d.now,
+                              now_ns=d.now, now_boot_ns=d.now, valid=True, clock_skew_ns=0)
+    out.append(d.frame(4., 180., torque=200., forecast=True))
+  if path == "same":
+    assert d.turn in out and owner.turn_start.reason == 'driver'
+  else:
+    assert set(out) == {log.Desire.none}
 
 
 def test_signal_switched_to_the_other_side_starts_over(sonata):

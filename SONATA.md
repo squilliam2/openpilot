@@ -568,3 +568,25 @@ measure driver intent and vehicle motion. Cross-traffic clearance remains unveri
 Galaxy accepts recommendation steps up to the 4% already allowed by Fast Auto Tune. The parked analyzer
 checks the retained local recording queue, including drives outside the eight used in the recent evidence history.
 Recorded steering evidence and the existing eligibility checks determine whether an adjustment can be saved.
+
+## Road feedback and replay
+
+The four follow-up drives ran `7ecbddf`. The lane correction logged a residual after the second line returned.
+The Sonata selection now uses the normal saved lane-centering preference, which was off in the recordings.
+
+For turn exits, compare the magnitude of the old and new request in the direction of the outgoing turn.
+Release the matching integral at a bounded rate and keep the original steering limits. The low-speed predictor
+uses fresh encoder-reported torque. It reinitializes at the reported torque after a dropout, takeover, or high
+steering angle so it starts without forecasting a delayed response to an old request.
+
+For the custom Sonata controller, turn-desire injection waits for the driver to establish the turn and for
+the near model path to agree. Lane-change admission requires a recent adjacent corridor in the indicated direction.
+One accepted change consumes the signal interval. These checks use vehicle motion and visible road geometry.
+An open intersection or unseen traffic cannot be established from those inputs.
+
+Measure future tuning changes on recorded requests before ranking them in the synthetic simulator.
+Compare request, reported torque, attributed driver intervention and measured yaw separately. Hold out an entire
+drive, then score turn-in, exit, gentle and tight curves, straight-road reversals, grade transitions and lane changes.
+Evaluate each speed and direction with enough samples. The simulator's fitted plant is useful for stress cases.
+The newer logs exposed substantial low-speed prediction error, especially while the driver and the native
+encoder limited the command. Road confidence and cross-traffic still require separate validation.
