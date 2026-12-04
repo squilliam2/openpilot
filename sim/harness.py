@@ -15,6 +15,7 @@ class CarParams: SteerControlType = SCT
 mod('opendbc'); mod('opendbc.car', structs=types.SimpleNamespace(CarParams=CarParams)); mod('opendbc.car.structs', CarParams=CarParams)
 class CAR(str, enum.Enum): HYUNDAI_SONATA_HYBRID = 'HYUNDAI_SONATA_HYBRID'; HYUNDAI_IONIQ_6 = 'HYUNDAI_IONIQ_6'
 mod('opendbc.car.hyundai'); mod('opendbc.car.hyundai.values', CAR=CAR, HyundaiFlags=types.SimpleNamespace(CANFD=4))
+mod('opendbc.car.hyundai.carcontroller', MAX_ANGLE=85)  # the car stops asking for torque past 85 degrees briefly
 mod('openpilot.starpilot.flm'); mod('openpilot.starpilot.flm.torque_stages',
     apply_selected_deadzone=lambda parent, cs, vm, dz, curv, **k: dz,
     apply_stages=lambda parent, cs, sp, j, ff, th, **k: (ff, th),

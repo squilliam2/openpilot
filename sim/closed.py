@@ -59,6 +59,26 @@ class Plant:
 PLANT2 = json.load(open('/home/claude/sysid/plant2.json'))
 
 
+# Dec 4 check against the owner's Dec 3 drives (76,000 engaged frames, no driver steering): the car's own logged torque
+# replayed through this plant, compared with how the car actually responded. Per speed, the ratio real / simulated.
+# Below 15 mph the plant above overstated the car's response 1.3 to 3.5 times (it held the 11 mph gain constant down
+# to a standstill), which made turns look far easier in the simulator than on the road. Set REAL_GAIN = False to
+# reproduce the earlier (uncorrected) results.
+REAL_GAIN = True
+MEASURED_GAIN_SPEEDS = [1.0, 2.5, 3.5, 4.5, 5.6, 6.4, 8.0, 11.0, 13.5, 16.0, 18.0, 20.0, 23.0, 26.0, 30.0, 32.0, 35.0]
+MEASURED_GAIN = [0.15, 0.28, 0.37, 0.52, 0.76, 0.90, 1.05, 1.0, 0.97, 0.89, 0.80, 0.72, 0.86, 1.0, 1.05, 1.2, 1.35]
+
+
+def measured_gain(v):
+  return float(np.interp(v, MEASURED_GAIN_SPEEDS, MEASURED_GAIN)) if REAL_GAIN else 1.0
+
+
+def deliverable(v):
+  """Steady lateral acceleration (m/s^2) the car reaches at full torque (nominal plant), for keeping test roads possible."""
+  mid, high = PLANT2['mid'], PLANT2['high']
+  return float(np.interp(v, Plant2.DC_SPEEDS, [2.1, 2.4, mid[0] + mid[2], high[0] + high[2]])) * measured_gain(v)
+
+
 class Plant2:
   """Frequency-response-fitted plant: dead time, then a fast path in parallel with a slow (~1 s) creep.
   Fitted to the indirect torque->lateral-accel response measured on the logged drives (0.05-1.5 Hz)."""
@@ -72,7 +92,7 @@ class Plant2:
     Gf, tf, Gs, ts, d = [(1 - w) * m + w * h for m, h in zip(self.mid, self.high)]
     dc_mid = self.mid[0] + self.mid[2]
     dc = float(np.interp(v, self.DC_SPEEDS, [2.1, 2.4, dc_mid, self.high[0] + self.high[2]]))
-    k = dc / (Gf + Gs) * self.gain_scale
+    k = dc / (Gf + Gs) * self.gain_scale * measured_gain(v)
     return Gf * k * self.fast_scale, max(tf, 0.02), Gs * k, ts * self.slow_tau_scale, d + self.delay_add
   def step(self, u, v, dt=DT):
     Gf, tf, Gs, ts, d = self._params(v)

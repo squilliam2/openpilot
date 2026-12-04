@@ -21,7 +21,7 @@ SPEEDS = [0.45, 1.0, 2.5, 4.5, 7.0, 9.0, 12.0, 18.0, 25.0, 32.0, 37.0, 40.2]  # 
 ROADS = ['straight', 'left', 'right', 's', 'gentle']
 TURN_SPEEDS = [2.5, 3.5, 4.5]
 
-def peak(v): return min(1.5 if v < 30 else 1.0, 0.1 * v * v)
+def peak(v): return min(1.5 if v < 30 else 1.0, 0.1 * v * v, 0.8 * C.deliverable(v))  # a road the car can steer at all
 
 def make_cases(plants, lags, seeds=1, turns=True):
   out = []

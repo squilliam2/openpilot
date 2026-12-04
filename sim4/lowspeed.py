@@ -66,6 +66,7 @@ def run(over, v, road, *, plant='nominal', Tp=1.8, plan_lag=0.0, bias=0.0, seed=
       effects.source.begin_frame(1_000_000_000 + k * 10_000_000)
     torque, _, _ = pol.update(True, cs, vm, params, False, curv_cmd, False, delay)
     u = lim.step(-torque)
+    p.reported_steering_torque = -u  # the car reports the torque it actually sent (the Sonata predictor reads it)
     a = P.step(u, v)
     dk = a / v**2 - prof[k] / v**2
     psi += v * dk * C.DT; y += v * psi * C.DT

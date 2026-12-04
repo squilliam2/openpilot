@@ -150,6 +150,7 @@ def main(round_path, res_dir, next_path):
         nxt_c = round_a(x, steps)
         nxt = {'round': f"{st.get('prefix', 'r')}{it:03d}a", 'mode': 'eval', 'sets': 'ALL', 'candidates': [{'id': i, 'x': list(map(float, y))} for i, y in nxt_c]}
   if nxt is not None:
+    nxt['base_file'] = st.get('base_file', 'base16.json')  # the StarPilot results this series is scored against
     st['pending'] = nxt['round']
     json.dump(nxt, open(next_path, 'w'))
   st['updated'] = time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime())

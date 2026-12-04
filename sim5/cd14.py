@@ -21,7 +21,7 @@ def job(a):
     return TS.job((kind, over, coords, case))
   if tag == 'scen':
     return SC.job((kind, over, coords, case))
-  TS.CUR['radius'], TS.CUR['cap'] = 14.0, 1.6
+  TS.CUR['radius'], TS.CUR['cap'] = 14.0, min(1.6, 0.8 * F.C.deliverable(case[0]))  # turns the car can make on its own
   return F.run1((kind, over, coords, case))
 
 def run_sets(pool, overs, idx, kind='sonata', coords=None):
