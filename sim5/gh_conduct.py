@@ -27,10 +27,10 @@ MAX_KICKS = 4
 LIM = np.array([10.0 if name.startswith('tdb') else 5.0 if name.startswith('es') else 10.0 if name[:2] in ('kd', 'cl', 'os') and name[2:].isdigit() else 4.0 for name in O.NAMES])
 
 
-def round_a(x, steps):
+def round_a(x, steps, mults=(1.0, 0.5)):
   cands = [('x', x)]
   for i in range(N):
-    for mult in (1.0, 0.5):
+    for mult in mults:
       for sgn in (1, -1):
         y = x.copy(); y[i] = np.clip(y[i] + sgn * mult * steps[i], -LIM[i], LIM[i])
         if not np.array_equal(y, x):
@@ -102,14 +102,16 @@ def main(round_path, res_dir, next_path):
       st['steps'] = steps.tolist()
       if order:
         st['phase'] = 'b'
-        nxt_c = round_b(x, order, it)
+        nxt_c = round_b(x, order, it) + ([('x', x)] if st.get('probe_sets', 'ALL') != 'ALL' else [])
         nxt = {'round': f"{st.get('prefix', 'r')}{it:03d}b", 'mode': 'eval', 'sets': 'ALL', 'candidates': [{'id': i, 'x': list(map(float, y))} for i, y in nxt_c]}
       elif steps.max() < 0.03:
         log('converged'); st['active'] = False
     elif not any(cid in cands for cid in res):
       log('  no combination evaluated')
     else:
-      cid, c = min(((cid, c) for cid, c in res.items() if cid in cands), key=lambda kv: kv[1]['f'])
+      if 'x' in res:  # probes ran on the smaller test set: the current point was scored again on the full set
+        st['f'] = res['x']['f']; st['current_tab'] = res['x']['tab']
+      cid, c = min(((cid, c) for cid, c in res.items() if cid in cands and cid != 'x'), key=lambda kv: kv[1]['f'])
       if c['f'] < st['f'] - 1e-4:
         x = cands[cid]; st['f'] = c['f']; st['x'] = x.tolist(); st['current_tab'] = c['tab']
         worst = max(c['tab'], key=lambda row: row[-1])
@@ -147,8 +149,8 @@ def main(round_path, res_dir, next_path):
       if it > st.get('max_it', 200):
         log('reached the iteration limit'); st['active'] = False
       else:
-        nxt_c = round_a(x, steps)
-        nxt = {'round': f"{st.get('prefix', 'r')}{it:03d}a", 'mode': 'eval', 'sets': 'ALL', 'candidates': [{'id': i, 'x': list(map(float, y))} for i, y in nxt_c]}
+        nxt_c = round_a(x, steps, tuple(st.get('probe_mults', (1.0, 0.5))))
+        nxt = {'round': f"{st.get('prefix', 'r')}{it:03d}a", 'mode': 'eval', 'sets': st.get('probe_sets', 'ALL'), 'candidates': [{'id': i, 'x': list(map(float, y))} for i, y in nxt_c]}
   if nxt is not None:
     nxt['base_file'] = st.get('base_file', 'base16.json')  # the StarPilot results this series is scored against
     st['pending'] = nxt['round']

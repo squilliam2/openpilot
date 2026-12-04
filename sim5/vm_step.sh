@@ -12,17 +12,22 @@ print(f"rnd={rd['round']} mode={rd['mode']} n={n} base_out={rd.get('base_out', '
 P
 )"
 mkdir -p chunks/$rnd
+# Parts already done in the cloud workspace are published on the sim-results branch (chunks/<round>/<part>.json).
+git -C res pull -q --rebase 2>/dev/null || git -C res pull -q 2>/dev/null
+cp -n res/chunks/$rnd/*.json chunks/$rnd/ 2>/dev/null
 for i in $(seq 0 $((n-1))); do
   if [ ! -f chunks/$rnd/$i.json ]; then
-    timeout 170 $PY $S/gh_eval.py round.json $i $n chunks/$rnd/$i.tmp >/dev/null 2>chunks/err.txt && mv chunks/$rnd/$i.tmp chunks/$rnd/$i.json
+    timeout $((172 - SECONDS)) $PY $S/gh_eval.py round.json $i $n chunks/$rnd/$i.tmp >/dev/null 2>chunks/err.txt && mv chunks/$rnd/$i.tmp chunks/$rnd/$i.json
     if [ -f chunks/$rnd/$i.json ]; then
       echo "$rnd: part $((i+1)) of $n $($PY -c "import json;d=json.load(open('chunks/$rnd/$i.json'));print(' '.join(f\"{x['id']} {x['f']:.4f} worse-areas {sum(r[-1]>1 for r in x['tab'])}\" for x in d.get('candidates', [])), round(d['seconds']), 's')")"
     else
       echo "$rnd: part $((i+1)) failed: $(tail -2 chunks/err.txt)"
     fi
+    [ $SECONDS -lt ${BUDGET:-100} ] && continue
     exit 0
   fi
 done
+for i in $(seq 0 $((n-1))); do [ -f chunks/$rnd/$i.json ] || exit 0; done
 mkdir -p res/results
 $PY simlab/gh_gather.py round.json chunks/$rnd res/results/$rnd.json >/dev/null
 if [ "$mode" = base ]; then
