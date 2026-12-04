@@ -474,7 +474,8 @@ class RuntimeSnapshotAdapter:
     ui, params = self.ui_state, self.ui_state.params
     if (self._conditional_read_ns is None or now_ns < self._conditional_read_ns or
         now_ns - self._conditional_read_ns >= 1_000_000_000):
-      self._conditional_choice = configured_choice(params)
+      # A route with no recorded preference must not acquire the live Automatic default.
+      self._conditional_choice = configured_choice(params, default=None) if replay is not None else configured_choice(params)
       self._conditional_read_ns = now_ns
     sm = ui.sm
     device = current_message(sm, "deviceState", now_ns)
@@ -801,7 +802,8 @@ class RuntimeSnapshotAdapter:
       drive_mode_source, display_car, cp=cp, drive_frame=after,
       event_ns=int(sm.logMonoTime['starpilotCarState']) if drive_mode_source is not None else 0, now_ns=now_ns,
       native_alert=alert, traffic_active=bool(traffic is not None and traffic.state == 'active'))
-    e2e_mode = observed_experimental and self._conditional_choice in (None, ModeChoice.STOCK)
+    display_choice = conditional.choice if replay is not None and self._conditional_choice is None and conditional else self._conditional_choice
+    e2e_mode = observed_experimental and display_choice in (None, ModeChoice.STOCK)
     e2e_preview_slowdown = None
     if e2e_mode and not display_long_active and ui.has_longitudinal_control and display_car_valid:
       model_action = getattr(display_model, 'action', None)
@@ -845,6 +847,15 @@ class RuntimeSnapshotAdapter:
           if (source != 'cruise' or set_kph is None or road_speed is None or
               road_speed <= set_kph / 3.6 or speed_limit_braking):
             e2e_slowdown = "Slowing"
+    extra_boost = getattr(display_force_stop, 'extraBoostMps2', 0.)
+    extra_boost_active = bool(
+      observed_experimental and display_long_active and not longitudinal_overridden and e2e_slowdown is None and
+      math.isfinite(extra_boost) and extra_boost >= .08 and
+      display_plan is not None and not getattr(display_plan, 'shouldStop', False) and getattr(display_plan, 'aTarget', 0.) > 0. and
+      display_force_stop is not None and display_force_stop.version == 1 and
+      0 < drive_id == display_force_stop.driveStartMonoTime < display_force_stop.modelMonoTime ==
+      getattr(display_plan, 'modelMonoTime', None) <= display_force_stop.sourcePlanMonoTime ==
+      sm.logMonoTime['longitudinalPlan'] == sm.logMonoTime['starpilotLongitudinalPlan'])
     onroad = OnroadState(weather_location=weather_location, developer_metrics=developer_metrics, stop_sign_observed_ns=stop_observed_ns,
                          engaged=display_lat_active or display_long_active or longitudinal_overridden, camera_available=started,
                          speed_mps=raw_speed, cruise_kph=cruise, speed_limit=observation,
@@ -853,6 +864,7 @@ class RuntimeSnapshotAdapter:
                          alert=alert, metric=bool(ui.is_metric), slc_offset_schedule=self._slc_offset_schedule,
                          experimental_available=bool(ui.has_longitudinal_control),
                          experimental_enabled=observed_experimental, e2e_slowdown=e2e_slowdown, e2e_preview_slowdown=e2e_preview_slowdown,
+                         extra_boost_active=extra_boost_active,
                          personality=list(Personality).index(persona),
                          lead_detected=bool(display_plan is not None and display_plan.hasLead),
                          gas_pressed_override=bool(display_events is not None and any(
@@ -881,7 +893,7 @@ class RuntimeSnapshotAdapter:
                          slc_system_long_available=system_long,
                          slc_wheel_confirmation_available=wheel_confirmation,
                          curve=curve, show_curve_status=self._show_curve_status,
-                         conditional_configured=self._conditional_choice, conditional_effective=conditional,
+                         conditional_configured=display_choice, conditional_effective=conditional,
                          conditional_perception=perception,
                          conditional_lead=conditional_lead_from_message(display_radar) if display_car_valid else None,
                          navigation=displayed_navigation,

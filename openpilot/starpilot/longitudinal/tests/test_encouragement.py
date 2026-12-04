@@ -107,6 +107,27 @@ def test_native_planner_helps_weak_clear_road_recovery_toward_set_speed(factory,
   assert planner.encouragement.boost == pytest.approx(MAX_BOOST)
 
 
+def test_extra_boost_telemetry_counts_only_the_acceleration_left_after_arbitration():
+  params = cp()
+  params.openpilotLongitudinalControl = True
+  planner = LongitudinalPlanner(params, init_v=20.)
+  for tick in range(80):
+    sm, now = frame(tick)
+    sm['carState'].vCruise = 27. * 3.6
+    sm['modelV2'].action.desiredAcceleration = .2
+    planner.update(sm, now_ns=now, experimental_speed_nudge=True)
+  assert planner.extra_boost_mps2 == pytest.approx(planner.output_a_target - .2)
+  assert planner.extra_boost_mps2 > .1
+  planner.max_accel_override = .2
+  sm, now = frame(81)
+  sm['carState'].vCruise = 27. * 3.6
+  sm['modelV2'].action.desiredAcceleration = .2
+  planner.update(sm, now_ns=now, experimental_speed_nudge=True)
+  assert planner.encouragement.boost > 0.
+  assert planner.extra_boost_mps2 == 0.
+  assert planner.output_a_target == pytest.approx(.2)
+
+
 def test_relaxed_scale_respects_planner_ceilings():
   owner = Encouragement()
   for tick in range(120):
@@ -576,3 +597,110 @@ def test_extra_boost_shortens_steady_road_coast_at_moderate_speed_gap(gap, recov
                           blocked=False, converge=True, uncapped=True)
     assert output <= .8
   assert (output > 0.) is recovers_early
+
+
+def test_extra_boost_recovers_large_clear_road_gaps_faster():
+  owner = Encouragement()
+  for tick in range(125):
+    sm, now = frame(tick)
+    sm['carState'].aEgo = .5 if tick > 65 else .08
+    model = sm['modelV2']
+    model.velocity.x = [20.] * 33
+    model.orientationRate.z = [.001] * 33
+    output = owner.update(sm, cp(), now_ns=now, drive_id=1, dt=.05, target_speed=24.,
+                          model_accel=.05, mpc_accel=1.2, cruise_accel=1.2, lateral_accel=0.,
+                          blocked=False, converge=True, uncapped=True)
+  assert .9 <= output <= 1.0
+
+  lead = sm['radarState'].leadOne
+  lead.present, lead.dRel, lead.vLead, lead.vLeadK, lead.vRel = True, 90., 17., 17., -3.
+  for service in sm.logMonoTime:
+    sm.logMonoTime[service] += 50_000_000
+  output = owner.update(sm, cp(), now_ns=now + 50_000_000, drive_id=1, dt=.05, target_speed=24.,
+                        model_accel=.05, mpc_accel=1.2, cruise_accel=1.2, lateral_accel=0.,
+                        blocked=False, converge=True, uncapped=True)
+  assert output == .05
+
+
+@pytest.mark.parametrize('distance, lead_speed, lead_accel, secondary_close, eligible', [
+  (125., 16., 0., False, True),
+  (55., 16., 0., False, False),
+  (75., 12., 0., False, False),
+  (125., 0., 0., False, False),
+  (125., 16., -.4, False, False),
+  (125., 16., 0., True, False),
+])
+def test_distant_lead_does_not_cancel_speed_recovery(distance, lead_speed, lead_accel, secondary_close, eligible):
+  owner = Encouragement()
+  for tick in range(100):
+    sm, now = frame(tick)
+    sm['carState'].aEgo = .08
+    model = sm['modelV2']
+    model.velocity.x = [20.] * 33
+    model.orientationRate.z = [.001] * 33
+    lead = sm['radarState'].leadOne
+    lead.present, lead.dRel = True, distance
+    lead.vLead, lead.vLeadK, lead.vRel, lead.aLeadK = lead_speed, lead_speed, lead_speed - 20., lead_accel
+    if secondary_close:
+      other = sm['radarState'].leadTwo
+      other.present, other.dRel, other.vLead, other.vLeadK, other.vRel = True, 18., 18., 18., -2.
+    output = owner.update(sm, cp(), now_ns=now, drive_id=1, dt=.05, target_speed=22.3,
+                          model_accel=-.06, mpc_accel=.45, cruise_accel=.5, lateral_accel=0.,
+                          blocked=False, converge=True, follow_seconds=1.5, uncapped=True)
+  assert output == pytest.approx(.45 if eligible else -.06)
+
+@pytest.mark.parametrize('gap, pitch, forecast_drop, clear_road, expect_boost', [
+  (.84, 0., 0., True, True),
+  (.6, 0., 0., True, False),
+  (4., .055, .7, True, True),
+  (4., 0., .7, True, False),
+  (4., .055, .7, False, False),
+])
+def test_extra_boost_recovers_small_speed_gaps_and_gentle_grade_coasting(gap, pitch, forecast_drop, clear_road, expect_boost):
+  owner = Encouragement()
+  for tick in range(100):
+    sm, now = frame(tick)
+    sm['carControl'].orientationNED = [0., pitch, 0.]
+    model = sm['modelV2']
+    model.velocity.x = [20. - min(i / 20, 1.) * forecast_drop for i in range(33)]
+    model.orientationRate.z = [.002 if clear_road else .05] * 33
+    target = owner.update(sm, cp(), now_ns=now, drive_id=1, dt=.05, target_speed=20. + gap, model_accel=-.07,
+                          mpc_accel=.5, cruise_accel=.9, lateral_accel=.2, blocked=False, converge=True, uncapped=True)
+    assert target <= .5
+  assert (target > .08) is expect_boost
+
+
+@pytest.mark.parametrize('distance, lead_speed, expect_boost', [(70., 32.9, True), (59., 32.9, False), (70., 29., False)])
+def test_extra_boost_can_partially_recover_behind_a_distant_lead(distance, lead_speed, expect_boost):
+  owner = Encouragement()
+  for tick in range(100):
+    sm, now = frame(tick)
+    sm['carState'].vEgo = 33.
+    model = sm['modelV2']
+    model.velocity.x = [33.] * 33
+    model.orientationRate.z = [.002] * 33
+    lead = sm['radarState'].leadOne
+    lead.present, lead.dRel, lead.vLead, lead.vLeadK = True, distance, lead_speed, lead_speed
+    lead.vRel, lead.aLeadK = lead_speed - 33., 0.
+    output = owner.update(sm, cp(), now_ns=now, drive_id=1, dt=.05, target_speed=35.5, model_accel=.02,
+                          mpc_accel=.4, cruise_accel=.9, lateral_accel=.2, blocked=False, converge=True,
+                          follow_seconds=1.25, uncapped=True)
+    assert output <= .4
+  assert (output > .08) is expect_boost
+
+
+def test_uncapped_clear_road_keeps_the_timer_but_yields_braking_through_a_short_forecast_dip():
+  owner = Encouragement()
+  for tick in range(88):
+    sm, now = frame(tick)
+    dipping = 80 <= tick < 85
+    model = sm['modelV2']
+    model.velocity.x = [20. - (i * .08 if dipping else 0.) for i in range(33)]
+    model.orientationRate.z = [.002] * 33
+    target = owner.update(sm, cp(), now_ns=now, drive_id=1, dt=.05, target_speed=22.,
+                          model_accel=-.08, mpc_accel=.7, cruise_accel=.8, lateral_accel=.2,
+                          blocked=False, converge=True, uncapped=True)
+    if dipping:
+      assert target == -.08
+      assert owner.boost == 0.
+  assert owner.clear_seconds > 3.
