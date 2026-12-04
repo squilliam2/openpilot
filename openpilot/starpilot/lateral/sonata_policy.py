@@ -11,6 +11,7 @@ import math
 
 import numpy as np
 
+from opendbc.car.hyundai.carcontroller import MAX_ANGLE
 from opendbc.car.hyundai.values import CAR
 from openpilot.cereal import log
 from openpilot.common.constants import ACCELERATION_DUE_TO_GRAVITY
@@ -33,6 +34,7 @@ from openpilot.starpilot.lateral.torque_shaping import (
 
 SONATA_CARS = frozenset((CAR.HYUNDAI_SONATA_HYBRID,))
 POLICY = 'sonata_hybrid_controller'  # == controller_selection.SONATA_POLICY
+UNWIND_INTEGRAL_RELEASE_RATE = 2.0  # m/s^3 of lateral acceleration contribution
 
 
 def supported_cp(cp):
@@ -56,41 +58,27 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     self.request_initialized = False
     self.last_jerk = 0.0
     self.predictor = shaping.ResponsePredictor(self.dt)
-    self.applied = 0  # torque the car is actually sent (CAN units, after the rate limits), for the predictor
-    self.applied_output = 0.0
+    self.predictor_receiving_torque = False
     self.pressed_time = 0.0
     self.released_time = shaping.SONATA_TURN_DEMAND_PRESS_HOLD  # since the driver last touched the wheel
     self.expected_filter = None
     self.output_filter = None
-    try:
-      from opendbc.car.hyundai.values import CarControllerParams
-      limits = CarControllerParams(cp)
-      self.torque_limits = (int(limits.STEER_MAX), int(limits.STEER_DELTA_UP), int(limits.STEER_DELTA_DOWN))
-    except Exception:
-      self.torque_limits = (384, 3, 7)
     self._apply_gains()
 
   def _predicted_correction(self, cs, reset):
-    """Advance the predictor with last frame's applied torque; zero while it is reset or off."""
-    if reset:
-      self.predictor.reset()
-      self.applied = 0
-      self.applied_output = 0.0
+    """Use the encoder's last reported request. At high angles the request bit can drop independently."""
+    torque = getattr(self.parent, 'reported_steering_torque', None)
+    if (reset or torque is None or not math.isfinite(torque) or abs(torque) > 1.0 or not math.isfinite(cs.vEgo) or
+        not math.isfinite(cs.steeringAngleDeg) or abs(cs.steeringAngleDeg) >= MAX_ANGLE):
+      if self.predictor_receiving_torque:
+        self.predictor.reset()
+        self.predictor_receiving_torque = False
       return 0.0
-    correction = self.predictor.step(self.applied_output, cs.vEgo)
+    if not self.predictor_receiving_torque:
+      self.predictor_receiving_torque = True
+      self.predictor.reset(-torque, cs.vEgo)
+    correction = self.predictor.step(-torque, cs.vEgo)
     return shaping.predictor_weight(cs.vEgo) * correction
-
-  def _track_applied(self, output):
-    # Same rate limits the Hyundai car controller applies (no driver torque: the predictor resets on override).
-    maximum, up, down = self.torque_limits
-    want = int(round(float(np.clip(output, -1.0, 1.0)) * maximum))
-    last = self.applied
-    if last > 0:
-      want = int(np.clip(want, max(last - down, -up), last + up))
-    else:
-      want = int(np.clip(want, last - up, min(last + down, up)))
-    self.applied = want
-    self.applied_output = want / maximum
 
   def _apply_gains(self):
     pid = self.parent.pid
@@ -169,7 +157,14 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     self.last_jerk = float(jerk)
     setpoint = expected + jerk * (delay + shaping.expected_lead(cs.vEgo) + shaping.curve_lead(cs.vEgo, expected))
     measurement = actual + correction * shaping.predictor_demand_scale(setpoint, cs.vEgo)
-    unwind = (setpoint - self.previous_setpoint) / self.dt < UNWIND_D_DES_THRESHOLD and abs(setpoint) < UNWIND_LAT_ACCEL_NEAR_ZERO
+    previous = self.previous_setpoint
+    previous_magnitude = abs(previous)
+    # Project onto the outgoing turn so a left exit and its mirrored right exit release the same integral.
+    remaining = max(setpoint * math.copysign(1.0, previous), 0.0)
+    unwind = (remaining - previous_magnitude) / self.dt < UNWIND_D_DES_THRESHOLD and remaining < UNWIND_LAT_ACCEL_NEAR_ZERO
+    if unwind and parent.pid.i * previous > 0.0:
+      released = abs(parent.pid.i) * (1.0 - remaining / previous_magnitude)
+      parent.pid.i -= math.copysign(min(released, UNWIND_INTEGRAL_RELEASE_RATE * self.dt), parent.pid.i)
     self.previous_setpoint = setpoint
     rate = np.clip(self.measurement_filter.update((measurement - self.previous_measurement) / self.dt), -MAX_LAT_JERK_UP, MAX_LAT_JERK_UP)
     self.previous_measurement = measurement
@@ -189,7 +184,7 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
       active=active, limited=safety_limited or curvature_limited, curvature_limited=curvature_limited)
     if cs.vEgo < self.low_speed_reset_threshold:
       parent.pid.reset()
-    freeze = safety_limited or cs.steeringPressed or cs.vEgo < self.low_speed_reset_threshold or unwind
+    freeze = safety_limited or curvature_limited or cs.steeringPressed or cs.vEgo < self.low_speed_reset_threshold or unwind
     pid_log.error = float(self.pid_error_context(error, setpoint, cs.vEgo))
     output = parent.torque_from_lateral_accel(
       parent.pid.update(pid_log.error, error_rate=-rate, speed=cs.vEgo, feedforward=ff, freeze_integrator=freeze), parent.torque_params
@@ -200,10 +195,6 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     if tau > 0.0 and not takeover and self.output_filter is not None:
       output = self.output_filter + (output - self.output_filter) * self.dt / (tau + self.dt)
     self.output_filter = None if takeover else output
-    if takeover:
-      self.applied, self.applied_output = 0, 0.0
-    else:
-      self._track_applied(output)
     self.previous_pressed = cs.steeringPressed
     pid_log.active = True
     pid_log.p, pid_log.i, pid_log.d, pid_log.f = map(float, (parent.pid.p, parent.pid.i, parent.pid.d, parent.pid.f))

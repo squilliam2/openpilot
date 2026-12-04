@@ -49,7 +49,7 @@ def controller():
   return LatControlTorque(cp.as_reader(), ci, DT_CTRL, controller_mode=ControllerMode.SONATA), VehicleModel(cp)
 
 
-def drive(speed, frames=300, pressed_at=None, weight=None, monkeypatch=None, pressed_until=None):
+def drive(speed, frames=300, pressed_at=None, weight=None, monkeypatch=None, pressed_until=None, report=True):
   if weight is not None:
     monkeypatch.setattr(shaping, 'SONATA_PREDICTOR_WEIGHT', weight)
   lac, vm = controller()
@@ -61,6 +61,7 @@ def drive(speed, frames=300, pressed_at=None, weight=None, monkeypatch=None, pre
     cs.steeringAngleDeg = 2.0 * math.sin(frame * 0.05)
     cs.steeringPressed = pressed_at is not None and frame >= pressed_at and (pressed_until is None or frame < pressed_until)
     curvature = 0.01 * math.sin(frame * 0.03)
+    lac.reported_steering_torque = outputs[-1] if report and outputs else None
     output, _, log = lac.update(True, cs, vm, params, False, curvature, False, 0.3)
     outputs.append(output)
     logs.append(log)
@@ -84,7 +85,6 @@ def test_low_speed_changes_the_command_but_never_the_logged_measurement(monkeypa
 def test_driver_override_resets_the_prediction():
   lac, _, _ = drive(3.0, frames=200, pressed_at=150)
   policy = lac.starpilot_extension.policy
-  assert policy.applied == 0 and policy.applied_output == 0.0
   assert policy.predictor.step(0.0, 3.0) == 0.0
 
 
@@ -92,10 +92,45 @@ def test_a_bump_blip_is_not_a_takeover():
   # A 0.15 s pressed blip (a speed bump jolting the column): the predictor keeps tracking the torque still sent.
   lac, _, _ = drive(3.0, frames=165, pressed_at=150)
   policy = lac.starpilot_extension.policy
-  assert policy.applied != 0
+  assert policy.predictor.step(0.0, 3.0) != 0.
   # Held longer than SONATA_PRESS_RESET_S it is a real takeover and the prediction restarts.
   lac, _, _ = drive(3.0, frames=150 + int(shaping.SONATA_PRESS_RESET_S / DT_CTRL) + 5, pressed_at=150)
-  assert lac.starpilot_extension.policy.applied == 0
+  assert lac.starpilot_extension.policy.predictor.step(0.0, 3.0) == 0.
+
+
+def test_predictor_uses_reported_torque_and_rejects_a_high_angle():
+  lac, _ = controller()
+  policy = lac.starpilot_extension.policy
+  cs = SimpleNamespace(vEgo=4., steeringAngleDeg=5.)
+  lac.reported_steering_torque = -.3
+  assert policy._predicted_correction(cs, reset=False) == 0.
+  lac.reported_steering_torque = -.4
+  assert policy._predicted_correction(cs, reset=False) > 0.
+  cs.steeringAngleDeg = 130.
+  assert policy._predicted_correction(cs, reset=False) == 0.
+  cs.steeringAngleDeg = 5.
+  lac.reported_steering_torque = None
+  assert policy._predicted_correction(cs, reset=False) == 0.
+  assert policy.predictor.step(0., 4.) == 0.
+  lac.reported_steering_torque = -.3
+  assert policy._predicted_correction(cs, reset=False) == 0.
+
+
+@pytest.mark.parametrize('direction', (-1., 1.))
+def test_unwind_releases_integral_in_both_directions(direction):
+  lac, vm = controller()
+  policy = lac.starpilot_extension.policy
+  cs = structs.CarState.new_message(vEgo=8.)
+  params = SimpleNamespace(angleOffsetDeg=0., roll=0.)
+  desired = direction * .1 / cs.vEgo**2
+  policy.curvature_buffer.extend([desired] * policy.buffer_len)
+  policy.previous_setpoint = direction * .25
+  lac.pid.i = direction * .2
+  lac.update(True, cs, vm, params, False, desired, False, .3)
+  assert lac.pid.i == pytest.approx(direction * .18)
+  policy.previous_setpoint = direction * .05
+  lac.update(True, cs, vm, params, False, desired, False, .3)
+  assert abs(lac.pid.i) >= .18 - 1e-9
 
 
 def test_setpoint_echo_smoothing_removes_the_delayed_jump(monkeypatch):

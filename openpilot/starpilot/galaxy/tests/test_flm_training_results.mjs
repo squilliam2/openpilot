@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { parkedAnalysisProgress, validTrainingResults, trainingSummary, detailText, learningReason, offroadView, tunerStatus, SURFACE_NAMES, FRICTION_NAMES, surfaceRows, offroadCoordinateEvidence } from "../web/js/flm-training-results.js"
+import { parkedAnalysisProgress, validTrainingResults, trainingSummary, detailText, learningReason, offroadView, tunerStatus, SURFACE_NAMES, FRICTION_NAMES, surfaceRows, offroadCoordinateEvidence, UNSUPPORTED_TRAINING_REPORT } from "../web/js/flm-training-results.js"
 
 const report = () => ({ version: 1, current: { fresh: true, ageSeconds: .1, enabled: true,
   status: "collecting", reason: "independent_evidence", progress: { samples: 140, blocks: 3, requiredBlocks: 16 },
@@ -17,6 +17,8 @@ assert.match(trainingSummary({ version: 1, current: null, history: [] }), /No tr
 const stale = report(); stale.current.fresh = false
 assert.match(trainingSummary(stale), /Saved report only/)
 assert.match(trainingSummary(report(), "Disconnected"), /out of date/)
+assert.equal(tunerStatus(report(), false, false, UNSUPPORTED_TRAINING_REPORT).title, "Training report unavailable")
+assert.equal(tunerStatus(report(), false, false, "Disconnected").title, "Connection interrupted")
 for (const mutate of [value => value.current.progress.blocks = -1,
   value => value.current.ageSeconds = Infinity, value => value.current.fit = { status: "rejected", reason: "x" },
   value => value.history = Array.from({ length: 21 }, () => ({ time: "now", status: "collecting", reason: "x", applied: false })),
@@ -61,6 +63,19 @@ completed.current.details = {
     'turn_in_boost_right', 'unwind_taper_right'].map(name => [name, .005, 9, 'controller_native_checks_not_passed']),
 }
 assert(validTrainingResults(completed))
+const fastReview = structuredClone(completed)
+fastReview.current.details['Recorded coordinate recommendations'] = [
+  ['turn_in_boost_left', .005, .025, 8, 'recorded_candidate_requires_automatic_checks'],
+  ['turn_in_boost_right', .05, .01, 8, 'recorded_candidate_requires_automatic_checks'],
+]
+assert(validTrainingResults(fastReview), 'Fast Auto Tune reports must accept the worker’s 4% ceiling')
+assert.equal(offroadView(fastReview).suggestions.length, 2)
+fastReview.current.details['Controller and encoder check windows'] = [0, 17]
+fastReview.current.details['Automatic tune refusal reasons'] = Array.from({ length: 17 }, (_, i) => [`reason_${i}`, 1])
+assert(validTrainingResults(fastReview))
+assert.equal(offroadView(fastReview).checks.refusals.length, 17)
+fastReview.current.details['Recorded coordinate recommendations'][1][2] = .0099
+assert(!validTrainingResults(fastReview), 'Recommendations above the worker’s ceiling must still be rejected')
 assert.equal(offroadView(completed).suggestions.length, 5)
 assert.equal(offroadView(completed).samples, 241573)
 assert.match(learningReason("observed_unwind_too_slow_right"), /right curves.*stronger than requested/)

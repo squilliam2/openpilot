@@ -11,7 +11,8 @@ from openpilot.starpilot.lateral.lane_change_preferences import LaneChangePolicy
 
 def car(**changes):
   values = {"vEgo": 30 * CV.MPH_TO_MS, "leftBlinker": False, "rightBlinker": False,
-            "steeringPressed": False, "steeringTorque": 0.0, "leftBlindspot": False, "rightBlindspot": False}
+            "steeringPressed": False, "steeringTorque": 0.0, "leftBlindspot": False, "rightBlindspot": False,
+            "canValid": True, "canTimeout": False, "steerFaultTemporary": False, "steerFaultPermanent": False}
   values.update(changes)
   return SimpleNamespace(**values)
 
@@ -145,6 +146,51 @@ class DesireHelperPreferencesTests(unittest.TestCase):
     self.assertEqual(observed(helper, car(rightBlinker=True))[0], log.LaneChangeState.off)
     observed(helper, car())
     self.assertEqual(observed(helper, car(rightBlinker=True))[0], log.LaneChangeState.preLaneChange)
+
+  def test_sonata_uses_saved_speed_with_guidance_and_requires_near_lane_proof_for_nudge(self):
+    helper = DesireHelper(LaneChangePolicy(turn_signal_guidance=True), require_verified_adjacent_lane=True)
+    left = car(vEgo=4.9 * CV.MPH_TO_MS, leftBlinker=True, steeringPressed=True, steeringTorque=1.)
+    for _ in range(8):
+      helper.update(left, True, 1., auto_evidence=True)
+      self.assertEqual(helper.desire, log.Desire.none)
+    left.vEgo = 5 * CV.MPH_TO_MS
+    for _ in range(8):
+      helper.update(left, True, 1., auto_evidence=False)
+      self.assertEqual(helper.desire, log.Desire.none)
+    self.assertEqual(helper.auto_status, "laneUnavailable")
+    for _ in range(3):
+      helper.update(left, True, 1., auto_evidence=True)
+    self.assertEqual(helper.model_desire(left, True), log.Desire.laneChangeLeft)
+    self.assertEqual(helper.model_desire(left, True), log.Desire.none)
+    self.assertTrue(helper.blocks_turn)
+
+  def test_sonata_withdraws_old_direction_before_inference_and_does_not_reissue_on_signal_flicker(self):
+    for signal_change in (
+      {}, {"rightBlinker": True}, {"leftBlinker": True, "rightBlinker": True},
+      {"leftBlinker": True, "leftBlindspot": True},
+      {"leftBlinker": True, "steeringPressed": True, "steeringTorque": -1.},
+      {"leftBlinker": True, "canTimeout": True},
+    ):
+      with self.subTest(signal_change=signal_change):
+        helper = DesireHelper(LaneChangePolicy(one_per_signal=False), require_verified_adjacent_lane=True)
+        left = car(leftBlinker=True, steeringPressed=True, steeringTorque=1.)
+        for _ in range(6):
+          helper.update(left, True, 1., auto_evidence=True)
+        self.assertEqual(helper.desire, log.Desire.laneChangeLeft)
+        changed = car(**signal_change)
+        self.assertEqual(helper.model_desire(changed, True), log.Desire.none)
+        helper.update(changed, True, 1., auto_evidence=True)
+        self.assertEqual(helper.lane_change_state, log.LaneChangeState.laneChangeFinishing)
+        for _ in range(20):
+          helper.update(left, True, 0., auto_evidence=True)
+          self.assertEqual(helper.model_desire(left, True), log.Desire.none)
+          self.assertTrue(helper.blocks_turn)
+        for _ in range(6):
+          helper.update(car(), True, 0.)
+        self.assertFalse(helper.blocks_turn)
+        for _ in range(6):
+          helper.update(left, True, 1., auto_evidence=True)
+        self.assertEqual(helper.model_desire(left, True), log.Desire.laneChangeLeft)
 
 
 if __name__ == "__main__":

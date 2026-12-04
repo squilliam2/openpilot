@@ -12,7 +12,7 @@ import { PlotGraph, PlotsPage, chartGeometry } from "./plots.js"
 import { validTrainingResults, readable, detailText, surfaceRows, coordinateText, trackingView, measurementText, validTrackingValues, trackingPlotView, sourceSeconds, validLearningPreference, SURFACE_GROUPS, tunerStatus, learningReason, sourceCaptureCounts, historyTitle, offroadView, FRICTION_NAMES, offroadCoordinateEvidence, recommendationText } from "./flm-training-results.js"
 
 import { reviewModel, dialPercent, ideaStatus, ideaExplanation, ideaValue, ideaHeading, curvePointLabel, ideaDetails, coordinateStatus } from "./flm-review.js"
-import { parkedAnalysisProgress } from './flm-training-results.js'
+import { parkedAnalysisProgress, UNSUPPORTED_TRAINING_REPORT } from './flm-training-results.js'
 
 const VIEWS = ["overview", "tune", "activity", "plots"]
 const GROUP_DESCRIPTIONS = {
@@ -122,7 +122,7 @@ export const FlmPage = {
     },
     connectionLabel() {
       if (this.loading && !this.report) return 'Connecting…'
-      if (!this.choiceLive && !this.live) return this.state.key === 'offline' ? 'Connection interrupted' : 'Waiting for device'
+      if (!this.choiceLive && !this.live) return this.state.key === 'offline' ? this.state.title : 'Waiting for device'
       if (this.preference?.controller !== undefined && this.preference.controller !== 'torque') return 'Connected'
       return this.preference?.valid ? 'Connected · Auto Learn ' + (this.preference.enabled ? 'on' : 'off') : 'Connected'
     },
@@ -382,7 +382,7 @@ export const FlmPage = {
       try {
         const value = await requestJson("./api/flm/training-results", { request: { signal: controller.signal } })
         if (this.request !== controller || !this.activePage) return false
-        if (!validTrainingResults(value)) throw new Error("The device returned an unsupported training report.")
+        if (!validTrainingResults(value)) throw new Error(UNSUPPORTED_TRAINING_REPORT)
         if (this.report?.current?.details?.['Offroad assessment hash'] !== value.current?.details?.['Offroad assessment hash']) this.acceptedFindingNames = []
         this.report = value; this.error = ""; this.receivedAt = this.now = Date.now()
         clearTimeout(this.freshnessTimer)

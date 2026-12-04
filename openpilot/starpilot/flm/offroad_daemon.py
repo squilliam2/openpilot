@@ -14,6 +14,7 @@ from openpilot.cereal import messaging
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.starpilot.flm.training_report import report_path, READ_MAX_BYTES, _report_bounded
+from openpilot.starpilot.galaxy.drive_history import MAX_ROOT_ENTRIES
 
 REVIEW_FIELDS = ('completed_route', 'vehicle', 'analysis_counts', 'recorded_tracking', 'source_sha256', 'assessment_sha256',
                 'recommendations', 'suggestions', 'suggestion_count', 'source_is_latest', 'latest_recording', 'skipped_routes',
@@ -140,7 +141,7 @@ class StatusReport:
         completed = total = None
       details['Parked analysis progress'] = [progress['phase'], completed, total]
       position, recordings = progress.get('recording_position'), progress.get('recording_total')
-      if type(position) is int and type(recordings) is int and 0 <= position <= recordings <= 8 and recordings > 0:
+      if type(position) is int and type(recordings) is int and 0 <= position <= recordings <= MAX_ROOT_ENTRIES and recordings > 0:
         details['Parked recording queue'] = [position, recordings]
     if value.get('vehicle_identity') == 'unavailable':
       details['Recorded vehicle identity'] = 'unavailable'

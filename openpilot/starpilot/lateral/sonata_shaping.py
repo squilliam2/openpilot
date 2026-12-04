@@ -206,10 +206,13 @@ class ResponsePredictor:
     self.dt = dt
     self.reset()
 
-  def reset(self) -> None:
-    self.history = [0.0] * PREDICTOR_MAX_DELAY_FRAMES
-    self.delayed_fast = self.delayed_slow = 0.0
-    self.now_fast = self.now_slow = 0.0
+  def reset(self, torque: float = 0.0, v_ego: float = 0.0) -> None:
+    self.history = [torque] * PREDICTOR_MAX_DELAY_FRAMES
+    fast, slow = 0.0, 0.0
+    if torque:
+      fast, _, slow, _, _ = plant_parameters(v_ego)
+    self.delayed_fast = self.now_fast = fast * torque
+    self.delayed_slow = self.now_slow = slow * torque
 
   def step(self, torque: float, v_ego: float) -> float:
     fast, fast_tau, slow, slow_tau, delay = plant_parameters(v_ego)

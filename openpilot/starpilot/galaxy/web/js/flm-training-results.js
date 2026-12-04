@@ -3,6 +3,10 @@ const count = value => value === null || Number.isSafeInteger(value) && value >=
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const keysAre = (value, keys) => record(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key))
 const stamp = value => Number.isSafeInteger(value) && value >= 0
+const reportReason = value => text(value, 512) // training_report._report_text
+export const UNSUPPORTED_TRAINING_REPORT = "The device returned an unsupported training report."
+const MAX_RECOMMENDATION_STEP = .04 // fast_tune.MAX_ROUTE_STEP_ANY, including older .01 reports
+const MAX_LOCAL_RECORDINGS = 16384 // drive_history.MAX_ROOT_ENTRIES
 const REFUSAL_SERVICES = ['deviceMotion', 'extrinsicsCalibration', 'carState', 'driverMonitoringState']
 function refusalSnapshot(value) {
   return value === null || keysAre(value, ['reason', 'observedMonoTime', 'readyPairs', 'currentNative', 'controlMonoTime',
@@ -36,15 +40,15 @@ export function validTrainingResults(value) {
   if (!value || value.version !== 1 || !Array.isArray(value.history) || value.history.length > 20) return false
   if (value.preference !== undefined && !validLearningPreference(value.preference)) return false
   if (value.savedHistory !== undefined && !validSavedHistory(value.savedHistory)) return false
-  if (!value.history.every(row => row && text(row.time, 80) && text(row.status, 64) && text(row.reason) && typeof row.applied === "boolean")) return false
+  if (!value.history.every(row => row && text(row.time, 80) && text(row.status, 64) && reportReason(row.reason) && typeof row.applied === "boolean")) return false
   const row = value.current
   if (row === null) return true
   if (!row || typeof row.fresh !== "boolean" || !Number.isFinite(row.ageSeconds) || row.ageSeconds < 0 ||
-      ![true, false, null].includes(row.enabled) || !text(row.status, 64) || !text(row.reason) || !row.progress ||
+      ![true, false, null].includes(row.enabled) || !text(row.status, 64) || !reportReason(row.reason) || !row.progress ||
       ![row.progress.samples, row.progress.blocks, row.progress.requiredBlocks].every(count)) return false
-  if (row.fit !== null && (!row.fit || !text(row.fit.status, 64) || !text(row.fit.reason) ||
+  if (row.fit !== null && (!row.fit || !text(row.fit.status, 64) || !reportReason(row.fit.reason) ||
       ![row.fit.trainWindows, row.fit.heldoutWindows].every(count))) return false
-  if (row.application !== null && (!row.application || typeof row.application.applied !== "boolean" || !text(row.application.reason))) return false
+  if (row.application !== null && (!row.application || typeof row.application.applied !== "boolean" || !reportReason(row.application.reason))) return false
   if (row.tracking !== undefined && row.tracking !== null && !validTrackingResults(row.tracking)) return false
   if (row.trackingValues !== undefined && row.trackingValues !== null && !validTrackingValues(row.trackingValues)) return false
   if (row.trackingPlot !== undefined && row.trackingPlot !== null && !validTrackingPlot(row.trackingPlot)) return false
@@ -57,7 +61,8 @@ export function validTrainingResults(value) {
         key === 'Recorded steering response' ? item === null || recordedSteeringView(item) !== null :
         key === 'Recorded coordinate recommendations' ? validCoordinateRecommendations(item) :
         key === 'Recorded suggestion sources' ? validSuggestionSources(item) :
-        key === 'Recorded suggestion assessments' ? validSuggestionAssessments(item) : detailValue(item)))
+        key === 'Recorded suggestion assessments' ? validSuggestionAssessments(item) :
+        key === 'Automatic tune refusal reasons' ? validTuneRefusals(item) : detailValue(item)))
 }
 export function validSavedHistory(value) {
   return keysAre(value, ['status', 'historicalOnly', 'profiles']) && ['readable', 'unavailable'].includes(value.status) &&
@@ -312,8 +317,13 @@ export function validCoordinateRecommendations(rows) {
       typeof row[1] === 'number' && Number.isFinite(row[1]) && Math.abs(row[1]) <= 1000 &&
       (row[2] === null && row[4] === 'conflicting_recorded_candidates' ||
         typeof row[2] === 'number' && Number.isFinite(row[2]) && Math.abs(row[2]) <= 1000 &&
-        Math.abs(row[2] - row[1]) > 1e-12 && Math.abs(row[2] - row[1]) <= .01 + 1e-12) &&
+        Math.abs(row[2] - row[1]) > 1e-12 && Math.abs(row[2] - row[1]) <= MAX_RECOMMENDATION_STEP + 1e-12) &&
       stamp(row[3]) && row[3] > 0 && text(row[4], 240))
+}
+
+function validTuneRefusals(rows) {
+  return Array.isArray(rows) && rows.length <= 36 &&
+    rows.every(row => Array.isArray(row) && row.length === 2 && reportReason(row[0]) && stamp(row[1]))
 }
 
 export function isConsistentSuggestion(row) {
@@ -336,7 +346,7 @@ function validSuggestionAssessments(rows) {
 export function offroadView(report) {
   const details = report?.current?.details
   if (!record(details) || !text(details['Completed drive analyzed'], 180) || !details['Completed drive analyzed'] ||
-      !stamp(details['Recorded steering observations']) || !text(details['Analysis decision'])) return null
+      !stamp(details['Recorded steering observations']) || !reportReason(details['Analysis decision'])) return null
   if (report.preference?.valid && report.vehicle && report.preference.vehicle !== report.vehicle) return null
   const rows = details['Recorded route suggestions'] ?? []
   if (!Array.isArray(rows) || rows.length > 16 || rows.some(row => !Array.isArray(row) || row.length !== 4 ||
@@ -362,7 +372,7 @@ export function offroadView(report) {
       earlierSource !== details['Completed drive analyzed'])) return null
   const checked = details['Controller and encoder check windows'], refused = details['Automatic tune refusal reasons']
   const checks = Array.isArray(checked) && checked.length === 2 && checked.every(stamp) && checked[0] <= checked[1] && checked[1] <= 36 &&
-    Array.isArray(refused) && refused.length <= 36 && refused.every(r => Array.isArray(r) && r.length === 2 && text(r[0]) && stamp(r[1])) ?
+    validTuneRefusals(refused) ?
     { passed: checked[0], required: checked[1], refusals: refused.map(([reason, count]) => ({ reason, count })) } : null
   const configurationState = details['Saved route configuration state'] ?? null
   const stored = ['ready_for_next_drive', 'accepted', 'accepted_after_drive', 'retained_after_drive', 'rolled_back'].includes(configurationState)
@@ -429,7 +439,8 @@ export function parkedAnalysisProgress(report) {
   const detail = counted && phase === 'reading' ? `${done} of ${total} sections read in this recording` : steps[phase]
   const queue = current.details?.['Parked recording queue']
   const [position, recordings] = Array.isArray(queue) && queue.length === 2 ? queue : []
-  const queued = Number.isSafeInteger(position) && Number.isSafeInteger(recordings) && position >= 0 && position <= recordings && recordings > 0 && recordings <= 8
+  const queued = Number.isSafeInteger(position) && Number.isSafeInteger(recordings) &&
+    position >= 0 && position <= recordings && recordings > 0 && recordings <= MAX_LOCAL_RECORDINGS
   const recording = queued && position === 0 ? 'Rechecking with evidence from other drives. ' :
     queued && recordings > 1 ? `Recording ${position} of ${recordings}. ` : ''
   return { phase, label: labels[phase], completed: counted ? done : null, total: counted ? total : null,
@@ -439,6 +450,8 @@ export function parkedAnalysisProgress(report) {
 export function tunerStatus(report, live = false, choiceLive = false, error = "", reportFresh = live) {
   const preference = choiceLive && validLearningPreference(report?.preference) ? report.preference : null
   const current = report?.current
+  if (error === UNSUPPORTED_TRAINING_REPORT)
+    return { key: "offline", tone: "muted", title: "Training report unavailable", description: "Galaxy reached your device. Earlier results are available below." }
   if (error) return { key: "offline", tone: "muted", title: "Connection interrupted", description: "Earlier results are available below. Current steering activity is unknown." }
   if (preference?.valid && preference.enabled === false || !preference && live && current?.enabled === false)
     return { key: "off", tone: "muted", title: "Auto Learn is off", description: "No driving samples are being collected by the learner. Turn it on in steering settings to begin." }

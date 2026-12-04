@@ -411,7 +411,7 @@ conflictingAdvisory.current.details['Recorded coordinate recommendations'][0][4]
 assert(validTrainingResults(conflictingAdvisory))
 assert.equal(offroadView(conflictingAdvisory).suggestions.length, 0, 'Conflicting evidence is not a recommendation')
 for (const row of [ ['unknown', 0, .005, 6, 'unconfirmed'], ['ff_gain_left', 0, NaN, 6, 'unconfirmed'],
-  ['ff_gain_left', 0, .02, 6, 'unconfirmed'], ['ff_gain_left', true, .005, 6, 'unconfirmed'],
+  ['ff_gain_left', 0, .041, 6, 'unconfirmed'], ['ff_gain_left', true, .005, 6, 'unconfirmed'],
   ['ff_gain_left', 0, .005, -1, 'unconfirmed'], ['ff_gain_left', 0, null, 6, 'unconfirmed'] ]) {
   const invalid = structuredClone(singleAdvisory)
   invalid.current.details['Recorded coordinate recommendations'] = [row]

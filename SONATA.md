@@ -480,14 +480,9 @@ Turns (lateral/sonata_turn_start.py), checked against the drives:
   the car swung round, 3-13 m before it; 3 of them at a crawl); the car still follows the model's own turn path from there, and holding the wheel
   against it for 0.3 s cancels it.
 
-Lane keeping (lateral/sonata_lane.py): with the Sonata Controller selected, controlsd always runs StarPilot's
-lane-centering correction with fixed settings (on, no offset, model authority 0.5, paused on a signal, normal
-strength) and Highway Smoothing at full strength, whatever the Lane Centering and Highway Smoothing switches say.
-With one lane line it keeps the distance to that line the car had while both were visible (remembered for 5 s /
-75 m, otherwise 1.7 m). Other controllers keep following the switches. The one-time switch flip of 5ff756dfe is gone
-(if that version ran, the Lane Centering switch was turned on once; it no longer matters with the Sonata Controller).
-Tests: lateral/tests/test_sonata_lane.py (one line kept with the switch off, both sides; StarPilot's controller still
-off with the switch off). The simulator does not model lane lines, so the first real drive is the check.
+Lane keeping: the built-in one-line lane keeping of a6b67f629 was taken out again on Dec 4 (see "Dec 4" below).
+The Sonata Controller now follows the Lane Centering switch like every other controller, and keeps Highway
+Smoothing at gain 1.0, which means no smoothing at all (0 %), whatever the Highway Smoothing slider says.
 
 ## Turns with the signal (Dec 2): the model must detect the turn
 
@@ -549,3 +544,46 @@ lateral/tests/
 test_sonata_turn_override.py (the real control loop: no help from the signal alone or a push of the wheel, help
 while the model makes the turn, letting go when it ends, steering against ends it until re-signalled); the press
 guard in test_sonata_predictor.py.
+
+
+## Dec 4: the Codex fixes, the Dec 3 drives, and a simulator checked against the car
+
+Drives: Dec 3 routes 4-9 on Codex's `chat` branch (7ecbddf), about 76,000 engaged frames. Codex's fixes that were
+taken into `best`, and the ones that were not:
+
+- Taken: Galaxy Auto Tune (parked review of every kept recording, the 4 % step limit in Galaxy, the "unsupported
+  training report" and "connection interrupted" fixes; 7ecbddf flm/ and galaxy/ parts with their tests).
+- Taken: the turn-exit fix. The old check only noticed a left-turn exit; it now compares the request with the turn
+  being left, so a right exit lets go of the built-up steering the same way (released at most 2 m/s^3).
+- Taken: the response predictor runs on the torque the car reports it actually sent (carOutput), restarts at that
+  torque after a gap, a takeover or past 85 degrees of wheel angle (where the car briefly stops asking for torque).
+- Taken: lane changes. A change needs a recent free lane on the signalled side (0.15 s), one change per signal (let
+  the signal go for 0.25 s to ask for another), and the 5 mph minimum set in Galaxy is honoured.
+- Taken: the turn gate of 7ecbddf, which the owner found slightly better: the signalled side must clearly lead the
+  model's forecast (2/3 of the turn chance; the "either way" rule of a6b67f629 is gone after "some turns wanted to
+  drive me into the median"), the brake pauses an automatic start, steering against it pauses it at once, and after
+  a pause it needs the model again plus pulling away (gas, or steering toward the turn).
+- Taken: the one-line lane keeping is removed. Dec 3 drives: it was correcting on 8-10 % of engaged frames (up to
+  0.0012 1/m, about 0.75 m/s^2 at 55 mph), 10-15 % of them with both lines plainly visible, and while it corrected
+  the steering torque changed 53 % faster and large torque jumps were 2.2 times as common. That matches "jerky" and
+  "activated with two lines". The owner allowed dropping it if it made driving worse.
+- Not taken: Codex's "wait for the driver to start every turn" (allow_model_start off). The owner wants the car to
+  start a signalled turn when the model detects it. Dec 3: 29 automatic starts before the owner touched the wheel.
+- Not taken: Codex's pandad build change (specific to that build).
+
+What the Dec 3 drives show about the controller itself:
+
+- Curves, 20-55 mph: in steady curves the car reached 92-96 % of the requested sideways acceleration and sat
+  0.15-0.19 m toward the outside of the curve (right curves: toward the double yellow). Above 55 mph: 99 %.
+- Turns started by the car: it reached 83 % of the requested curvature on average (61-92 %), and in the tight ones
+  the torque was at the car's maximum for 1-3 s.
+- Turn exits: the wheel followed the request back within 0.35 s (median) both ways.
+
+The simulator checked against the car (sim/closed.py, MEASURED_GAIN): the car's own logged torque was replayed
+through the simulator's steering model and compared with what the car actually did, per speed. Below 15 mph the
+simulator had the car answering 1.3-3.5 times more strongly than it does (at 6 mph: 0.28 of the simulated response,
+at 10 mph 0.52, at 13 mph 0.76); at 40-45 mph 0.7-0.8; on the highway 1.2-1.4. That is why turns and curves looked
+easier in the simulator than they are, and why tuning that won there felt weak on the road. The simulator now uses
+the measured response, only asks for curves and turns the car can make at full torque, and feeds the predictor the
+torque actually sent. The StarPilot comparison was recomputed on it and the search restarted from the current
+tune (series "c").
