@@ -53,13 +53,14 @@ class Sweep:
     self.pixels = np.full((SAMPLES, 4), 255, dtype=np.uint8)
     self.origin = self.pixels[:, :3].copy()
 
-  def select(self, role, diagonal, now):
-    if role == self.role:
+  def select(self, role, diagonal, now, *, resized=False):
+    if role != self.role:
+      self.origin[:] = self.pixels[:, :3]
+      self.boosting = False
+      self.started = None if self.role is None or role not in COLORS else now
+      self.role = role
+    elif not resized:
       return
-    self.origin[:] = self.pixels[:, :3]
-    self.boosting = False
-    self.started = None if self.role is None or role not in COLORS else now
-    self.role = role
     self.static = ramp(role)[((1.0 - diagonal) * 511).astype(int)] if role in COLORS else role
     if self.started is None:
       self.pixels[:, :3] = self.static
@@ -127,13 +128,16 @@ void main() {
   vec2 q = abs(p)*size - size*0.5 + radius;
   float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
   float aa = max(fwidth(d), 0.001);
-  float coverage = clamp(0.5-d/aa,0.0,1.0)*clamp(0.5+(d+geometry.w)/aa,0.0,1.0);
+  // Composite the rounded outer edge against the black bezel. Transparent exterior
+  // texels would expose the rectangular camera and HUD underneath the corners.
+  float bezelEdge = clamp(0.5-d/aa,0.0,1.0);
+  float coverage = clamp(0.5+(d+geometry.w)/aa,0.0,1.0);
   vec2 hit = 0.5 + p*(0.5/max(max(abs(p.x),abs(p.y)),0.00001));
   float w=size.x, h=size.y;
   float dist=abs(p.y)>=abs(p.x) ? (p.y<0.0 ? hit.x*w : w+h+(1.0-hit.x)*w)
                                 : (p.x>0.0 ? w+hit.y*h : 2.0*w+h+(1.0-hit.y)*h);
   float phase=(dist-w*0.5)/(2.0*(w+h));
-  finalColor=vec4(texture(texture0,vec2(fract(phase+0.5/1024.0),0.5)).rgb,coverage);
+  finalColor=vec4(texture(texture0,vec2(fract(phase+0.5/1024.0),0.5)).rgb*bezelEdge,coverage);
 }
 """
 )
@@ -174,10 +178,10 @@ class StatusEdge:
     rl.set_texture_filter(self.texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
     rl.set_texture_wrap(self.texture, rl.TextureWrap.TEXTURE_WRAP_REPEAT)
 
-  def layout(self, rect, stroke):
+  def layout(self, rect, stroke, roundness):
     x, y = rect.x - stroke, rect.y - stroke
     w, h = rect.width + 2 * stroke, rect.height + 2 * stroke
-    radius = min(rect.width, rect.height) * 0.06
+    radius = min(rect.width, rect.height) * roundness / 2
     band = min(math.ceil(radius + stroke + 1), h / 2, w / 2)
     # Batch straight strips and four corner tiles. The shader never covers the road interior.
     narrow = min(stroke + 1, band)
@@ -192,28 +196,27 @@ class StatusEdge:
     py = np.interp(distance, [0, w, w + h, 2 * w + h, 2 * (w + h)], [0, 0, 1, 1, 0])
     self.diagonal = 0.74 * px + 0.26 * py
 
-  def draw(self, rect, segments, stroke, color, warning, *, boost=False):
+  def draw(self, rect, segments, stroke, color, warning, *, boost=False, roundness=0.12):
     role = color.r, color.g, color.b
     boost_changed = self.boost_active != boost
     self.boost_active = boost
     if warning or role not in COLORS and role != OFF or self.failed:
       self.sweep.role = self.sweep.started = None
       self.sweep.boosting = False
-      rl.draw_rectangle_rounded_lines_ex(rect, 0.12, segments, stroke, color)
+      rl.draw_rectangle_rounded_lines_ex(rect, roundness, segments, stroke, color)
       return
     self.prepare()
     if self.texture is None:
-      rl.draw_rectangle_rounded_lines_ex(rect, 0.12, segments, stroke, color)
+      rl.draw_rectangle_rounded_lines_ex(rect, roundness, segments, stroke, color)
       return
     bounds = rect.x, rect.y, rect.width, rect.height, stroke
     resized = bounds != self.bounds
     if resized:
       self.bounds = bounds
-      self.layout(rect, stroke)
-      self.sweep.role = None
-    if role != self.sweep.role or self.sweep.started is not None or boost_changed:
+      self.layout(rect, stroke, roundness)
+    if resized or role != self.sweep.role or self.sweep.started is not None or boost_changed:
       now = rl.get_time()
-      self.sweep.select(role, self.diagonal, now)
+      self.sweep.select(role, self.diagonal, now, resized=resized)
       if boost_changed and boost and role in COLORS:
         self.sweep.start_boost(now)
       elif boost_changed and not boost and self.sweep.boosting:
@@ -221,7 +224,7 @@ class StatusEdge:
       self.sweep.advance(now)
       rl.update_texture(self.texture, self.sweep.pixels)
     if role == OFF:
-      rl.draw_rectangle_rounded_lines_ex(rect, 0.12, segments, stroke, color)
+      rl.draw_rectangle_rounded_lines_ex(rect, roundness, segments, stroke, color)
       return
     rl.begin_shader_mode(self.shader)
     try:
