@@ -43,7 +43,8 @@ def main(round_path, chunk, chunks, out):
     mine = rd['candidates'][chunk::chunks]
     rows = []
     for cand in mine:
-      r = cd14.run_sets(pool, [O.overrides(cand['x'])], idx)[0]
+      over = cand['over'] if 'over' in cand else O.overrides(cand['x'])  # a round may give the settings directly
+      r = cd14.run_sets(pool, [over], idx)[0]
       f, tab, pen = cd14.score(r, base, idx)
       rows.append({'id': cand['id'], 'f': f, 'pen': pen, 'tab': [[*k, v] for k, v in tab.items()],
                    'unstable': sum(m['center_peak'] >= 1e3 for m in r['full'].values())})
