@@ -8,6 +8,8 @@ from openpilot.starpilot.saved_source import read_saved
 KEY = "ConvergeToSetSpeed"
 BOOST_KEYS = {name: name.title() + "PersonalityBoost" for name in ("relaxed", "standard", "aggressive", "traffic")}
 MAX_BOOST_PERCENT = 200.0
+BOOST_DEFAULT_PERCENT = {"relaxed": 0.0, "standard": 50.0, "aggressive": 100.0}
+BOOST_STRENGTH_KEYS = {name: BOOST_KEYS[name] + "Strength" for name in BOOST_DEFAULT_PERCENT}
 
 SOURCES = ('carState', 'carControl', 'controlsState', 'selfdriveState', 'radarState', 'modelV2')
 MAX_SOURCE_AGE_NS = 250_000_000
@@ -140,9 +142,10 @@ class Encouragement:
                   abs(lateral_accel) < (CONVERGENCE_MAX_LATERAL_ACCEL if converge else .5) and
                   min(mpc_accel, cruise_accel) > max(0., model_accel))
       speed_gap = target_speed - car.vEgo
+      # Once active on a clear road, let the existing taper carry boost toward set speed.
       if (eligible and converge and uncapped and model_accel >= MIN_STEADY_MODEL_ACCEL and
-          speed_gap >= MIN_STEADY_HESITATION_GAP and abs(lateral_accel) < MAX_STEADY_STEERING_ACCEL and
-          unimpeded):
+          (speed_gap >= MIN_STEADY_HESITATION_GAP or (self.boost > 0. and not leads)) and
+          abs(lateral_accel) < MAX_STEADY_STEERING_ACCEL and unimpeded):
         try:
           steady_road = steady_road_forecast(model, car.vEgo, speed_drop=forecast_speed_drop)
           recovery_road = (speed_gap > FAST_RECOVERY_MIN_GAP and
@@ -193,7 +196,8 @@ class Encouragement:
       return model_accel
     self.clear_seconds += dt
     settle = LARGE_STEADY_SETTLE_SECONDS if (steady_road or recovery_road) and speed_gap >= LARGE_STEADY_SPEED_GAP else SETTLE_SECONDS
-    if self.clear_seconds > settle and car.aEgo < RECOVERY_ACCEL + extra_accel:
+    if (self.clear_seconds > settle and car.aEgo < RECOVERY_ACCEL + extra_accel and
+        (not steady_road or speed_gap >= MIN_STEADY_HESITATION_GAP)):
       self.boost += (BOOST_RATE + FAST_RECOVERY_EXTRA_RATE * recovery_scale) * dt
     self.boost = min(self.boost, boost_limit)
     taper_range = STEADY_TAPER_RANGE if steady_road else 1.8
@@ -209,6 +213,7 @@ class NudgePreferences:
     self.enabled = False
     self.gentle_curve_slowdown = True
     self.boost_scales = dict.fromkeys(BOOST_KEYS, 1.0)
+    self.boost_strengths: dict[str, float | None] = {}
     self.next_ns = 0
     self.last_ns = 0
 
@@ -235,4 +240,19 @@ class NudgePreferences:
           self.boost_scales[name] = percent / 100.0 if readable and 0.0 <= percent <= MAX_BOOST_PERCENT else 0.0
         except (OSError, RuntimeError, TypeError, ValueError):
           self.boost_scales[name] = 0.0
+      for name, key in BOOST_STRENGTH_KEYS.items():
+        try:
+          raw, readable = read_saved(self.params, key, 16)
+          if readable and raw is None:
+            self.boost_strengths[name] = None
+            continue
+          percent = float(raw) if readable and raw is not None else -1.0
+          if not 0.0 <= percent <= MAX_BOOST_PERCENT:
+            raise ValueError("Invalid saved Boost Strength")
+          self.boost_strengths[name] = percent / 100.0
+          baseline = BOOST_DEFAULT_PERCENT[name]
+          extra_scale = 1.0 + (percent - baseline) / 100.0
+          self.boost_scales[name] = min(MAX_BOOST_PERCENT / 100.0, extra_scale)
+        except (OSError, RuntimeError, TypeError, ValueError):
+          self.boost_strengths[name] = self.boost_scales[name] = 0.0
     return self.enabled
