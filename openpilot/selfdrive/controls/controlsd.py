@@ -101,20 +101,7 @@ def _update_subaru_line_visibility(prev_vis: bool | None, timer: float, prob: fl
   return False, 0.0
 
 
-def model_turn_desire_active(model_v2, direction: int) -> bool:
-  try:
-    state = model_v2.meta.desireState
-    index = int(log.Desire.turnLeft if direction < 0 else log.Desire.turnRight) if direction else None
-    return bool(index is not None and len(state) > index and state[index] > 0.5)
-  except (AttributeError, IndexError, TypeError, ValueError):
-    return False
-
-
 class Controls:
-  # Sonata only (set in __init__): the slow-turn assist acts only while the driving model is making a turn that
-  # modeld started under the Sonata rule (lateral/sonata_turn_start.py), never on the signal alone.
-  turn_override_ends = False
-
   def __init__(self, *, predict_lane_clearance: bool = False) -> None:
     if type(predict_lane_clearance) is not bool:
       raise TypeError("Invalid lane-clearance selection")
@@ -177,14 +164,6 @@ class Controls:
     self.desired_curvature = 0.0
     self.model_turn_assist = ModelTurnAssist()
     self.turn_unlock = TurnUnlock()
-    # Sonata (owner's car): the slow-turn assist acts only while the driving model is making a turn modeld started
-    # (not on the signal alone, not on a small push of the wheel), and lets go the moment that turn ends; steering
-    # against the turn ends it until the signal is reset.
-    try:
-      from openpilot.starpilot.lateral.controller_selection import policy_for as _policy_for
-      self.turn_override_ends = _policy_for(self.CP) == 'sonata_hybrid'
-    except Exception:
-      self.turn_override_ends = False
     apply_sonata_turn_default(self.params, self.CP)
     self.turn_initiation_preferences = TurnInitiationPreference(self.params)
     self.subaru_twitch_guard_armed = False
@@ -634,24 +613,16 @@ class Controls:
       self.turn_unlock.reset()
     if direction != self.turn_unlock.direction:
       self.model_turn_assist.reset_turn()
-    model_turning = model_turn_desire_active(model_v2, direction) if self.turn_override_ends else None
     unlocked = self.turn_unlock.sample(CS, valid=turn_valid,
-      driver_confirmed=bool(model_turning) if model_turning is not None else
-                       bool(direction and not CS.standstill and CS.steeringPressed and
+      driver_confirmed=bool(direction and not CS.standstill and CS.steeringPressed and
                             CS.steeringTorque * direction < 0 and self.curvature * direction > CURVATURE_HOLD_CONFIRM_MIN),
-      lateral_active=CC.latActive, curvature=self.curvature,
-      ended=bool(self.turn_override_ends and direction and CS.steeringPressed and CS.steeringTorque * direction > 0))
+      lateral_active=CC.latActive, curvature=self.curvature)
     automatic_turn = self.turn_initiation_preferences.sample(lane_policy_now_ns,
       signaling=bool(CS.leftBlinker or CS.rightBlinker), maneuver_active=model_v2.meta.laneChangeState != LaneChangeState.off)
-    if model_turning is not None:
-      # Follow the active model turn. With the custom controller, modeld waits for a driver-established turn.
-      automatic_turn = bool(automatic_turn and model_turning)
     turn_admitted = self.turn_unlock.permits(unlocked=unlocked, automatic=automatic_turn,
       lateral_ready=CC.latActive and not CS.steeringPressed and self.sm.all_checks(['modelV2', 'longitudinalPlan']),
       stopping=model_v2.action.shouldStop or long_plan.shouldStop, driver_braking=CS.brakePressed,
       blindspot=CS.leftBlindspot if direction < 0 else CS.rightBlindspot)
-    if model_turning is not None:
-      turn_admitted = bool(turn_admitted and model_turning)  # and it lets go as soon as that turn is over
     rolling = math.isfinite(CS.vEgo) and CS.vEgo > max(0.1 * CV.MPH_TO_MS, self.CP.minSteerSpeed)
     assist_ready = (
       assist

@@ -61,7 +61,6 @@ from openpilot.starpilot.models.status import ModelVariant
 from openpilot.starpilot.models.startup import report_load_timeout, wait_for_chestnut_power
 from openpilot.starpilot.models.recovery import STARTUP_FALLBACK_EXIT
 from openpilot.starpilot.navigation.intent import TurnIntent, matching_turn_signal
-from openpilot.starpilot.lateral.controller_selection import ControllerMode, read_selection
 from openpilot.starpilot.models.catalog import BUNDLED_CURRENT, BY_ID, DEFAULT_SMALL, DEFAULT_SMALL_SHA256
 from openpilot.starpilot.models.runner import CatalogModelState, load_verified_model
 from openpilot.starpilot.models.chronos import ChronosModelState, light_warp_matrix
@@ -538,9 +537,8 @@ def main(demo=False):
   runtime_lane_policy = session_policy(saved_lane_policy, auto_vehicle_capable)
   initial_mono_ns, initial_boot_ns, initial_skew_ns = paired_clocks_ns()
   lane_clock_guard = ClockEpochGuard(initial_mono_ns, initial_boot_ns, initial_skew_ns)
-  sonata_controller = read_selection(params, CP).mode == ControllerMode.SONATA
-  DH = DesireHelper(runtime_lane_policy, require_verified_adjacent_lane=sonata_controller)
-  navigation_turn = TurnIntent(params, CP)  # Sonata: the car starts a turn when the model detects it (owner)
+  DH = DesireHelper(runtime_lane_policy)
+  navigation_turn = TurnIntent(params, CP)
   lane_status_session = uuid.uuid4().hex
   lane_status_sequence = 0
 
@@ -580,10 +578,8 @@ def main(demo=False):
     sm.update(0)
     turn_models = (model.lateral, model.longitudinal) if isinstance(model, LaboratoryPair) else (model,)
     turn_supported = all(state.npy.get('desire') is not None and state.npy['desire'].shape[-1] == 8 for state in turn_models)
-    lane_inputs_current = not sonata_controller or sm.all_checks(["carState", "carControl"])
-    lane_desire = DH.model_desire(sm["carState"], lane_inputs_current and sm["carControl"].latActive)
-    desire = navigation_turn.select(sm, time.monotonic_ns(), lane_desire,
-                                     supported=turn_supported and not DH.blocks_turn, model_stop=bool(prev_action.shouldStop),
+    desire = navigation_turn.select(sm, time.monotonic_ns(), DH.desire,
+                                     supported=turn_supported, model_stop=bool(prev_action.shouldStop),
                                      waiting_for_lane=DH.waiting_for_lane(sm["carState"]))
     is_rhd = sm["driverMonitoringState"].isRHD
     frame_id = sm["narrowRoadCameraState"].frameId
@@ -705,21 +701,18 @@ def main(demo=False):
       direction = -1 if car_state.leftBlinker and not car_state.rightBlinker else (1 if car_state.rightBlinker and not car_state.leftBlinker else 0)
       mono_now_ns, boot_now_ns, clock_skew_ns = paired_clocks_ns()
       runtime_lane_policy = refresh_lane_change_policy(lane_preferences, DH, car_state, mono_now_ns, auto_vehicle_capable)
-      auto_ready = ((runtime_lane_policy.auto_lane_change or sonata_controller) and direction != 0 and
+      auto_ready = (runtime_lane_policy.auto_lane_change and direction != 0 and
                     lane_clock_guard.ready(sm, mono_now_ns, boot_now_ns, clock_skew_ns) and
                     auto_evidence(sm, modelv2_send.modelV2, direction, runtime_lane_policy.minimum_lane_width_m,
                                   now_mono_ns=mono_now_ns, now_boot_ns=boot_now_ns,
-                                  model_valid=bool(modelv2_send.valid), vehicle_capable=auto_vehicle_capable, near_field=sonata_controller))
-      navigation_turn.observe_driver_path(modelv2_send.modelV2, desire=desire, model_ns=int(modelv2_send.logMonoTime),
-                                          now_ns=mono_now_ns, now_boot_ns=boot_now_ns, valid=bool(modelv2_send.valid),
-                                          clock_skew_ns=clock_skew_ns)
+                                  model_valid=bool(modelv2_send.valid), vehicle_capable=auto_vehicle_capable))
       signal_turn = navigation_turn.signal_model.observe(
         sm, modelv2_send.modelV2, model_ns=int(modelv2_send.logMonoTime), now_ns=mono_now_ns, now_boot_ns=boot_now_ns,
         valid=bool(modelv2_send.valid), enabled=bool(turn_supported and navigation_turn.steering_capable and
-                                                  navigation_turn.automatic_turn_enabled and navigation_turn.allow_model_start),
+                                                  navigation_turn.automatic_turn_enabled),
         clock_skew_ns=clock_skew_ns, lane_change_state=DH.lane_change_state)
       engaged = bool(sm['carControl'].latActive)
-      DH.update(car_state, lane_change_available and lane_inputs_current and sm['carControl'].latActive, lane_change_prob,
+      DH.update(car_state, lane_change_available and sm['carControl'].latActive, lane_change_prob,
                 auto_evidence=auto_ready, engaged=auto_trigger_engaged(sm, runtime_lane_policy,
                   openpilot_longitudinal=bool(CP.openpilotLongitudinalControl), now_mono_ns=mono_now_ns),
                 navigation_turn=signal_turn, route_turn=matching_turn_signal(sm, mono_now_ns, supported=navigation_turn.automatic_turn_enabled))

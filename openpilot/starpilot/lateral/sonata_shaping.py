@@ -82,6 +82,17 @@ SONATA_LOW_SPEED_FACTOR_SCALE = 0.985112
 # A steering-pressed blip shorter than this (a bump jolting the column) is not a driver takeover: the response
 # predictor keeps tracking the torque the car is still sending instead of restarting from zero.
 SONATA_PRESS_RESET_S = 0.3
+# Yielding to the driver. Below 20 mph the low-speed error boost turns any gap between the model's path and the
+# car's path into near-full torque, so when the driver steered a turn the model did not know about yet (or tighter
+# than its path), the controller pushed back at up to 100 % (Dec 4 drives: against the driver for 0.7-5.8 s in every
+# signalled turn, and a 1.2 s full-torque fight in a 10 mph left turn ended in a temporary EPS fault and a chime).
+# While the driver is pressing the wheel, torque against the driver's push fades out over SONATA_YIELD_ENGAGE_S and
+# comes back over SONATA_YIELD_RELEASE_S after the driver lets go. Torque in the driver's direction is untouched.
+# Full yield up to 20 mph, none from 30 mph (lane keeping at speed is unchanged).
+SONATA_YIELD_SPEEDS = [20 * 0.44704, 30 * 0.44704]
+SONATA_YIELD = [1.0, 0.0]
+SONATA_YIELD_ENGAGE_S = 0.25
+SONATA_YIELD_RELEASE_S = 0.5
 
 SONATA_CENTER_TAPER_MAX = 0.214227
 SONATA_CENTER_TAPER_LAT = 0.16
@@ -331,3 +342,10 @@ def request_tau(v_ego: float, requested_lateral_accel: float, raw_jerk: float, d
   steady = float(np.interp(abs(raw_jerk), SONATA_REQUEST_JERK, [1.0, 0.0]))
   settled = float(np.interp(abs(deviation), SONATA_REQUEST_DEVIATION, [1.0, 0.0]))
   return base * center * steady * settled
+
+
+def driver_yield(v_ego: float) -> float:
+  """How much of the torque against a pressing driver is taken away at this speed (1 = all, 0 = none)."""
+  if not math.isfinite(v_ego):
+    return 0.0
+  return float(np.interp(v_ego, SONATA_YIELD_SPEEDS, SONATA_YIELD))
