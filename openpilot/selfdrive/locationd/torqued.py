@@ -81,6 +81,15 @@ def write_seed_marker(params, seed) -> None:
     cloudlog.exception("failed to write Sonata torque seed marker")
 
 
+def clear_seed_marker(params) -> None:
+  try:
+    os.remove(params.get_param_path(SEED_MARKER))
+  except FileNotFoundError:
+    pass
+  except OSError:
+    cloudlog.exception("failed to clear Sonata torque seed marker")
+
+
 class TorqueEstimator(ParameterEstimator):
   def __init__(self, CP, decimated=False, track_all_points=False, *, allow_learning=True):
     self.hist_len = int(HISTORY / DT_MDL)
@@ -123,6 +132,10 @@ class TorqueEstimator(ParameterEstimator):
         cloudlog.exception("failed to read Sonata torque learning seed")
       if self.seed is not None:
         self.offline_latAccelFactor, self.offline_friction = self.seed
+      else:
+        # No manual starting point now: forget the old one, so entering the same values again later restarts the
+        # learner from them instead of keeping progress learned without them.
+        clear_seed_marker(params)
 
     self.calibrator = PoseCalibrator()
 

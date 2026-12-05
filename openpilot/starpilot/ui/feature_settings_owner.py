@@ -778,13 +778,29 @@ class FeatureSettingsOwner:
       valid, number = False, MAX_SETTING
     strength = (MAX_SETTING - number) * 100 / (MAX_SETTING - MIN_SETTING)
     allowed = configurable and self.authority("torque") and capability is not None
+    reason = "Reduces small steering corrections on highways above about 40 mph. 0% is off; higher values add more smoothing."
+    if capability is not None and self._sonata_controller_selected():
+      # controlsd runs the Sonata controller at full highway gain (its own near-center smoothing replaces this).
+      allowed = False
+      reason = "Not used by the Sonata controller, which has its own near-center smoothing. Your saved value is kept for the other controllers."
     return FeatureRow(KEY, "Highway Smoothing", f"{strength:.0f}" if valid else "Invalid saved value", raw,
                       step=1.0 if valid else 0., minimum=0., maximum=100., unit="%",
                       available=allowed and (valid or self.authority("parked_preferences") and self._readable(KEY)),
                       repair_value="0" if not valid else "", default_value="0",
                       vehicle_fingerprint=self.vehicle_fingerprint(), capability=capability,
-                      reason="Reduces small steering corrections on highways above about 40 mph. 0% is off; higher values add more smoothing.",
+                      reason=reason,
                       level=SettingLevel.ADVANCED)
+
+  def _sonata_controller_selected(self) -> bool:
+    from openpilot.starpilot.lateral.controller_selection import (
+      DOCUMENT_KEY as SELECTION_KEY, MAX_DOCUMENT_BYTES, ControllerMode, selection_from_bytes,
+    )
+    try:
+      cp = self.vehicle_params()
+      raw, readable = self._read_saved(SELECTION_KEY, MAX_DOCUMENT_BYTES)
+      return cp is not None and readable and selection_from_bytes(cp, raw).mode == ControllerMode.SONATA
+    except (AttributeError, OSError, TypeError, ValueError):
+      return False
 
   def _apply_highway_smoothing(self, request: FeatureSettingsRequest) -> bool:
     from openpilot.selfdrive.controls.lib.highway_correction_gain import KEY, MAX_SETTING, MIN_SETTING

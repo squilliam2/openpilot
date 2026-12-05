@@ -151,7 +151,14 @@ class DesireHelper:
       elif self.lane_change_state == LaneChangeState.laneChangeStarting:
         self.lane_change_timer += DT_MDL
 
-        if lane_change_prob < 0.02 and self.lane_change_timer >= LANE_CHANGE_START_TIME:
+        if self.nudge_below_guidance and v_ego < self.guidance_speed() and not one_blinker:
+          # Below 20 mph the first push of a driver starting an intersection turn can still look like a nudge. The
+          # signal switching off (the stalk cancels as the wheel comes back after the turn) ends the lane change, so
+          # it is never carried into the road after the turn.
+          self.lane_change_state = LaneChangeState.off
+          self.lane_change_direction = LaneChangeDirection.none
+          self.lane_change_timer = 0.0
+        elif lane_change_prob < 0.02 and self.lane_change_timer >= LANE_CHANGE_START_TIME:
           self.lane_change_timer = 0.0
           if one_blinker and not route_turn and not (self.policy.one_per_signal and self.lane_change_performed):
             self.lane_change_state = LaneChangeState.preLaneChange

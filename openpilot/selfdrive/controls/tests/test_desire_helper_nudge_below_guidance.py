@@ -133,3 +133,34 @@ def test_above_20_mph_a_turned_wheel_still_starts_a_nudged_lane_change():
   run(h, [car(**sig)])
   run(h, [car(**sig, steeringPressed=True, steeringTorque=150.0, steeringAngleDeg=15.0)])
   assert h.lane_change_state == S.laneChangeStarting, 'highway behaviour is StarPilot\'s (no wheel-angle condition)'
+
+
+@pytest.mark.parametrize('automatic_turns', [True, False])
+def test_a_lane_change_started_below_20_mph_ends_when_the_signal_switches_off(automatic_turns):
+  # Automatic Turn Initiation off: the driver starting an intersection turn pushes the wheel while it is still
+  # nearly straight, which reads as a nudge. When the turn is done the stalk cancels the signal; the lane-change
+  # desire must end there and not carry on into the road after the turn.
+  sig = dict(leftBlinker=True, vEgo=12 * CV.MPH_TO_MS)
+  h = helper()
+  run(h, [car(**sig)], automatic_turns=automatic_turns)
+  run(h, [car(**sig, steeringPressed=True, steeringTorque=150.0, steeringAngleDeg=3.0)], automatic_turns=automatic_turns)
+  assert h.lane_change_state == S.laneChangeStarting
+  run(h, [car(**sig, steeringPressed=True, steeringTorque=150.0, steeringAngleDeg=a) for a in (40, 120, 200, 90)],
+      automatic_turns=automatic_turns)
+  assert run(h, [car(vEgo=12 * CV.MPH_TO_MS)], automatic_turns=automatic_turns)[-1] == (S.off, D.none)
+
+
+def test_a_lane_change_keeps_going_while_the_signal_stays_on_below_20_mph():
+  sig = dict(leftBlinker=True, vEgo=12 * CV.MPH_TO_MS)
+  h = helper()
+  run(h, [car(**sig)], automatic_turns=False)
+  run(h, [car(**sig, steeringPressed=True, steeringTorque=150.0, steeringAngleDeg=3.0)], automatic_turns=False)
+  assert all(s == (S.laneChangeStarting, D.laneChangeLeft) for s in run(h, [car(**sig)] * 20, automatic_turns=False))
+
+
+def test_above_20_mph_a_cancelled_signal_keeps_stock_lane_change_behaviour():
+  sig = dict(leftBlinker=True, vEgo=40 * CV.MPH_TO_MS)
+  for h in (helper(), helper(nudge=False)):
+    run(h, [car(**sig)])
+    run(h, [car(**sig, steeringPressed=True, steeringTorque=150.0, steeringAngleDeg=3.0)])
+    assert run(h, [car(vEgo=40 * CV.MPH_TO_MS)])[-1] == (S.laneChangeStarting, D.laneChangeLeft)

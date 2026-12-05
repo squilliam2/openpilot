@@ -97,6 +97,23 @@ def test_live_learner_starts_from_manual_values_and_keeps_progress_until_they_ch
     assert other.seed is None and other.offline_latAccelFactor == cp.lateralTuning.torque.latAccelFactor
 
 
+def test_clearing_manual_values_forgets_the_old_starting_point():
+  from openpilot.selfdrive.locationd.torqued import SEED_MARKER, TorqueEstimator
+  with saved() as (cp, params):
+    cache, marker = Path(params.get_param_path('LiveTorqueParameters')), Path(params.get_param_path(SEED_MARKER))
+    TorqueEstimator(cp, allow_learning=True)
+    assert marker.exists()
+    params.put(DOCUMENT_KEY, json.loads(serialize_document({str(cp.carFingerprint): manual_profile(cp, factor=None, friction=None)})),
+               block=True)
+    TorqueEstimator(cp, allow_learning=True)
+    assert not marker.exists()
+    cache.write_bytes(b'progress learned from the vehicle values')
+    params.put(DOCUMENT_KEY, json.loads(serialize_document({str(cp.carFingerprint): manual_profile(cp)})), block=True)
+    again = TorqueEstimator(cp, allow_learning=True)
+    assert not cache.exists(), 'the same manual values entered again start the learner from them'
+    assert (again.offline_latAccelFactor, again.offline_friction) == sonata_learning_seed(cp, params)
+
+
 def test_sonata_manual_coordinates_are_starting_points_not_locks():
   cp = sonata_cp()
   values = dict.fromkeys(NAMES, 0.) | {'center_taper_max': .01, 'ff_gain_left': .005}
