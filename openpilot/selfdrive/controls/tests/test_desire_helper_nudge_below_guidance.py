@@ -86,3 +86,50 @@ def test_at_and_above_20_mph_and_on_other_cars_behaviour_is_unchanged():
 def test_guidance_off_keeps_ordinary_signal_lane_changes_down_to_the_slider():
   h = helper(turn_signal_guidance=False)
   assert run(h, [car(leftBlinker=True, vEgo=12 * CV.MPH_TO_MS)])[-1] == (S.preLaneChange, D.none)
+
+
+@pytest.mark.parametrize('mph', [6, 12, 19])
+@pytest.mark.parametrize('left', [True, False])
+def test_automatic_turns_off_shows_the_lane_change_prompt_below_20_mph(mph, left):
+  sig = dict(leftBlinker=left, rightBlinker=not left, vEgo=mph * CV.MPH_TO_MS)
+  h = helper()
+  seq = run(h, [car(**sig)] * 10, automatic_turns=False)
+  assert all(s == (S.preLaneChange, D.none) for s in seq), 'the signal shows "Steer ... to Start Lane Change", as above 20 mph'
+  assert h.lane_change_direction == (log.LaneChangeDirection.left if left else log.LaneChangeDirection.right)
+  nudge = car(**sig, steeringPressed=True, steeringTorque=150.0 if left else -150.0, steeringAngleDeg=4.0 if left else -4.0)
+  run(h, [nudge], automatic_turns=False)
+  assert h.lane_change_state == S.laneChangeStarting
+  assert h.desire == (D.laneChangeLeft if left else D.laneChangeRight)
+
+
+@pytest.mark.parametrize('blocked', ['turning', 'away', 'blindspot', 'below_minimum'])
+def test_automatic_turns_off_prompt_never_starts_an_unsafe_lane_change(blocked):
+  kw = dict(leftBlinker=True, vEgo=12 * CV.MPH_TO_MS, steeringPressed=True, steeringTorque=150.0, steeringAngleDeg=3.0)
+  policy = {}
+  if blocked == 'turning':
+    kw['steeringAngleDeg'] = 35.0      # helping the car through a signalled intersection turn
+  elif blocked == 'away':
+    kw['steeringTorque'] = -150.0
+  elif blocked == 'blindspot':
+    kw['leftBlindspot'] = True
+  else:
+    policy['minimum_speed_mps'] = 15 * CV.MPH_TO_MS
+  h = helper(**policy)
+  run(h, [car(leftBlinker=True, vEgo=kw['vEgo'])], automatic_turns=False)
+  end = run(h, [car(**kw)] * 10, automatic_turns=False)[-1]
+  assert end[1] == D.none and h.lane_change_state != S.laneChangeStarting
+  if blocked == 'below_minimum':
+    assert end == (S.off, D.none), 'no prompt below the owner minimum speed'
+
+
+def test_automatic_turns_off_other_cars_keep_the_20_mph_floor():
+  h = helper(nudge=False)
+  assert run(h, [car(leftBlinker=True, vEgo=12 * CV.MPH_TO_MS)] * 5, automatic_turns=False)[-1] == (S.off, D.none)
+
+
+def test_above_20_mph_a_turned_wheel_still_starts_a_nudged_lane_change():
+  sig = dict(leftBlinker=True, vEgo=40 * CV.MPH_TO_MS)
+  h = helper()
+  run(h, [car(**sig)])
+  run(h, [car(**sig, steeringPressed=True, steeringTorque=150.0, steeringAngleDeg=15.0)])
+  assert h.lane_change_state == S.laneChangeStarting, 'highway behaviour is StarPilot\'s (no wheel-angle condition)'

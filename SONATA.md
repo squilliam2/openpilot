@@ -716,6 +716,12 @@ of straight starts the lane change right away, down to the owner's minimum speed
 blind-spot warning, a nudge away from the signal, the wheel turned (an intersection turn), or a second nudge on the same
 signal when one-lane-change-per-signal is on. At 20 mph and above, and on other cars, nothing changed
 (`DesireHelper(nudge_below_guidance=...)`; tests `selfdrive/controls/tests/test_desire_helper_nudge_below_guidance.py`).
+The owner then turned Automatic Turn Initiation off and asked for the usual prompt: with it off, a signal under
+20 mph (down to the minimum speed) shows "Steer Left/Right to Start Lane Change Once Safe" exactly as above 20 mph, and
+the nudge (wheel within 10 degrees of straight) starts the lane change. With it on, a signal under 20 mph stays a turn
+with no prompt. Stock StarPilot `testing` (361fa3cb7, Dec 5) still allows no lane change under 20 mph while its hidden
+Turn Signal Guidance is on (default since 5ac0bbab4, Oct 22; no Galaxy switch); settings saved before then with it off
+are the only way stock allows lane changes under 20 mph.
 
 Turn exits in the simulator. The owner's "unwind held too long" is now scored in every turn and curve area:
 `exit_lag` (how long after the request has come halfway down from its peak the car's turning does too) and

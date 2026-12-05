@@ -10,8 +10,13 @@ LANE_CHANGE_SPEED_MIN = 20 * CV.MPH_TO_MS
 LANE_CHANGE_TIME_MAX = 10.
 LANE_CHANGE_START_TIME = 0.5
 # Below Turn Signal Guidance's speed a signal alone means "turn here" (Automatic Turn Initiation). Where the car
-# allows it (nudge_below_guidance), a nudge toward the signal with a nearly straight wheel still changes lanes,
-# down to the owner's minimum lane-change speed. Turns are steered past this angle well before a driver helps them.
+# allows it (nudge_below_guidance), lane changes still work down to the owner's minimum lane-change speed:
+# - Automatic Turn Initiation on: no prompt (the signal is a turn); a nudge toward it with a nearly straight wheel
+#   changes lanes.
+# - Automatic Turn Initiation off: the signal shows the usual "Steer ... to Start Lane Change" prompt, as above
+#   20 mph, and a nudge with a nearly straight wheel changes lanes.
+# Turns are steered past this angle well before a driver helps them, so helping a signalled intersection turn never
+# starts a lane change.
 NUDGE_LANE_CHANGE_MAX_ANGLE_DEG = 10.0
 
 class DesireHelper:
@@ -51,7 +56,13 @@ class DesireHelper:
             (self.lane_change_state == LaneChangeState.preLaneChange or
              (self.lane_change_state == LaneChangeState.off and not self.prev_one_blinker)))
 
-  def update(self, carstate, lateral_active, lane_change_prob, *, auto_evidence=False, engaged=False, navigation_turn=False, route_turn=False):
+  def straight_enough(self, carstate, v_ego):
+    """Below Turn Signal Guidance's speed (nudge_below_guidance), a nudge counts only with a nearly straight wheel."""
+    return (not self.nudge_below_guidance or v_ego >= self.guidance_speed() or
+            abs(float(getattr(carstate, 'steeringAngleDeg', 0.0))) < NUDGE_LANE_CHANGE_MAX_ANGLE_DEG)
+
+  def update(self, carstate, lateral_active, lane_change_prob, *, auto_evidence=False, engaged=False, navigation_turn=False, route_turn=False,
+             automatic_turns=True):
     v_ego = carstate.vEgo
     one_blinker = carstate.leftBlinker != carstate.rightBlinker
     if not carstate.leftBlinker and not carstate.rightBlinker:
@@ -76,9 +87,10 @@ class DesireHelper:
         self.lane_change_state = LaneChangeState.off
         self.lane_change_direction = LaneChangeDirection.none
         self.pre_lane_change_timer = 0.0
-      nudge_only = self.nudge_below_guidance and v_ego < self.guidance_speed()
+      nudge_only = self.nudge_below_guidance and automatic_turns and v_ego < self.guidance_speed()
       if nudge_only and self.lane_change_state in (LaneChangeState.off, LaneChangeState.preLaneChange):
-        # A signal alone stays a turn here, with no lane-change prompt; a nudge toward it with a straight wheel changes lanes.
+        # Automatic Turn Initiation on: a signal alone stays a turn here, with no lane-change prompt; a nudge toward it
+        # with a straight wheel changes lanes.
         self.lane_change_state = LaneChangeState.off
         self.lane_change_direction = LaneChangeDirection.none
         self.lane_change_timer = 0.0
@@ -87,8 +99,7 @@ class DesireHelper:
         left = direction == LaneChangeDirection.left
         nudge = carstate.steeringPressed and (carstate.steeringTorque > 0 if left else carstate.steeringTorque < 0)
         blindspot = carstate.leftBlindspot if left else carstate.rightBlindspot
-        straight = abs(float(getattr(carstate, 'steeringAngleDeg', 0.0))) < NUDGE_LANE_CHANGE_MAX_ANGLE_DEG
-        if (one_blinker and nudge and straight and not blindspot and (route_turn or not navigation_turn) and
+        if (one_blinker and nudge and self.straight_enough(carstate, v_ego) and not blindspot and (route_turn or not navigation_turn) and
             not (self.policy.one_per_signal and self.lane_change_performed)):
           self.lane_change_state = LaneChangeState.laneChangeStarting
           self.lane_change_direction = direction
@@ -109,6 +120,7 @@ class DesireHelper:
         torque_applied = carstate.steeringPressed and \
                          ((carstate.steeringTorque > 0 and self.lane_change_direction == LaneChangeDirection.left) or
                           (carstate.steeringTorque < 0 and self.lane_change_direction == LaneChangeDirection.right))
+        torque_applied = torque_applied and self.straight_enough(carstate, v_ego)
 
         blindspot_detected = ((carstate.leftBlindspot and self.lane_change_direction == LaneChangeDirection.left) or
                               (carstate.rightBlindspot and self.lane_change_direction == LaneChangeDirection.right))
