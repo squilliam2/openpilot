@@ -64,6 +64,8 @@ SONATA_UNWIND_TAPER_RIGHT = 0.0
 SONATA_TURN_DEMAND_SPEEDS = [2.0, 5.0, 9.0, 14.0, 22.0, 32.0]
 SONATA_TURN_DEMAND_BOOST = [0.619225, 0.25295, 0.0373852, 0.0027, 0.1804, 0.00328536]
 SONATA_TURN_DEMAND_LAT = 1.09741
+# Share of the turn demand boost dropped while the request is unwinding (0 = kept through the exit).
+SONATA_TURN_DEMAND_UNWIND_CUT = 0.0
 SONATA_TURN_DEMAND_LAT_WIDTH = 0.2
 # The boost only follows a turn the driving model already asks for; it never starts one. It is also off while the
 # driver is touching the wheel and for this long afterwards, so it never adds force against the driver.
@@ -282,6 +284,8 @@ def get_ff_scale(desired_lateral_accel: float, desired_lateral_jerk: float, v_eg
   unwind = 1.0 - (_side(desired_lateral_accel, SONATA_UNWIND_TAPER_LEFT, SONATA_UNWIND_TAPER_RIGHT) *
                   max(-phase, 0.0) * (0.35 + 0.65 * low_speed))
   boost = turn_demand_scale(desired_lateral_accel, v_ego) if turn_boost else 1.0
+  if SONATA_TURN_DEMAND_UNWIND_CUT:
+    boost = 1.0 + (boost - 1.0) * max(1.0 - SONATA_TURN_DEMAND_UNWIND_CUT * max(-phase, 0.0), 0.0)
   return (1.0 - base_reduction) * turn_in * max(unwind, 0.0) * ff_gain(v_ego) * boost
 
 

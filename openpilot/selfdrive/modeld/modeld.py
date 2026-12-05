@@ -537,7 +537,8 @@ def main(demo=False):
   runtime_lane_policy = session_policy(saved_lane_policy, auto_vehicle_capable)
   initial_mono_ns, initial_boot_ns, initial_skew_ns = paired_clocks_ns()
   lane_clock_guard = ClockEpochGuard(initial_mono_ns, initial_boot_ns, initial_skew_ns)
-  DH = DesireHelper(runtime_lane_policy)
+  # Sonata Hybrid (owner's car): below 20 mph a nudge with a straight wheel changes lanes; a signal alone stays a turn.
+  DH = DesireHelper(runtime_lane_policy, nudge_below_guidance=str(CP.carFingerprint) == 'HYUNDAI_SONATA_HYBRID')
   navigation_turn = TurnIntent(params, CP)
   lane_status_session = uuid.uuid4().hex
   lane_status_sequence = 0

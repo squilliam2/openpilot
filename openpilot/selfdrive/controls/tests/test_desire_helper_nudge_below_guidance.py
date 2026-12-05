@@ -1,0 +1,88 @@
+"""Sonata Hybrid: below Turn Signal Guidance's 20 mph a nudge with a straight wheel changes lanes; a signal alone stays a turn."""
+import pytest
+
+from openpilot.cereal import log
+from openpilot.common.constants import CV
+from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
+from openpilot.selfdrive.controls.tests.test_desire_helper_preferences import car
+from openpilot.starpilot.lateral.lane_change_preferences import LaneChangePolicy
+
+S = log.LaneChangeState
+D = log.Desire
+
+
+def helper(nudge=True, **policy):
+  return DesireHelper(LaneChangePolicy(**policy), nudge_below_guidance=nudge)
+
+
+def run(h, states, **kwargs):
+  out = []
+  for cs in states:
+    h.update(cs, True, 1.0, **kwargs)
+    out.append((h.lane_change_state, h.desire))
+  return out
+
+
+@pytest.mark.parametrize('mph', [6, 12, 19])
+@pytest.mark.parametrize('left', [True, False])
+def test_nudge_with_straight_wheel_changes_lanes_below_20_mph(mph, left):
+  v = mph * CV.MPH_TO_MS
+  sig = dict(leftBlinker=left, rightBlinker=not left, vEgo=v)
+  h = helper()
+  seq = run(h, [car(**sig)] * 10)
+  assert all(s == (S.off, D.none) for s in seq), 'a signal alone is a turn: no lane-change prompt or desire'
+  assert not h.waiting_for_lane(car(**sig)), 'Automatic Turn Initiation keeps the signal below 20 mph'
+  nudge = car(**sig, steeringPressed=True, steeringTorque=150.0 if left else -150.0, steeringAngleDeg=4.0 if left else -4.0)
+  run(h, [nudge])
+  assert h.lane_change_state == S.laneChangeStarting
+  assert h.desire == (D.laneChangeLeft if left else D.laneChangeRight)
+
+
+def test_below_owner_minimum_speed_nothing_happens():
+  h = helper(minimum_speed_mps=10 * CV.MPH_TO_MS)
+  nudge = car(leftBlinker=True, vEgo=8 * CV.MPH_TO_MS, steeringPressed=True, steeringTorque=150.0, steeringAngleDeg=2.0)
+  assert run(h, [nudge] * 5)[-1] == (S.off, D.none)
+
+
+@pytest.mark.parametrize('blocked', ['turning', 'away', 'blindspot', 'no_press'])
+def test_turns_and_unsafe_nudges_do_not_start_a_lane_change(blocked):
+  kw = dict(leftBlinker=True, vEgo=12 * CV.MPH_TO_MS, steeringPressed=True, steeringTorque=150.0, steeringAngleDeg=3.0)
+  if blocked == 'turning':
+    kw['steeringAngleDeg'] = 35.0      # helping the car through an intersection turn
+  elif blocked == 'away':
+    kw['steeringTorque'] = -150.0
+  elif blocked == 'blindspot':
+    kw['leftBlindspot'] = True
+  else:
+    kw['steeringPressed'] = False
+  assert run(helper(), [car(**kw)] * 10)[-1] == (S.off, D.none)
+
+
+def test_one_lane_change_per_signal_below_20_mph():
+  h = helper(one_per_signal=True)
+  sig = dict(leftBlinker=True, vEgo=12 * CV.MPH_TO_MS)
+  nudge = car(**sig, steeringPressed=True, steeringTorque=150.0, steeringAngleDeg=2.0)
+  run(h, [nudge])
+  assert h.lane_change_state == S.laneChangeStarting
+  for _ in range(12):
+    h.update(car(**sig), True, 0.0)   # lane change completes
+  run(h, [nudge] * 5)
+  assert h.lane_change_state == S.off, 'a second nudge on the same signal does nothing'
+  run(h, [car(vEgo=12 * CV.MPH_TO_MS)])
+  run(h, [nudge])
+  assert h.lane_change_state == S.laneChangeStarting, 'a new signal allows another lane change'
+
+
+def test_at_and_above_20_mph_and_on_other_cars_behaviour_is_unchanged():
+  sig = dict(leftBlinker=True, vEgo=25 * CV.MPH_TO_MS)
+  for h in (helper(), helper(nudge=False)):
+    assert run(h, [car(**sig)])[-1] == (S.preLaneChange, D.none)
+  other = helper(nudge=False)
+  nudge = car(leftBlinker=True, vEgo=12 * CV.MPH_TO_MS, steeringPressed=True, steeringTorque=150.0, steeringAngleDeg=2.0)
+  assert run(other, [nudge] * 5)[-1] == (S.off, D.none), 'other cars keep the 20 mph floor'
+  assert other.lane_change_speed() == helper().signal_lane_change_speed() == 20 * CV.MPH_TO_MS
+
+
+def test_guidance_off_keeps_ordinary_signal_lane_changes_down_to_the_slider():
+  h = helper(turn_signal_guidance=False)
+  assert run(h, [car(leftBlinker=True, vEgo=12 * CV.MPH_TO_MS)])[-1] == (S.preLaneChange, D.none)

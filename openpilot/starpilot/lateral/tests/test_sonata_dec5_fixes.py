@@ -67,7 +67,8 @@ def test_modeld_no_longer_gates_lane_changes_on_frequency_checks_or_the_near_fie
   assert not names & {"all_checks", "require_verified_adjacent_lane", "near_field", "lane_inputs_current"}
   constructed = [node for node in ast.walk(tree)
                  if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "DesireHelper"]
-  assert len(constructed) == 1 and not constructed[0].keywords
+  # The only option modeld passes is the Sonata Hybrid's nudge-below-20-mph switch (no lane check returns with it).
+  assert len(constructed) == 1 and [k.arg for k in constructed[0].keywords] in ([], ["nudge_below_guidance"])
 
 
 def carstate(speed_mph, *, left=False, right=False, torque=0.0, pressed=False):

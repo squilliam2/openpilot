@@ -38,6 +38,7 @@ from openpilot.system.manager.process_health import driving_process_failures
 from openpilot.selfdrive.selfdrived.state import StateMachine
 from opendbc.car.gm.aol import qualified_gm
 from openpilot.starpilot.aol.panda_faults import blocking_fault_list
+from openpilot.starpilot.aol.esc_driver import ALERT_TYPE as ESC_ALERT, quiet_esc
 from openpilot.starpilot.aol.vehicle import native_bootstrap_supported
 from opendbc.car.gm.steering_authority import monitored_profile
 from openpilot.starpilot.car.gm.steering_companion import SteeringCompanion
@@ -1224,8 +1225,9 @@ class SelfdriveD:
       # AOL already withdrew steering while ordinary cruise was disabled.
       # Select the existing fault's takeover warning without starting LONG or
       # changing its event classification, threshold, or output decision.
+      quiet = ('doorOpen/softDisable', ESC_ALERT) if quiet_esc(self.CP, CS) else ('doorOpen/softDisable',)
       alerts.extend(alert for alert in self.events.create_alerts(
-        [ET.SOFT_DISABLE], [self.CP, CS, self.sm, self.is_metric, 0, pers]) if alert.alert_type != 'doorOpen/softDisable')
+        [ET.SOFT_DISABLE], [self.CP, CS, self.sm, self.is_metric, 0, pers]) if alert.alert_type not in quiet)
     alerts.extend(alert for alert in getattr(self, 'tesla_stock_alerts', [])
                   if alert.event_type in self.state_machine.current_alert_types)
     shift_alert_type = 'boltPedalShiftToLow/permanent'
@@ -2579,10 +2581,12 @@ class SelfdriveD:
         previous.lateral_active and previous.native_acknowledged and not self.aol_axis_decision.lateral_active and
         self.aol_fault_reason in ('critical', 'availabilityPause') and not self.aol_authority_lost and
         intent is not None and intent.allowedLatch and
-        any(event.softDisable and event.name not in (EventName.doorOpen, *LONGITUDINAL_ONLY_EVENTS)
+        any(event.softDisable and event.name not in (EventName.doorOpen, *LONGITUDINAL_ONLY_EVENTS) and
+            not (event.name == EventName.espActive and quiet_esc(self.CP, CS))
             for event in self.events.to_msg()) and
         not self.events.contains(ET.IMMEDIATE_DISABLE)):
       # Lateral-only operation keeps ordinary longitudinal faults visible.
+      # Sonata Hybrid: stability control while the driver brakes or steers pauses steering quietly (esc_driver.py).
       self.aol_soft_takeover_alert = True
     if (self.aol_replay and intent is not None and intent.lateralArmed and
         CS.steerFaultTemporary and not CS.steerFaultPermanent and (not CS.steeringPressed or self.CP.brand == 'hyundai')):

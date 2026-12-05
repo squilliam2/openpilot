@@ -697,3 +697,29 @@ mostly 1-15 mph curves and turns (5-10 mph curves center 24 %, ping-pong 17 %, d
 error 15 %). The running search's best point (series "c", iteration 20) is worse in 11 areas, but against the shipped
 tune it is better in 78 areas and worse in 38 (it gives up smoothness, wobble and torque rate, for tracking), so it
 is not shipped.
+
+## Dec 5 (later): stability-control takeover alert, lane changes under 20 mph, turn exits in the simulator
+
+Stability control. Route `00000011` segment 15: braking from 30 to 16 mph with the wheel at 127 degrees during a
+lane change, the car set TCS11 ABS_ACT for 0.5 s (carState.espActive). Always On Lateral paused steering, which is
+right, and showed TAKE CONTROL IMMEDIATELY, although the driver was already braking and steering. StarPilot's history
+has no change to espActive handling (searched for 7.0 and later); the closest StarPilot precedent is d84abc611 (door-open
+pauses without a takeover alert), which this follows. On the Sonata Hybrid, while the driver is braking or steering, an
+ESC pause still pauses steering but shows no takeover alert, and steering comes back when ESC clears. With nobody
+braking or steering, and on every other car, the alert is unchanged (`starpilot/aol/esc_driver.py`; tests
+`starpilot/aol/tests/test_esc_driver_alert.py`).
+
+Lane changes under 20 mph. Since 28102a71e, StarPilot's Turn Signal Guidance (always on, no setting) treated every
+signal under 20 mph as a turn, so the owner's 5 mph Galaxy minimum did nothing for lane changes. On the Sonata Hybrid, below 20 mph a signal alone
+is still a turn (Automatic Turn Initiation unchanged), but a nudge toward the signal with the wheel within 10 degrees
+of straight starts the lane change right away, down to the owner's minimum speed. It does not start with a
+blind-spot warning, a nudge away from the signal, the wheel turned (an intersection turn), or a second nudge on the same
+signal when one-lane-change-per-signal is on. At 20 mph and above, and on other cars, nothing changed
+(`DesireHelper(nudge_below_guidance=...)`; tests `selfdrive/controls/tests/test_desire_helper_nudge_below_guidance.py`).
+
+Turn exits in the simulator. The owner's "unwind held too long" is now scored in every turn and curve area:
+`exit_lag` (how long after the request has come halfway down from its peak the car's turning does too) and
+`exit_excess` (turning kept beyond the request through the first 4 s of the exit). Over 112 exits, StarPilot 0.183 s /
+0.640, current tune 0.186 / 0.657, and the best exit-only option (turn boost off, both unwind tapers 0.30) 0.156 /
+0.592; but that option was worse in 49 other areas, so it is not shipped. `SONATA_TURN_DEMAND_UNWIND_CUT` (default 0,
+no change) lets the tuning search cut the turn boost while a turn unwinds; the search is re-running with exits scored.

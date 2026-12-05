@@ -9,10 +9,15 @@ LaneChangeDirection = log.LaneChangeDirection
 LANE_CHANGE_SPEED_MIN = 20 * CV.MPH_TO_MS
 LANE_CHANGE_TIME_MAX = 10.
 LANE_CHANGE_START_TIME = 0.5
+# Below Turn Signal Guidance's speed a signal alone means "turn here" (Automatic Turn Initiation). Where the car
+# allows it (nudge_below_guidance), a nudge toward the signal with a nearly straight wheel still changes lanes,
+# down to the owner's minimum lane-change speed. Turns are steered past this angle well before a driver helps them.
+NUDGE_LANE_CHANGE_MAX_ANGLE_DEG = 10.0
 
 class DesireHelper:
-  def __init__(self, policy: LaneChangePolicy | None = None):
+  def __init__(self, policy: LaneChangePolicy | None = None, *, nudge_below_guidance: bool = False):
     self.policy = policy if policy is not None else LaneChangePolicy()
+    self.nudge_below_guidance = nudge_below_guidance
     self.lane_change_state = LaneChangeState.off
     self.lane_change_direction = LaneChangeDirection.none
     self.lane_change_timer = 0.0
@@ -28,12 +33,20 @@ class DesireHelper:
   def get_lane_change_direction(CS):
     return LaneChangeDirection.left if CS.leftBlinker else LaneChangeDirection.right
 
+  def guidance_speed(self):
+    return 20 * CV.MPH_TO_MS if self.policy.turn_signal_guidance else 0.0
+
+  def signal_lane_change_speed(self):
+    """Lowest speed at which a turn signal alone readies a lane change."""
+    return max(MINIMUM_SPEED_MPS, self.policy.minimum_speed_mps, self.guidance_speed())
+
   def lane_change_speed(self):
-    return max(MINIMUM_SPEED_MPS, self.policy.minimum_speed_mps,
-               20 * CV.MPH_TO_MS if self.policy.turn_signal_guidance else 0.0)
+    if self.nudge_below_guidance:
+      return max(MINIMUM_SPEED_MPS, self.policy.minimum_speed_mps)
+    return self.signal_lane_change_speed()
 
   def waiting_for_lane(self, carstate):
-    return (self.policy.enabled and carstate.vEgo >= self.lane_change_speed() and
+    return (self.policy.enabled and carstate.vEgo >= self.signal_lane_change_speed() and
             carstate.leftBlinker != carstate.rightBlinker and
             (self.lane_change_state == LaneChangeState.preLaneChange or
              (self.lane_change_state == LaneChangeState.off and not self.prev_one_blinker)))
@@ -63,7 +76,25 @@ class DesireHelper:
         self.lane_change_state = LaneChangeState.off
         self.lane_change_direction = LaneChangeDirection.none
         self.pre_lane_change_timer = 0.0
-      if (self.lane_change_state == LaneChangeState.off and one_blinker and not self.prev_one_blinker and
+      nudge_only = self.nudge_below_guidance and v_ego < self.guidance_speed()
+      if nudge_only and self.lane_change_state in (LaneChangeState.off, LaneChangeState.preLaneChange):
+        # A signal alone stays a turn here, with no lane-change prompt; a nudge toward it with a straight wheel changes lanes.
+        self.lane_change_state = LaneChangeState.off
+        self.lane_change_direction = LaneChangeDirection.none
+        self.lane_change_timer = 0.0
+        self.pre_lane_change_timer = 0.0
+        direction = self.get_lane_change_direction(carstate)
+        left = direction == LaneChangeDirection.left
+        nudge = carstate.steeringPressed and (carstate.steeringTorque > 0 if left else carstate.steeringTorque < 0)
+        blindspot = carstate.leftBlindspot if left else carstate.rightBlindspot
+        straight = abs(float(getattr(carstate, 'steeringAngleDeg', 0.0))) < NUDGE_LANE_CHANGE_MAX_ANGLE_DEG
+        if (one_blinker and nudge and straight and not blindspot and (route_turn or not navigation_turn) and
+            not (self.policy.one_per_signal and self.lane_change_performed)):
+          self.lane_change_state = LaneChangeState.laneChangeStarting
+          self.lane_change_direction = direction
+          if self.policy.one_per_signal:
+            self.lane_change_performed = True
+      elif (self.lane_change_state == LaneChangeState.off and one_blinker and not self.prev_one_blinker and
           not below_lane_change_speed and (route_turn or not navigation_turn) and not (self.policy.one_per_signal and self.lane_change_performed)):
         self.lane_change_state = LaneChangeState.preLaneChange
         self.lane_change_timer = 0.0
