@@ -13,8 +13,10 @@ controller with live torque learning:
   wheel followed (wheel "ping-pong"), so the request is gently low-passed near
   center at speed instead of relying on Highway Smoothing. Curves, turn-in and
   unwinding bypass the filter.
-* The 14 % output taper near center reduced centering authority; it is cut to
-  4 %, with light derivative damping on the measured lateral acceleration rate.
+* Near-center tapers (feedforward and output) and light derivative damping on the
+  measured lateral acceleration rate were first set by hand from those drives and
+  have since been re-fit in the closed-loop simulator (SONATA.md); the constants
+  below are the current values.
 """
 
 import math
@@ -31,22 +33,22 @@ SONATA_BASE_LAT_ACCEL_FACTOR_MULT = 1.07455
 # turns and road crown, on four plant variants; validated on ten more (+-30 % gain, +0.08 s delay, slow path
 # 0.6-1.8x and combinations). Low speed leans on feedback plus the response predictor rather than
 # feed-forward; derivative action turned out not to help at any speed.
-SONATA_GAIN_SPEEDS = [0.0, 10.0, 20.0, 30.0]
-SONATA_KP = [2.825, 0.882386, 1.21198, 0.944815]
-SONATA_KI = [0.576742, 0.456145, 0.435, 0.330533]
-SONATA_KD = [0.0, 0.0, 0.03443, 0.0152556]
+SONATA_GAIN_SPEEDS = [0.0, 3.0, 10.0, 20.0, 30.0]
+SONATA_KP = [2.1282307, 1.2707041352, 0.558550338, 1.2686093679705603, 1.0024694019799028]
+SONATA_KI = [0.21674016627243745, 0.5387907456, 0.30592276715000005, 0.3840889213816878, 0.55940024669375]
+SONATA_KD = [0.00375, 0.00292532292, 0.00495549702648, 0.050001364464128006, 0.016861945913647522]
 
 # Feedforward reduction in curves, faded out at low speed. Right curves keep more feed-forward (the car's
 # own Auto Learn found the same: +4.5 % right gain on the StarPilot controller).
 SONATA_FF_SPEEDS = [5.0, 9.0, 14.0, 20.0, 27.0]
-SONATA_FF_REDUCTION_LEFT = [0.0, 0.004844, 0.03471, 0.03956, 0.0444]
-SONATA_FF_REDUCTION_RIGHT = [0.0, 0.00187191, 0.00948123, 0.0113572, 0.0122293]
+SONATA_FF_REDUCTION_LEFT = [0.0, 0.0037398337270415794, 0.024531993644574812, 0.01976136658290128, 0.05067039]
+SONATA_FF_REDUCTION_RIGHT = [0.0, 0.0017419437566775, 0.022616108368689505, 0.012535509499999998, 0.0122293]
 # Speed-dependent feedforward gain. The identified steering plant's torque->lateral-accel gain
 # changes with speed while the learned factor is a single number; this table carries the difference.
 SONATA_FF_GAIN_SPEEDS = [5.0, 8.0, 12.0, 18.0, 24.0, 30.0]
 # The car's steady-state gain at speed is ~1.3-1.5x what the learned factor implies, so full feed-forward
 # overshoots and the model corrects back (ping-pong); feedback carries the rest.
-SONATA_FF_GAIN = [0.7995, 0.975606, 0.820465, 0.6448, 0.470364, 0.727797]
+SONATA_FF_GAIN = [0.839475, 0.76093365576, 0.94353475, 0.71726932992, 0.65060056104192, 0.6718376693787348]
 SONATA_FF_ONSET = 0.18
 SONATA_FF_ONSET_WIDTH = 0.08
 SONATA_FF_CUTOFF = 1.35
@@ -54,18 +56,18 @@ SONATA_FF_CUTOFF_WIDTH = 0.40
 
 SONATA_TRANSITION_SPEED = 8.0
 SONATA_PHASE_SCALE = 0.12
-SONATA_TURN_IN_BOOST_LEFT = 0.188623
-SONATA_TURN_IN_BOOST_RIGHT = 0.22898
-SONATA_UNWIND_TAPER_LEFT = 0.21856
+SONATA_TURN_IN_BOOST_LEFT = 0.18506745645
+SONATA_TURN_IN_BOOST_RIGHT = 0.055465380653503545
+SONATA_UNWIND_TAPER_LEFT = 0.13893541759256847
 SONATA_UNWIND_TAPER_RIGHT = 0.0
 # Turn demand boost: extra feedforward only when the request is a real turn (well above lane-keeping
 # levels), so torque builds toward the EPS limit as fast as the torque rate allows. It is zero below
 # about SONATA_TURN_DEMAND_LAT, so centering and straight-road behavior are unchanged.
 SONATA_TURN_DEMAND_SPEEDS = [2.0, 5.0, 9.0, 14.0, 22.0, 32.0]
-SONATA_TURN_DEMAND_BOOST = [0.619225, 0.25295, 0.0373852, 0.0027, 0.1804, 0.00328536]
-SONATA_TURN_DEMAND_LAT = 1.09741
+SONATA_TURN_DEMAND_BOOST = [0.58578685, 0.18702618481107, 0.03859648048, 0.0026071756200000003, 0.013488074500372307, 0.00328536]
+SONATA_TURN_DEMAND_LAT = 0.919080875
 # Share of the turn demand boost dropped while the request is unwinding (0 = kept through the exit).
-SONATA_TURN_DEMAND_UNWIND_CUT = 0.0
+SONATA_TURN_DEMAND_UNWIND_CUT = 0.125
 SONATA_TURN_DEMAND_LAT_WIDTH = 0.2
 # The boost only follows a turn the driving model already asks for; it never starts one. It is also off while the
 # driver is touching the wheel and for this long afterwards, so it never adds force against the driver.
@@ -77,10 +79,10 @@ SONATA_TURN_DEMAND_PRESS_HOLD = 1.0
 # the steering torque swing every 0.1-0.2 s for ~2 s. Blending the delayed request through the same filter as
 # the jerk removes the echo (0 = StarPilot's setpoint, 1 = fully smoothed), scheduled by speed.
 SONATA_EXPECTED_SMOOTH_SPEEDS = [3.0, 8.0, 14.0, 25.0]
-SONATA_EXPECTED_SMOOTH = [0.511389, 0.528, 0.5, 0.5]
+SONATA_EXPECTED_SMOOTH = [0.53695845, 0.3732168, 0.33, 0.9450000000000001]
 # Scale on StarPilot's low-speed error boost ((LOW_SPEED_Y / v)^2, ~3x at 13 mph), which multiplies every small
 # setpoint jump into torque at parking-lot speeds. 1.0 = StarPilot's boost.
-SONATA_LOW_SPEED_FACTOR_SCALE = 0.985112
+SONATA_LOW_SPEED_FACTOR_SCALE = 1.0343676
 # A steering-pressed blip shorter than this (a bump jolting the column) is not a driver takeover: the response
 # predictor keeps tracking the torque the car is still sending instead of restarting from zero.
 SONATA_PRESS_RESET_S = 0.3
@@ -96,12 +98,12 @@ SONATA_YIELD = [1.0, 0.0]
 SONATA_YIELD_ENGAGE_S = 0.25
 SONATA_YIELD_RELEASE_S = 0.5
 
-SONATA_CENTER_TAPER_MAX = 0.214227
+SONATA_CENTER_TAPER_MAX = 0.28788895394999997
 SONATA_CENTER_TAPER_LAT = 0.16
 SONATA_CENTER_TAPER_LAT_WIDTH = 0.025
 SONATA_CENTER_TAPER_SPEED = 22.0
 SONATA_CENTER_TAPER_SPEED_WIDTH = 2.5
-SONATA_LOW_SPEED_CENTER_TAPER_MAX = 0.0721168
+SONATA_LOW_SPEED_CENTER_TAPER_MAX = 0.06964371300095999
 SONATA_LOW_SPEED_CENTER_TAPER_LAT = 0.10
 SONATA_LOW_SPEED_CENTER_TAPER_LAT_WIDTH = 0.02
 SONATA_LOW_SPEED_CENTER_TAPER_SPEED_MAX = 7.5
@@ -110,17 +112,17 @@ SONATA_LOW_SPEED_CENTER_TAPER_SPEED_WIDTH = 1.0
 # between them the feed-forward gain had to serve both near-center jitter and curves. This one softens only
 # small requests there, leaving curve feed-forward at full gain. Zero = no effect.
 SONATA_MID_CENTER_TAPER_SPEEDS = [6.0, 9.0, 14.0, 20.0, 24.0]
-SONATA_MID_CENTER_TAPER_MAX = [0.0, 0.0001703, 0.0, 0.0540112, 0.0]
+SONATA_MID_CENTER_TAPER_MAX = [0.0, 8.575022235e-05, 0.04911342705360002, 0.06080515714637499, 0.00196]
 SONATA_MID_CENTER_TAPER_LAT = 0.14
 SONATA_MID_CENTER_TAPER_LAT_WIDTH = 0.03
-SONATA_CENTER_OUTPUT_TAPER_MAX = 0.110355
+SONATA_CENTER_OUTPUT_TAPER_MAX = 0.088284
 SONATA_CENTER_OUTPUT_TAPER_LAT = 0.18
 SONATA_CENTER_OUTPUT_TAPER_LAT_WIDTH = 0.05
 SONATA_CENTER_OUTPUT_TAPER_SPEED = 12.5
 SONATA_CENTER_OUTPUT_TAPER_SPEED_WIDTH = 2.5
 
 SONATA_CHATTER_THRESHOLD_SPEED_BP = [0.0, 4.5, 7.5, 11.0, 20.0]
-SONATA_CHATTER_THRESHOLD_BUMP = [0.02, 0.04, 0.04, 0.02, 0.0]
+SONATA_CHATTER_THRESHOLD_BUMP = [0.02090102, 0.04, 0.0176, 0.016659999999999998, 0.0]
 SONATA_CHATTER_THRESHOLD_CENTER = 0.04803
 SONATA_CHATTER_THRESHOLD_CENTER_WIDTH = 0.05
 
@@ -128,7 +130,7 @@ SONATA_CHATTER_THRESHOLD_CENTER_WIDTH = 0.05
 # the model's lane-keeping loop overshoot more (highway ping-pong +12 % at 0.28 s). The mechanism stays
 # for experiments; keep Highway Smoothing at 0 % with this controller.
 SONATA_REQUEST_TAU_SPEEDS = [12.0, 20.0, 28.0]
-SONATA_REQUEST_TAU = [0.0, 0.01176, 0.003534]
+SONATA_REQUEST_TAU = [0.0, 0.0030533240639999994, 0.0013584254249999997]
 SONATA_REQUEST_CENTER_LAT = [0.3833, 0.4033]
 SONATA_REQUEST_JERK = [0.452978, 0.5401]
 # A real manoeuvre moves the request away from its smoothed value much faster
@@ -142,7 +144,7 @@ SONATA_REQUEST_DEVIATION = [0.03, 0.08]
 # torque already sent. Strongest below 10 mph; round 5 also uses a light weight around 27-45 mph. Weights
 # come from the round-5 optimisation (see above); weight 0 disables it.
 SONATA_PREDICTOR_SPEEDS = [1.0, 4.5, 7.0, 12.0, 20.0, 30.0]
-SONATA_PREDICTOR_WEIGHT = [0.634265, 1.31875, 0.0, 0.000682344, 0.0, 0.0]
+SONATA_PREDICTOR_WEIGHT = [0.47950434, 0.5168233999999999, 0.041694624, 0.000563776410229344, 0.0, 0.0]
 # Identified torque -> lateral-accel plant (frequency-response fit, 23 logged segments, Nov 30):
 # [fast-path gain, fast-path tau (s), slow-path gain, slow-path tau (s), dead time (s)], below 21 m/s and from 31 m/s.
 SONATA_PLANT_MID = [0.42787197715050634, 6.635198443483153e-07, 3.540521284160145, 1.064050434358237, 0.12074471096458399]
@@ -162,7 +164,7 @@ def predictor_weight(v_ego: float) -> float:
 # straight (curvature under about SONATA_PREDICTOR_STRAIGHT_CURV, i.e. a radius over ~80 m) it is scaled by
 # SONATA_PREDICTOR_STRAIGHT_SCALE (per SONATA_PREDICTOR_SPEEDS knot; 1 = the same as in turns), blending back to
 # full strength in curves and turns.
-SONATA_PREDICTOR_STRAIGHT_SCALE = [0.97894, 0.3, 0.982204, 1.0, 1.0, 1.0]
+SONATA_PREDICTOR_STRAIGHT_SCALE = [0.5433117000000001, 0.198912, 0.34882623666696966, 1.0, 1.0, 1.0]
 SONATA_PREDICTOR_STRAIGHT_CURV = 0.0100371
 SONATA_PREDICTOR_STRAIGHT_CURV_WIDTH = 0.003
 
@@ -181,7 +183,7 @@ def predictor_demand_scale(desired_lateral_accel: float, v_ego: float) -> float:
 # the filtered jerk so the car is not late into and out of bends. Seconds, per SONATA_CURVE_LEAD_SPEEDS knot, blended
 # in above SONATA_CURVE_LEAD_LAT m/s^2 of request. 0 = off.
 SONATA_CURVE_LEAD_SPEEDS = [8.0, 14.0, 25.0, 32.0]
-SONATA_CURVE_LEAD = [0.0, 0.0, 0.0065, 0.0115]
+SONATA_CURVE_LEAD = [0.00375, 0.006278755782661989, 0.007256258579882811, 0.004088584218749998]
 SONATA_CURVE_LEAD_LAT = 0.35
 SONATA_CURVE_LEAD_WIDTH = 0.1
 
@@ -196,7 +198,7 @@ def curve_lead(v_ego: float, desired_lateral_accel: float) -> float:
 # Round 8: at a crawl (1-10 mph) the torque command can change quickly for little gain in accuracy; a short smoothing
 # of the final torque (time constant in seconds, per SONATA_OUTPUT_SMOOTH_SPEEDS knot) makes it steadier. 0 = off.
 SONATA_OUTPUT_SMOOTH_SPEEDS = [1.0, 2.5, 4.5]
-SONATA_OUTPUT_SMOOTH = [0.12374, 0.00216, 0.0]
+SONATA_OUTPUT_SMOOTH = [0.030630907403249995, 0.002592, 0.0]
 
 
 def output_smoothing(v_ego: float) -> float:
@@ -331,7 +333,7 @@ def expected_smoothing(v_ego: float) -> float:
 # jerk gives the time back for slow changes, while a sudden jump (a bump) stays smoothed because the jerk is filtered.
 # Per speed knot of SONATA_EXPECTED_SMOOTH_SPEEDS: 0 = off, 1 = the whole lag given back.
 SONATA_EXPECTED_SMOOTH_TAU = 1.0 / (2.0 * math.pi * 1.2)
-SONATA_EXPECTED_LEAD = [0.0195, 0.35, 0.248908, 0.14885]
+SONATA_EXPECTED_LEAD = [0.0331695, 0.23753113999999997, 0.19209195365524595, 0.08551935279645273]
 
 
 def expected_lead(v_ego: float) -> float:

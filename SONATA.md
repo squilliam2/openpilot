@@ -729,3 +729,40 @@ Turn exits in the simulator. The owner's "unwind held too long" is now scored in
 0.640, current tune 0.186 / 0.657, and the best exit-only option (turn boost off, both unwind tapers 0.30) 0.156 /
 0.592; but that option was worse in 49 other areas, so it is not shipped. `SONATA_TURN_DEMAND_UNWIND_CUT` (default 0,
 no change) lets the tuning search cut the turn boost while a turn unwinds; the search is re-running with exits scored.
+
+## Dec 5 (evening): StarPilot sync, Auto Tune stacking, review fixes, new tune
+
+StarPilot sync. Merged StarPilot `testing` at 361fa3cb7 (30 new upstream commits, merge 04ed04921). Every test
+that fails on besttest after the merge also fails on plain StarPilot or only in this test environment (display, GPU,
+media and process tests).
+
+Auto Tune stacking. The owner could accept a suggestion, see the drive reviewed again, get a further step from the
+same drive, and accept again without limit. Cause: a recorded-tracking (diagnostic) finding measures a step from the
+error recorded on a drive, but the step was added to whatever values were current when the drive was reviewed again,
+so every accept moved the base and the same recorded error suggested another step on top. Now the target is the value
+the drive was driven on plus its step; once that is accepted, the same drive suggests nothing more; a partly applied
+step offers only the remainder; a new drive on the accepted value can still suggest more; a coordinate whose
+drive-time value is unknown gives no suggestion once anything has been saved (`recorded_recommendations` in
+`starpilot/flm/offroad_worker.py`; tests `starpilot/flm/tests/test_accepted_findings_do_not_stack.py`).
+The overall review showed 16 drives because carried-forward findings kept naming their original drives. Only the
+newest 8 reviewed drives vote now, and a newer drive that found nothing still takes its place among the 8 (so it
+pushes the oldest drive out). "Drives reviewed" still counts the drives that found or refused something, so it can
+read lower than 8 when recent drives found nothing.
+
+Review fixes (bug review of everything besttest changes against StarPilot):
+- Lane change under 20 mph after a turn: with Automatic Turn Initiation off, the first push of a driver starting an
+  intersection turn (wheel still nearly straight) counts as the nudge. Below 20 mph on the Sonata Hybrid, the lane
+  change now ends when the signal switches off (the stalk cancels after the turn), so it is never carried into the
+  road after the turn. Above 20 mph and on other cars, unchanged.
+- Highway Smoothing did nothing on the Sonata controller (controlsd runs it at full gain; the controller has its own
+  near-center smoothing) but the setting still looked editable. It is now unavailable there, with the reason shown;
+  the saved value is kept for the other controllers.
+- Torque learning: clearing the manual factor/friction now also forgets the old starting point, so entering the same
+  values again later restarts the learner from them.
+
+New tune (simulator stage 3 with turn exits scored, iteration 3). Same scoring as Dec 5 (later), 224 areas against
+StarPilot on the identified friction plant: ahead of StarPilot in 160, behind in 28 (10 by more than 2 %, 4 by more
+than 5 %, worst +9.3 %: 65+ mph curve exit lag), 25 unstable cases (StarPilot 26). The previous shipped tune on the same
+scoring: behind in 42 (14 by more than 5 %, worst +30.2 %: 1-5 mph straight center RMS), 31 unstable. The gain table
+gains a 3 m/s knot. A saved custom proportional gain made for the old table no longer applies (Steering > custom KP
+must be set again if one was used). These are simulator results: the next drives are the real check.
