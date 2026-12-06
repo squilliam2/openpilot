@@ -507,6 +507,8 @@ def _candidate_order(choice):
 # Long drives may omit hundreds of unavailable segments; partial_segments carries the exact counts and
 # the checkpoint document is size-bounded, so only the first omissions are listed (the UI shows 16).
 MAX_LISTED_OMISSIONS = 64
+# The overall review's list of pooled drives (route, time, found); the count itself is never truncated.
+MAX_LISTED_ROUTES = 64
 
 
 def _save_route_trial(params, cp, trial, *, expected, authorized):
@@ -637,36 +639,30 @@ def recent_findings(cache, results, display):
       continue
     if is_compatible(scope, settings, vehicle):
       compatible.append((stamp, index, partial, value))
-  # Overall review: pool the findings of the newest MAX_CHECKPOINTS reviewed ROUTES (drives), the current one
-  # included. A route can be reviewed more than once (sections reviewed while it was still partial, then the whole
-  # drive), and each review is its own checkpoint and source; those are still one drive. Each route casts one vote
-  # per coordinate, from its newest whole-drive review (a partial review only until the whole drive is reviewed). A
-  # direction backed by at least two thirds of the voting routes is shown with the median of its proposed steps;
-  # otherwise the coordinate is reported as conflicting. A refusal from the newest route blocks the coordinate;
-  # older abstentions do not count against the majority.
+  # Overall review. Which reviews are pooled is StarPilot's rule (upstream recent_findings): the newest
+  # MAX_CHECKPOINTS reviews kept on the device, the current one included, each carrying forward older drives'
+  # findings (with provenance) with no age limit until a newer drive disagrees. The Sonata Hybrid owner asked for
+  # the same rule as StarPilot (Dec 5): an 8-drive cap on carried findings had been added here and is gone again.
+  # On top of that (besttest): every route (drive) behind a pooled finding casts one vote per coordinate. A route
+  # can be reviewed more than once (sections reviewed while it was still partial, then the whole drive); those are
+  # still one drive, voting from its whole-drive review once there is one, else its newest section. A direction
+  # backed by at least two thirds of the voting routes is shown with the median of its proposed steps; otherwise the
+  # coordinate is reported as conflicting. A refusal from the newest route blocks the coordinate; older abstentions
+  # do not count against the majority.
   reviewed = {}  # route -> newest review time, findings or not
 
   def note(route, stamp):
     reviewed[route] = max(reviewed.get(route, stamp), stamp)
 
-  def carried_routes(value):
-    """Routes an earlier overall review counted (carried forward like its findings, so a route that found nothing
-    keeps its place among the newest ones after its own checkpoint is gone)."""
-    overall = value.get('overall_review')
-    rows = overall.get('routes', ()) if type(overall) is dict else ()
-    if type(rows) not in (list, tuple):
-      return []
-    return [(row[0], row[1]) for row in rows[:MAX_CHECKPOINTS]
-            if type(row) in (list, tuple) and len(row) in (2, 3) and type(row[0]) is str and 0 < len(row[0]) <= 64
-            and type(row[1]) is int and 0 < row[1] < 2**63]
-
   # candidates[route][name]: that route's votes, one per reviewed source of the route (first seen = newest view).
-  candidates, best = {}, {}  # best[route] = (rank, source_sha256): whole-drive review first, then newest
+  candidates, best, seen = {}, {}, set()  # best[route] = (rank, source_sha256): whole-drive review first, then newest
   order = 0
   for checkpoint_stamp, _, checkpoint_partial, value in sorted(compatible, key=lambda row: (-row[0], row[1])):
-    note(value['completed_route'], checkpoint_stamp)
-    for route, stamp in carried_routes(value):
-      note(route, stamp)
+    if value['source_sha256'] in seen:
+      continue
+    if len(seen) >= MAX_CHECKPOINTS:
+      break
+    seen.add(value['source_sha256'])
     # A stored checkpoint's 'recommendations' is the pooled view: it carries older drives' findings
     # forward (with provenance) but drops coordinates its own drive disagreed on. The drive's own findings
     # vote first, then the carried ones; checkpoints written before this field use the pooled view only.
@@ -726,15 +722,12 @@ def recent_findings(cache, results, display):
       if route not in best or rank > best[route][0]:
         best[route] = (rank, digest)
       order += 1
-  latest_route = latest['completed_route']
-  note(latest_route, latest_stamp)
-  # The newest MAX_CHECKPOINTS routes, the current drive always among them. Carried-forward findings name their
-  # original drives, which can be older than that (the owner saw 16 drives reviewed); those no longer vote.
-  window = [latest_route] + [route for route in sorted(reviewed, key=lambda route: (-reviewed[route], route))
-                             if route != latest_route][:MAX_CHECKPOINTS - 1]
-  window.sort(key=lambda route: (-reviewed[route], route))
+  note(latest['completed_route'], latest_stamp)
+  # Every drive in the pool, newest first: the pooled reviews' routes and the routes their carried findings came
+  # from (no age limit, as StarPilot; the owner saw 16 drives this way).
+  pooled = sorted(reviewed, key=lambda route: (-reviewed[route], route))
   votes, contributing = {}, set()
-  for route in window:  # newest route first, so a name's first vote is the newest route's
+  for route in pooled:  # newest route first, so a name's first vote is the newest route's
     if route not in best:
       continue
     for name, entry in candidates.get(route, {}).get(best[route][1], {}).items():
@@ -772,6 +765,10 @@ def recent_findings(cache, results, display):
     assessments[name] = [name, newest[2]['assessment_sha256'], newest[2]['source_sha256']]
     support.append([name, len(up), len(down), 'agreed'])
   rows = [found[name] for name in NAMES if name in found]
+  # Drives reviewed: the current drive and every drive behind a pooled finding or refusal, so the summary is the
+  # same whichever kept reviews a caller passes (a fresh review or a repeated poll of the same drive).
+  voters = {latest['completed_route']} | {entry[3] for entries in votes.values() for entry in entries}
+  listed = sorted(voters, key=lambda route: (-reviewed[route], route))
   own = 'drive_recommendations' in display
   return dict(display, recommendations=rows, recommendation_count=len(rows),
               drive_recommendations=list(display['drive_recommendations'] if own else display.get('recommendations', ())),
@@ -779,8 +776,9 @@ def recent_findings(cache, results, display):
               drive_recommendation_sources=list(display.get('drive_recommendation_sources' if own else 'recommendation_sources', ())),
               recommendation_sources=[[row['parameter'], origins[row['parameter']]] for row in rows],
               recommendation_assessments=[assessments[row['parameter']] for row in rows],
-              overall_review={'drives_reviewed': len(window), 'drives_with_findings': len(contributing), 'coordinates': support,
-                              'routes': [[route, reviewed[route], route in contributing] for route in window]})
+              overall_review={'drives_reviewed': len(listed), 'drives_with_findings': len(contributing), 'coordinates': support,
+                              # newest first; bounded so the stored review stays small (Galaxy lists the newest 16)
+                              'routes': [[route, reviewed[route], route in contributing] for route in listed[:MAX_LISTED_ROUTES]]})
 
 
 POOLED_POLICY = 'pooled_agreement_v1'

@@ -794,20 +794,23 @@ was on again (above), so the signal was a turn and the car had started turning b
 degrees). With it off, the prompt shows and a nudge with the wheel nearly straight starts the lane change.
 
 Auto Tune stacking change undone at the owner's request: `recorded_recommendations` is back to its code before the
-stacking change (test `test_accepted_findings_do_not_stack.py` removed). The overall review now covers the newest 8
-ROUTES: a drive reviewed in sections while still partial, then as a whole, is one drive with one vote per setting (its
-whole-drive review once there is one), not up to 8 separate reviews. The device keeps 8 reviews; each section review
-used to take one of those places, so one drive's sections could push older drives' reviews out (and their votes with
-them). Now a newer review of a route replaces that route's older one, so the 8 kept reviews are 8 drives
-(`OffroadCache.checkpoint` in `starpilot/flm/offroad_cache.py`). A newer drive that found nothing keeps its place
-among the 8, even after its own review is gone. "Drives reviewed" is the number of routes in that window, and
-Galaxy lists them under the drive review ("Drives reviewed, newest first: ...", with "(findings)" on the ones that
-found something) (`recent_findings` in `starpilot/flm/offroad_worker.py`; tests
-`starpilot/flm/tests/test_overall_review_routes.py`, run through the real review store, and
-`starpilot/galaxy/tests/test_flm_training_results.mjs`). Known limit: drives that could not be analyzed (unreadable
-logs) also take kept places; if several newer drives failed, an older drive in the 8 whose own review is gone votes
-only through the finding carried forward with a newer review, which names one drive per setting, so "drives with
-findings" can read low then (in the tested case the suggestion itself is still made).
+stacking change (test `test_accepted_findings_do_not_stack.py` removed).
+
+How many drives Auto Tune uses (owner, Dec 5: "verify how many routes auto tune analyzes in upstream and use the same
+logic"). StarPilot `testing` (checked at 361fa3cb7 and e148fba09) has no 16 anywhere in Auto Tune: it reviews the
+newest 8 drives (route numbers), keeps 8 reviews (`MAX_CHECKPOINTS`), keeps 8 drives of steering history
+(`offroad_history.MAX_DRIVES`), and pools the 8 kept reviews, each carrying older drives' findings forward with no
+age limit until a newer drive disagrees. That carry-forward is how besttest showed "16 drives reviewed". besttest
+now pools exactly as StarPilot (the 8-drive cap on carried findings from a8d5292f7 and the one-review-per-drive store
+tried earlier on Dec 5 are both gone; `offroad_cache.py` is StarPilot's again apart from the reviewed-drive list of
+the every-saved-drive review). Kept besttest additions: Fast Auto Tune, the review of every saved drive (Codex, Dec 4),
+and the vote on top of the pooled findings, where each drive votes once per setting (a drive reviewed in sections,
+then whole, is one drive). "Drives reviewed" is the current drive plus every drive behind a pooled finding or refusal
+(as before the cap, so a repeated poll reports the same drives); Galaxy lists them under the drive review ("Drives
+reviewed, newest first: ...", "(findings)" on the ones that found something; the newest 16 are listed, the count is
+never cut) (`recent_findings` in `starpilot/flm/offroad_worker.py`; tests `starpilot/flm/tests/test_overall_review_routes.py`
+(16 drives all count; a finding outlives 8 drives that found nothing until a drive disagrees), StarPilot's
+`test_pending_review.py` unchanged again, `starpilot/galaxy/tests/test_flm_training_results.mjs`).
 
 Route `00000013` (read from the logs, nothing downloaded):
 - Segment 1, first orange mark: the power steering (MDPS) reported itself unavailable for 0.16 s while the driver
