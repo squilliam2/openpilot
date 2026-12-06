@@ -379,12 +379,17 @@ export function offroadView(report) {
   const savedSurface = stored ? fullCoordinates(details['Full surface coordinates']) : null
   const savedFriction = stored ? frictionCoordinates(details['Saved friction-curve adjustments']) : null
   const overallRaw = details['Overall review'], overallRows = details['Overall review coordinates'] ?? []
+  const overallRoutes = details['Overall review routes'] ?? []
   const overall = Array.isArray(overallRaw) && overallRaw.length === 2 && overallRaw.every(stamp) && overallRaw[1] <= overallRaw[0] &&
     Array.isArray(overallRows) && overallRows.length <= 16 && overallRows.every(row => text(row, 160)) ?
     { drives: overallRaw[0], withFindings: overallRaw[1], coordinates: overallRows.map(row => {
       const [parameter, up, down, state] = row.split(':')
       return { parameter, up: Number(up), down: Number(down), agreed: state === 'agreed' }
-    }).filter(row => Number.isSafeInteger(row.up) && Number.isSafeInteger(row.down)) } : null
+    }).filter(row => Number.isSafeInteger(row.up) && Number.isSafeInteger(row.down)),
+    // Which drives were reviewed, newest first (older reports have none).
+    routes: Array.isArray(overallRoutes) && overallRoutes.length <= 16 &&
+      overallRoutes.every(row => Array.isArray(row) && row.length === 2 && text(row[0], 64) && typeof row[1] === 'boolean') ?
+      overallRoutes.map(([route, found]) => ({ route, found })) : [] } : null
   return { route: details['Completed drive analyzed'], samples: details['Recorded steering observations'], overall,
     partial, partialSegments: partial ? partialSegments : null,
     evidenceDrives: stamp(details['Drives in steering evidence history']) && details['Drives in steering evidence history'] <= 8 ?

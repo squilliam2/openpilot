@@ -252,12 +252,25 @@ class AssessmentCache:
       rows = [row for row in rows if row['input_fingerprint'] != latest['input_fingerprint']] + [latest]
     return rows[-MAX_CHECKPOINTS:]
 
+  @staticmethod
+  def _reviewed_route(value):
+    """The drive a checkpoint is a review of; None for results that are not a review (failures, skipped drives)."""
+    result = value['result']
+    route = result.get('completed_route')
+    return route if type(route) is str and type(result.get('assessment_sha256')) is str else None
+
   def checkpoint(self, value):
     self._checkpoint(value)
     raw = json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
     if len(raw) > 32768:
       raise ValueError('Assessment checkpoint bound')
-    rows = [row for row in self.checkpoints() if row['input_fingerprint'] != value['input_fingerprint']] + [value]
+    # One review per drive (Sonata Hybrid owner, Dec 5: "the newest 8 drives" must be 8 routes). A newer review of a
+    # route (the next section of a drive still being driven, the whole drive, a re-review) replaces its older one, so
+    # sections of one drive no longer push other drives' reviews out of the kept MAX_CHECKPOINTS. The analysis queue
+    # only ever needs each route's current review, so nothing it looks up is dropped.
+    route = self._reviewed_route(value)
+    rows = [row for row in self.checkpoints() if row['input_fingerprint'] != value['input_fingerprint']
+            and (route is None or self._reviewed_route(row) != route)] + [value]
     self._write('inputs.json', json.dumps(rows[-MAX_CHECKPOINTS:], sort_keys=True, separators=(',', ':'), allow_nan=False).encode())
     self._write('latest.json', raw)
 

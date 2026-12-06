@@ -73,7 +73,7 @@ def test_learned_outranks_manual_only_for_sonata(mode, expect_learned):
 
 
 def test_live_learner_starts_from_manual_values_and_keeps_progress_until_they_change():
-  from openpilot.selfdrive.locationd.torqued import SEED_MARKER, TorqueEstimator
+  from openpilot.selfdrive.locationd.torqued import TorqueEstimator, seed_marker_path
   with saved() as (cp, params):
     seed = sonata_learning_seed(cp, params)
     cache = Path(params.get_param_path('LiveTorqueParameters'))
@@ -84,23 +84,41 @@ def test_live_learner_starts_from_manual_values_and_keeps_progress_until_they_ch
     assert first.filtered_params['frictionCoefficient'].x == pytest.approx(seed[1])
     assert first.min_lataccel_factor < seed[0] < first.max_lataccel_factor
     assert not cache.exists()  # a new starting point never inherits old learned values
-    marker = Path(params.get_param_path(SEED_MARKER)).read_bytes()
+    marker = Path(seed_marker_path(params)).read_bytes()
     cache.write_bytes(b'progress learned from this starting point')
     TorqueEstimator(cp, allow_learning=True)
-    assert cache.exists() and Path(params.get_param_path(SEED_MARKER)).read_bytes() == marker  # same seed: progress kept
+    assert cache.exists() and Path(seed_marker_path(params)).read_bytes() == marker  # same seed: progress kept
     params.put(DOCUMENT_KEY, json.loads(serialize_document({str(cp.carFingerprint): manual_profile(cp, factor=0.98)})), block=True)
     third = TorqueEstimator(cp, allow_learning=True)
     assert third.offline_latAccelFactor == pytest.approx(cp.lateralTuning.torque.latAccelFactor * 0.98)
-    assert not cache.exists() and Path(params.get_param_path(SEED_MARKER)).read_bytes() != marker
+    assert not cache.exists() and Path(seed_marker_path(params)).read_bytes() != marker
   with saved(ControllerMode.STARPILOT) as (cp, params):
     other = TorqueEstimator(cp, allow_learning=True)
     assert other.seed is None and other.offline_latAccelFactor == cp.lateralTuning.torque.latAccelFactor
 
 
-def test_clearing_manual_values_forgets_the_old_starting_point():
-  from openpilot.selfdrive.locationd.torqued import SEED_MARKER, TorqueEstimator
+def test_learned_progress_survives_reboots():
+  # Dec 5: the starting-point marker was a loose params file outside the native key table, so the manager's
+  # startup cleanup deleted it at every boot, and each boot then threw away the torque values learned so far.
+  from openpilot.selfdrive.locationd.torqued import TorqueEstimator, seed_marker_path
+  from openpilot.starpilot.tests.manager_start import manager_start
   with saved() as (cp, params):
-    cache, marker = Path(params.get_param_path('LiveTorqueParameters')), Path(params.get_param_path(SEED_MARKER))
+    cache, marker = Path(params.get_param_path('LiveTorqueParameters')), Path(seed_marker_path(params))
+    TorqueEstimator(cp, allow_learning=True)
+    assert marker.exists()
+    for drive in range(3):
+      progress = f'progress learned on drive {drive}'.encode()
+      cache.write_bytes(progress)
+      manager_start(params)
+      assert marker.exists(), 'the startup cleanup must not delete the starting-point marker'
+      TorqueEstimator(cp, allow_learning=True)
+      assert cache.read_bytes() == progress, 'a reboot must not discard learned progress'
+
+
+def test_clearing_manual_values_forgets_the_old_starting_point():
+  from openpilot.selfdrive.locationd.torqued import TorqueEstimator, seed_marker_path
+  with saved() as (cp, params):
+    cache, marker = Path(params.get_param_path('LiveTorqueParameters')), Path(seed_marker_path(params))
     TorqueEstimator(cp, allow_learning=True)
     assert marker.exists()
     params.put(DOCUMENT_KEY, json.loads(serialize_document({str(cp.carFingerprint): manual_profile(cp, factor=None, friction=None)})),

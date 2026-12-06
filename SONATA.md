@@ -736,7 +736,7 @@ StarPilot sync. Merged StarPilot `testing` at 361fa3cb7 (30 new upstream commits
 that fails on besttest after the merge also fails on plain StarPilot or only in this test environment (display, GPU,
 media and process tests).
 
-Auto Tune stacking. The owner could accept a suggestion, see the drive reviewed again, get a further step from the
+Auto Tune stacking (undone later on Dec 5 at the owner's request; see "Dec 5 (night)"). The owner could accept a suggestion, see the drive reviewed again, get a further step from the
 same drive, and accept again without limit. Cause: a recorded-tracking (diagnostic) finding measures a step from the
 error recorded on a drive, but the step was added to whatever values were current when the drive was reviewed again,
 so every accept moved the base and the same recorded error suggested another step on top. Now the target is the value
@@ -766,3 +766,64 @@ than 5 %, worst +9.3 %: 65+ mph curve exit lag), 25 unstable cases (StarPilot 26
 scoring: behind in 42 (14 by more than 5 %, worst +30.2 %: 1-5 mph straight center RMS), 31 unstable. The gain table
 gains a 3 m/s knot. A saved custom proportional gain made for the old table no longer applies (Steering > custom KP
 must be set again if one was used). These are simulator results: the next drives are the real check.
+
+## Dec 5 (night): settings that did not survive a reboot, Auto Tune by route, route 13
+
+Automatic Turn Initiation kept turning itself back on. The owner turned it off in Galaxy and it was on again at the
+next drive. Cause: a Sonata Hybrid startup default (added Dec 5) turned it on "once" and wrote a marker file so it
+would not do so again. The marker lived in the params folder but is not in the native key table (that table is compiled
+into the prebuilt `libparams`, so no key can be added), and the manager's startup cleanup (`clear_all`) deletes every
+such file at every boot. So the default ran at every boot and turned the setting back on. The same cleanup caused two
+more bugs:
+- Torque learning (`SonataTorqueSeed` marker, Dec 4): with a manual factor/friction set, the learner was restarted
+  from the manual values at every boot, so it never kept what it learned.
+- Fast Auto Tune (`FastAutoTune`): turning it Off was forgotten at the next boot (it went back to On).
+
+Fix: these three are kept in a subfolder of the params folder, `.kept` (`starpilot/kept_settings.py`); the startup
+cleanup skips folders. The old startup default is gone (`turn_initiation_preferences.py` is StarPilot's again). In its
+place, on the Sonata Hybrid only, the first start after this update turns Automatic Turn Initiation off once (the
+owner asked for it off) and records that in the kept folder; after that only the owner's Galaxy choice changes it
+(`starpilot/lateral/sonata_turn_initiation.py`). Other cars are untouched. After updating: the torque learner restarts
+from the manual values one last time and then keeps its progress; Fast Auto Tune must be set Off again if wanted, and
+stays Off. Each case was reproduced on the old code and passes on the new, through a simulated manager start between
+drives (`starpilot/tests/manager_start.py`; tests `test_sonata_turn_assist.py`, `test_sonata_auto_priority.py`,
+`test_fast_auto_tune_row.py`).
+
+Lane changes under 20 mph (route `00000013`): no prompt and the nudge did nothing because Automatic Turn Initiation
+was on again (above), so the signal was a turn and the car had started turning before the nudge (wheel past 10
+degrees). With it off, the prompt shows and a nudge with the wheel nearly straight starts the lane change.
+
+Auto Tune stacking change undone at the owner's request: `recorded_recommendations` is back to its code before the
+stacking change (test `test_accepted_findings_do_not_stack.py` removed). The overall review now covers the newest 8
+ROUTES: a drive reviewed in sections while still partial, then as a whole, is one drive with one vote per setting (its
+whole-drive review once there is one), not up to 8 separate reviews. The device keeps 8 reviews; each section review
+used to take one of those places, so one drive's sections could push older drives' reviews out (and their votes with
+them). Now a newer review of a route replaces that route's older one, so the 8 kept reviews are 8 drives
+(`OffroadCache.checkpoint` in `starpilot/flm/offroad_cache.py`). A newer drive that found nothing keeps its place
+among the 8, even after its own review is gone. "Drives reviewed" is the number of routes in that window, and
+Galaxy lists them under the drive review ("Drives reviewed, newest first: ...", with "(findings)" on the ones that
+found something) (`recent_findings` in `starpilot/flm/offroad_worker.py`; tests
+`starpilot/flm/tests/test_overall_review_routes.py`, run through the real review store, and
+`starpilot/galaxy/tests/test_flm_training_results.mjs`). Known limit: drives that could not be analyzed (unreadable
+logs) also take kept places; if several newer drives failed, an older drive in the 8 whose own review is gone votes
+only through the finding carried forward with a newer review, which names one drive per setting, so "drives with
+findings" can read low then (in the tested case the suggestion itself is still made).
+
+Route `00000013` (read from the logs, nothing downloaded):
+- Segment 1, first orange mark: the power steering (MDPS) reported itself unavailable for 0.16 s while the driver
+  was steering through a right turn with the wheel at 227 degrees. No alert is shown for a dropout that short, by design.
+- Segment 4, second orange mark: a left turn with the car steering, wheel at 93 degrees and full torque, just after
+  StarPilot's own fault-avoidance cut above 85 degrees. The MDPS faulted for 0.2 s (chime and a small banner).
+  Steering came back after 0.2 s but, by the safety rate limit, torque ramps back up over about 1.3 s; meanwhile the
+  wheel unwound from 94 to 63 degrees and the driver took over. Always On Lateral stayed on. The Hyundai car
+  controller (and its fault avoidance) is StarPilot's, unchanged; this is a sharp-turn limit of the car's power
+  steering.
+
+Where the shipped tune is still behind StarPilot (simulator, the constants in `sonata_shaping.py` re-scored on their
+own: same score as the tuning run, 28 of 224 areas behind). Not about turns or curves: 1-5 mph straight back-and-forth
++9.2 % and center error +0.03 %; 45-65 mph lane change unasked wobble +4.5 % and 65+ mph +0.6 %. The other 24 are
+turns and curves, mostly turn exits (65+ mph curve exit lag +9.3 %, 20-30 mph curve exit lag +8.4 % and exit excess
++4.6 %, 10-20 mph turn exit lag +1.9 % and exit excess +1.5 %, 65+ mph curve exit excess +1.3 %, 45-65 mph +0.6 %) and
+slow curves and turns (1-5 mph curve back-and-forth +5.0 %; 10-15 mph curve drift +4.0 %, back-and-forth +3.0 %,
+center error +2.1 %, tracking +1.4 %; 27-35 mph curve tracking +1.6 %; 10-20 mph turns running wide +2.2 %), and ten
+more under 1.2 %.

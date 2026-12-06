@@ -1,12 +1,8 @@
 """Independent opt-in; legacy LaneChangePreferences bytes are never changed."""
-import os
-
 from openpilot.starpilot.saved_source import read_saved
 
 KEY = "AutomaticTurnInitiation"
 REFRESH_NS = 1_000_000_000
-# One-time marker (outside the native key table, so prebuilt releases need no new key).
-SONATA_DEFAULT_MARKER = "SonataTurnInitiationDefault"
 
 
 def saved(params):
@@ -34,34 +30,3 @@ class TurnInitiationPreference:
     elif not signaling and not maneuver_active:
       self.applied = True
     return self.applied
-
-
-def apply_sonata_default(params, CP) -> bool:
-  """Sonata Hybrid: start with Automatic Turn Initiation on, once.
-
-  With it off, a signaled turn never reaches the driving model as a turn, so the car waits for the driver to
-  start every turn. The switch is flipped on a single time (the marker records it); turning it off again in
-  Galaxy (Lane Change > Automatic Turn Initiation) sticks. Other vehicles are never touched.
-  """
-  from openpilot.starpilot.lateral.controller_selection import policy_for
-
-  try:
-    if policy_for(CP) != 'sonata_hybrid':
-      return False
-    marker = params.get_param_path(SONATA_DEFAULT_MARKER)
-    if os.path.lexists(marker):
-      return False
-    raw, valid = saved(params)
-    if not valid:
-      return False
-    if raw in (None, b"0"):
-      params.put_bool(KEY, True, block=True)
-    temporary = marker + ".tmp"
-    with open(temporary, "wb") as sink:
-      sink.write(b"1")
-      sink.flush()
-      os.fsync(sink.fileno())
-    os.replace(temporary, marker)
-    return True
-  except (OSError, AttributeError, TypeError, ValueError):
-    return False

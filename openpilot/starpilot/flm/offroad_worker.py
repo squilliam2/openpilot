@@ -440,48 +440,7 @@ def recorded_recommendations(assessment, previous, report):
       else:
         found[name] = {'parameter': name, 'baseline': base, 'target': target, 'whole_windows': windows, 'reason': coordinate_reason}
 
-  def driven_on(proposal, recorded):
-    """Re-measure a recorded-tracking step from the values the drive was driven on.
-
-    A diagnostic group's step comes from the tracking error recorded on that drive, but analysis adds it to the
-    values current at review time. Once a finding is accepted, the same recorded error would otherwise be suggested
-    again on top of the accepted value, every review (Sonata Hybrid owner, Dec 5). The target is the drive's own
-    value plus its step; a coordinate whose drive-time value is not known gives no suggestion.
-    """
-    if type(proposal) is not dict:
-      return None, None
-    values = proposal.get('values')
-    if type(values) is dict:
-      steps = {name: value - previous[name] for name, value in values.items()
-               if name in previous and type(value) in (int, float) and math.isfinite(value) and value != previous[name]}
-    else:
-      name, delta = proposal.get('parameter'), proposal.get('delta')
-      name = name.removeprefix('stable:') if type(name) is str else None
-      steps = {name: delta} if name in previous and type(delta) in (int, float) and math.isfinite(delta) else {}
-    targets = {name: recorded[name] + step for name, step in steps.items() if type(recorded.get(name)) in (int, float)}
-    if not targets:
-      return None, None
-    return dict(proposal, values=targets), dict(previous, **{name: recorded[name] for name in targets})
-
   for group in (*assessment.groups, *assessment.diagnostic_groups):
-    if 'original_metadata' not in group and 'observed_sources' in group:
-      sources = group['observed_sources'] or ()
-      # No recorded setup at all (unidentified car, missing controller metadata): only while nothing has been
-      # saved or accepted can the current values stand in, since then nothing can stack on an earlier step.
-      untouched = all(value == 0 for value in previous.values())
-      recorded = dict(sources[0].get('coordinate_baselines', {})) if sources else dict(previous) if untouched else {}
-      for source in sources[1:]:
-        recorded = {name: value for name, value in recorded.items() if source.get('coordinate_baselines', {}).get(name) == value}
-      for cohort in group['cohorts']:
-        windows = cohort.get('whole_windows', 0)
-        for proposal, reason in ((cohort.get('proposal'), 'recorded_candidate_requires_automatic_checks'),
-                                 (cohort.get('provisional_proposal'), 'recorded_provisional_suggestion')):
-          rebased, baseline = driven_on(proposal, recorded)
-          add(rebased, windows, reason, baseline)
-        for candidate in cohort.get('provisional_coordinate_candidates', ()):
-          rebased, baseline = driven_on(candidate, recorded)
-          add(rebased, len(candidate['original_windows']), 'recorded_provisional_suggestion', baseline)
-      continue
     for cohort in group['cohorts']:
       baseline = _recorded_values(group['original_metadata']) if 'original_metadata' in group else previous
       if baseline is not None:
@@ -678,22 +637,36 @@ def recent_findings(cache, results, display):
       continue
     if is_compatible(scope, settings, vehicle):
       compatible.append((stamp, index, partial, value))
-  # Overall review: pool every compatible reviewed drive (newest first, up to
-  # MAX_CHECKPOINTS) instead of showing one drive's findings at a time. Each
-  # originating drive casts one vote per coordinate. A direction backed by at least
-  # two thirds of the voting drives is shown with the median of its proposed steps;
-  # otherwise the coordinate is reported as conflicting. A refusal from the newest
-  # drive blocks the coordinate; older abstentions do not count against the majority.
-  votes, seen, contributing, stamps = {}, [], set(), {}
-  for checkpoint_stamp, _, _partial, value in sorted(compatible, key=lambda row: (-row[0], row[1])):
-    if value['source_sha256'] in seen:
-      continue
-    if len(seen) >= MAX_CHECKPOINTS:
-      break
-    seen.append(value['source_sha256'])
-    # Every reviewed drive takes its place among the newest MAX_CHECKPOINTS, findings or not, so a carried-forward
-    # finding from an older drive cannot fill the place of a newer drive that found nothing.
-    stamps[value['source_sha256']] = max(stamps.get(value['source_sha256'], checkpoint_stamp), checkpoint_stamp)
+  # Overall review: pool the findings of the newest MAX_CHECKPOINTS reviewed ROUTES (drives), the current one
+  # included. A route can be reviewed more than once (sections reviewed while it was still partial, then the whole
+  # drive), and each review is its own checkpoint and source; those are still one drive. Each route casts one vote
+  # per coordinate, from its newest whole-drive review (a partial review only until the whole drive is reviewed). A
+  # direction backed by at least two thirds of the voting routes is shown with the median of its proposed steps;
+  # otherwise the coordinate is reported as conflicting. A refusal from the newest route blocks the coordinate;
+  # older abstentions do not count against the majority.
+  reviewed = {}  # route -> newest review time, findings or not
+
+  def note(route, stamp):
+    reviewed[route] = max(reviewed.get(route, stamp), stamp)
+
+  def carried_routes(value):
+    """Routes an earlier overall review counted (carried forward like its findings, so a route that found nothing
+    keeps its place among the newest ones after its own checkpoint is gone)."""
+    overall = value.get('overall_review')
+    rows = overall.get('routes', ()) if type(overall) is dict else ()
+    if type(rows) not in (list, tuple):
+      return []
+    return [(row[0], row[1]) for row in rows[:MAX_CHECKPOINTS]
+            if type(row) in (list, tuple) and len(row) in (2, 3) and type(row[0]) is str and 0 < len(row[0]) <= 64
+            and type(row[1]) is int and 0 < row[1] < 2**63]
+
+  # candidates[route][name]: that route's votes, one per reviewed source of the route (first seen = newest view).
+  candidates, best = {}, {}  # best[route] = (rank, source_sha256): whole-drive review first, then newest
+  order = 0
+  for checkpoint_stamp, _, checkpoint_partial, value in sorted(compatible, key=lambda row: (-row[0], row[1])):
+    note(value['completed_route'], checkpoint_stamp)
+    for route, stamp in carried_routes(value):
+      note(route, stamp)
     # A stored checkpoint's 'recommendations' is the pooled view: it carries older drives' findings
     # forward (with provenance) but drops coordinates its own drive disagreed on. The drive's own findings
     # vote first, then the carried ones; checkpoints written before this field use the pooled view only.
@@ -705,6 +678,7 @@ def recent_findings(cache, results, display):
       group = value.get(row_key, ())
       if type(group) in (list, tuple):
         rows_with_keys.extend((row, link_key, source_key) for row in group)
+    sources = [(value['completed_route'], value['source_sha256'], checkpoint_partial, checkpoint_stamp)]
     for row, link_key, source_key in rows_with_keys:
       if type(row) is not dict:
         continue
@@ -727,31 +701,46 @@ def recent_findings(cache, results, display):
           continue
       except (KeyError, OSError, TypeError, ValueError):
         continue
-      # One vote per ORIGINATING drive: a checkpoint carries earlier drives' findings forward with
+      origin_route, origin_source = origin['completed_route'], origin['source_sha256']
+      sources.append((origin_route, origin_source, origin_partial, origin_stamp))
+      # One vote per ORIGINATING review: a checkpoint carries earlier drives' findings forward with
       # provenance links, and counting the carrier as well would let one drive vote twice.
-      origin_source = origin['source_sha256']
-      if any(entry[3] == origin_source for entry in votes.get(name, ())):
+      per_source = candidates.setdefault(origin_route, {}).setdefault(origin_source, {})
+      if name in per_source:
         continue
       target = row.get('target')
-      stamps[origin_source] = max(stamps.get(origin_source, origin_stamp), origin_stamp)
       if target is None or row.get('reason') in (
         'conflicting_recorded_candidates', 'heldout_profile_does_not_support_training_step', 'controller_checks_did_not_support_change'
       ):
-        votes.setdefault(name, []).append((None, row, origin, origin_source, origin_partial))
+        per_source[name] = (None, row, origin, origin_route, origin_partial)
         continue
       low, high = route_bounds(name)
       if (type(target) not in (int, float) or not math.isfinite(target) or not low <= target <= high
           or not 1e-12 < abs(target - current[name]) <= MAX_ROUTE_STEP + 1e-12
           or type(row.get('whole_windows')) is not int or not 0 < row['whole_windows'] < 2**63):
         continue
-      votes.setdefault(name, []).append((target - current[name], row, origin, origin_source, origin_partial))
-      contributing.add(origin_source)
-  # Carried-forward findings name their originating drives, which can be older than the newest
-  # MAX_CHECKPOINTS reviews (the owner saw 16 drives reviewed). Only the newest MAX_CHECKPOINTS drives vote.
-  stamps[latest['source_sha256']] = max(stamps.get(latest['source_sha256'], latest_stamp), latest_stamp)
-  newest = set(sorted(stamps, key=lambda digest: (-stamps[digest], digest))[:MAX_CHECKPOINTS]) | {latest['source_sha256']}
-  votes = {name: [entry for entry in entries if entry[3] in newest] for name, entries in votes.items()}
-  contributing &= newest
+      per_source[name] = (target - current[name], row, origin, origin_route, origin_partial)
+    for route, digest, partial, stamp in sources:
+      note(route, stamp)
+      rank = (not partial, stamp, -order)
+      if route not in best or rank > best[route][0]:
+        best[route] = (rank, digest)
+      order += 1
+  latest_route = latest['completed_route']
+  note(latest_route, latest_stamp)
+  # The newest MAX_CHECKPOINTS routes, the current drive always among them. Carried-forward findings name their
+  # original drives, which can be older than that (the owner saw 16 drives reviewed); those no longer vote.
+  window = [latest_route] + [route for route in sorted(reviewed, key=lambda route: (-reviewed[route], route))
+                             if route != latest_route][:MAX_CHECKPOINTS - 1]
+  window.sort(key=lambda route: (-reviewed[route], route))
+  votes, contributing = {}, set()
+  for route in window:  # newest route first, so a name's first vote is the newest route's
+    if route not in best:
+      continue
+    for name, entry in candidates.get(route, {}).get(best[route][1], {}).items():
+      votes.setdefault(name, []).append(entry)
+      if entry[0] is not None:
+        contributing.add(route)
   found, origins, assessments, support = {}, {}, {}, []
   for name in NAMES:
     ordered = votes.get(name, ())
@@ -783,9 +772,6 @@ def recent_findings(cache, results, display):
     assessments[name] = [name, newest[2]['assessment_sha256'], newest[2]['source_sha256']]
     support.append([name, len(up), len(down), 'agreed'])
   rows = [found[name] for name in NAMES if name in found]
-  # Count the current drive and every drive that actually voted or refused, so the summary is the same
-  # whichever checkpoint list a caller passes (fresh review or a repeated poll of the same drive).
-  voters = {latest['source_sha256']} | {entry[3] for entries in votes.values() for entry in entries}
   own = 'drive_recommendations' in display
   return dict(display, recommendations=rows, recommendation_count=len(rows),
               drive_recommendations=list(display['drive_recommendations'] if own else display.get('recommendations', ())),
@@ -793,7 +779,8 @@ def recent_findings(cache, results, display):
               drive_recommendation_sources=list(display.get('drive_recommendation_sources' if own else 'recommendation_sources', ())),
               recommendation_sources=[[row['parameter'], origins[row['parameter']]] for row in rows],
               recommendation_assessments=[assessments[row['parameter']] for row in rows],
-              overall_review={'drives_reviewed': len(voters), 'drives_with_findings': len(contributing), 'coordinates': support})
+              overall_review={'drives_reviewed': len(window), 'drives_with_findings': len(contributing), 'coordinates': support,
+                              'routes': [[route, reviewed[route], route in contributing] for route in window]})
 
 
 POOLED_POLICY = 'pooled_agreement_v1'

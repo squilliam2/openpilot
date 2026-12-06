@@ -41,46 +41,59 @@ class TestSonataTurnAssistRuntime(unittest.TestCase):
     params.put('CarParams', cp.to_bytes(), block=True)
     params.put_bool('TurnAssist', turn_assist, block=True)
     params.put_bool('OpenpilotEnabledToggle', True, block=True)
+    params.put_bool('AutomaticTurnInitiation', True, block=True)  # as the old startup default left it at every boot
     params.put(DOCUMENT_KEY, json.loads(replace_mode(None, cp, mode)), block=True)
     return Controls()
 
   def test_controls_enable_model_turn_assist_for_each_controller_and_respect_the_toggle(self):
+    from openpilot.selfdrive.controls.controlsd import Controls
     for mode in (ControllerMode.SONATA, ControllerMode.STARPILOT, ControllerMode.STANDARD):
       for enabled in (True, False):
         with self.subTest(mode=mode, enabled=enabled), OpenpilotPrefix(), \
              patch.dict(os.environ, {'SIMULATION': '1', 'REPLAY': '1', 'AOL_REPLAY_RUNTIME': '0'}):
           controls = self.construct(enabled, mode)
-          self.assertTrue(Params().get_bool('AutomaticTurnInitiation'))  # applied once at startup for the Sonata Hybrid
+          self.assertFalse(Params().get_bool('AutomaticTurnInitiation'))  # turned off once at startup, as the owner asked
+          Params().put_bool('AutomaticTurnInitiation', True, block=True)  # the owner turns it on in Galaxy
+          Controls()
+          self.assertTrue(Params().get_bool('AutomaticTurnInitiation'))  # a later start never changes the owner's choice
           self.assertEqual(controls.lateral_controller_selection.mode, mode)
           self.assertEqual(controls.turn_assist_enabled(), enabled)
           self.assertEqual(controls.LaC.turn_assist is not None, enabled)
 
 
-def test_sonata_starts_with_automatic_turn_initiation_once_and_off_sticks(tmp_path):
-  from pathlib import Path
-  from openpilot.starpilot.lateral.turn_initiation_preferences import (
-    KEY, SONATA_DEFAULT_MARKER, TurnInitiationPreference, apply_sonata_default,
-  )
+def boot(params, cp=None):
+  """A reboot: the manager's startup cleanup, then what controls does at startup for this car."""
+  from openpilot.starpilot.lateral.sonata_turn_initiation import undo_old_default_once
+  from openpilot.starpilot.tests.manager_start import manager_start
+  manager_start(params)
+  return undo_old_default_once(params, sonata_cp() if cp is None else cp)
+
+
+def test_automatic_turn_initiation_is_turned_off_once_then_stays_as_saved_through_reboots(tmp_path):
+  # Dec 5: the owner turned it off, and after the next boot it was on again. A startup default flipped it on "once",
+  # recorded in a marker file that the manager's startup cleanup deleted at every boot. The owner wants it off: it
+  # is turned off a single time, and from then on it stays exactly as the owner saves it.
+  from openpilot.starpilot.lateral.turn_initiation_preferences import KEY, TurnInitiationPreference
+  from openpilot.starpilot.tests.manager_start import manager_start
   params = Params(str(tmp_path))
-  params.put_bool(KEY, False, block=True)  # what the manager writes on every install
-  assert not TurnInitiationPreference(params).sample(1)
-  assert apply_sonata_default(params, sonata_cp())
-  assert params.get_bool(KEY) and Path(params.get_param_path(SONATA_DEFAULT_MARKER)).exists()
-  assert TurnInitiationPreference(params).sample(1)
-  params.put_bool(KEY, False, block=True)  # the driver turns it off in Galaxy
-  assert not apply_sonata_default(params, sonata_cp())
+  manager_start(params)
+  params.put_bool(KEY, True, block=True)  # what the old startup default left behind
+  assert boot(params)
   assert not params.get_bool(KEY)
+  for saved in (True, False, True, False):
+    params.put_bool(KEY, saved, block=True)  # the owner's choice in Galaxy (Lane Change > Automatic Turn Initiation)
+    for _ in range(3):
+      assert not boot(params), 'only ever once'
+      assert params.get_bool(KEY) == saved
+      assert TurnInitiationPreference(params).sample(1) == saved
 
 
-def test_other_vehicles_keep_automatic_turn_initiation_off(tmp_path):
-  from pathlib import Path
-  from openpilot.starpilot.lateral.turn_initiation_preferences import KEY, SONATA_DEFAULT_MARKER, apply_sonata_default
+def test_other_vehicles_keep_their_automatic_turn_initiation(tmp_path):
+  from openpilot.starpilot.lateral.turn_initiation_preferences import KEY
   stock, _ = ioniq_candidate()
   other = interfaces[CAR.HYUNDAI_SONATA].get_non_essential_params(CAR.HYUNDAI_SONATA)
   for cp in (stock, other):
-    params = Params(str(tmp_path / cp.carFingerprint))
-    params.put_bool(KEY, False, block=True)
-    assert not apply_sonata_default(params, cp)
-    assert not params.get_bool(KEY)
-    assert not Path(params.get_param_path(SONATA_DEFAULT_MARKER)).exists()
-
+    params = Params(str(tmp_path / str(cp.carFingerprint)))
+    params.put_bool(KEY, True, block=True)
+    assert not boot(params, cp)
+    assert params.get_bool(KEY)

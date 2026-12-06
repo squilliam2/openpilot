@@ -1,8 +1,8 @@
 """Fast Auto Tune: larger, earlier steps toward the final StarPilot Auto Learn tune.
 
 Default On. The "Fast Auto Tune" row (Galaxy and device Steering & Torque page) writes 1/0 to the
-FastAutoTune param file; Off restores the original conservative policy (0.5 % symptom steps, 1 % per
-drive, three agreeing windows).
+FastAutoTune file in the params folder's kept folder (kept_settings.py); Off restores the original
+conservative policy (0.5 % symptom steps, 1 % per drive, three agreeing windows).
 
 On, each drive may move a coordinate up to 4 % (four times the original), a
 symptom vote is worth four times as much, and two agreeing independent windows
@@ -48,15 +48,18 @@ def enabled_from_raw(raw: bytes | None) -> bool:
 
 
 def _read_raw() -> tuple[bytes | None, bool]:
-  # The key is deliberately not in the native key table (prebuilt releases cannot add keys), so read the
-  # param file through its path exactly as the Galaxy/device row writes it.
+  # The key is not in the native key table (prebuilt releases cannot add keys). A loose file in the params folder
+  # is deleted at every boot, which turned an Off choice back On (Dec 5), so the Galaxy/device row saves it in the
+  # kept folder and it is read from there.
   try:
     from openpilot.common.params import Params
+    from openpilot.starpilot.kept_settings import kept
     from openpilot.starpilot.saved_source import read_saved
-    return read_saved(Params(), KEY, MAX_BYTES)
+    return read_saved(kept(Params()), KEY, MAX_BYTES)
   except Exception:
     try:
-      with open(os.path.join(os.getenv('PARAMS_ROOT', '/data/params'), 'd', KEY), 'rb') as source:
+      from openpilot.starpilot.kept_settings import FOLDER
+      with open(os.path.join(os.getenv('PARAMS_ROOT', '/data/params'), 'd', FOLDER, KEY), 'rb') as source:
         return source.read(MAX_BYTES + 1), True
     except FileNotFoundError:
       return None, True

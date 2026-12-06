@@ -31,7 +31,9 @@ def test_pending_partial_findings_survive_backlog_and_cache_retirement(review):
   first = partial(review, review.driving)
   pending = recent_findings(review.cache, [first], first)
   expected = deepcopy(pending['recommendations'])
-  for number in range(4, 17):
+  # Sonata Hybrid owner (Dec 5): only the newest 8 drives (routes) vote, so the first drive's findings are pending
+  # through 7 newer drives (4-10) and leave with the next one (test_overall_review_routes.py).
+  for number in range(4, 11):
     latest = partial(review, review.result(number))
     latest.update(analysis_counts={'diagnostic_whole_windows': 1})
     pending = recent_findings(review.cache, [latest, pending], latest)
