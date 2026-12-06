@@ -13,7 +13,7 @@ a drive where openpilot ran slow and the pulses were 0.98 s apart, after the tim
 13 of 481, and each miss was followed by a fault. The misses came in spells (Dom Nov 15-18: 5 of 73 short gaps;
 best, chat and besttest Dec 1-5: 7 of 170; none of 215 on Dom Nov 8-14 and StarPilot testing Nov 22-29), but even
 inside those spells a gap of 9 ms or more never missed (0 of 532). So the frame after a pulse is held until 12.5 ms
-after the pulse's second frame. Only the time it is handed to card changes: every byte, the panda's rules and the
+after card publishes the pulse's second frame. Only the publish timing changes: every byte, the panda's rules and the
 pulse schedule stay as they were.
 """
 import time
@@ -24,12 +24,14 @@ RESUME_GAP_NS = 12_500_000
 class ResetPulsePacing:
   def __init__(self, clock_ns=time.monotonic_ns, sleep=time.sleep):
     self.clock_ns, self.sleep = clock_ns, sleep
-    self.pulse_ns: int | None = None  # when the newest pulse frame was handed to card
+    self.last_pulse_sent_ns: int | None = None
 
-  def frame_done(self, pulse: bool, lat_active: bool) -> None:
-    """Call as the controller hands a frame to card: `pulse` is a frame sent without the request bit."""
-    if self.pulse_ns is not None and not pulse and lat_active:
-      wait = self.pulse_ns + RESUME_GAP_NS - self.clock_ns()
+  def before_publish(self, pulse: bool, resume: bool) -> None:
+    """Allow the EPS to sample the pulse before publishing the first restored request."""
+    if self.last_pulse_sent_ns is not None and not pulse and resume:
+      wait = self.last_pulse_sent_ns + RESUME_GAP_NS - self.clock_ns()
       if wait > 0:
         self.sleep(min(wait, RESUME_GAP_NS) / 1e9)
-    self.pulse_ns = self.clock_ns() if pulse else None
+
+  def after_publish(self, pulse: bool) -> None:
+    self.last_pulse_sent_ns = self.clock_ns() if pulse else None

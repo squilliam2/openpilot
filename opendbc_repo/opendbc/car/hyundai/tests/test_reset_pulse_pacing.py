@@ -1,4 +1,4 @@
-"""Sonata Hybrid owner (Dec 5, route 13 segment 4): the MDPS must register every >90 degree reset pulse.
+"""Sonata Hybrid reset timing for route 13 segment 4.
 
 The frame after a pulse is held until 12.5 ms after the pulse's second frame (reset_pulse_pacing.py has the evidence);
 nothing else about the frames, the pulse schedule or other cars changes.
@@ -29,15 +29,16 @@ class Clock:
 
 
 def paced(frames):
-  """Hands frames to card at the given times (ms) and returns each frame's hand-over time and hold."""
+  """Publishes frames at the given times (ms) and returns each frame's publish time and hold."""
   clock = Clock()
   pacing = ResetPulsePacing(clock, clock.sleep)
   out = []
   for at, pulse, lat in frames:
     clock.now = max(clock.now, at * MS)
     before = len(clock.sleeps)
-    pacing.frame_done(pulse, lat)
+    pacing.before_publish(pulse, resume=lat)
     out.append((clock.now, clock.sleeps[before:]))
+    pacing.after_publish(pulse)
   return out
 
 
@@ -64,10 +65,21 @@ def test_a_hold_never_exceeds_the_gap_even_if_the_clock_steps_back():
   clock = Clock()
   pacing = ResetPulsePacing(clock, clock.sleep)
   clock.now = 50 * MS
-  pacing.frame_done(True, True)
+  pacing.after_publish(True)
   clock.now = 0
-  pacing.frame_done(False, True)
+  pacing.before_publish(False, resume=True)
   assert clock.sleeps == [RESUME_GAP_NS]
+
+
+def test_publish_delay_cannot_shorten_the_gap():
+  clock = Clock()
+  pacing = ResetPulsePacing(clock, clock.sleep)
+  pacing.before_publish(True, resume=True)
+  clock.now = 4 * MS  # Time spent encoding and sending the pulse in card.
+  pacing.after_publish(True)
+  clock.now = 10 * MS
+  pacing.before_publish(False, resume=True)
+  assert clock.now == 4 * MS + RESUME_GAP_NS
 
 
 def drive(identity, *, angle=95.0, frames=400, pacing=True):
@@ -89,7 +101,11 @@ def drive(identity, *, angle=95.0, frames=400, pacing=True):
     clock.now = max(clock.now, stamp)
     held = len(clock.sleeps)
     _, packets = ci.CC.update(cc.as_reader(), ci.CS, stamp)
+    if ci.CC.reset_pulse_pacing is not None:
+      ci.CC.reset_pulse_pacing.before_publish(ci.CC.reset_pulse, resume=cc.latActive)
     can.update((stamp, packets))
+    if ci.CC.reset_pulse_pacing is not None:
+      ci.CC.reset_pulse_pacing.after_publish(ci.CC.reset_pulse)
     rows.append((sorted(packets), int(can.vl['LKAS11']['CF_Lkas_ActToi']), int(can.vl['LKAS11']['CF_Lkas_ToiFlt']),
                  len(clock.sleeps) > held))
   return ci, rows
@@ -111,7 +127,7 @@ def test_held_frames_are_exactly_the_ones_right_after_each_pulse():
   _, rows = drive(CAR.HYUNDAI_SONATA_HYBRID)
   pulses = {n for n, row in enumerate(rows) if row[1] == 0}
   held = [n for n, row in enumerate(rows) if row[3]]
-  # Frames are handed over every 10 ms here, so each resume frame comes 10 ms after the pulse and waits 2.5 ms.
+  # Frames are produced every 10 ms here, so each resume frame comes 10 ms after the pulse and waits 2.5 ms.
   assert held == sorted(n + 1 for n in pulses if n + 1 not in pulses and n + 1 < len(rows))
   assert len(held) == 4
 

@@ -859,8 +859,8 @@ alike (median gap 9.8 and 9.9 ms). StarPilot's fault avoidance is the same from 
 b997e7d08), and besttest's copy is identical to it. The misses are not spread evenly over time, though: see
 "Dec 6 (later)" (the "same chance on StarPilot" said here first was wrong).
 
-Fix (`opendbc/car/hyundai/reset_pulse_pacing.py`; Sonata Hybrid only, not CAN FD cars): the frame right after a reset
-is handed to card no sooner than 12.5 ms after the reset's second frame. A frame that is already that late does not
+Fix (`opendbc/car/hyundai/reset_pulse_pacing.py`; Sonata Hybrid classic CAN): card waits to publish the restored
+steering request until 12.5 ms after it finishes publishing the reset's second frame. A frame already that late does not
 wait; the wait is never more than 12.5 ms, only for that one frame, and so only about once every 0.91 s in a turn
 past 85 degrees. Nothing else changes: every byte sent, the reset schedule (89 frames with the request, 2 without),
 panda's safety rules (at most one reset per 89 frames and 810 ms, unchanged) and every other car. Tests:

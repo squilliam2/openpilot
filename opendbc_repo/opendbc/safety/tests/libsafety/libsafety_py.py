@@ -2,6 +2,7 @@ import os
 import re
 import subprocess
 import tempfile
+from functools import cache
 from pathlib import Path
 
 from cffi import FFI
@@ -116,6 +117,12 @@ def __getattr__(name):
     load(_build_libsafety())
     return libsafety
   raise AttributeError(name)
+
+@cache
+def release_safety():
+  """Load the release test library without changing the default debug library."""
+  with tempfile.TemporaryDirectory() as directory:
+    return ffi.dlopen(_build_libsafety(release=True, output_dir=directory))
 
 def make_CANPacket(addr: int, bus: int, dat):
   ret = new_CANPacket()

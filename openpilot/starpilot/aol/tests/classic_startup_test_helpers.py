@@ -1,3 +1,6 @@
+import ast
+import inspect
+import textwrap
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -6,6 +9,18 @@ from opendbc.car.hyundai.interface import CarInterface
 from opendbc.car.hyundai.radar_interface import RadarInterface
 from opendbc.car.hyundai.tests.test_g90_continuity import ManualKeeper
 from openpilot.selfdrive.car.card import Car
+
+
+def classic_control_dispatch():
+  """Run card's real control dispatch after the fixture has staged state and control messages."""
+  body = ast.parse(textwrap.dedent(inspect.getsource(Car._step))).body[0].body
+  initialization = [node for node in body if isinstance(node, ast.Assign) and
+                    any(isinstance(target, ast.Name) and target.id == 'initialized' for target in node.targets)]
+  dispatch = [node for node in body if isinstance(node, ast.If) and
+              any(isinstance(child, ast.If) and ast.unparse(child.test) == 'not self.CP.passive and initialized'
+                  for child in ast.walk(node))]
+  assert len(initialization) == len(dispatch) == 1
+  return compile(ast.Module(body=initialization + dispatch, type_ignores=[]), 'actual-Card-step-control-dispatch', 'exec')
 
 
 def prepared_classic_card(cp, *, now_ns=10_000_000_000):

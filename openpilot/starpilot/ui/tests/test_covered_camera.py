@@ -284,10 +284,14 @@ def test_large_camera_paint_is_unchanged(monkeypatch, request, lead_mode, metric
 def test_shell_wires_native_gpu_status_layer(monkeypatch, request, profile):
   camera = Mock()
   session = make_session(monkeypatch, request, profile, camera)
-  rect, state = rl.Rectangle(30, 30, 2100, 1020), Mock()
+  rect, state = rl.Rectangle(30, 30, 2100, 1020), Mock(viewport_width=2160.0)
   session.view.onroad.extra_overlays(rect, state)
-  kwargs = {'show_long_indicator': None} if profile == runtime_app.Profile.COMPACT else {}
-  camera.render_model_source_layer.assert_called_once_with(rect, **kwargs)
+  if profile == runtime_app.Profile.COMPACT:
+    camera.render_model_source_layer.assert_called_once_with(rect, show_long_indicator=None)
+  else:
+    camera.render_model_source_layer.assert_called_once()
+    actual_rect, = camera.render_model_source_layer.call_args.args
+    assert (actual_rect.x, actual_rect.y, actual_rect.width, actual_rect.height) == (-90, -66, 210, 132)
 
 
 @pytest.mark.parametrize('choice', list(runtime_app.CameraViewChoice))

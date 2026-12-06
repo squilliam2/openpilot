@@ -66,8 +66,9 @@ class DeveloperPreviewTests(unittest.TestCase):
     session._visual_preview_flags = frozenset()
     session._visual_preview_start_ns = 1_000_000_000
     with patch.object(runtime_app.time, "monotonic_ns", return_value=4_000_000_000):
-      self.assertIs(session.snapshot(ShellMode.ONROAD), baseline)
-      self.assertIs(session.snapshot(ShellMode.ONROAD), baseline)
+      plain = session.snapshot(ShellMode.ONROAD)
+      self.assertEqual(plain, replace(baseline, onroad=replace(baseline.onroad, horizon_layout=True)))
+      self.assertIs(session.snapshot(ShellMode.ONROAD), plain)
       adapter.build.assert_called_once()
       session._visual_preview_flags = frozenset(("cem", "csc"))
       session._snapshot_cache = None
@@ -76,7 +77,7 @@ class DeveloperPreviewTests(unittest.TestCase):
       self.assertEqual(observed.onroad.visual_preview.cem_reason, "LEAD")
       assert observed.onroad.visual_preview is not None
       self.assertEqual(observed.onroad.visual_preview.curve_curvature, .008)
-      self.assertEqual(replace(observed, onroad=baseline.onroad), baseline)
+      self.assertEqual(replace(observed, onroad=replace(observed.onroad, visual_preview=None)), plain)
       self.assertIsNone(baseline.onroad.visual_preview)
       self.assertIs(session.snapshot(ShellMode.ONROAD), observed)
       session._onroad_page_width = 1860.0

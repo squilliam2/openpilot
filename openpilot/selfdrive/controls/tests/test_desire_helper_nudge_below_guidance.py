@@ -1,6 +1,7 @@
 """Sonata Hybrid: below Turn Signal Guidance's 20 mph a nudge with a straight wheel changes lanes; a signal alone stays a turn."""
 import pytest
 
+from opendbc.car.structs import CarState
 from openpilot.cereal import log
 from openpilot.common.constants import CV
 from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
@@ -27,7 +28,7 @@ def run(h, states, **kwargs):
 @pytest.mark.parametrize('left', [True, False])
 def test_nudge_with_straight_wheel_changes_lanes_below_20_mph(mph, left):
   v = mph * CV.MPH_TO_MS
-  sig = dict(leftBlinker=left, rightBlinker=not left, vEgo=v)
+  sig = {'leftBlinker': left, 'rightBlinker': not left, 'vEgo': v}
   h = helper()
   seq = run(h, [car(**sig)] * 10)
   assert all(s == (S.off, D.none) for s in seq), 'a signal alone is a turn: no lane-change prompt or desire'
@@ -46,7 +47,7 @@ def test_below_owner_minimum_speed_nothing_happens():
 
 @pytest.mark.parametrize('blocked', ['turning', 'away', 'blindspot', 'no_press'])
 def test_turns_and_unsafe_nudges_do_not_start_a_lane_change(blocked):
-  kw = dict(leftBlinker=True, vEgo=12 * CV.MPH_TO_MS, steeringPressed=True, steeringTorque=150.0, steeringAngleDeg=3.0)
+  kw = {'leftBlinker': True, 'vEgo': 12 * CV.MPH_TO_MS, 'steeringPressed': True, 'steeringTorque': 150.0, 'steeringAngleDeg': 3.0}
   if blocked == 'turning':
     kw['steeringAngleDeg'] = 35.0      # helping the car through an intersection turn
   elif blocked == 'away':
@@ -60,7 +61,7 @@ def test_turns_and_unsafe_nudges_do_not_start_a_lane_change(blocked):
 
 def test_one_lane_change_per_signal_below_20_mph():
   h = helper(one_per_signal=True)
-  sig = dict(leftBlinker=True, vEgo=12 * CV.MPH_TO_MS)
+  sig = {'leftBlinker': True, 'vEgo': 12 * CV.MPH_TO_MS}
   nudge = car(**sig, steeringPressed=True, steeringTorque=150.0, steeringAngleDeg=2.0)
   run(h, [nudge])
   assert h.lane_change_state == S.laneChangeStarting
@@ -74,7 +75,7 @@ def test_one_lane_change_per_signal_below_20_mph():
 
 
 def test_at_and_above_20_mph_and_on_other_cars_behaviour_is_unchanged():
-  sig = dict(leftBlinker=True, vEgo=25 * CV.MPH_TO_MS)
+  sig = {'leftBlinker': True, 'vEgo': 25 * CV.MPH_TO_MS}
   for h in (helper(), helper(nudge=False)):
     assert run(h, [car(**sig)])[-1] == (S.preLaneChange, D.none)
   other = helper(nudge=False)
@@ -88,10 +89,10 @@ def test_guidance_off_keeps_ordinary_signal_lane_changes_down_to_the_slider():
   assert run(h, [car(leftBlinker=True, vEgo=12 * CV.MPH_TO_MS)])[-1] == (S.preLaneChange, D.none)
 
 
-@pytest.mark.parametrize('mph', [6, 12, 19])
+@pytest.mark.parametrize('mph', [5, 6, 12, 19])
 @pytest.mark.parametrize('left', [True, False])
 def test_automatic_turns_off_shows_the_lane_change_prompt_below_20_mph(mph, left):
-  sig = dict(leftBlinker=left, rightBlinker=not left, vEgo=mph * CV.MPH_TO_MS)
+  sig = {'leftBlinker': left, 'rightBlinker': not left, 'vEgo': mph * CV.MPH_TO_MS}
   h = helper()
   seq = run(h, [car(**sig)] * 10, automatic_turns=False)
   assert all(s == (S.preLaneChange, D.none) for s in seq), 'the signal shows "Steer ... to Start Lane Change", as above 20 mph'
@@ -102,9 +103,50 @@ def test_automatic_turns_off_shows_the_lane_change_prompt_below_20_mph(mph, left
   assert h.desire == (D.laneChangeLeft if left else D.laneChangeRight)
 
 
+@pytest.mark.parametrize('left', [True, False])
+@pytest.mark.parametrize('minimum_mph', [5, 14])
+def test_held_signal_arms_at_the_configured_speed_and_only_once(left, minimum_mph):
+  below, threshold = (minimum_mph - 0.1) * CV.MPH_TO_MS, minimum_mph * CV.MPH_TO_MS
+  signal = {'leftBlinker': left, 'rightBlinker': not left}
+  torque = {'steeringPressed': True, 'steeringTorque': 150.0 if left else -150.0}
+  h = helper(minimum_speed_mps=threshold)
+  assert run(h, [car(**signal, **torque, vEgo=below)] * 2, automatic_turns=False)[-1] == (S.off, D.none)
+  assert run(h, [car(**signal, vEgo=threshold)], automatic_turns=False)[-1] == (S.preLaneChange, D.none)
+  desire = D.laneChangeLeft if left else D.laneChangeRight
+  assert run(h, [car(**signal, **torque, vEgo=threshold)], automatic_turns=False)[-1] == (S.laneChangeStarting, desire)
+  assert run(h, [car(**signal, vEgo=below)], automatic_turns=False)[-1] == (S.off, D.none)
+  assert run(h, [car(**signal, **torque, vEgo=threshold)] * 2, automatic_turns=False)[-1] == (S.off, D.none)
+
+
+def test_serialized_speed_prompts_at_five_mph():
+  state = CarState.new_message(leftBlinker=True, canValid=True, vEgo=4.999 * CV.MPH_TO_MS)
+  h = helper()
+  assert run(h, [state.as_reader()], automatic_turns=False)[-1] == (S.off, D.none)
+  state.vEgo = 5 * CV.MPH_TO_MS
+  assert state.vEgo < 5 * CV.MPH_TO_MS  # The wire rounds this value down.
+  assert run(h, [state.as_reader()], automatic_turns=False)[-1] == (S.preLaneChange, D.none)
+
+
+@pytest.mark.parametrize('cancel', [
+  {'rightBlindspot': True},
+  {'steeringPressed': True, 'steeringTorque': 150.0},
+  {'rightBlinker': False, 'leftBlinker': True},
+  {'leftBlinker': True},
+  {'canValid': False},
+])
+def test_sonata_drops_the_lane_change_desire_when_conditions_change(cancel):
+  signal = {'rightBlinker': True, 'vEgo': 12 * CV.MPH_TO_MS}
+  h = helper()
+  run(h, [car(**signal)], automatic_turns=False)
+  run(h, [car(**signal, steeringPressed=True, steeringTorque=-150.0)], automatic_turns=False)
+  assert h.desire == D.laneChangeRight
+  assert run(h, [car(**(signal | cancel))], automatic_turns=False)[-1] == (S.off, D.none)
+  assert run(h, [car(**signal, steeringPressed=True, steeringTorque=-150.0)] * 2, automatic_turns=False)[-1] == (S.off, D.none)
+
+
 @pytest.mark.parametrize('blocked', ['turning', 'away', 'blindspot', 'below_minimum'])
 def test_automatic_turns_off_prompt_never_starts_an_unsafe_lane_change(blocked):
-  kw = dict(leftBlinker=True, vEgo=12 * CV.MPH_TO_MS, steeringPressed=True, steeringTorque=150.0, steeringAngleDeg=3.0)
+  kw = {'leftBlinker': True, 'vEgo': 12 * CV.MPH_TO_MS, 'steeringPressed': True, 'steeringTorque': 150.0, 'steeringAngleDeg': 3.0}
   policy = {}
   if blocked == 'turning':
     kw['steeringAngleDeg'] = 35.0      # helping the car through a signalled intersection turn
@@ -128,7 +170,7 @@ def test_automatic_turns_off_other_cars_keep_the_20_mph_floor():
 
 
 def test_above_20_mph_a_turned_wheel_still_starts_a_nudged_lane_change():
-  sig = dict(leftBlinker=True, vEgo=40 * CV.MPH_TO_MS)
+  sig = {'leftBlinker': True, 'vEgo': 40 * CV.MPH_TO_MS}
   h = helper()
   run(h, [car(**sig)])
   run(h, [car(**sig, steeringPressed=True, steeringTorque=150.0, steeringAngleDeg=15.0)])
@@ -140,7 +182,7 @@ def test_a_lane_change_started_below_20_mph_ends_when_the_signal_switches_off(au
   # Automatic Turn Initiation off: the driver starting an intersection turn pushes the wheel while it is still
   # nearly straight, which reads as a nudge. When the turn is done the stalk cancels the signal; the lane-change
   # desire must end there and not carry on into the road after the turn.
-  sig = dict(leftBlinker=True, vEgo=12 * CV.MPH_TO_MS)
+  sig = {'leftBlinker': True, 'vEgo': 12 * CV.MPH_TO_MS}
   h = helper()
   run(h, [car(**sig)], automatic_turns=automatic_turns)
   run(h, [car(**sig, steeringPressed=True, steeringTorque=150.0, steeringAngleDeg=3.0)], automatic_turns=automatic_turns)
@@ -151,7 +193,7 @@ def test_a_lane_change_started_below_20_mph_ends_when_the_signal_switches_off(au
 
 
 def test_a_lane_change_keeps_going_while_the_signal_stays_on_below_20_mph():
-  sig = dict(leftBlinker=True, vEgo=12 * CV.MPH_TO_MS)
+  sig = {'leftBlinker': True, 'vEgo': 12 * CV.MPH_TO_MS}
   h = helper()
   run(h, [car(**sig)], automatic_turns=False)
   run(h, [car(**sig, steeringPressed=True, steeringTorque=150.0, steeringAngleDeg=3.0)], automatic_turns=False)
@@ -159,7 +201,7 @@ def test_a_lane_change_keeps_going_while_the_signal_stays_on_below_20_mph():
 
 
 def test_above_20_mph_a_cancelled_signal_keeps_stock_lane_change_behaviour():
-  sig = dict(leftBlinker=True, vEgo=40 * CV.MPH_TO_MS)
+  sig = {'leftBlinker': True, 'vEgo': 40 * CV.MPH_TO_MS}
   for h in (helper(), helper(nudge=False)):
     run(h, [car(**sig)])
     run(h, [car(**sig, steeringPressed=True, steeringTorque=150.0, steeringAngleDeg=3.0)])

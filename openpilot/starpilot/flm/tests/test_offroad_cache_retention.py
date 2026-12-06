@@ -16,7 +16,10 @@ class TestCacheRetention(unittest.TestCase):
     self.cache = AssessmentCache(Path(temporary.name) / 'cache')
 
   def fill(self):
-    return [self.cache.put({'kind': 'completed_assessment', 'unit': index}) for index in range(MAX_FILES)]
+    digests = [self.cache.put({'kind': 'completed_assessment', 'unit': index}) for index in range(MAX_FILES)]
+    for index, digest in enumerate(digests):
+      os.utime(self.cache.directory / (digest + '.json'), ns=(index + 1, index + 1))
+    return digests
 
   def test_full_drive_document_survives_restart_and_oversized_write_preserves_it(self):
     document = {'kind': 'declared-large-assessment', 'data': 'x' * (2 * 1024 * 1024)}
@@ -56,8 +59,6 @@ class TestCacheRetention(unittest.TestCase):
 
   def test_recent_documents_are_kept_and_repeated_maintenance_is_idle(self):
     digests = self.fill()
-    for index, digest in enumerate(digests):
-      os.utime(self.cache.directory / (digest + '.json'), ns=(index + 1, index + 1))
     self.cache.retire([], authorized=lambda: True)
     for digest in digests[-8:]:
       self.cache.get(digest)

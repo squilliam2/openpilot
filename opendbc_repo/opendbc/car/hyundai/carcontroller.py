@@ -124,6 +124,7 @@ class CarController(CarControllerBase):
     # Sonata Hybrid: the frame after a >90 degree reset pulse waits until the MDPS can register the pulse.
     self.reset_pulse_pacing = (ResetPulsePacing() if CP.carFingerprint == CAR.HYUNDAI_SONATA_HYBRID and
                                not CP.flags & HyundaiFlags.CANFD else None)
+    self.reset_pulse = False
     self.angle_vm = VehicleModel(CP) if CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING else None
     self.apply_angle_last = 0.0
     self.angle_gain_last = 0.0
@@ -344,8 +345,7 @@ class CarController(CarControllerBase):
       _projection.finish(new_actuators.torque)
     can_sends.extend(CS.daw.command(now_nanos))
     if self.reset_pulse_pacing is not None:
-      # Last, so the hold ends as card publishes this frame (reset_pulse_pacing.py).
-      self.reset_pulse_pacing.frame_done(bool(CC.latActive and not apply_steer_req), bool(CC.latActive))
+      self.reset_pulse = bool(CC.latActive and not apply_steer_req)
     return new_actuators, can_sends
 
   def create_can_msgs(self, apply_steer_req, apply_torque, torque_fault, set_speed_in_units, accel, stopping,

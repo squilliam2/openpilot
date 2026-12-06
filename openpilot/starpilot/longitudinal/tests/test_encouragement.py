@@ -571,7 +571,9 @@ def test_extra_boost_respects_deceleration_and_recovers_after_a_brief_model_dip(
   assert all(b - a <= BOOST_RATE * .05 + 1e-9 for a, b in zip(values, values[1:], strict=False))
 
 
-@pytest.mark.parametrize('condition', ['steady', 'slowing', 'curve', 'lead', 'stop', 'strong_braking', 'speed_cap', 'off'])
+@pytest.mark.parametrize('condition', ['steady', 'slowing', 'curve', 'lead', 'stop', 'strong_braking', 'speed_cap',
+                                       'speed_cap_lead', 'speed_cap_near', 'speed_cap_coast', 'speed_cap_slowing',
+                                       'speed_cap_braking', 'speed_cap_off', 'off'])
 def test_extra_boost_qualifies_model_coasting_against_the_road_forecast(condition):
   params = HyundaiInterface.get_non_essential_params(HYUNDAI.HYUNDAI_IONIQ_6)
   params.openpilotLongitudinalControl = True
@@ -581,17 +583,22 @@ def test_extra_boost_qualifies_model_coasting_against_the_road_forecast(conditio
     sm['carState'].vCruise = 27. * 3.6
     sm['carState'].aEgo = .08
     model = sm['modelV2']
-    model.velocity.x = [20.] * 33 if condition != 'slowing' else [20. - i * .08 for i in range(33)]
+    model.velocity.x = [20. - i * .08 for i in range(33)] if condition in ('slowing', 'speed_cap_slowing') else [20.] * 33
     model.orientationRate.z = [.05 if condition == 'curve' else .001] * 33
-    model.action.desiredAcceleration = -.25 if condition == 'strong_braking' else -.04
+    if condition in ('strong_braking', 'speed_cap_braking'):
+      model.action.desiredAcceleration = -.25
+    elif condition in ('speed_cap_coast', 'speed_cap_slowing', 'speed_cap_off'):
+      model.action.desiredAcceleration = -.21
+    else:
+      model.action.desiredAcceleration = -.04
     model.action.shouldStop = condition == 'stop'
-    if condition == 'lead':
+    if condition in ('lead', 'speed_cap_lead'):
       lead = sm['radarState'].leadOne
       lead.present, lead.dRel, lead.vLead, lead.vLeadK, lead.vRel = True, 20., 17., 17., -3.
-    ceiling = CruiseCeiling(23., ACTIVE) if condition == 'speed_cap' else None
-    planner.update(sm, now_ns=now, cruise_ceiling=ceiling, experimental_speed_nudge=condition != 'off')
+    ceiling = CruiseCeiling(20.1 if condition == 'speed_cap_near' else 23., ACTIVE) if condition.startswith('speed_cap') else None
+    planner.update(sm, now_ns=now, cruise_ceiling=ceiling, experimental_speed_nudge=condition not in ('off', 'speed_cap_off'))
     assert planner.output_a_target <= planner.a_cruise + 1e-6
-  if condition == 'steady':
+  if condition in ('steady', 'speed_cap', 'speed_cap_coast'):
     assert planner.output_a_target >= .5
   else:
     assert planner.encouragement.boost == 0.
@@ -648,7 +655,8 @@ def test_extra_boost_recovers_large_clear_road_gaps_faster():
   (125., 16., -.4, False, False),
   (125., 16., 0., True, False),
 ])
-def test_distant_lead_does_not_cancel_speed_recovery(distance, lead_speed, lead_accel, secondary_close, eligible):
+@pytest.mark.parametrize('slc_limited', [False, True])
+def test_distant_lead_does_not_cancel_speed_recovery(distance, lead_speed, lead_accel, secondary_close, eligible, slc_limited):
   owner = Encouragement()
   for tick in range(100):
     sm, now = frame(tick)
@@ -664,7 +672,7 @@ def test_distant_lead_does_not_cancel_speed_recovery(distance, lead_speed, lead_
       other.present, other.dRel, other.vLead, other.vLeadK, other.vRel = True, 18., 18., 18., -2.
     output = owner.update(sm, cp(), now_ns=now, drive_id=1, dt=.05, target_speed=22.3,
                           model_accel=-.06, mpc_accel=.45, cruise_accel=.5, lateral_accel=0.,
-                          blocked=False, converge=True, follow_seconds=1.5, uncapped=True)
+                          blocked=False, converge=True, follow_seconds=1.5, uncapped=not slc_limited, slc_limited=slc_limited)
   assert output == pytest.approx(.45 if eligible else -.06)
 
 @pytest.mark.parametrize('gap, pitch, forecast_drop, clear_road, expect_boost', [

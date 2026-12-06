@@ -133,7 +133,8 @@ class TestHkgMainDebug:
 
 class TestHkgMainRelease:
   @pytest.mark.parametrize('profile', ['pe', 'ev9', 'elantra'])
-  def test_physical_main_set_cancel_cannot_admit_release_long(self, profile):
+  def test_physical_main_set_cancel_cannot_admit_release_long(self, profile, monkeypatch):
+    monkeypatch.setattr(libsafety_py, 'libsafety', libsafety_py.release_safety())
     source = Sources(profile)
     assert not source.safety.safety_config_valid()
     for _ in range(6):

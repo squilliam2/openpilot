@@ -206,11 +206,12 @@ class TestEV9LongController(unittest.TestCase):
 class TestEV9FreshMetadataQualification(unittest.TestCase):
   @staticmethod
   def original(cp):
+    from opendbc.car.hyundai.adas_drv_interceptor import base_safety_param
     from opendbc.car.hyundai.ev9_longitudinal import LONG_PARAM, stock_copy
     from opendbc.car.hyundai.ccnc_ev_stock import qualified as stock_qualified
     if (cp.carFingerprint != CAR.KIA_EV9 or not cp.openpilotLongitudinalControl or cp.pcmCruise or
         cp.alternativeExperience not in (0, 32) or not cp.alphaLongitudinalAvailable or
-        len(cp.safetyConfigs) != 1 or cp.safetyConfigs[0].safetyParam != LONG_PARAM):
+        len(cp.safetyConfigs) != 1 or base_safety_param(cp.safetyConfigs[0].safetyParam) != LONG_PARAM):
       return False
     stock = stock_copy(cp)
     stock.alternativeExperience = 0

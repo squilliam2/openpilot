@@ -6,6 +6,7 @@ from opendbc.car import gen_empty_fingerprint
 from opendbc.car.hyundai.canfd_stock_aol import qualified_long
 from opendbc.car.hyundai.interface import CarInterface
 from opendbc.car.hyundai.values import CAR
+from openpilot.common.params import Params
 from openpilot.starpilot.car.hyundai.aol import native_accepts_cp, policy_for
 from openpilot.starpilot.ui.wheel_feature import WheelFeature
 
@@ -19,7 +20,9 @@ from openpilot.starpilot.ui.wheel_feature import WheelFeature
 ])
 @pytest.mark.parametrize('alternate', [False, True])
 @pytest.mark.parametrize('offset', [0, 4])
-def test_camera_scc_wheel_choice_survives_alpha_long(identity, hybrid, base, alternate, offset):
+def test_camera_scc_wheel_choice_survives_alpha_long(identity, hybrid, base, alternate, offset, tmp_path):
+  params = Params(str(tmp_path))
+  params.put_bool('AlwaysOnLateral', True, block=True)
   fp = gen_empty_fingerprint()
   fp[offset].update({0x35: 32, 0xA0: 24, 0xEA: 24, 0x175: 24, 0x130: 16})
   fp[offset + 2].update({0x12A: 16, 0x1A0: 32})
@@ -31,7 +34,7 @@ def test_camera_scc_wheel_choice_survives_alpha_long(identity, hybrid, base, alt
     cp = CarInterface.get_params(identity, fp, [], alpha, False, False)
     assert cp.alphaLongitudinalAvailable and cp.openpilotLongitudinalControl == alpha
     assert not CarInterface.startup_required(cp)
-    wheel = WheelFeature(SimpleNamespace(params=SimpleNamespace(get_bool=lambda key: key == 'AlwaysOnLateral'),
+    wheel = WheelFeature(SimpleNamespace(params=params,
                                          vehicle_params=lambda cp=cp: cp, configuration_vehicle=lambda: False,
                                          configuration_longitudinal=lambda: False, longitudinal_available=lambda alpha=alpha: alpha,
                                          authority=lambda _: True))

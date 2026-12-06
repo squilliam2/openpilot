@@ -1,6 +1,8 @@
 """Per-drive bookmark feedback, shared by every bookmark source and display."""
+from copy import copy
+
 from openpilot.common.swaglog import cloudlog
-from openpilot.selfdrive.selfdrived.events import ET, EventName, NormalPermanentAlert
+from openpilot.selfdrive.selfdrived.events import EVENTS, ET, EventName
 
 
 class BookmarkCounter:
@@ -47,7 +49,10 @@ class BookmarkCounter:
         cloudlog.exception("Unable to clear bookmark count")
 
   def alert(self, paired: bool):
-    return NormalPermanentAlert(f"Bookmark #{self.count} Saved", "" if paired else "pair to connect\nto view", duration=1.5)
+    event = EventName.userBookmark if paired else EventName.userBookmarkNotPaired
+    alert = copy(EVENTS[event][ET.PERMANENT])
+    alert.alert_text_1 = f"Bookmark #{self.count} Saved"
+    return alert
 
   def event_rules(self):
     return {

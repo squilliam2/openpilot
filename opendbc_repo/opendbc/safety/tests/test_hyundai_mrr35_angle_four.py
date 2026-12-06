@@ -425,7 +425,7 @@ class TestHyundaiMRR35AngleFour(unittest.TestCase):
           self.assertEqual(safety.safety_fwd_hook(0, frame[0]), -1)
           self.assertFalse(safety.safety_tx_hook(self.packet(frame)))
 
-  def test_all_angle_tagged_raw_params_have_exactly_seventy_six_profiles(self):
+  def test_all_angle_tagged_raw_params_have_exactly_seventy_eight_profiles(self):
     safety = libsafety_py.libsafety
     valid = set()
     neutral_frames = []
@@ -448,7 +448,7 @@ class TestHyundaiMRR35AngleFour(unittest.TestCase):
             valid.add(params(car, topology, release=True, adas_cmd=True, hybrid=hybrid).safetyConfigs[-1].safetyParam)
           packer = CANPacker(DBC[car][Bus.pt])
           neutral_frames += create_angle_steering_messages(packer, cp, CanBus(cp), False, False, 0.0, 0.0)
-    from opendbc.safety.tests.test_hyundai_ccnc_angle_two import params as ccnc_params
+    from opendbc.safety.tests.test_hyundai_ccnc_angle_two import TestHyundaiCcncAngleTwo, params as ccnc_params
     for car, topologies, fuels in ((CAR.HYUNDAI_SANTA_FE_HEV_5TH_GEN, TOPOLOGIES, (False, True)),
                                    (CAR.KIA_SPORTAGE_2026, ("lfa", "lfa_alt"), (False,))):
       for topology in topologies:
@@ -462,12 +462,19 @@ class TestHyundaiMRR35AngleFour(unittest.TestCase):
     for topology in ("lfa", "lfa_alt"):
       valid.add(params(CAR.KIA_EV6_2025, topology).safetyConfigs[-1].safetyParam)
     self.assertEqual(len(valid), 78)
+    santa_fe = CAR.HYUNDAI_SANTA_FE_HEV_5TH_GEN
+    santa_fe_hda2 = ccnc_params(santa_fe, "lka_alt", hybrid=True, release=True).safetyConfigs[-1].safetyParam
     for raw in range(0x4000, 0x10000):
       if not raw & 0x4000:
         continue
-      self.assertEqual(safety.set_safety_hooks(structs.CarParams.SafetyModel.hyundaiCanfd, raw), 0)
       safety.init_tests()
+      self.assertEqual(safety.set_safety_hooks(structs.CarParams.SafetyModel.hyundaiCanfd, raw), 0)
       accepted = any(safety.safety_tx_hook(self.packet(frame)) for frame in neutral_frames)
+      if raw == santa_fe_hda2:
+        # This profile requires live stock cruise and an active command. Standby leaves the factory camera in control.
+        self.assertFalse(accepted)
+        _, _, _, _, _, steering, _, _ = TestHyundaiCcncAngleTwo().joined(santa_fe, "lka_alt", hybrid=True)
+        accepted = any(safety.safety_tx_hook(self.packet(frame)) for frame in steering)
       self.assertEqual(accepted, raw in valid, hex(raw))
 
   def test_mrr35_cycle_freshness(self):

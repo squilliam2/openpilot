@@ -1,8 +1,5 @@
 from opendbc.car.hyundai.classic_long_aol import CLASSIC_LONG_IDS
 from opendbc.car.hyundai.values import HyundaiFlags
-import ast
-import inspect
-import textwrap
 import pytest
 import importlib
 import os
@@ -21,6 +18,7 @@ from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.selfdrive.car import card as card_module
 from openpilot.starpilot.aol.intent import AOL_TOGGLE, read_settings
 from openpilot.starpilot.aol.runtime import current_native
+from openpilot.starpilot.aol.tests.classic_startup_test_helpers import classic_control_dispatch
 from openpilot.starpilot.aol.tests.test_classic_long_profiles import params as classic_params
 from openpilot.starpilot.aol.tests import test_ioniq_availability as caller_fixture
 from openpilot.starpilot.aol.wire import PandaSlot, SafetyState, encode_safety
@@ -216,12 +214,7 @@ def test_actual_classic_family_cancel_and_manual_withdrawal(identity, monkeypatc
       config = card.CP.safetyConfigs[0]
       model, word = int(config.safetyModel.raw), int(config.safetyParam)
       configured = [False]
-      dispatch_tree = ast.parse(textwrap.dedent(inspect.getsource(card_module.Car._step))).body[0].body
-      assignments = [node for node in dispatch_tree if isinstance(node, ast.Assign) and
-                     any(isinstance(t, ast.Name) and t.id == 'initialized' for t in node.targets)]
-      decisions = [node for node in dispatch_tree if isinstance(node, ast.If) and ast.unparse(node.test) == 'not self.CP.passive and initialized']
-      assert len(assignments) == len(decisions) == 1
-      dispatch = compile(ast.Module(body=assignments + decisions, type_ignores=[]), 'actual-Card-step-control-dispatch', 'exec')
+      dispatch = classic_control_dispatch()
       queued, received, previous_sd = [], {}, {}
       tick = 0
       next_panda_tick = [1]

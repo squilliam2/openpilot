@@ -1,3 +1,5 @@
+from ctypes import c_float
+
 from openpilot.cereal import log
 from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
@@ -75,9 +77,15 @@ class DesireHelper:
       self.auto_signal_blocked = True
     self.last_signal_direction = signal_direction
     self.auto_status = "manualRequired"
-    below_lane_change_speed = v_ego < self.lane_change_speed()
+    minimum_speed = self.lane_change_speed()
+    # carState.vEgo arrives as a Float32. Compare in that precision at the Sonata's configured threshold.
+    if self.nudge_below_guidance:
+      below_lane_change_speed = c_float(v_ego).value < c_float(minimum_speed).value
+    else:
+      below_lane_change_speed = v_ego < minimum_speed
 
-    if not self.policy.enabled or not lateral_active or below_lane_change_speed or self.lane_change_timer > LANE_CHANGE_TIME_MAX:
+    lateral_available = lateral_active and (not self.nudge_below_guidance or getattr(carstate, 'canValid', True))
+    if not self.policy.enabled or not lateral_available or below_lane_change_speed or self.lane_change_timer > LANE_CHANGE_TIME_MAX:
       self.lane_change_state = LaneChangeState.off
       self.lane_change_direction = LaneChangeDirection.none
       self.lane_change_timer = 0.0
@@ -151,10 +159,13 @@ class DesireHelper:
       elif self.lane_change_state == LaneChangeState.laneChangeStarting:
         self.lane_change_timer += DT_MDL
 
-        if self.nudge_below_guidance and v_ego < self.guidance_speed() and not one_blinker:
-          # Below 20 mph the first push of a driver starting an intersection turn can still look like a nudge. The
-          # signal switching off (the stalk cancels as the wheel comes back after the turn) ends the lane change, so
-          # it is never carried into the road after the turn.
+        left = self.lane_change_direction == LaneChangeDirection.left
+        blindspot = carstate.leftBlindspot if left else carstate.rightBlindspot
+        opposite_torque = carstate.steeringPressed and (carstate.steeringTorque < 0 if left else carstate.steeringTorque > 0)
+        signal_changed = one_blinker and signal_direction != self.lane_change_direction
+        hazards = carstate.leftBlinker and carstate.rightBlinker
+        low_speed_signal_cancelled = v_ego < self.guidance_speed() and not one_blinker
+        if self.nudge_below_guidance and (blindspot or opposite_torque or signal_changed or hazards or low_speed_signal_cancelled):
           self.lane_change_state = LaneChangeState.off
           self.lane_change_direction = LaneChangeDirection.none
           self.lane_change_timer = 0.0
@@ -167,7 +178,8 @@ class DesireHelper:
             self.lane_change_state = LaneChangeState.off
             self.lane_change_direction = LaneChangeDirection.none
 
-    self.prev_one_blinker = one_blinker and lateral_active
+    # A signal below the Sonata's configured minimum has not yet had a chance to arm a lane change.
+    self.prev_one_blinker = one_blinker and lateral_available and (not self.nudge_below_guidance or not below_lane_change_speed)
 
     self.desire = log.Desire.none
     if self.lane_change_state == LaneChangeState.laneChangeStarting:
