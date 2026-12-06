@@ -856,8 +856,8 @@ the frame after it, as openpilot published them (`sendcan`):
 Missed resets by branch: besttest 4, Dom 5, chat 2, best 1, StarPilot `testing` 1 (plus route 04's two). besttest
 does not make short gaps more likely: 34.8 % of resets had a gap under 9 ms on besttest and on StarPilot `testing`
 alike (median gap 9.8 and 9.9 ms). StarPilot's fault avoidance is the same from Oct 14 to today (`testing` at
-b997e7d08), and besttest's copy is identical to it, so a StarPilot drive through the same turn misses or not by the
-same chance (about 1 in 37 resets with a short gap).
+b997e7d08), and besttest's copy is identical to it. The misses are not spread evenly over time, though: see
+"Dec 6 (later)" (the "same chance on StarPilot" said here first was wrong).
 
 Fix (`opendbc/car/hyundai/reset_pulse_pacing.py`; Sonata Hybrid only, not CAN FD cars): the frame right after a reset
 is handed to card no sooner than 12.5 ms after the reset's second frame. A frame that is already that late does not
@@ -874,3 +874,40 @@ resets more often than every 89 frames and 810 ms would break panda's safety lim
 
 Not yet confirmed on the car. The check is the first drive with a long turn past 90 degrees: in its log every reset
 must show the MDPS confirmation, no fault may follow one, and every gap after a reset must be 12.5 ms or more.
+
+## Dec 6 (later): StarPilot 7.0 testing had stopped missing them
+
+Owner: "upstream fixed it before 7.0 was released (i was testing 7.0 release and this was a common issue i encountered
+but it was fixed. these issues came back after you made changes). i just want steering to continue and not actually
+disengage or give up while turning".
+
+The logs agree: the misses went away on StarPilot 7.0 testing and came back on best, chat and besttest. Resets with a
+gap under 9 ms after them (the only ones that ever missed), missed / total:
+- Dom, Nov 8-14: 0 of 92.
+- Dom, Nov 15-18: 5 of 73.
+- StarPilot `testing` Nov 19-21 (0.11.3 / 7.0.1): 1 of 47.
+- StarPilot `testing` Nov 22-29 (7.0.2 / 7.0.3): 0 of 123.
+- best, chat and besttest, Dec 1-5: 7 of 170.
+With a gap of 9 ms or more: 0 missed of 1,024, in every one of these periods.
+
+What changed is not found. Not StarPilot's reset code (identical in all of them), not the timing (the same share of
+short gaps throughout), and not a setting: the settings saved in each drive's log were compared, and nothing that
+touches steering changed around Nov 15, Nov 22 or Dec 1 apart from the steering controller. Every drive used the
+default controller: on StarPilot that is StarPilot's Sonata Hybrid policy, on best, chat and besttest the Sonata
+controller. At short-gap resets the Sonata controller more often asked for little or no torque (zero at 18 % of them,
+StarPilot 3 %: below 20 mph it lets go of torque against the driver's push), and those missed more often (3 of 22 at
+zero torque, 2 of 49 above 300), but these counts are too small to name it the cause, and Dom (StarPilot's policy)
+had its own spell of misses on Nov 15-18. best on Dec 3 (Nov 29 Hyundai code and panda firmware, Sonata controller)
+missed none of its 32 short-gap resets.
+
+Why the fix covers it anyway. Inside the spells with misses (Dom Nov 15-18; best, chat, besttest Dec 1-5) a gap of
+9 ms or more never missed: 0 of 532 (0 of 131 at 12 ms or more), against 12 of 243 under 9 ms. On best, chat and
+besttest the long-gap resets included every condition the short-gap misses had: 62 at zero torque, 178 under 100,
+215 with the driver pressing the wheel, 131 with torque against the turn; none missed. Whatever made those spells
+worse acted only on short gaps, and the fix removes short gaps (12.5 ms).
+
+Why the steering gave up for over a second on route 13. During the 0.15 s fault openpilot itself stops steering
+(lateral control off, torque 0; StarPilot and openpilot do the same). When the fault clears, torque may only rise by
+3 units per frame (panda's limit), so it takes about 1.3 s to get back to full torque; the wheel unwound from 94 to 72
+degrees in the first 0.2 s. That recovery is unchanged (panda's limits stay as they are); keeping the fault from
+happening is what keeps the steering on.

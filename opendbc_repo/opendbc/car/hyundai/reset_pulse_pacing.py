@@ -10,9 +10,11 @@ The owner's saved drives (1,532 pulses on every branch driven, route 13 segment 
 the gap between the pulse's second frame and the frame after it, as sendcan published them. With 9 ms or more the
 MDPS never missed one (1,026 pulses; 273 of them at 12 ms or more, all acknowledged; the only 2 faults there came on
 a drive where openpilot ran slow and the pulses were 0.98 s apart, after the timer had run out). At 7-9 ms it missed
-13 of 481, and each miss was followed by a fault. So the frame after a pulse is held until 12.5 ms after the pulse's
-second frame. Only the time it is handed to card changes: every byte, the panda's rules and the pulse schedule stay
-as they were.
+13 of 481, and each miss was followed by a fault. The misses came in spells (Dom Nov 15-18: 5 of 73 short gaps;
+best, chat and besttest Dec 1-5: 7 of 170; none of 215 on Dom Nov 8-14 and StarPilot testing Nov 22-29), but even
+inside those spells a gap of 9 ms or more never missed (0 of 532). So the frame after a pulse is held until 12.5 ms
+after the pulse's second frame. Only the time it is handed to card changes: every byte, the panda's rules and the
+pulse schedule stay as they were.
 """
 import time
 
