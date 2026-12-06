@@ -815,12 +815,13 @@ never cut) (`recent_findings` in `starpilot/flm/offroad_worker.py`; tests `starp
 Route `00000013` (read from the logs, nothing downloaded):
 - Segment 1, first orange mark: the power steering (MDPS) reported itself unavailable for 0.16 s while the driver
   was steering through a right turn with the wheel at 227 degrees. No alert is shown for a dropout that short, by design.
+  (Dec 6: the same cause as segment 4, a fault-avoidance reset the MDPS did not register; see "Dec 6" below.)
 - Segment 4, second orange mark: a left turn with the car steering, wheel at 93 degrees and full torque, just after
   StarPilot's own fault-avoidance cut above 85 degrees. The MDPS faulted for 0.2 s (chime and a small banner).
   Steering came back after 0.2 s but, by the safety rate limit, torque ramps back up over about 1.3 s; meanwhile the
   wheel unwound from 94 to 63 degrees and the driver took over. Always On Lateral stayed on. The Hyundai car
-  controller (and its fault avoidance) is StarPilot's, unchanged; this is a sharp-turn limit of the car's power
-  steering.
+  controller (and its fault avoidance) is StarPilot's, unchanged. (Dec 6: not a limit of the power steering after
+  all: the MDPS missed the reset before it; fixed, see "Dec 6" below.)
 
 Where the shipped tune is still behind StarPilot (simulator, the constants in `sonata_shaping.py` re-scored on their
 own: same score as the tuning run, 28 of 224 areas behind). Not about turns or curves: 1-5 mph straight back-and-forth
@@ -830,3 +831,46 @@ turns and curves, mostly turn exits (65+ mph curve exit lag +9.3 %, 20-30 mph cu
 slow curves and turns (1-5 mph curve back-and-forth +5.0 %; 10-15 mph curve drift +4.0 %, back-and-forth +3.0 %,
 center error +2.1 %, tracking +1.4 %; 27-35 mph curve tracking +1.6 %; 10-20 mph turns running wide +2.2 %), and ten
 more under 1.2 %.
+
+## Dec 6: steering kept through long turns past 90 degrees (route 13 segment 4)
+
+Owner: "for route 13 segment 4, what can we do to prevent it from stopping the steering again like that? it should
+continue steering". Everything below was read from the drive logs in the browser; nothing was downloaded.
+
+What happened. Past 90 degrees the car's power steering (MDPS) faults once the steering request has been held for
+about a second. StarPilot (as openpilot) avoids that: past 85 degrees it sends two frames without the request bit
+every 0.91 s, which resets the MDPS timer, and the MDPS confirms each reset it registers (ToiActive off and FailStat
+on for about two frames). On route 13 segment 4 the MDPS did not register the reset at 281.6 s, so its timer kept
+running and it faulted 0.93 s later (282.5 s, wheel at 93-94 degrees). Segment 1 (84.3 s, wheel at 227 degrees) was
+the same: a reset it did not register, then a 0.17 s fault 0.1 s later.
+
+What decides it. Every saved drive was read (112 routes; 39 had resets, 1,532 resets in all, on every branch driven:
+besttest, best, chat, Dom and StarPilot `testing`). What matters is the time between the reset's second frame and
+the frame after it, as openpilot published them (`sendcan`):
+- 9 ms or more: 1,026 resets, none missed (273 of them at 12 ms or more, all confirmed). The only 2 faults there came
+  on route `00000004` (StarPilot `testing`, Nov 19), where openpilot ran slow and the resets came 0.98 s apart, after
+  the timer had already run out.
+- 7 to 9 ms: 481 resets, 13 missed, and every one of the 13 was followed by a fault (0.16-0.18 s of ToiFlt): within
+  0.4 s in 12 of them, and 0.93 s later on route 13 segment 4.
+- Under 7 ms: 25 resets, none missed (too few to say anything).
+Missed resets by branch: besttest 4, Dom 5, chat 2, best 1, StarPilot `testing` 1 (plus route 04's two). besttest
+does not make short gaps more likely: 34.8 % of resets had a gap under 9 ms on besttest and on StarPilot `testing`
+alike (median gap 9.8 and 9.9 ms). StarPilot's fault avoidance is the same from Oct 14 to today (`testing` at
+b997e7d08), and besttest's copy is identical to it, so a StarPilot drive through the same turn misses or not by the
+same chance (about 1 in 37 resets with a short gap).
+
+Fix (`opendbc/car/hyundai/reset_pulse_pacing.py`; Sonata Hybrid only, not CAN FD cars): the frame right after a reset
+is handed to card no sooner than 12.5 ms after the reset's second frame. A frame that is already that late does not
+wait; the wait is never more than 12.5 ms, only for that one frame, and so only about once every 0.91 s in a turn
+past 85 degrees. Nothing else changes: every byte sent, the reset schedule (89 frames with the request, 2 without),
+panda's safety rules (at most one reset per 89 frames and 810 ms, unchanged) and every other car. Tests:
+`opendbc/car/hyundai/tests/test_reset_pulse_pacing.py` (14: with route 13's timings the frame 8.3 ms after the reset
+now waits 4.2 ms; a 400-frame turn at 95 degrees sends byte-for-byte the same frames on the same schedule; other cars
+and turns under 85 degrees never wait; 7 of the tests fail on the old controller). The Hyundai and safety suites give
+the same results as before (the 110 failures there fail the same way without the change: test environment).
+
+What it cannot fix: a drive like route 04, where openpilot's loop ran slow and the resets came 0.98 s apart. Sending
+resets more often than every 89 frames and 810 ms would break panda's safety limits, which stay as they are.
+
+Not yet confirmed on the car. The check is the first drive with a long turn past 90 degrees: in its log every reset
+must show the MDPS confirmation, no fault may follow one, and every gap after a reset must be 12.5 ms or more.

@@ -1,0 +1,33 @@
+"""Sonata Hybrid: make the MDPS register openpilot's >90 degree reset pulse.
+
+Above 90 degrees the MDPS faults (CF_Mdps_ToiFlt) once the steering request has been held for about a second. The
+shared fault avoidance (MAX_ANGLE_FRAMES) resets that timer every 0.91 s by sending two LKAS11 frames without the
+request bit; the MDPS acknowledges a pulse it registers by dropping CF_Mdps_ToiActive and raising CF_Mdps_FailStat for
+about two frames. A pulse it does not register leaves its timer running, and it faults about a second after its last
+reset, before the next pulse can be sent (panda allows one every 89 frames and 810 ms).
+
+The owner's saved drives (1,532 pulses on every branch driven, route 13 segment 4 included) show what decides it:
+the gap between the pulse's second frame and the frame after it, as sendcan published them. With 9 ms or more the
+MDPS never missed one (1,026 pulses; 273 of them at 12 ms or more, all acknowledged; the only 2 faults there came on
+a drive where openpilot ran slow and the pulses were 0.98 s apart, after the timer had run out). At 7-9 ms it missed
+13 of 481, and each miss was followed by a fault. So the frame after a pulse is held until 12.5 ms after the pulse's
+second frame. Only the time it is handed to card changes: every byte, the panda's rules and the pulse schedule stay
+as they were.
+"""
+import time
+
+RESUME_GAP_NS = 12_500_000
+
+
+class ResetPulsePacing:
+  def __init__(self, clock_ns=time.monotonic_ns, sleep=time.sleep):
+    self.clock_ns, self.sleep = clock_ns, sleep
+    self.pulse_ns: int | None = None  # when the newest pulse frame was handed to card
+
+  def frame_done(self, pulse: bool, lat_active: bool) -> None:
+    """Call as the controller hands a frame to card: `pulse` is a frame sent without the request bit."""
+    if self.pulse_ns is not None and not pulse and lat_active:
+      wait = self.pulse_ns + RESUME_GAP_NS - self.clock_ns()
+      if wait > 0:
+        self.sleep(min(wait, RESUME_GAP_NS) / 1e9)
+    self.pulse_ns = self.clock_ns() if pulse else None

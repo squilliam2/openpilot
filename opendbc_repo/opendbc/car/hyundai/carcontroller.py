@@ -40,6 +40,7 @@ from opendbc.car.hyundai.canfd_lead import select_lead, ABSENT
 from opendbc.car.hyundai.torque_ev_scc import eligible as torque_ev_scc_eligible, options as torque_ev_scc_options, clock_boot_ns, fallback_lead
 from opendbc.car.hyundai.ccnc_ev_stock import replacement_requested, qualified as qualified_ccnc_ev_stock, ev6_hda2_profile
 from opendbc.car.hyundai.angle_tx_recovery import AngleTxRecovery
+from opendbc.car.hyundai.reset_pulse_pacing import ResetPulsePacing
 from opendbc.car.hyundai.values import is_blended, HyundaiFlags, HyundaiSafetyFlags, Buttons, CarControllerParams, CAR
 from opendbc.car.interfaces import CarControllerBase, V_CRUISE_MAX
 from opendbc.car.vehicle_model import VehicleModel
@@ -120,6 +121,9 @@ class CarController(CarControllerBase):
     self.packer = CANPacker(dbc_names[Bus.pt])
     self.legacy_fca11 = hyundaican.uses_legacy_fca11(CP)
     self.angle_limit_counter = 0
+    # Sonata Hybrid: the frame after a >90 degree reset pulse waits until the MDPS can register the pulse.
+    self.reset_pulse_pacing = (ResetPulsePacing() if CP.carFingerprint == CAR.HYUNDAI_SONATA_HYBRID and
+                               not CP.flags & HyundaiFlags.CANFD else None)
     self.angle_vm = VehicleModel(CP) if CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING else None
     self.apply_angle_last = 0.0
     self.angle_gain_last = 0.0
@@ -339,6 +343,9 @@ class CarController(CarControllerBase):
     if _projection is not None:
       _projection.finish(new_actuators.torque)
     can_sends.extend(CS.daw.command(now_nanos))
+    if self.reset_pulse_pacing is not None:
+      # Last, so the hold ends as card publishes this frame (reset_pulse_pacing.py).
+      self.reset_pulse_pacing.frame_done(bool(CC.latActive and not apply_steer_req), bool(CC.latActive))
     return new_actuators, can_sends
 
   def create_can_msgs(self, apply_steer_req, apply_torque, torque_fault, set_speed_in_units, accel, stopping,
