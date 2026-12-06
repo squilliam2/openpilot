@@ -911,3 +911,15 @@ Why the steering gave up for over a second on route 13. During the 0.15 s fault 
 3 units per frame (panda's limit), so it takes about 1.3 s to get back to full torque; the wheel unwound from 94 to 72
 degrees in the first 0.2 s. That recovery is unchanged (panda's limits stay as they are); keeping the fault from
 happening is what keeps the steering on.
+
+Automatic Turn Initiation (owner, Dec 6: "i dont want auto turn initation on at all, it should respect the galaxy
+toggle (currently off)"). The drive logs show the old boot bug at work: route 13 started with it off and route 14,
+on the same build minutes later, started with it on (also best route 2 on Dec 3, after route 1 had it off). That
+build predates the Dec 5 (night) fix. The one-time "turn it off once" step added in that fix is now removed as well,
+because it could overrule a Galaxy choice made before the first start of the new build: nothing in besttest writes
+the setting now (`sonata_turn_initiation.py` deleted; controlsd's turn-initiation code is StarPilot's again). It is
+off unless turned on in Galaxy (Lane Change > Automatic Turn Initiation; StarPilot's default is off), survives
+reboots, and every automatic turn request (signal turns and route turns in modeld, the turn admission in controlsd)
+goes through that one toggle. Tests (`starpilot/lateral/tests/test_sonata_turn_assist.py`): starting controls leaves
+the saved value as it is, on or off, with each controller (failed on the old code: it switched a saved "on" to off);
+the choice survives reboots; with it off no automatic turn is requested for either signal.

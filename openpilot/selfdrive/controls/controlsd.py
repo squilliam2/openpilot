@@ -42,7 +42,6 @@ from openpilot.starpilot.lateral.model_turn_assist import (
 )
 from openpilot.starpilot.lateral.turn_unlock import TurnUnlock
 from openpilot.starpilot.lateral.turn_initiation_preferences import TurnInitiationPreference
-from openpilot.starpilot.lateral.sonata_turn_initiation import undo_old_default_once as undo_sonata_turn_initiation_default
 from openpilot.starpilot.aol.runtime import (
   current_axis,
   current_native,
@@ -165,7 +164,6 @@ class Controls:
     self.desired_curvature = 0.0
     self.model_turn_assist = ModelTurnAssist()
     self.turn_unlock = TurnUnlock()
-    undo_sonata_turn_initiation_default(self.params, self.CP)
     self.turn_initiation_preferences = TurnInitiationPreference(self.params)
     self.subaru_twitch_guard_armed = False
     self.aol_enabled_setting = True
