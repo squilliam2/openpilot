@@ -105,12 +105,15 @@ def test_automatic_turns_off_shows_the_lane_change_prompt_below_20_mph(mph, left
 
 @pytest.mark.parametrize('left', [True, False])
 @pytest.mark.parametrize('minimum_mph', [5, 14])
-def test_held_signal_arms_at_the_configured_speed_and_only_once(left, minimum_mph):
+def test_held_signal_needs_a_new_signal_at_the_configured_speed(left, minimum_mph):
   below, threshold = (minimum_mph - 0.1) * CV.MPH_TO_MS, minimum_mph * CV.MPH_TO_MS
   signal = {'leftBlinker': left, 'rightBlinker': not left}
   torque = {'steeringPressed': True, 'steeringTorque': 150.0 if left else -150.0}
   h = helper(minimum_speed_mps=threshold)
   assert run(h, [car(**signal, **torque, vEgo=below)] * 2, automatic_turns=False)[-1] == (S.off, D.none)
+  held = [car(**signal, vEgo=threshold), car(**signal, **torque, vEgo=threshold)]
+  assert run(h, held, automatic_turns=False) == [(S.off, D.none)] * 2
+  run(h, [car(vEgo=threshold)], automatic_turns=False)
   assert run(h, [car(**signal, vEgo=threshold)], automatic_turns=False)[-1] == (S.preLaneChange, D.none)
   desire = D.laneChangeLeft if left else D.laneChangeRight
   assert run(h, [car(**signal, **torque, vEgo=threshold)], automatic_turns=False)[-1] == (S.laneChangeStarting, desire)
@@ -118,12 +121,27 @@ def test_held_signal_arms_at_the_configured_speed_and_only_once(left, minimum_mp
   assert run(h, [car(**signal, **torque, vEgo=threshold)] * 2, automatic_turns=False)[-1] == (S.off, D.none)
 
 
+@pytest.mark.parametrize('left', [True, False])
+def test_turn_signaled_at_a_stop_does_not_arm_when_lateral_control_returns(left):
+  signal = {'leftBlinker': left, 'rightBlinker': not left}
+  h = helper()
+  observed = []
+  for tick in range(60):
+    v = tick * 0.25 * CV.MPH_TO_MS
+    state = car(**signal, vEgo=v, steeringPressed=tick >= 25, steeringAngleDeg=3.0,
+                steeringTorque=150.0 if left else -150.0)
+    h.update(state, v > 0.3, 1.0, automatic_turns=False)
+    observed.append((h.lane_change_state, h.desire))
+  assert all(desire == D.none for _, desire in observed)
+  assert all(state == S.off for state, _ in observed)
+
+
 def test_serialized_speed_prompts_at_five_mph():
-  state = CarState.new_message(leftBlinker=True, canValid=True, vEgo=4.999 * CV.MPH_TO_MS)
+  state = CarState.new_message(canValid=True, vEgo=5 * CV.MPH_TO_MS)
+  assert state.vEgo < 5 * CV.MPH_TO_MS  # The wire rounds this value down.
   h = helper()
   assert run(h, [state.as_reader()], automatic_turns=False)[-1] == (S.off, D.none)
-  state.vEgo = 5 * CV.MPH_TO_MS
-  assert state.vEgo < 5 * CV.MPH_TO_MS  # The wire rounds this value down.
+  state.leftBlinker = True
   assert run(h, [state.as_reader()], automatic_turns=False)[-1] == (S.preLaneChange, D.none)
 
 
@@ -134,8 +152,9 @@ def test_serialized_speed_prompts_at_five_mph():
   {'leftBlinker': True},
   {'canValid': False},
 ])
-def test_sonata_drops_the_lane_change_desire_when_conditions_change(cancel):
-  signal = {'rightBlinker': True, 'vEgo': 12 * CV.MPH_TO_MS}
+@pytest.mark.parametrize('mph', [12, 45])
+def test_sonata_drops_the_lane_change_desire_when_conditions_change(cancel, mph):
+  signal = {'rightBlinker': True, 'vEgo': mph * CV.MPH_TO_MS}
   h = helper()
   run(h, [car(**signal)], automatic_turns=False)
   run(h, [car(**signal, steeringPressed=True, steeringTorque=-150.0)], automatic_turns=False)

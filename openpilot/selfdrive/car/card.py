@@ -1967,8 +1967,9 @@ class Car:
           can_sends.append(frame)
       pulse_pacing = getattr(self.CI.CC, 'reset_pulse_pacing', None)
       if pulse_pacing is not None:
-        pulse = bool(CS.canValid and self.CI.CC.reset_pulse)
-        pulse_pacing.before_publish(pulse, resume=bool(CS.canValid and CC.latActive))
+        # pandad forwards sendcan payloads regardless of the envelope's valid flag.
+        pulse = self.CI.CC.reset_pulse
+        pulse_pacing.before_publish(pulse, resume=bool(CC.latActive))
       self.publish_sendcan(can_sends, valid=CS.canValid)
       if pulse_pacing is not None:
         pulse_pacing.after_publish(pulse)

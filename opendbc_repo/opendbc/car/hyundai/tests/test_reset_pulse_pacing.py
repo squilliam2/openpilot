@@ -3,6 +3,8 @@
 The frame after a pulse is held until 12.5 ms after the pulse's second frame (reset_pulse_pacing.py has the evidence);
 nothing else about the frames, the pulse schedule or other cars changes.
 """
+from functools import partial
+
 import pytest
 
 from opendbc.can import CANParser
@@ -146,3 +148,60 @@ def test_no_pulse_below_85_degrees_means_nothing_is_held():
 def test_the_module_states_the_gap_it_was_measured_with():
   assert RESUME_GAP_NS == 12_500_000
   assert '12.5 ms' in reset_pulse_pacing.__doc__
+
+
+@pytest.mark.parametrize('invalid_frames', [(), ('pulse',), ('resume',), ('pulse', 'resume')])
+def test_card_paces_published_frames_even_when_receive_can_is_invalid(monkeypatch, invalid_frames):
+  from opendbc.car import gen_empty_fingerprint
+  from opendbc.car.hyundai.interface import CarInterface
+  from opendbc.car.hyundai.radar_interface import RadarInterface
+  from openpilot.cereal import messaging
+  from openpilot.common.params import Params
+  from openpilot.common.prefix import OpenpilotPrefix
+  from openpilot.selfdrive.car import card as card_module
+
+  with OpenpilotPrefix():
+    monkeypatch.setenv('SIMULATION', '1')
+    monkeypatch.setattr(card_module, 'put_cache', partial(card_module.put_cache, block=True))
+    Params().put_bool('OpenpilotEnabledToggle', True, block=True)
+    identity = CAR.HYUNDAI_SONATA_HYBRID
+    fingerprint = gen_empty_fingerprint()
+    fingerprint[0].update({0x391: 8, 0x38d: 8})
+    fingerprint[2][0x485] = 4
+    cp = CarInterface.get_params(identity, fingerprint, [], False, False, False)
+    assert cp.pcmCruise and not cp.openpilotLongitudinalControl
+    ci = CarInterface(cp)
+    ci.update([])
+    card = card_module.Car(CI=ci, RI=RadarInterface(cp))
+    try:
+      clock, published = Clock(), []
+      ci.CC.reset_pulse_pacing = ResetPulsePacing(clock, clock.sleep)
+      ci.CS.out.steeringAngleDeg = 95.0
+      card.ci_initialized = True
+      for service in ('carControl', 'onroadEvents'):
+        card.sm.seen[service] = card.sm.alive[service] = card.sm.valid[service] = True
+      parser = CANParser(DBC[identity][Bus.pt], [('LKAS11', 0)], 0)
+
+      def capture(service, packet):
+        assert service == 'sendcan'
+        event = messaging.log_from_bytes(packet)
+        sends = [(frame.address, bytes(frame.dat), frame.src) for frame in event.sendcan]
+        assert any(address == 0x340 and bus == 0 for address, _, bus in sends)
+        parser.update((clock.now, sends))
+        published.append((clock.now, parser.vl['LKAS11']['CF_Lkas_ActToi'], event.valid))
+
+      card.pm.send = capture
+      period = MAX_ANGLE_FRAMES + MAX_ANGLE_CONSECUTIVE_FRAMES
+      invalid = {period - 1 if frame == 'pulse' else period for frame in invalid_frames}
+      command = structs.CarControl(enabled=True, latActive=True)
+      command.actuators.torque = 1.0
+      for frame in range(period + 2):
+        clock.now = max(clock.now, 10_000_000_000 + frame * 10_000_000)
+        state = structs.CarState.new_message(canValid=frame not in invalid)
+        card.controls_update(state, command.as_reader())
+
+      assert [i for i, (_, request, _) in enumerate(published) if not request] == [period - 2, period - 1]
+      assert [i for i, (_, _, valid) in enumerate(published) if not valid] == sorted(invalid)
+      assert published[period][0] - published[period - 1][0] == RESUME_GAP_NS
+    finally:
+      del card

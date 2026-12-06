@@ -17,8 +17,8 @@ LANE_CHANGE_START_TIME = 0.5
 #   changes lanes.
 # - Automatic Turn Initiation off: the signal shows the usual "Steer ... to Start Lane Change" prompt, as above
 #   20 mph, and a nudge with a nearly straight wheel changes lanes.
-# Turns are steered past this angle well before a driver helps them, so helping a signalled intersection turn never
-# starts a lane change.
+# The angle check rejects nudges once the wheel is already turned. With Automatic Turn Initiation off, the initial
+# signal also has to arrive at or above the configured minimum before it can arm a lane-change prompt.
 NUDGE_LANE_CHANGE_MAX_ANGLE_DEG = 10.0
 
 class DesireHelper:
@@ -178,8 +178,8 @@ class DesireHelper:
             self.lane_change_state = LaneChangeState.off
             self.lane_change_direction = LaneChangeDirection.none
 
-    # A signal below the Sonata's configured minimum has not yet had a chance to arm a lane change.
-    self.prev_one_blinker = one_blinker and lateral_available and (not self.nudge_below_guidance or not below_lane_change_speed)
+    # A signal held from a stop can be for an intersection turn. Remember it even before Sonata steering is available.
+    self.prev_one_blinker = one_blinker and (self.nudge_below_guidance or lateral_available)
 
     self.desire = log.Desire.none
     if self.lane_change_state == LaneChangeState.laneChangeStarting:
