@@ -184,6 +184,7 @@ class OnroadState:
   show_slc_offset: bool = True
   experimental_available: bool = False
   experimental_enabled: bool = False
+  e2e_selected: bool | None = None
   e2e_slowdown: str | None = None
   extra_boost_active: bool = False
   e2e_preview_slowdown: str | None = None
@@ -200,6 +201,8 @@ class OnroadState:
   aol_armed_at_stop: bool = False
   lateral_active: bool = False
   longitudinal_active: bool = False
+  initial_gas_handoff: bool = False
+  initial_aol_handoff: bool = False
   longitudinal_overridden: bool = False
   driver_override_active: bool = False
   stock_cruise_active: bool = False
@@ -224,7 +227,7 @@ class OnroadState:
   model_confidence_engaged: bool = False
   model_confidence_overriding: bool = False
   lead_indicator_source_fresh: bool = False
-  force_stop: bool = False  # Force Stop is braking for, or holding at, a stop
+  force_stop: bool = False  # Enhanced Stop is braking for, or holding at, a stop
   customization: dict = field(default_factory=default_document)
   wheel_acceleration: float | None = None
   wheel_rotation: float = 0.0

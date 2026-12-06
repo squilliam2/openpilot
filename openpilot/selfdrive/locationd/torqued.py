@@ -55,6 +55,14 @@ class TorqueBuckets(PointBuckets):
 
 
 SEED_MARKER = "SonataTorqueSeed"
+# Kept outside the native key table, in a folder the manager's startup cleanup never deletes (kept_settings.py).
+# As a loose params file it was deleted on every boot, so every boot looked like new manual values and threw away
+# the learned torque progress (Dec 5).
+
+
+def seed_marker_path(params) -> str:
+  from openpilot.starpilot.kept_settings import kept
+  return kept(params).get_param_path(SEED_MARKER)
 
 
 def _seed_bytes(seed) -> bytes:
@@ -63,22 +71,26 @@ def _seed_bytes(seed) -> bytes:
 
 def seed_marker_matches(params, seed) -> bool:
   try:
-    with open(params.get_param_path(SEED_MARKER), 'rb') as source:
+    with open(seed_marker_path(params), 'rb') as source:
       return source.read(64) == _seed_bytes(seed)
   except OSError:
     return False
 
 
 def write_seed_marker(params, seed) -> None:
-  path = params.get_param_path(SEED_MARKER)
+  from openpilot.starpilot.kept_settings import write_atomic
   try:
-    with open(path + '.tmp', 'wb') as sink:
-      sink.write(_seed_bytes(seed))
-      sink.flush()
-      os.fsync(sink.fileno())
-    os.replace(path + '.tmp', path)
+    write_atomic(params, SEED_MARKER, _seed_bytes(seed))
   except OSError:
     cloudlog.exception("failed to write Sonata torque seed marker")
+
+
+def clear_seed_marker(params) -> None:
+  from openpilot.starpilot.kept_settings import remove
+  try:
+    remove(params, SEED_MARKER)
+  except OSError:
+    cloudlog.exception("failed to clear Sonata torque seed marker")
 
 
 class TorqueEstimator(ParameterEstimator):
@@ -123,6 +135,10 @@ class TorqueEstimator(ParameterEstimator):
         cloudlog.exception("failed to read Sonata torque learning seed")
       if self.seed is not None:
         self.offline_latAccelFactor, self.offline_friction = self.seed
+      else:
+        # No manual starting point now: forget the old one, so entering the same values again later restarts the
+        # learner from them instead of keeping progress learned without them.
+        clear_seed_marker(params)
 
     self.calibrator = PoseCalibrator()
 

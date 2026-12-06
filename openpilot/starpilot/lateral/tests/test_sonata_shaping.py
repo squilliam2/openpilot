@@ -35,7 +35,7 @@ def test_scales_are_bounded_and_finite():
         assert np.isfinite(ff) and 0.0 <= ff <= 1.7
         if abs(a) < 0.5:
           assert ff <= 1.3
-      assert 0.75 <= shaping.get_center_taper_scale(a, v) <= 1.0
+      assert 0.70 <= shaping.get_center_taper_scale(a, v) <= 1.0  # Dec 5 tune: up to ~26 % near center at highway speed
       assert 0.85 <= shaping.get_center_output_scale(a, v) <= 1.0
       assert 0.29 <= shaping.get_friction_threshold(v, a) <= 0.35
 
@@ -56,9 +56,9 @@ def test_request_smoothing_gates_when_enabled(monkeypatch):
 
 def test_gains_are_bounded_schedules():
   kp, ki, kd = zip(*(shaping.gains(v) for v in (0, 10, 20, 30, 40)), strict=True)
-  assert all(0.5 < k < 3.0 for k in kp) and all(0.3 < k < 0.8 for k in ki) and all(0.0 <= k < 0.05 for k in kd)
+  assert all(0.5 < k < 3.0 for k in kp) and all(0.2 < k < 0.8 for k in ki) and all(0.0 <= k < 0.06 for k in kd)
   assert kp[0] == max(kp)  # crawling leans on feedback (with the response predictor)
-  assert kd[0] == kd[1] == 0.0  # no derivative action below ~22 mph, where the measured rate is noisiest
+  assert kd[0] < 0.01 and kd[1] < 0.01  # only light derivative action below ~22 mph, where the measured rate is noisiest
 
 
 def test_turn_demand_boost_adds_torque_only_in_real_turns():

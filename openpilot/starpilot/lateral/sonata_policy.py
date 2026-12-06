@@ -63,6 +63,8 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     self.released_time = shaping.SONATA_TURN_DEMAND_PRESS_HOLD  # since the driver last touched the wheel
     self.expected_filter = None
     self.output_filter = None
+    self.yield_level = 0.0  # 0..1: share of torque against a pressing driver that is being withheld
+    self.yield_sign = 0.0   # direction of the driver's last push
     self._apply_gains()
 
   def _predicted_correction(self, cs, reset):
@@ -109,6 +111,20 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     self.request += alpha * (requested - self.request)
     return self.request / (v_ego ** 2)
 
+  def _yield_to_driver(self, command, cs):
+    """Fade out torque that pushes against the driver while they press the wheel at low speed (sonata_shaping)."""
+    torque = cs.steeringTorque if math.isfinite(cs.steeringTorque) else 0.0
+    if cs.steeringPressed and torque != 0.0:
+      self.yield_sign = math.copysign(1.0, torque)
+    against = command * self.yield_sign < 0.0
+    target = shaping.driver_yield(cs.vEgo) if cs.steeringPressed and against else 0.0
+    step = self.dt / (shaping.SONATA_YIELD_ENGAGE_S if target > self.yield_level else shaping.SONATA_YIELD_RELEASE_S)
+    self.yield_level = float(np.clip(self.yield_level + np.clip(target - self.yield_level, -step, step), 0.0, 1.0))
+    if self.yield_level <= 0.0:
+      self.yield_sign = self.yield_sign if cs.steeringPressed else 0.0
+      return command
+    return command * (1.0 - self.yield_level) if against else command
+
   def update(self, active, cs, vm, params, safety_limited, curvature, curvature_limited, delay):
     parent = self.parent
     pid_log = log.ControlsState.LateralTorqueState.new_message()
@@ -127,6 +143,7 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
       parent.pid.reset()
       self.expected_filter = None
       self.output_filter = None
+      self.yield_level = self.yield_sign = 0.0
       self.curvature_buffer.append(curvature)
       self.previous_measurement = measurement
       self.measurement_filter.x = self.jerk_filter.x = 0.0
@@ -196,6 +213,8 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
       output = self.output_filter + (output - self.output_filter) * self.dt / (tau + self.dt)
     self.output_filter = None if takeover else output
     self.previous_pressed = cs.steeringPressed
+    command = self._yield_to_driver(-float(output), cs)
+    output = -command
     pid_log.active = True
     pid_log.p, pid_log.i, pid_log.d, pid_log.f = map(float, (parent.pid.p, parent.pid.i, parent.pid.d, parent.pid.f))
     pid_log.output = float(-output)

@@ -78,6 +78,19 @@ fastReview.current.details['Recorded coordinate recommendations'][1][2] = .0099
 assert(!validTrainingResults(fastReview), 'Recommendations above the worker’s ceiling must still be rejected')
 assert.equal(offroadView(completed).suggestions.length, 5)
 assert.equal(offroadView(completed).samples, 241573)
+// Dec 5: the overall review says which drives (routes) it reviewed, newest first, and which found something.
+const reviewed = structuredClone(completed)
+reviewed.current.details['Overall review'] = [3, 2]
+reviewed.current.details['Overall review coordinates'] = ['friction_threshold_low:2:0:agreed']
+reviewed.current.details['Overall review routes'] = [['00000014--f0d09e5996', true], ['00000013--ab5c5b8614', false], ['00000012--0123456789', true]]
+assert(validTrainingResults(reviewed))
+assert.deepEqual(offroadView(reviewed).overall.routes, [{ route: '00000014--f0d09e5996', found: true },
+  { route: '00000013--ab5c5b8614', found: false }, { route: '00000012--0123456789', found: true }])
+const olderReport = structuredClone(reviewed); delete olderReport.current.details['Overall review routes']
+assert.deepEqual(offroadView(olderReport).overall.routes, [], 'reports from before the route list still show the overall review')
+const badRoutes = structuredClone(reviewed); badRoutes.current.details['Overall review routes'] = [['00000014--f0d09e5996', 'yes']]
+assert.deepEqual(offroadView(badRoutes).overall.routes, [])
+assert.equal(offroadView(badRoutes).overall.drives, 3)
 assert.match(learningReason("observed_unwind_too_slow_right"), /right curves.*stronger than requested/)
 const history = structuredClone(completed)
 history.current.details['Drives in steering evidence history'] = 4

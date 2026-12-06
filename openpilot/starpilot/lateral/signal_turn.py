@@ -10,9 +10,6 @@ MAX_SPEED_MPS = 14.
 
 
 class SignalTurnEvidence:
-  START_PROBABILITY = .6
-  KEEP_PROBABILITY = .6  # a forecast already being followed may dip to this without starting over (same by default)
-
   def __init__(self):
     self.reset()
 
@@ -50,12 +47,6 @@ class SignalTurnEvidence:
                 0 < self.model_ns <= now_ns <= self.model_ns + MAX_AGE_NS and
                 0 < self.eof_ns <= boot <= self.eof_ns + MAX_AGE_NS)
 
-  @staticmethod
-  def forecast_ok(prediction, offset, direction, opposite, floor):
-    """One forecast horizon: a turn toward the signal, not the other way, and not a lane change."""
-    return not (prediction[offset + direction] < floor or prediction[offset + opposite] > .2 or
-                prediction[offset + int(log.Desire.laneChangeLeft)] + prediction[offset + int(log.Desire.laneChangeRight)] > .2)
-
   def observe(self, sm, model, *, model_ns, now_ns, now_boot_ns, valid, enabled, clock_skew_ns=0, lane_change_state=None):
     key = self.context(sm, now_ns) if enabled else None
     try:
@@ -75,9 +66,9 @@ class SignalTurnEvidence:
           self.reset()
           return False
       # Forecasts, rather than desireState, avoid reusing an injected desire as evidence.
-      following = self.key is not None and key == self.key and 0 < self.model_ns <= model_ns <= self.model_ns + MAX_AGE_NS
-      floor = self.KEEP_PROBABILITY if following else self.START_PROBABILITY
-      if not all(self.forecast_ok(prediction, offset, direction, opposite, floor) for offset in (0, 8, 16)):
+      if any(prediction[offset + direction] < .6 or prediction[offset + opposite] > .2 or
+             prediction[offset + int(log.Desire.laneChangeLeft)] + prediction[offset + int(log.Desire.laneChangeRight)] > .2
+             for offset in (0, 8, 16)):
         self.reset()
         return False
       state = model.meta.laneChangeState if lane_change_state is None else lane_change_state

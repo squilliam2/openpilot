@@ -15,7 +15,7 @@ from opendbc.car.structs import car
 from openpilot.starpilot.conditional_mode.policy import ModeChoice
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.selfdrive.ui.mici.onroad import confidence_colors
-from openpilot.starpilot.ui.onroad_customization import offset as widget_offset, placement, rgba, widget_size
+from openpilot.starpilot.ui.onroad_customization import placement, rgba, widget_size
 from openpilot.starpilot.ui.onroad_state import AlertSize, ObservationKind, OnroadState, is_lane_change_notice, manual_slc_confirmation
 from openpilot.starpilot.ui.onroad_curve import controlling as curve_controlling
 from openpilot.starpilot.ui.onroad_conditional import reason as conditional_reason, status as conditional_status, stop_active, stop_observed
@@ -165,7 +165,8 @@ class CompactHudRenderer:
   def render_max_speed(self, state: OnroadState) -> None:
     set_speed_alpha = self._set_speed_opacity(state, (state.observed_ns or time.monotonic_ns()))
     cruise = "–" if state.cruise_kph is None else str(round(state.cruise_kph if state.metric else state.cruise_kph * 0.621371))
-    mx, my = widget_offset(state.customization, "compact", "max_speed")
+    pos = placement(state.customization, "compact", "max_speed")
+    mx, my = pos["x"], pos["y"]
     if set_speed_alpha > 0.01 and placement(state.customization, "compact", "max_speed")["enabled"]:
       shadow = rl.Color(0, 0, 0, int(255 / 2 * set_speed_alpha))
       try:
@@ -192,13 +193,13 @@ class CompactHudRenderer:
       self._wheel_alpha.x = 0.0
       self._wheel_y.x = 25.0
       wheel_alpha, wheel_y = 0.0, 25.0
-    wx, wy = widget_offset(state.customization, "compact", "steering_wheel")
+    pos = placement(state.customization, "compact", "steering_wheel")
     if ((state.alert.size == AlertSize.NONE or steer_warning) and wheel_alpha > 1 and
         placement(state.customization, "compact", "steering_wheel")["enabled"]):
       self.prepare()
       size, _ = widget_size(state.customization, "compact", "steering_wheel")
       source = rl.Rectangle(0, 0, 50, 50)
-      dest = rl.Rectangle(21 + wx + size / 2, 176 + wy + size / 2 + wheel_y, size, size)
+      dest = rl.Rectangle(pos["x"] + size / 2, pos["y"] + size / 2 + wheel_y, size, size)
       origin = rl.Vector2(size / 2, size / 2)
       rl.draw_texture_pro(self._wheel, source, dest, origin, 0, rl.Color(*color, int(wheel_alpha)))
       highlight = int(wheel_alpha) if steer_warning else 0
@@ -283,6 +284,9 @@ class MiciSidebarWidgets:
 
   def _cue_name(self, state: OnroadState) -> str:
     conditional = conditional_status(state)
+    experimental = state.experimental_enabled if state.e2e_selected is None else state.e2e_selected
+    full_e2e = experimental and state.conditional_configured in (None, ModeChoice.STOCK)
+    resting = 'gibbous' if full_e2e else 'chill'
     preview = state.visual_preview
     if state.e2e_slowdown == 'Stopping' or stop_active(state) or stop_observed(state):
       return 'stop'
@@ -311,15 +315,10 @@ class MiciSidebarWidgets:
       if icon:
         return icon
       elif family in ('CEM', 'E2E'):
-        return 'chill'
+        return resting
       else:
         return 'active'
-    elif (state.experimental_enabled and state.conditional_configured in (None, ModeChoice.STOCK)
-          and (state.conditional_effective is None or state.conditional_effective.choice == ModeChoice.STOCK)
-          and not state.traffic_mode and state.alert.size == AlertSize.NONE):
-      return 'gibbous'
-    else:
-      return 'chill'
+    return resting
 
   def _conditional(self, center: rl.Rectangle, state: OnroadState) -> None:
     name = self._cue_name(state)

@@ -197,7 +197,7 @@ def diagnostics(report, params):
             'Recorded coordinate recommendations', 'Recorded suggestion sources', 'Recorded suggestion assessments',
             'Controller and encoder check windows', 'Automatic tune refusal reasons',
             'Recorded vehicle identity', 'Drive analysis is partial', 'Partial drive segments', 'Omitted recorded segments',
-            'Overall review', 'Overall review coordinates') if key in details}
+            'Overall review', 'Overall review coordinates', 'Overall review routes') if key in details}
   result['current']['skipped_drives'] = _result({'skipped_routes': details.get('Skipped recorded drives', [])})['skipped_drives']
   if params is None:
     result['storage'] = {'status': 'unavailable'}

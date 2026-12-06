@@ -251,9 +251,15 @@ def temporary_steering_advisory(CP, CS, sm, metric, soft_disable_time, personali
   from opendbc.car.mazda.stock_aol import qualified as mazda_aol_qualified
 
   mazda_aol = mazda_aol_qualified(CP, marked_only=True)
+  # Sonata Hybrid (owner's car): Always On Lateral raises this event on Hyundai even while the driver is steering, to
+  # keep its steering request latched through the EPS dropout (selfdrived). The driver already has the wheel then, and
+  # stock openpilot shows nothing in that case (car_events), so the banner stays but the chime is left out. Dec 4,
+  # route 0000000a segment 3: a 0.16 s dropout at 245 degrees of wheel, the driver turning the car, chimed.
+  # If the driver lets go while steering is still unavailable, the alert is rebuilt with the chime.
+  driver_steering = str(CP.carFingerprint) == 'HYUNDAI_SONATA_HYBRID' and bool(getattr(CS, 'steeringPressed', False))
   return Alert("Steering Assist Temporarily Unavailable", "", AlertStatus.userPrompt, AlertSize.small,
                Priority.LOW, VisualAlert.none if mazda_aol else VisualAlert.steerRequired,
-               AudibleAlert.none if mazda_aol else AudibleAlert.prompt, 1.8)
+               AudibleAlert.none if mazda_aol or driver_steering else AudibleAlert.prompt, 1.8)
 
 
 def startup_master_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:

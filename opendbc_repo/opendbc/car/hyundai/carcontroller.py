@@ -38,8 +38,9 @@ from opendbc.car.hyundai.g90_lead import G90LeadState, eligible as g90_lead_elig
 from opendbc.car.hyundai.gv70_camera_lead import eligible as gv70_lead_eligible
 from opendbc.car.hyundai.canfd_lead import select_lead, ABSENT
 from opendbc.car.hyundai.torque_ev_scc import eligible as torque_ev_scc_eligible, options as torque_ev_scc_options, clock_boot_ns, fallback_lead
-from opendbc.car.hyundai.ccnc_ev_stock import replacement_requested, qualified as qualified_ccnc_ev_stock
+from opendbc.car.hyundai.ccnc_ev_stock import replacement_requested, qualified as qualified_ccnc_ev_stock, ev6_hda2_profile
 from opendbc.car.hyundai.angle_tx_recovery import AngleTxRecovery
+from opendbc.car.hyundai.reset_pulse_pacing import ResetPulsePacing
 from opendbc.car.hyundai.values import is_blended, HyundaiFlags, HyundaiSafetyFlags, Buttons, CarControllerParams, CAR
 from opendbc.car.interfaces import CarControllerBase, V_CRUISE_MAX
 from opendbc.car.vehicle_model import VehicleModel
@@ -120,6 +121,9 @@ class CarController(CarControllerBase):
     self.packer = CANPacker(dbc_names[Bus.pt])
     self.legacy_fca11 = hyundaican.uses_legacy_fca11(CP)
     self.angle_limit_counter = 0
+    # Sonata Hybrid: the frame after a >90 degree reset pulse waits until the MDPS can register the pulse.
+    self.reset_pulse_pacing = (ResetPulsePacing() if CP.carFingerprint == CAR.HYUNDAI_SONATA_HYBRID and
+                               not CP.flags & HyundaiFlags.CANFD else None)
     self.angle_vm = VehicleModel(CP) if CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING else None
     self.apply_angle_last = 0.0
     self.angle_gain_last = 0.0
@@ -206,7 +210,7 @@ class CarController(CarControllerBase):
       _projection.begin(CC.actuators.torque, self.frame)
     actuators = CC.actuators
     if (self.CP.dashcamOnly and self.CP.carFingerprint in
-        (CAR.KIA_EV6_2025, CAR.HYUNDAI_KONA_EV_2023_NON_SCC, CAR.HYUNDAI_I30_2026)):
+        (CAR.KIA_EV6, CAR.KIA_EV6_2025, CAR.HYUNDAI_KONA_EV_2023_NON_SCC, CAR.HYUNDAI_I30_2026)):
       return actuators.as_builder(), []
     hud_control = CC.hudControl
     # Card finalizes the AOL safety marker after CarInterface constructs us.
@@ -339,6 +343,9 @@ class CarController(CarControllerBase):
     if _projection is not None:
       _projection.finish(new_actuators.torque)
     can_sends.extend(CS.daw.command(now_nanos))
+    if self.reset_pulse_pacing is not None:
+      # Last, so the hold ends as card publishes this frame (reset_pulse_pacing.py).
+      self.reset_pulse_pacing.frame_done(bool(CC.latActive and not apply_steer_req), bool(CC.latActive))
     return new_actuators, can_sends
 
   def create_can_msgs(self, apply_steer_req, apply_torque, torque_fault, set_speed_in_units, accel, stopping,
@@ -453,7 +460,7 @@ class CarController(CarControllerBase):
       can_sends.extend(hyundaican.create_acc_commands(self.packer, CC.enabled, accel, jerk, int(self.frame / 2),
                                                       hud_control, set_speed_in_units, stopping,
                                                       CC.cruiseControl.override, use_fca, self.CP, lead_data=lead_data, legacy_fca11=self.legacy_fca11,
-                                                      legacy_scc14=self.legacy_fca11))
+                                                      legacy_scc14=self.legacy_fca11 and self.CP.carFingerprint == CAR.HYUNDAI_KONA_EV))
 
     # 20 Hz LFA MFA message
     if self.frame % 5 == 0 and (self.CP.flags & HyundaiFlags.SEND_LFA.value or
@@ -581,7 +588,8 @@ class CarController(CarControllerBase):
     ev9_long = ccnc_longitudinal is not None
     angle_aol = qualified_angle_aol(self.CP, marked_only=True)
     angle_aol_active = angle_aol and CC.latActive and angle_aol_command_allowed(self.CP, CS.out)
-    ccnc_ev_stock = self.CP.carFingerprint in (CAR.HYUNDAI_IONIQ_5_PE, CAR.KIA_EV9) and not ev9_long
+    ev6_hda2 = ev6_hda2_profile(self.CP)
+    ccnc_ev_stock = (self.CP.carFingerprint in (CAR.HYUNDAI_IONIQ_5_PE, CAR.KIA_EV9) or ev6_hda2) and not ev9_long
     ccnc_ev_replacement = replacement_requested(self.CP, CC, CS.out) if ccnc_ev_stock else False
     santa_fe_stock = (self.angle_vm is not None and self.CP.carFingerprint == CAR.HYUNDAI_SANTA_FE_HEV_5TH_GEN and self.CP.pcmCruise and
                       not self.CP.openpilotLongitudinalControl and self.CP.alternativeExperience == 0 and
@@ -654,14 +662,15 @@ class CarController(CarControllerBase):
       if santa_fe_stock:
         angle_active &= (CS.out.canValid and not CS.out.canTimeout and not CS.out.standstill and
                          CS.out.vEgoRaw > 0.3 and not CS.out.steerFaultPermanent)
+      measured_angle = CS.angle_steering_angle if ev6_hda2 else CS.out.steeringAngleDeg
       if self.angle_tx_recovery is not None and self.angle_tx_recovery.take_rejection(self.frame):
-        self.apply_angle_last = CS.out.steeringAngleDeg
+        self.apply_angle_last = measured_angle
         self.angle_gain_last = 0.0
       desired_angle = float(np.clip(CC.actuators.steeringAngleDeg, -self.params.ANGLE_LIMITS.STEER_ANGLE_MAX,
                                     self.params.ANGLE_LIMITS.STEER_ANGLE_MAX))
       safety_speed = max(CS.out.vEgoRaw - 1.0, 1.0)
       self.apply_angle_last = apply_steer_angle_limits_vm(
-        desired_angle, self.apply_angle_last, safety_speed, CS.out.steeringAngleDeg,
+        desired_angle, self.apply_angle_last, safety_speed, measured_angle,
         angle_active, self.params, self.angle_vm)
       self.angle_gain_last = angle_torque_reduction_gain(CS.out.steeringTorque, CS.out.vEgoRaw,
                                                          angle_active, self.angle_gain_last)
@@ -678,7 +687,7 @@ class CarController(CarControllerBase):
             self.apply_angle_last,
             self.angle_gain_last,
             CS.angle_lkas_status,
-            CS.out.steeringAngleDeg,
+            measured_angle,
           )
         )
       self.stock_angle_lka_active = stock_angle_handoff and angle_active

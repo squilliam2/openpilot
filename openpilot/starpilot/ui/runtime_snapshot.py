@@ -27,7 +27,7 @@ from openpilot.starpilot.conditional_mode.runtime_settings import ConditionalSet
 from openpilot.starpilot.conditional_mode.status import settings_fingerprint
 from openpilot.starpilot.longitudinal.profile_runtime import read_traffic_settings
 from openpilot.starpilot.parked_evidence import ParkedEvidence, RESUME_SKEW_NS, fresh_offroad, host_parked
-from openpilot.starpilot.ui.conditional_status import ConditionalDisplayProjector, ConditionalPerceptionProjector, configured_choice
+from openpilot.starpilot.ui.conditional_status import ConditionalDisplayProjector, ConditionalPerceptionProjector, configured_mode
 from openpilot.starpilot.ui.traffic_status import TrafficDisplayProjector
 from openpilot.starpilot.ui.drive_mode_notice import DriveModeNotice
 from openpilot.starpilot.controllers.mode_actions import SwitchbackStatusOwner
@@ -348,7 +348,12 @@ class RuntimeSnapshotAdapter:
     self._onroad_view_ancillary: tuple[int, tuple[bool, int, bool], ShellSnapshot] | None = None
     self._conditional = ConditionalDisplayProjector()
     self._conditional_perception = ConditionalPerceptionProjector()
+    self._last_aol = None
+    self._initial_steering = False
+    self._last_cruise = None
+    self._initial_gas = False
     self._conditional_choice: ModeChoice | None = None
+    self._saved_e2e: bool | None = None
     self._conditional_read_ns: int | None = None
     self._traffic = TrafficDisplayProjector()
     self._switchback = SwitchbackStatusOwner()
@@ -475,8 +480,11 @@ class RuntimeSnapshotAdapter:
     if (self._conditional_read_ns is None or now_ns < self._conditional_read_ns or
         now_ns - self._conditional_read_ns >= 1_000_000_000):
       # A route with no recorded preference must not acquire the live Automatic default.
-      self._conditional_choice = configured_choice(params, default=None) if replay is not None else configured_choice(params)
-      self._conditional_read_ns = now_ns
+      try:
+        self._conditional_choice, self._saved_e2e = configured_mode(params, default=None if replay is not None else ModeChoice.STOCK)
+        self._conditional_read_ns = now_ns
+      except BlockingIOError:
+        pass  # Keep the last selection while a mode change is being committed.
     sm = ui.sm
     device = current_message(sm, "deviceState", now_ns)
     if getattr(ui, "replay_clock", None) is not None:
@@ -724,6 +732,13 @@ class RuntimeSnapshotAdapter:
       display_car_valid and getattr(display_car, 'gasPressed', False) and long_engaged and
       str(getattr(display_selfdrive, 'state', '')) == 'overriding' and
       cp is not None and cp.openpilotLongitudinalControl)
+    cruise_active = display_long_active or longitudinal_overridden or stock_cruise
+    gas_down = display_car_valid and getattr(display_car, 'gasPressed', False)
+    if not cruise_active or not gas_down or self._last_cruise is None or self._last_cruise[0] != drive_id:
+      self._initial_gas = False
+    elif not self._last_cruise[1]:
+      self._initial_gas = True
+    self._last_cruise = drive_id, cruise_active
     # Display hint only: 100 Hz messages miss the 20 ms action gate on ~10% of frames, which blinked the cue.
     display_system_long = bool(display_long_active and display_controls is not None and
                                str(display_controls.longControlState) != "off" and
@@ -768,6 +783,14 @@ class RuntimeSnapshotAdapter:
           break
     aol_latched = (display_aol_latch(sm, now_ns, after_frame=after)
                    if started and getattr(ui, "aol_runtime", False) and not legacy_2025_lateral_off else None)
+    # Keep the AOL entry sweep visible while the driver finishes handing over steering.
+    aol_active = display_lat_active and aol_latched is not False and not cruise_active
+    known_axes = started and display_car_valid and display_control is not None and display_selfdrive is not None
+    if not known_axes or not aol_active or not getattr(display_car, 'steeringPressed', False):
+      self._initial_steering = False
+    elif self._last_aol != (drive_id, True):
+      self._initial_steering = self._last_aol == (drive_id, False)
+    self._last_aol = (drive_id, aol_active) if known_axes else None
     perception = self._conditional_perception.project(
       curve_envelope, now_ns=now_ns, event_ns=int(sm.logMonoTime['slcState']) if curve_envelope is not None else 0,
       drive_id=drive_id, choice=self._conditional_choice,
@@ -863,7 +886,7 @@ class RuntimeSnapshotAdapter:
                          appearance=self._appearance_value, customization=self._customization_value,
                          alert=alert, metric=bool(ui.is_metric), slc_offset_schedule=self._slc_offset_schedule,
                          experimental_available=bool(ui.has_longitudinal_control),
-                         experimental_enabled=observed_experimental, e2e_slowdown=e2e_slowdown, e2e_preview_slowdown=e2e_preview_slowdown,
+                         experimental_enabled=observed_experimental, e2e_selected=self._saved_e2e, e2e_slowdown=e2e_slowdown, e2e_preview_slowdown=e2e_preview_slowdown,
                          extra_boost_active=extra_boost_active,
                          personality=list(Personality).index(persona),
                          lead_detected=bool(display_plan is not None and display_plan.hasLead),
@@ -885,6 +908,8 @@ class RuntimeSnapshotAdapter:
                          aol_latched=aol_latched, aol_armed_at_stop=armed_at_stop,
                          lateral_active=display_lat_active, longitudinal_active=display_long_active,
                          longitudinal_overridden=longitudinal_overridden,
+                         initial_aol_handoff=self._initial_steering,
+                         initial_gas_handoff=self._initial_gas and not getattr(display_car, 'steeringPressed', False),
                          driver_override_active=bool(display_car_valid and (
                            display_lat_active and getattr(display_car, 'steeringPressed', False) or
                            (display_long_active or longitudinal_overridden or stock_cruise) and getattr(display_car, 'gasPressed', False))),

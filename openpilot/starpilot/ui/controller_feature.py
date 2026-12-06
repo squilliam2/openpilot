@@ -14,6 +14,7 @@ from openpilot.starpilot.lateral.learning_preferences import (
   KEY as LEARNING_PREFERENCES_KEY, MAX_BYTES as LEARNING_PREFERENCES_LIMIT, read_preference, replace_preference,
 )
 from openpilot.starpilot.flm import fast_tune
+from openpilot.starpilot.kept_settings import kept
 from openpilot.starpilot.saved_document import commit_exact
 from openpilot.starpilot.saved_source import read_saved
 from openpilot.starpilot.lateral.lane_change_preferences import (
@@ -237,7 +238,7 @@ class ControllerFeature:
     capability = self.learning_capability(CP)
     if capability is None:
       return None
-    raw, readable = read_saved(self.params, FAST_TUNE_KEY, fast_tune.MAX_BYTES)
+    raw, readable = read_saved(kept(self.params), FAST_TUNE_KEY, fast_tune.MAX_BYTES)
     value = ('On' if fast_tune.enabled_from_raw(raw) else 'Off') if readable else 'Unreadable saved preference'
     reason = ('Lets StarPilot Auto Learn move each coordinate up to 4% per drive and act on two agreeing windows instead of ' +
               'three. Off restores the original 1%-per-drive pace. Takes effect on the next drive review.')
@@ -262,9 +263,15 @@ class ControllerFeature:
       return (self.vehicle_fingerprint() == request.vehicle_fingerprint and current is not None and current.available and
               current.capability == request.capability)
 
-    result = commit_exact(self.params, key=FAST_TUNE_KEY, max_bytes=fast_tune.MAX_BYTES,
+    # Saved in the kept folder: a loose params file outside the native key table is deleted at every boot.
+    store = kept(self.params)
+    try:
+      store.ensure_folder()
+    except OSError:
+      return False
+    result = commit_exact(store, key=FAST_TUNE_KEY, max_bytes=fast_tune.MAX_BYTES,
                           raw=b'1' if request.value == 'On' else b'0', expected=request.expected,
-                          authorized=authorized, temp_prefix='.fast-auto-tune-')
+                          authorized=authorized, temp_prefix='.fast-auto-tune-', lock_root=store.lock_root())
     if result.verified:
       fast_tune.invalidate()
     return result.verified

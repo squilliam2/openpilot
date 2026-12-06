@@ -212,6 +212,10 @@ class StatusReport:
         # Galaxy detail values may nest at most two levels and 16 items.
         details['Overall review'] = [int(overall.get('drives_reviewed', 0)), int(overall.get('drives_with_findings', 0))]
         details['Overall review coordinates'] = [':'.join(str(part) for part in row) for row in overall.get('coordinates', ())][:16]
+        # Which drives (routes) the overall review counted, newest first, and whether each one found something.
+        routes = overall.get('routes', ())
+        details['Overall review routes'] = [[str(row[0]), bool(row[2])] for row in routes
+                                            if type(row) in (list, tuple) and len(row) == 3 and type(row[0]) is str][:16]
     proposal = value.get('suggestion')
     if proposal is not None:
       details['Full surface coordinates'] = [[n, proposal['values'][n]] for n in NAMES]

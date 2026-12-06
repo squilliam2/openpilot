@@ -8,6 +8,7 @@ from opendbc.car.car_helpers import interfaces
 from opendbc.car.hyundai.values import CAR as HYUNDAI
 from openpilot.common.params import Params
 from openpilot.starpilot.flm import fast_tune
+from openpilot.starpilot.kept_settings import kept
 from openpilot.starpilot.galaxy.settings import AuthorityContext, ContextSource, SettingsGateway, _projection
 from openpilot.starpilot.galaxy.setting_descriptions import description
 from openpilot.starpilot.ui.feature_settings_owner import FeatureSettingsOwner
@@ -36,7 +37,8 @@ class TestFastAutoTuneRow(unittest.TestCase):
     return rows[0]
 
   def path(self):
-    return Path(self.params.get_param_path('FastAutoTune'))
+    kept(self.params).ensure_folder()
+    return Path(kept(self.params).get_param_path('FastAutoTune'))
 
   def test_default_on_and_runtime_fast(self):
     row = self.row()
@@ -59,6 +61,19 @@ class TestFastAutoTuneRow(unittest.TestCase):
     self.assertTrue(self.owner.apply(request))
     self.assertEqual(self.path().read_bytes(), b'1')
     self.assertEqual(fast_tune.rate(), fast_tune.FAST)
+
+  def test_off_survives_reboots(self):
+    # Dec 5: a loose FastAutoTune params file is outside the native key table, so the manager's startup cleanup
+    # deleted it at every boot and an Off choice came back On.
+    from openpilot.starpilot.tests.manager_start import manager_start
+    self.assertTrue(self.owner.apply(row_change(self.row())))
+    self.assertFalse(Path(self.params.get_param_path('FastAutoTune')).exists())  # never a loose params file
+    for _ in range(3):
+      manager_start(self.params)
+      fast_tune.invalidate()
+      self.assertEqual(self.path().read_bytes(), b'0')
+      self.assertEqual(self.row().value, 'Off')
+      self.assertEqual(fast_tune.rate(), fast_tune.NORMAL)
 
   def test_stale_request_rejected(self):
     request = row_change(self.row())

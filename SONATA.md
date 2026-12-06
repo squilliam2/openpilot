@@ -1,9 +1,32 @@
 # squilliam2 `best`: Sonata Hybrid build on StarPilot `testing`
 
 Install URL: type `squilliam2/best` in Custom Software (the device completes it to
-`installer.comma.ai/squilliam2/best` = github.com/squilliam2/openpilot, branch `best`; always rebuilt
-on top of `StarPilotHQ/StarPilot:testing`; `.github/workflows/sonata-sync-testing.yaml`
-merges upstream every 6 hours).
+`installer.comma.ai/squilliam2/best` = github.com/squilliam2/openpilot, branch `best`; always built
+on top of StarPilot `testing`. Upstream is merged by hand, not automatically: since Dec 1
+`.github/workflows/starpilot-upstream-copy.yaml` only copies upstream `testing` to branch `starpilot-testing`;
+GitHub's StarPilotHQ/StarPilot is no longer reachable, so the source is the official GitLab mirror
+gitlab.com/StarPilotHQ/starpilot).
+
+## `besttest` (Dec 4)
+
+Branch `besttest` = `best` (4e0942e9e) + StarPilot `testing` up to dba2871fe (15 newer upstream commits:
+offline maps, Speed Limit Maps errors in Galaxy, Hyundai factory-cruise speed limits, End to End/Extra Boost
+testing defaults, UI borders). Install URL: `squilliam2/besttest`. Nothing in the code depends on the branch
+name (only `stable`/`testing`/`StarPilot`/`Dom` are special-cased), so it installs like `best`.
+
+* One conflict, Galaxy drive scanner (`galaxy/drive_stats.py`): upstream now scans newest drives first
+  **and** rotates through every stored drive (100 per pass), which supersedes best's newest-first-only fix
+  (that one could still never reach drives past the newest 100). Upstream's version is kept; best's
+  long-drive time budget and retry rule are unchanged.
+* Prebuilt receipt recomputed for the merged tree (`valid_receipt` checked on the commit).
+* Tests (WSL, Python 3.12): the StarPilot, controls and locationd suites were run on `besttest` and on plain
+  upstream `testing` side by side (about 17,500 tests each). Nothing fails on `besttest` that passes upstream.
+  Every failure left is the same on both: the comma-only ARM binaries this PC cannot load. Built x86
+  `libparams_c.so` and `msgq/_ipc.so` locally for the run (not committed). The five Sonata files that import
+  controlsd or the Galaxy page also needed stand-ins for the ARM-only acados solver and renderer (test run
+  only). With those: Sonata lane, turn assist, turn override and lane runtime 46 passed; Fast Auto Tune row 4
+  passed; center wander, coupled offsets, overall review, pooled agreement, Fast Auto Tune policy and worker,
+  manual-value priority, predictor, turn gate, shaping and low-speed maneuvers all pass.
 
 Vehicle: 2022 Hyundai Sonata Hybrid Limited (`HYUNDAI_SONATA_HYBRID`), comma four,
 Michelin CrossClimate 2 stock size, AOL + stock cruise.
@@ -480,14 +503,9 @@ Turns (lateral/sonata_turn_start.py), checked against the drives:
   the car swung round, 3-13 m before it; 3 of them at a crawl); the car still follows the model's own turn path from there, and holding the wheel
   against it for 0.3 s cancels it.
 
-Lane keeping (lateral/sonata_lane.py): with the Sonata Controller selected, controlsd always runs StarPilot's
-lane-centering correction with fixed settings (on, no offset, model authority 0.5, paused on a signal, normal
-strength) and Highway Smoothing at full strength, whatever the Lane Centering and Highway Smoothing switches say.
-With one lane line it keeps the distance to that line the car had while both were visible (remembered for 5 s /
-75 m, otherwise 1.7 m). Other controllers keep following the switches. The one-time switch flip of 5ff756dfe is gone
-(if that version ran, the Lane Centering switch was turned on once; it no longer matters with the Sonata Controller).
-Tests: lateral/tests/test_sonata_lane.py (one line kept with the switch off, both sides; StarPilot's controller still
-off with the switch off). The simulator does not model lane lines, so the first real drive is the check.
+Lane keeping: the built-in one-line lane keeping of a6b67f629 was taken out again on Dec 4 (see "Dec 4" below).
+The Sonata Controller now follows the Lane Centering switch like every other controller, and keeps Highway
+Smoothing at gain 1.0, which means no smoothing at all (0 %), whatever the Highway Smoothing slider says.
 
 ## Turns with the signal (Dec 2): the model must detect the turn
 
@@ -550,43 +568,358 @@ test_sonata_turn_override.py (the real control loop: no help from the signal alo
 while the model makes the turn, letting go when it ends, steering against ends it until re-signalled); the press
 guard in test_sonata_predictor.py.
 
-## Chat branch follow-up
 
-Before a requested change or update, check StarPilot's GitHub `testing` branch first and use the official GitLab
-mirror if GitHub is unavailable or behind the last verified upstream commit. Merge upstream into `chat` and
-verify the combined tree. This round merged StarPilot `1bc5b7c`.
+## Dec 4: the Codex fixes, the Dec 3 drives, and a simulator checked against the car
 
-The Sonata Controller uses 0% Galaxy Highway Smoothing and keeps the lane reference when one reliable line
-remains. When both lines return, the correction fades and the model resumes ordinary two-line path tracking.
-When both lines are uncertain, the single-line correction has no reliable reference.
+Drives: Dec 3 routes 4-9 on Codex's `chat` branch (7ecbddf), about 76,000 engaged frames. Codex's fixes that were
+taken into `best`, and the ones that were not:
 
-An automatic turn start requires a forecast that favors the signalled direction. Opposing driver steering pauses
-the turn request on that frame. After waiting at a stop or on the brake, the turn requires renewed model agreement,
-pull-away motion, and input from the accelerator or steering wheel in the direction of the turn. These conditions
-measure driver intent and vehicle motion. Cross-traffic clearance remains unverified.
+- Taken: Galaxy Auto Tune (parked review of every kept recording, the 4 % step limit in Galaxy, the "unsupported
+  training report" and "connection interrupted" fixes; 7ecbddf flm/ and galaxy/ parts with their tests).
+- Taken: the turn-exit fix. The old check only noticed a left-turn exit; it now compares the request with the turn
+  being left, so a right exit lets go of the built-up steering the same way (released at most 2 m/s^3).
+- Taken: the response predictor runs on the torque the car reports it actually sent (carOutput), restarts at that
+  torque after a gap, a takeover or past 85 degrees of wheel angle (where the car briefly stops asking for torque).
+- Taken: lane changes. A change needs a recent free lane on the signalled side (0.15 s), one change per signal (let
+  the signal go for 0.25 s to ask for another), and the 5 mph minimum set in Galaxy is honoured.
+- Taken: the turn gate of 7ecbddf, which the owner found slightly better: the signalled side must clearly lead the
+  model's forecast (2/3 of the turn chance; the "either way" rule of a6b67f629 is gone after "some turns wanted to
+  drive me into the median"), the brake pauses an automatic start, steering against it pauses it at once, and after
+  a pause it needs the model again plus pulling away (gas, or steering toward the turn).
+- Taken: the one-line lane keeping is removed. Dec 3 drives: it was correcting on 8-10 % of engaged frames (up to
+  0.0012 1/m, about 0.75 m/s^2 at 55 mph), 10-15 % of them with both lines plainly visible, and while it corrected
+  the steering torque changed 53 % faster and large torque jumps were 2.2 times as common. That matches "jerky" and
+  "activated with two lines". The owner allowed dropping it if it made driving worse.
+- Not taken: Codex's "wait for the driver to start every turn" (allow_model_start off). The owner wants the car to
+  start a signalled turn when the model detects it. Dec 3: 29 automatic starts before the owner touched the wheel.
+- Not taken: Codex's pandad build change (specific to that build).
 
-Galaxy accepts recommendation steps up to the 4% already allowed by Fast Auto Tune. The parked analyzer
-checks the retained local recording queue, including drives outside the eight used in the recent evidence history.
-Recorded steering evidence and the existing eligibility checks determine whether an adjustment can be saved.
+What the Dec 3 drives show about the controller itself:
 
-## Road feedback and replay
+- Curves, 20-55 mph: in steady curves the car reached 92-96 % of the requested sideways acceleration and sat
+  0.15-0.19 m toward the outside of the curve (right curves: toward the double yellow). Above 55 mph: 99 %.
+- Turns started by the car: it reached 83 % of the requested curvature on average (61-92 %), and in the tight ones
+  the torque was at the car's maximum for 1-3 s.
+- Turn exits: the wheel followed the request back within 0.35 s (median) both ways.
 
-The four follow-up drives ran `7ecbddf`. The lane correction logged a residual after the second line returned.
-The Sonata selection now uses the normal saved lane-centering preference, which was off in the recordings.
+The simulator checked against the car (sim/closed.py, MEASURED_GAIN): the car's own logged torque was replayed
+through the simulator's steering model and compared with what the car actually did, per speed. Below 15 mph the
+simulator had the car answering 1.3-3.5 times more strongly than it does (at 6 mph: 0.28 of the simulated response,
+at 10 mph 0.52, at 13 mph 0.76); at 40-45 mph 0.7-0.8; on the highway 1.2-1.4. That is why turns and curves looked
+easier in the simulator than they are, and why tuning that won there felt weak on the road. The simulator now uses
+the measured response, only asks for curves and turns the car can make at full torque, and feeds the predictor the
+torque actually sent. The StarPilot comparison was recomputed on it and the search restarted from the current
+tune (series "c").
 
-For turn exits, compare the magnitude of the old and new request in the direction of the outgoing turn.
-Release the matching integral at a bounded rate and keep the original steering limits. The low-speed predictor
-uses fresh encoder-reported torque. It reinitializes at the reported torque after a dropout, takeover, or high
-steering angle so it starts without forecasting a delayed response to an old request.
+## Dec 5: lane changes and turns start as StarPilot starts them
 
-For the custom Sonata controller, turn-desire injection waits for the driver to establish the turn and for
-the near model path to agree. Lane-change admission requires a recent adjacent corridor in the indicated direction.
-One accepted change consumes the signal interval. These checks use vehicle motion and visible road geometry.
-An open intersection or unseen traffic cannot be established from those inputs.
+Drives: Dec 4 routes `0000000a` (Sonata controller, Chronos model, rain) and `0000000e` (StarPilot controller,
+calibration reset, Chronos). Logs were read in the browser on connect.comma.ai (nothing downloaded to the PC).
 
-Measure future tuning changes on recorded requests before ranking them in the synthetic simulator.
-Compare request, reported torque, attributed driver intervention and measured yaw separately. Hold out an entire
-drive, then score turn-in, exit, gentle and tight curves, straight-road reversals, grade transitions and lane changes.
-Evaluate each speed and direction with enough samples. The simulator's fitted plant is useful for stress cases.
-The newer logs exposed substantial low-speed prediction error, especially while the driver and the native
-encoder limited the command. Road confidence and cross-traffic still require separate validation.
+Owner: "lane changes and turns were completely broken... Blinker does not indicate lane changes", a chime in
+segment 3 with no alert, then: "i want my lane changes and turns to initiate like the starpilot controller, i just
+want them to be more confident without breaking it".
+
+What was wrong:
+
+- Lane changes never started with the Sonata controller: the lane-change state was "off" on every frame of 28
+  segments, through 12 signals at 27-53 mph with lateral active and the model's own lane-change probability up to
+  0.98. The Sonata-only gate of 47c4c67e9 needed `sm.all_checks()` on carState and carControl in modeld. modeld runs
+  at 20 Hz and those services are 100 Hz, so the frequency check (at least 40 Hz) can never pass there. It also needed
+  the near-field free-lane check, which passed on 0-5 % of frames on the Sonata drive (0 % on the StarPilot drive, whose
+  lane changes, without that check, worked: segments 3-6, 13, 14, 16, 17, 22, 23, 38, 40).
+- Turns: the Sonata-only start rule (model forecast held 0.3 s below 15 mph, or a driver-started turn at 90 degrees of
+  wheel and 40 degrees of swing) applied to the car with either controller. The model's forecast came at or after the
+  start of the turn in 8 of 14 turns, so the car took over 2.2-4.9 s after the wheel passed 30 degrees, or not at
+  all (4 of 20 turns on the two drives).
+- The chime (segment 3, 234.69 s): the power steering reported itself unavailable (MDPS12 CF_Mdps_ToiUnavail) for 0.16 s
+  while the owner held the wheel at 245 degrees turning left at 10 mph (no signal, model asking for straight). The
+  controller had been asking for full right torque for 1.2 s, but the Hyundai driver-override limit had cut what was
+  actually sent (carOutput) to about 0 (-0.03 at the dropout), so the EPS was not being overpowered. It was the only
+  dropout on either drive (69 segments). Stock openpilot shows nothing when the driver is steering at the start of
+  such a dropout (car_events); StarPilot's Always On Lateral adds steerTempUnavailableSilent for Hyundai even then,
+  to keep its steering request latched (selfdrived, unchanged from StarPilot), and that alert chimes (prompt, 1.8 s,
+  small banner). StarPilot stayed engaged; steering resumed after 0.16 s.
+- The controller pushed against the signal or the driver in every signalled turn on both drives, 0.7-5.8 s each.
+
+What changed:
+
+- modeld, DesireHelper, the free-lane check (auto_lane_change, adjacent_lane_evidence), the model's turn forecast
+  (signal_turn) and TurnIntent are StarPilot `testing`'s again, byte for byte. `sonata_turn_start.py` is removed, and
+  controlsd no longer holds the slow-turn assist back until the model is turning. With the Sonata, lane changes and
+  turns now start exactly as they do with the StarPilot controller and on any other car (the signal starts a turn
+  below 20 mph when Automatic Turn Initiation is on; the Sonata still gets that switch on once by default).
+  The owner's Dec 2 complaint (turns starting early across solid lines) came from this same StarPilot behaviour; the
+  owner has now asked for it.
+- The Sonata controller yields to the driver: below 20 mph, torque that pushes against a driver pressing the wheel
+  (steeringPressed) fades out within 0.25 s, comes back over 0.5 s after the driver lets go, and is untouched in the
+  driver's direction; from 20 to 30 mph the yield shrinks to none (sonata_shaping.driver_yield, sonata_policy).
+- The steering-unavailable alert keeps its banner but has no chime on the Sonata Hybrid while the driver is steering
+  (events.temporary_steering_advisory); if the driver lets go while steering is still unavailable, it chimes.
+- Tests: `starpilot/lateral/tests/test_sonata_dec5_fixes.py` (frequency check, lane change with faint lines, blind
+  spot, the segment 3 fight, yield and release, highway unchanged, turns identical to a Corolla TSS2 under StarPilot,
+  the chime only when the driver is not steering).
+  The Sonata turn-gate, turn-override and near-field lane tests went with the code they tested; the StarPilot tests
+  that had Sonata cases added are StarPilot's again.
+
+How firmly the Sonata controller carries out turns (simulator, search series "c" iteration 19, against StarPilot's
+controller): ahead in most turn areas; behind in 10-15 mph turn wobble (+5.2 %) and in the 1-5 mph hard-turn peak
+error (+6.8 %). The tuning search is still running; nothing from it is in this change.
+Lane changes have no simulator area yet, and the Dec 4 Sonata drive has none to measure (none could start).
+
+The back-and-forth on route `0000000a` (lateral active, no press, over 25 mph, no lane change; 116 windows of 10 s):
+the short-period wiggle (lateral acceleration minus its 2 s average) was the same size in what the model asked for and
+in what the car did (median 0.031 vs 0.029 m/s^2, 90th percentile 0.049 vs 0.047, largest window 0.073 vs 0.077), and
+the car's wiggle followed the request's 0.3 s later (correlation 0.64), the usual steering delay. The wiggle came from the
+model's requested path (most likely the rain on the lane lines), not from the controller. The StarPilot drive's ping-pong followed a
+calibration reset.
+
+Still open: the last segment of each route does not decode in the browser reader (zstd
+"sequence stream not consumed").
+
+Auto Tune (Galaxy "Drive review could not finish"), from the owner's FLM log download (Dec 5, build 8f0c6142b):
+every review attempt ended in "Manual coordinate settings require review: context_changed". The saved manual values
+are bound to the controller they were saved with (manual_coordinates.context; controlsd checks it at startup). The
+Sonata drive 0000000a started with them matching (`manualCoordinateStatus: configured`); the StarPilot-controller
+drive 0000000e started with `context_changed` and automatic learning off, and the device stayed on that controller,
+so every review since fails the same check. Back on the Sonata controller they match again. Three drives (0b, 0c, 0d)
+were skipped for "Original completion wall-clock evidence unavailable": the review needs a `clocks` message within
+10 s of the drive's last message (offroad_route), and `clocks` is published every 10 s (services.py), so there is no
+margin; not changed yet.
+
+Why the straight / center values hardly move: they move only on `center_chatter` (fast flutter, 6+ steering reversals
+in 4 s, only on stretches averaging 45 mph or more) or `center_wander` (the car delivering under 85 % of the model's
+slow corrections). On 0000000a the car delivered about 93 % of them, so neither fires: slow ping-pong that the car
+follows faithfully below 45 mph is not tuned by either detector.
+
+Simulator, shipped tune against the StarPilot controller (ship_out, 159 areas): 105 at least 2 % better, 34 worse,
+mostly 1-15 mph curves and turns (5-10 mph curves center 24 %, ping-pong 17 %, drift 17 %; 1-5 mph turn stress peak
+error 15 %). The running search's best point (series "c", iteration 20) is worse in 11 areas, but against the shipped
+tune it is better in 78 areas and worse in 38 (it gives up smoothness, wobble and torque rate, for tracking), so it
+is not shipped.
+
+## Dec 5 (later): stability-control takeover alert, lane changes under 20 mph, turn exits in the simulator
+
+Stability control. Route `00000011` segment 15: braking from 30 to 16 mph with the wheel at 127 degrees during a
+lane change, the car set TCS11 ABS_ACT for 0.5 s (carState.espActive). Always On Lateral paused steering, which is
+right, and showed TAKE CONTROL IMMEDIATELY, although the driver was already braking and steering. StarPilot's history
+has no change to espActive handling (searched for 7.0 and later); the closest StarPilot precedent is d84abc611 (door-open
+pauses without a takeover alert), which this follows. On the Sonata Hybrid, while the driver is braking or steering, an
+ESC pause still pauses steering but shows no takeover alert, and steering comes back when ESC clears. With nobody
+braking or steering, and on every other car, the alert is unchanged (`starpilot/aol/esc_driver.py`; tests
+`starpilot/aol/tests/test_esc_driver_alert.py`).
+
+Lane changes under 20 mph. Since 28102a71e, StarPilot's Turn Signal Guidance (always on, no setting) treated every
+signal under 20 mph as a turn, so the owner's 5 mph Galaxy minimum did nothing for lane changes. On the Sonata Hybrid, below 20 mph a signal alone
+is still a turn (Automatic Turn Initiation unchanged), but a nudge toward the signal with the wheel within 10 degrees
+of straight starts the lane change right away, down to the owner's minimum speed. It does not start with a
+blind-spot warning, a nudge away from the signal, the wheel turned (an intersection turn), or a second nudge on the same
+signal when one-lane-change-per-signal is on. At 20 mph and above, and on other cars, nothing changed
+(`DesireHelper(nudge_below_guidance=...)`; tests `selfdrive/controls/tests/test_desire_helper_nudge_below_guidance.py`).
+The owner then turned Automatic Turn Initiation off and asked for the usual prompt: with it off, a signal under
+20 mph (down to the minimum speed) shows "Steer Left/Right to Start Lane Change Once Safe" exactly as above 20 mph, and
+the nudge (wheel within 10 degrees of straight) starts the lane change. With it on, a signal under 20 mph stays a turn
+with no prompt. Stock StarPilot `testing` (361fa3cb7, Dec 5) still allows no lane change under 20 mph while its hidden
+Turn Signal Guidance is on (default since 5ac0bbab4, Oct 22; no Galaxy switch); settings saved before then with it off
+are the only way stock allows lane changes under 20 mph.
+
+Turn exits in the simulator. The owner's "unwind held too long" is now scored in every turn and curve area:
+`exit_lag` (how long after the request has come halfway down from its peak the car's turning does too) and
+`exit_excess` (turning kept beyond the request through the first 4 s of the exit). Over 112 exits, StarPilot 0.183 s /
+0.640, current tune 0.186 / 0.657, and the best exit-only option (turn boost off, both unwind tapers 0.30) 0.156 /
+0.592; but that option was worse in 49 other areas, so it is not shipped. `SONATA_TURN_DEMAND_UNWIND_CUT` (default 0,
+no change) lets the tuning search cut the turn boost while a turn unwinds; the search is re-running with exits scored.
+
+## Dec 5 (evening): StarPilot sync, Auto Tune stacking, review fixes, new tune
+
+StarPilot sync. Merged StarPilot `testing` at 361fa3cb7 (30 new upstream commits, merge 04ed04921). Every test
+that fails on besttest after the merge also fails on plain StarPilot or only in this test environment (display, GPU,
+media and process tests).
+
+Auto Tune stacking (undone later on Dec 5 at the owner's request; see "Dec 5 (night)"). The owner could accept a suggestion, see the drive reviewed again, get a further step from the
+same drive, and accept again without limit. Cause: a recorded-tracking (diagnostic) finding measures a step from the
+error recorded on a drive, but the step was added to whatever values were current when the drive was reviewed again,
+so every accept moved the base and the same recorded error suggested another step on top. Now the target is the value
+the drive was driven on plus its step; once that is accepted, the same drive suggests nothing more; a partly applied
+step offers only the remainder; a new drive on the accepted value can still suggest more; a coordinate whose
+drive-time value is unknown gives no suggestion once anything has been saved (`recorded_recommendations` in
+`starpilot/flm/offroad_worker.py`; tests `starpilot/flm/tests/test_accepted_findings_do_not_stack.py`).
+The overall review showed 16 drives because carried-forward findings kept naming their original drives. Only the
+newest 8 reviewed drives vote now, and a newer drive that found nothing still takes its place among the 8 (so it
+pushes the oldest drive out). "Drives reviewed" still counts the drives that found or refused something, so it can
+read lower than 8 when recent drives found nothing.
+
+Review fixes (bug review of everything besttest changes against StarPilot):
+- Lane change under 20 mph after a turn: with Automatic Turn Initiation off, the first push of a driver starting an
+  intersection turn (wheel still nearly straight) counts as the nudge. Below 20 mph on the Sonata Hybrid, the lane
+  change now ends when the signal switches off (the stalk cancels after the turn), so it is never carried into the
+  road after the turn. Above 20 mph and on other cars, unchanged.
+- Highway Smoothing did nothing on the Sonata controller (controlsd runs it at full gain; the controller has its own
+  near-center smoothing) but the setting still looked editable. It is now unavailable there, with the reason shown;
+  the saved value is kept for the other controllers.
+- Torque learning: clearing the manual factor/friction now also forgets the old starting point, so entering the same
+  values again later restarts the learner from them.
+
+New tune (simulator stage 3 with turn exits scored, iteration 3). Same scoring as Dec 5 (later), 224 areas against
+StarPilot on the identified friction plant: ahead of StarPilot in 160, behind in 28 (10 by more than 2 %, 4 by more
+than 5 %, worst +9.3 %: 65+ mph curve exit lag), 25 unstable cases (StarPilot 26). The previous shipped tune on the same
+scoring: behind in 42 (14 by more than 5 %, worst +30.2 %: 1-5 mph straight center RMS), 31 unstable. The gain table
+gains a 3 m/s knot. A saved custom proportional gain made for the old table no longer applies (Steering > custom KP
+must be set again if one was used). These are simulator results: the next drives are the real check.
+
+## Dec 5 (night): settings that did not survive a reboot, Auto Tune by route, route 13
+
+Automatic Turn Initiation kept turning itself back on. The owner turned it off in Galaxy and it was on again at the
+next drive. Cause: a Sonata Hybrid startup default (added Dec 5) turned it on "once" and wrote a marker file so it
+would not do so again. The marker lived in the params folder but is not in the native key table (that table is compiled
+into the prebuilt `libparams`, so no key can be added), and the manager's startup cleanup (`clear_all`) deletes every
+such file at every boot. So the default ran at every boot and turned the setting back on. The same cleanup caused two
+more bugs:
+- Torque learning (`SonataTorqueSeed` marker, Dec 4): with a manual factor/friction set, the learner was restarted
+  from the manual values at every boot, so it never kept what it learned.
+- Fast Auto Tune (`FastAutoTune`): turning it Off was forgotten at the next boot (it went back to On).
+
+Fix: these three are kept in a subfolder of the params folder, `.kept` (`starpilot/kept_settings.py`); the startup
+cleanup skips folders. The old startup default is gone (`turn_initiation_preferences.py` is StarPilot's again). In its
+place, on the Sonata Hybrid only, the first start after this update turns Automatic Turn Initiation off once (the
+owner asked for it off) and records that in the kept folder; after that only the owner's Galaxy choice changes it
+(`starpilot/lateral/sonata_turn_initiation.py`). Other cars are untouched. After updating: the torque learner restarts
+from the manual values one last time and then keeps its progress; Fast Auto Tune must be set Off again if wanted, and
+stays Off. Each case was reproduced on the old code and passes on the new, through a simulated manager start between
+drives (`starpilot/tests/manager_start.py`; tests `test_sonata_turn_assist.py`, `test_sonata_auto_priority.py`,
+`test_fast_auto_tune_row.py`).
+
+Lane changes under 20 mph (route `00000013`): no prompt and the nudge did nothing because Automatic Turn Initiation
+was on again (above), so the signal was a turn and the car had started turning before the nudge (wheel past 10
+degrees). With it off, the prompt shows and a nudge with the wheel nearly straight starts the lane change.
+
+Auto Tune stacking change undone at the owner's request: `recorded_recommendations` is back to its code before the
+stacking change (test `test_accepted_findings_do_not_stack.py` removed).
+
+How many drives Auto Tune uses (owner, Dec 5: "verify how many routes auto tune analyzes in upstream and use the same
+logic"). StarPilot `testing` (checked at 361fa3cb7 and e148fba09) has no 16 anywhere in Auto Tune: it reviews the
+newest 8 drives (route numbers), keeps 8 reviews (`MAX_CHECKPOINTS`), keeps 8 drives of steering history
+(`offroad_history.MAX_DRIVES`), and pools the 8 kept reviews, each carrying older drives' findings forward with no
+age limit until a newer drive disagrees. That carry-forward is how besttest showed "16 drives reviewed". besttest
+now pools exactly as StarPilot (the 8-drive cap on carried findings from a8d5292f7 and the one-review-per-drive store
+tried earlier on Dec 5 are both gone; `offroad_cache.py` is StarPilot's again apart from the reviewed-drive list of
+the every-saved-drive review). Kept besttest additions: Fast Auto Tune, the review of every saved drive (Codex, Dec 4),
+and the vote on top of the pooled findings, where each drive votes once per setting (a drive reviewed in sections,
+then whole, is one drive). "Drives reviewed" is the current drive plus every drive behind a pooled finding or refusal
+(as before the cap, so a repeated poll reports the same drives); Galaxy lists them under the drive review ("Drives
+reviewed, newest first: ...", "(findings)" on the ones that found something; the newest 16 are listed, the count is
+never cut) (`recent_findings` in `starpilot/flm/offroad_worker.py`; tests `starpilot/flm/tests/test_overall_review_routes.py`
+(16 drives all count; a finding outlives 8 drives that found nothing until a drive disagrees), StarPilot's
+`test_pending_review.py` unchanged again, `starpilot/galaxy/tests/test_flm_training_results.mjs`).
+
+Route `00000013` (read from the logs, nothing downloaded):
+- Segment 1, first orange mark: the power steering (MDPS) reported itself unavailable for 0.16 s while the driver
+  was steering through a right turn with the wheel at 227 degrees. No alert is shown for a dropout that short, by design.
+  (Dec 6: the same cause as segment 4, a fault-avoidance reset the MDPS did not register; see "Dec 6" below.)
+- Segment 4, second orange mark: a left turn with the car steering, wheel at 93 degrees and full torque, just after
+  StarPilot's own fault-avoidance cut above 85 degrees. The MDPS faulted for 0.2 s (chime and a small banner).
+  Steering came back after 0.2 s but, by the safety rate limit, torque ramps back up over about 1.3 s; meanwhile the
+  wheel unwound from 94 to 63 degrees and the driver took over. Always On Lateral stayed on. The Hyundai car
+  controller (and its fault avoidance) is StarPilot's, unchanged. (Dec 6: not a limit of the power steering after
+  all: the MDPS missed the reset before it; fixed, see "Dec 6" below.)
+
+Where the shipped tune is still behind StarPilot (simulator, the constants in `sonata_shaping.py` re-scored on their
+own: same score as the tuning run, 28 of 224 areas behind). Not about turns or curves: 1-5 mph straight back-and-forth
++9.2 % and center error +0.03 %; 45-65 mph lane change unasked wobble +4.5 % and 65+ mph +0.6 %. The other 24 are
+turns and curves, mostly turn exits (65+ mph curve exit lag +9.3 %, 20-30 mph curve exit lag +8.4 % and exit excess
++4.6 %, 10-20 mph turn exit lag +1.9 % and exit excess +1.5 %, 65+ mph curve exit excess +1.3 %, 45-65 mph +0.6 %) and
+slow curves and turns (1-5 mph curve back-and-forth +5.0 %; 10-15 mph curve drift +4.0 %, back-and-forth +3.0 %,
+center error +2.1 %, tracking +1.4 %; 27-35 mph curve tracking +1.6 %; 10-20 mph turns running wide +2.2 %), and ten
+more under 1.2 %.
+
+## Dec 6: steering kept through long turns past 90 degrees (route 13 segment 4)
+
+Owner: "for route 13 segment 4, what can we do to prevent it from stopping the steering again like that? it should
+continue steering". Everything below was read from the drive logs in the browser; nothing was downloaded.
+
+What happened. Past 90 degrees the car's power steering (MDPS) faults once the steering request has been held for
+about a second. StarPilot (as openpilot) avoids that: past 85 degrees it sends two frames without the request bit
+every 0.91 s, which resets the MDPS timer, and the MDPS confirms each reset it registers (ToiActive off and FailStat
+on for about two frames). On route 13 segment 4 the MDPS did not register the reset at 281.6 s, so its timer kept
+running and it faulted 0.93 s later (282.5 s, wheel at 93-94 degrees). Segment 1 (84.3 s, wheel at 227 degrees) was
+the same: a reset it did not register, then a 0.17 s fault 0.1 s later.
+
+What decides it. Every saved drive was read (112 routes; 39 had resets, 1,532 resets in all, on every branch driven:
+besttest, best, chat, Dom and StarPilot `testing`). What matters is the time between the reset's second frame and
+the frame after it, as openpilot published them (`sendcan`):
+- 9 ms or more: 1,026 resets, none missed (273 of them at 12 ms or more, all confirmed). The only 2 faults there came
+  on route `00000004` (StarPilot `testing`, Nov 19), where openpilot ran slow and the resets came 0.98 s apart, after
+  the timer had already run out.
+- 7 to 9 ms: 481 resets, 13 missed, and every one of the 13 was followed by a fault (0.16-0.18 s of ToiFlt): within
+  0.4 s in 12 of them, and 0.93 s later on route 13 segment 4.
+- Under 7 ms: 25 resets, none missed (too few to say anything).
+Missed resets by branch: besttest 4, Dom 5, chat 2, best 1, StarPilot `testing` 1 (plus route 04's two). besttest
+does not make short gaps more likely: 34.8 % of resets had a gap under 9 ms on besttest and on StarPilot `testing`
+alike (median gap 9.8 and 9.9 ms). StarPilot's fault avoidance is the same from Oct 14 to today (`testing` at
+b997e7d08), and besttest's copy is identical to it. The misses are not spread evenly over time, though: see
+"Dec 6 (later)" (the "same chance on StarPilot" said here first was wrong).
+
+Fix (`opendbc/car/hyundai/reset_pulse_pacing.py`; Sonata Hybrid only, not CAN FD cars): the frame right after a reset
+is handed to card no sooner than 12.5 ms after the reset's second frame. A frame that is already that late does not
+wait; the wait is never more than 12.5 ms, only for that one frame, and so only about once every 0.91 s in a turn
+past 85 degrees. Nothing else changes: every byte sent, the reset schedule (89 frames with the request, 2 without),
+panda's safety rules (at most one reset per 89 frames and 810 ms, unchanged) and every other car. Tests:
+`opendbc/car/hyundai/tests/test_reset_pulse_pacing.py` (14: with route 13's timings the frame 8.3 ms after the reset
+now waits 4.2 ms; a 400-frame turn at 95 degrees sends byte-for-byte the same frames on the same schedule; other cars
+and turns under 85 degrees never wait; 7 of the tests fail on the old controller). The Hyundai and safety suites give
+the same results as before (the 110 failures there fail the same way without the change: test environment).
+
+What it cannot fix: a drive like route 04, where openpilot's loop ran slow and the resets came 0.98 s apart. Sending
+resets more often than every 89 frames and 810 ms would break panda's safety limits, which stay as they are.
+
+Not yet confirmed on the car. The check is the first drive with a long turn past 90 degrees: in its log every reset
+must show the MDPS confirmation, no fault may follow one, and every gap after a reset must be 12.5 ms or more.
+
+## Dec 6 (later): StarPilot 7.0 testing had stopped missing them
+
+Owner: "upstream fixed it before 7.0 was released (i was testing 7.0 release and this was a common issue i encountered
+but it was fixed. these issues came back after you made changes). i just want steering to continue and not actually
+disengage or give up while turning".
+
+The logs agree: the misses went away on StarPilot 7.0 testing and came back on best, chat and besttest. Resets with a
+gap under 9 ms after them (the only ones that ever missed), missed / total:
+- Dom, Nov 8-14: 0 of 92.
+- Dom, Nov 15-18: 5 of 73.
+- StarPilot `testing` Nov 19-21 (0.11.3 / 7.0.1): 1 of 47.
+- StarPilot `testing` Nov 22-29 (7.0.2 / 7.0.3): 0 of 123.
+- best, chat and besttest, Dec 1-5: 7 of 170.
+With a gap of 9 ms or more: 0 missed of 1,024, in every one of these periods.
+
+What changed is not found. Not StarPilot's reset code (identical in all of them), not the timing (the same share of
+short gaps throughout), and not a setting: the settings saved in each drive's log were compared, and nothing that
+touches steering changed around Nov 15, Nov 22 or Dec 1 apart from the steering controller. Every drive used the
+default controller: on StarPilot that is StarPilot's Sonata Hybrid policy, on best, chat and besttest the Sonata
+controller. At short-gap resets the Sonata controller more often asked for little or no torque (zero at 18 % of them,
+StarPilot 3 %: below 20 mph it lets go of torque against the driver's push), and those missed more often (3 of 22 at
+zero torque, 2 of 49 above 300), but these counts are too small to name it the cause, and Dom (StarPilot's policy)
+had its own spell of misses on Nov 15-18. best on Dec 3 (Nov 29 Hyundai code and panda firmware, Sonata controller)
+missed none of its 32 short-gap resets.
+
+Why the fix covers it anyway. Inside the spells with misses (Dom Nov 15-18; best, chat, besttest Dec 1-5) a gap of
+9 ms or more never missed: 0 of 532 (0 of 131 at 12 ms or more), against 12 of 243 under 9 ms. On best, chat and
+besttest the long-gap resets included every condition the short-gap misses had: 62 at zero torque, 178 under 100,
+215 with the driver pressing the wheel, 131 with torque against the turn; none missed. Whatever made those spells
+worse acted only on short gaps, and the fix removes short gaps (12.5 ms).
+
+Why the steering gave up for over a second on route 13. During the 0.15 s fault openpilot itself stops steering
+(lateral control off, torque 0; StarPilot and openpilot do the same). When the fault clears, torque may only rise by
+3 units per frame (panda's limit), so it takes about 1.3 s to get back to full torque; the wheel unwound from 94 to 72
+degrees in the first 0.2 s. That recovery is unchanged (panda's limits stay as they are); keeping the fault from
+happening is what keeps the steering on.
+
+Automatic Turn Initiation (owner, Dec 6: "i dont want auto turn initation on at all, it should respect the galaxy
+toggle (currently off)"). The drive logs show the old boot bug at work: route 13 started with it off and route 14,
+on the same build minutes later, started with it on (also best route 2 on Dec 3, after route 1 had it off). That
+build predates the Dec 5 (night) fix. The one-time "turn it off once" step added in that fix is now removed as well,
+because it could overrule a Galaxy choice made before the first start of the new build: nothing in besttest writes
+the setting now (`sonata_turn_initiation.py` deleted; controlsd's turn-initiation code is StarPilot's again). It is
+off unless turned on in Galaxy (Lane Change > Automatic Turn Initiation; StarPilot's default is off), survives
+reboots, and every automatic turn request (signal turns and route turns in modeld, the turn admission in controlsd)
+goes through that one toggle. Tests (`starpilot/lateral/tests/test_sonata_turn_assist.py`): starting controls leaves
+the saved value as it is, on or off, with each controller (failed on the old code: it switched a saved "on" to off);
+the choice survives reboots; with it off no automatic turn is requested for either signal.

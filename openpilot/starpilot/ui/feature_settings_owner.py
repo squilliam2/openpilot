@@ -30,7 +30,7 @@ from openpilot.starpilot.longitudinal.accel_profile import A_CRUISE_MAX_VALS_TRA
 from openpilot.starpilot.longitudinal.profile_runtime import TRAFFIC_CRUISE_BRAKE_MAGNITUDE
 from openpilot.starpilot.longitudinal.lead_approach_runtime import KEY as LEAD_APPROACH_KEY
 from openpilot.starpilot.longitudinal.lead_takeoff_preferences import KEY as LEAD_TAKEOFF_KEY
-from openpilot.starpilot.longitudinal.encouragement import BOOST_KEYS, KEY as NUDGE_KEY
+from openpilot.starpilot.longitudinal.encouragement import BOOST_DEFAULT_PERCENT, BOOST_KEYS, BOOST_STRENGTH_KEYS, KEY as NUDGE_KEY, MAX_BOOST_PERCENT
 from openpilot.starpilot.longitudinal.downhill_coast import KEY as DOWNHILL_KEY, SURPLUS_KEY
 from openpilot.selfdrive.car.cruise import LOW_SPEED_CRUISE_ON_SET
 from openpilot.starpilot.longitudinal.planner_selection import KEY as PLANNER_SELECTION_KEY, save_selection
@@ -778,13 +778,29 @@ class FeatureSettingsOwner:
       valid, number = False, MAX_SETTING
     strength = (MAX_SETTING - number) * 100 / (MAX_SETTING - MIN_SETTING)
     allowed = configurable and self.authority("torque") and capability is not None
+    reason = "Reduces small steering corrections on highways above about 40 mph. 0% is off; higher values add more smoothing."
+    if capability is not None and self._sonata_controller_selected():
+      # controlsd runs the Sonata controller at full highway gain (its own near-center smoothing replaces this).
+      allowed = False
+      reason = "Not used by the Sonata controller, which has its own near-center smoothing. Your saved value is kept for the other controllers."
     return FeatureRow(KEY, "Highway Smoothing", f"{strength:.0f}" if valid else "Invalid saved value", raw,
                       step=1.0 if valid else 0., minimum=0., maximum=100., unit="%",
                       available=allowed and (valid or self.authority("parked_preferences") and self._readable(KEY)),
                       repair_value="0" if not valid else "", default_value="0",
                       vehicle_fingerprint=self.vehicle_fingerprint(), capability=capability,
-                      reason="Reduces small steering corrections on highways above about 40 mph. 0% is off; higher values add more smoothing.",
+                      reason=reason,
                       level=SettingLevel.ADVANCED)
+
+  def _sonata_controller_selected(self) -> bool:
+    from openpilot.starpilot.lateral.controller_selection import (
+      DOCUMENT_KEY as SELECTION_KEY, MAX_DOCUMENT_BYTES, ControllerMode, selection_from_bytes,
+    )
+    try:
+      cp = self.vehicle_params()
+      raw, readable = self._read_saved(SELECTION_KEY, MAX_DOCUMENT_BYTES)
+      return cp is not None and readable and selection_from_bytes(cp, raw).mode == ControllerMode.SONATA
+    except (AttributeError, OSError, TypeError, ValueError):
+      return False
 
   def _apply_highway_smoothing(self, request: FeatureSettingsRequest) -> bool:
     from openpilot.selfdrive.controls.lib.highway_correction_gain import KEY, MAX_SETTING, MIN_SETTING
@@ -1332,9 +1348,14 @@ class FeatureSettingsOwner:
       allowed = configurable and system_long
       name = page.title()
 
-      rows.append(self._number_row(BOOST_KEYS[page], "End to End Boost Strength",
-                                   allowed and self._value(PLANNER_SELECTION_KEY)[0] == "1",
-                                   level=SettingLevel.ADVANCED))
+      boost = self._number_row(BOOST_STRENGTH_KEYS[page], "End to End Boost Strength",
+                               allowed and self._value(PLANNER_SELECTION_KEY)[0] == "1", level=SettingLevel.ADVANCED)
+      if boost.source is None:
+        legacy = self._finite(self._raw(BOOST_KEYS[page]))
+        if legacy is not None:
+          percent = legacy * BOOST_DEFAULT_PERCENT[page] / 100.0 if 0.0 <= legacy <= MAX_BOOST_PERCENT else 0.0
+          boost = replace(boost, value=str(round(percent, 3)))
+      rows.append(boost)
       health = read_profile_health(self.params)
       for suffix, label in (
         ("Follow", "Low-speed follow"), ("FollowHigh", "High-speed follow"),
@@ -1650,7 +1671,7 @@ class FeatureSettingsOwner:
         return False
       if key == "ForceStopDistanceOffset" and self._value("ForceStops")[0] != "1" and not (reset_default and float(request.value) == float(self._default(key))):
         return False
-      if key in BOOST_KEYS.values() and self._value(PLANNER_SELECTION_KEY)[0] != "1":
+      if key in (*BOOST_STRENGTH_KEYS.values(), BOOST_KEYS["traffic"]) and self._value(PLANNER_SELECTION_KEY)[0] != "1":
         return False
       if key in (DOWNHILL_KEY, SURPLUS_KEY) and (self._value(PLANNER_SELECTION_KEY)[0] != "1" or
           key == SURPLUS_KEY and self._value(DOWNHILL_KEY)[0] != "1"):
