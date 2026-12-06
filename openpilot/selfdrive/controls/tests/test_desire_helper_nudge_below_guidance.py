@@ -136,6 +136,40 @@ def test_turn_signaled_at_a_stop_does_not_arm_when_lateral_control_returns(left)
   assert all(state == S.off for state, _ in observed)
 
 
+@pytest.mark.parametrize('left', [True, False])
+@pytest.mark.parametrize('steering_from_mph', [0.7, 8, 15])
+def test_turn_signaled_at_a_stop_stays_a_turn_whenever_steering_comes_back(left, steering_from_mph):
+  # Steering can come back after the car passes the 5 mph minimum (a lateral pause, a fault clearing). A signal that
+  # was already on is still the turn it was switched on for: no prompt, and pushing into the turn changes no lane.
+  signal = {'leftBlinker': left, 'rightBlinker': not left}
+  h = helper()
+  observed = []
+  for tick in range(100):
+    mph = tick * 0.25
+    state = car(**signal, vEgo=mph * CV.MPH_TO_MS, steeringPressed=tick >= 25, steeringAngleDeg=3.0,
+                steeringTorque=150.0 if left else -150.0)
+    h.update(state, mph >= steering_from_mph, 1.0, automatic_turns=False)
+    observed.append((h.lane_change_state, h.desire))
+  assert all(o == (S.off, D.none) for o in observed)
+
+
+@pytest.mark.parametrize('left', [True, False])
+@pytest.mark.parametrize('steering_from_mph', [22, 30])
+def test_from_20_mph_a_held_signal_when_steering_comes_back_behaves_as_on_starpilot(left, steering_from_mph):
+  # From 20 mph the Sonata uses StarPilot's own rule: a signal already on when steering comes back shows the prompt.
+  signal = {'leftBlinker': left, 'rightBlinker': not left}
+  sonata, starpilot = helper(), helper(nudge=False)  # nudge=False is StarPilot's own path
+  for tick in range(160):
+    mph = tick * 0.25
+    state = car(**signal, vEgo=mph * CV.MPH_TO_MS)
+    active = mph >= steering_from_mph
+    for h in (sonata, starpilot):
+      h.update(state, active, 1.0, automatic_turns=False)
+    if mph >= 20:
+      assert (sonata.lane_change_state, sonata.desire) == (starpilot.lane_change_state, starpilot.desire)
+  assert sonata.lane_change_state == S.preLaneChange
+
+
 def test_serialized_speed_prompts_at_five_mph():
   state = CarState.new_message(canValid=True, vEgo=5 * CV.MPH_TO_MS)
   assert state.vEgo < 5 * CV.MPH_TO_MS  # The wire rounds this value down.
@@ -145,22 +179,46 @@ def test_serialized_speed_prompts_at_five_mph():
   assert run(h, [state.as_reader()], automatic_turns=False)[-1] == (S.preLaneChange, D.none)
 
 
-@pytest.mark.parametrize('cancel', [
-  {'rightBlindspot': True},
-  {'steeringPressed': True, 'steeringTorque': 150.0},
-  {'rightBlinker': False, 'leftBlinker': True},
-  {'leftBlinker': True},
-  {'canValid': False},
-])
-@pytest.mark.parametrize('mph', [12, 45])
-def test_sonata_drops_the_lane_change_desire_when_conditions_change(cancel, mph):
+def start_right_lane_change(h, mph):
   signal = {'rightBlinker': True, 'vEgo': mph * CV.MPH_TO_MS}
-  h = helper()
   run(h, [car(**signal)], automatic_turns=False)
   run(h, [car(**signal, steeringPressed=True, steeringTorque=-150.0)], automatic_turns=False)
   assert h.desire == D.laneChangeRight
-  assert run(h, [car(**(signal | cancel))], automatic_turns=False)[-1] == (S.off, D.none)
-  assert run(h, [car(**signal, steeringPressed=True, steeringTorque=-150.0)] * 2, automatic_turns=False)[-1] == (S.off, D.none)
+  return signal
+
+
+@pytest.mark.parametrize('change', [
+  {'rightBlindspot': True},
+  {'steeringPressed': True, 'steeringTorque': 150.0},
+  {'rightBlinker': False, 'leftBlinker': True},
+  {'canValid': False},
+])
+@pytest.mark.parametrize('mph', [12, 45])
+def test_a_started_lane_change_carries_on_as_on_starpilot(change, mph):
+  # Owner, Dec 6: Codex's mid-change cancels are removed. A car entering that side's blind spot, the driver steering
+  # against it, the signal moving to the other side or a CAN error frame does not stop a lane change already started.
+  helpers = [helper()] + ([helper(nudge=False)] if mph >= 20 else [])  # nudge=False is StarPilot's own path
+  for h in helpers:
+    signal = start_right_lane_change(h, mph)
+    assert run(h, [car(**(signal | change))] * 5, automatic_turns=False) == [(S.laneChangeStarting, D.laneChangeRight)] * 5
+
+
+def test_hazards_end_a_lane_change_only_below_20_mph_as_on_besttest():
+  # Hazards are not a single turn signal, so below 20 mph besttest's "signal switched off" rule ends the lane change;
+  # above it the lane change carries on, as on StarPilot.
+  for mph, expected in ((12, (S.off, D.none)), (45, (S.laneChangeStarting, D.laneChangeRight))):
+    h = helper()
+    signal = start_right_lane_change(h, mph)
+    assert run(h, [car(**(signal | {'leftBlinker': True}))], automatic_turns=False)[-1] == expected
+
+
+@pytest.mark.parametrize('mph', [12, 45])
+def test_a_detected_blind_spot_still_stops_a_lane_change_from_starting(mph):
+  for h in [helper()] + ([helper(nudge=False)] if mph >= 20 else []):
+    signal = {'rightBlinker': True, 'rightBlindspot': True, 'vEgo': mph * CV.MPH_TO_MS}
+    run(h, [car(**signal)], automatic_turns=False)
+    nudge = car(**signal, steeringPressed=True, steeringTorque=-150.0)
+    assert all(desire == D.none for _, desire in run(h, [nudge] * 10, automatic_turns=False))
 
 
 @pytest.mark.parametrize('blocked', ['turning', 'away', 'blindspot', 'below_minimum'])

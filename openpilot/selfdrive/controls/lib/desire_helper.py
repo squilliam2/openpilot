@@ -84,8 +84,7 @@ class DesireHelper:
     else:
       below_lane_change_speed = v_ego < minimum_speed
 
-    lateral_available = lateral_active and (not self.nudge_below_guidance or getattr(carstate, 'canValid', True))
-    if not self.policy.enabled or not lateral_available or below_lane_change_speed or self.lane_change_timer > LANE_CHANGE_TIME_MAX:
+    if not self.policy.enabled or not lateral_active or below_lane_change_speed or self.lane_change_timer > LANE_CHANGE_TIME_MAX:
       self.lane_change_state = LaneChangeState.off
       self.lane_change_direction = LaneChangeDirection.none
       self.lane_change_timer = 0.0
@@ -159,13 +158,13 @@ class DesireHelper:
       elif self.lane_change_state == LaneChangeState.laneChangeStarting:
         self.lane_change_timer += DT_MDL
 
-        left = self.lane_change_direction == LaneChangeDirection.left
-        blindspot = carstate.leftBlindspot if left else carstate.rightBlindspot
-        opposite_torque = carstate.steeringPressed and (carstate.steeringTorque < 0 if left else carstate.steeringTorque > 0)
-        signal_changed = one_blinker and signal_direction != self.lane_change_direction
-        hazards = carstate.leftBlinker and carstate.rightBlinker
-        low_speed_signal_cancelled = v_ego < self.guidance_speed() and not one_blinker
-        if self.nudge_below_guidance and (blindspot or opposite_torque or signal_changed or hazards or low_speed_signal_cancelled):
+        # Once started, a lane change is not cancelled by a car entering the blind spot, the driver steering against it
+        # or the signal moving sides, as on StarPilot (owner, Dec 6). StarPilot already refuses to start one toward a
+        # detected blind spot.
+        if self.nudge_below_guidance and v_ego < self.guidance_speed() and not one_blinker:
+          # Below 20 mph the first push of a driver starting an intersection turn can still look like a nudge. The
+          # signal switching off (the stalk cancels as the wheel comes back after the turn) ends the lane change, so
+          # it is never carried into the road after the turn.
           self.lane_change_state = LaneChangeState.off
           self.lane_change_direction = LaneChangeDirection.none
           self.lane_change_timer = 0.0
@@ -178,8 +177,9 @@ class DesireHelper:
             self.lane_change_state = LaneChangeState.off
             self.lane_change_direction = LaneChangeDirection.none
 
-    # A signal held from a stop can be for an intersection turn. Remember it even before Sonata steering is available.
-    self.prev_one_blinker = one_blinker and (self.nudge_below_guidance or lateral_available)
+    # A signal held from a stop can be for an intersection turn. Below 20 mph the Sonata remembers it even before
+    # steering is available, so it never becomes a lane-change prompt; from 20 mph this is StarPilot's own rule.
+    self.prev_one_blinker = one_blinker and (lateral_active or (self.nudge_below_guidance and v_ego < self.guidance_speed()))
 
     self.desire = log.Desire.none
     if self.lane_change_state == LaneChangeState.laneChangeStarting:

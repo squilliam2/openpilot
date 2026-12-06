@@ -923,3 +923,47 @@ reboots, and every automatic turn request (signal turns and route turns in model
 goes through that one toggle. Tests (`starpilot/lateral/tests/test_sonata_turn_assist.py`): starting controls leaves
 the saved value as it is, on or off, with each controller (failed on the old code: it switched a saved "on" to off);
 the choice survives reboots; with it off no automatic turn is requested for either signal.
+
+## Dec 6 (afternoon): Codex's `chat` checked and brought to besttest; lane changes as StarPilot's from 20 mph
+
+Owner: "i had codex audit the besttest branch and had it pushed to the "Chat" branch. it fixed some things and merged
+with upstream. analyze/verify/test the fixes and see if anything else warrants a fix", then "the fixes you said you made
+can be pushed to besttest", "yes remove them" (Codex's mid-change lane-change cancels) and "if what codex said is true
+then push it".
+
+What besttest now holds. Old besttest (47ad6e6b7), StarPilot `testing` up to 951286d49 (29 commits), Codex's two
+commits on `chat` (7ff1e1d52, 0480da38e) and this one. Redoing the besttest + StarPilot merge without Codex conflicts
+only in `prebuilt.json`, and Codex's result differs from it only in the files Codex set out to change, so nothing of
+besttest was lost. pandad, panda and every opendbc safety source (tests aside) are byte-identical to StarPilot's.
+Codex's other edits read through: the bookmark alert now copies the stock event's alert (same text and 1.5 s), the
+`modeld.py` source hash matches the merged file, and the rest are tests.
+
+Reset pulse hold (Codex, kept). Card waits to publish the frame after a pulse until 12.5 ms after it published the
+pulse's second frame, also when card marks either frame invalid (pandad sends sendcan whatever the valid flag). Codex's
+card test drives card's own control update with a Sonata Hybrid on stock cruise at 95 degrees; three of its four cases
+fail on Codex's first version (7ff1e1d52), which skipped the hold for invalid frames. Still to see on the car: every
+reset acknowledged on a turn past 90 degrees.
+
+Lane changes.
+- Minimum speed. StarPilot `testing` has the Galaxy slider (5 mph default), but its hidden Turn Signal Guidance (added
+  and turned on by default Oct 22, 9b1bbf7d2 and 5ac0bbab4; no Galaxy switch) lifts every lane change to at least
+  20 mph: run with the default settings, StarPilot's own code gives no prompt and no lane change at 6, 12 or 19 mph and
+  both at 20. That is why the Sonata has its own rule below 20 mph (owner, Dec 5: "i just want lane changes to still
+  work above 5 mph like my slider says"): the slider is the minimum, a fresh signal at or above it shows "Steer ... to
+  Start Lane Change" and a nudge changes lanes. Below 20 mph only, the nudge counts with the wheel within 10 degrees of
+  straight, and switching the signal off (or the hazards on) ends the lane change.
+- Removed (owner): Codex's cancels of a lane change already started when a car enters that side's blind spot, the
+  driver steers against it, the signal moves sides, the hazards come on above 20 mph, or CAN goes invalid. StarPilot
+  has none of them; it refuses to start a lane change toward a detected blind spot, which stays. The owner checks
+  before nudging, and the cancels could stop a lane change halfway (once mostly across, that side's sensor watches the
+  next lane over; a firm grip as the car moves over reads as steering against it).
+- Held signal. A signal already on before the minimum speed is a turn: it never becomes a prompt, and a new signal is
+  needed for a lane change (StarPilot does the same at its own minimum). Below 20 mph the Sonata remembers that signal
+  even while steering is not yet active (Codex's rule), so a turn signalled at a stop stays a turn however late steering
+  comes on; from 20 mph StarPilot's own rule applies, so a signal on when steering comes back shows the prompt there,
+  as on StarPilot.
+- Tests (`selfdrive/controls/tests/test_desire_helper_nudge_below_guidance.py`): a started lane change carries on at
+  12 and 45 mph through each of those events, the same as StarPilot's own code path at 45 (fail with Codex's cancels);
+  hazards end it at 12 mph only; a detected blind spot still blocks the start at 12 and 45; a turn signalled at a stop
+  stays a turn with steering coming on at 0.7, 8 or 15 mph (8 and 15 fail with StarPilot's line); from 20 mph a held
+  signal behaves exactly as on StarPilot (fails with Codex's line).
