@@ -1034,3 +1034,7 @@ supports more turn than its action asks for; filtered, and faded in from the low
 `modeld.py` and `car/volkswagen/model_smoothing.py` are StarPilot's byte for byte; the FLM source-hash pins (`producer_clock_equivalence.py` and
 `test_upstream_producer_transport.py`) name their new hashes. `test_sonata_dec5_fixes.py` now allows StarPilot's creeping-turn
 gate `sm.all_checks(["carState", "carControl"])` and still fails on any other frequency check in modeld's main().
+
+Then StarPilot 9a39e13cb (3 more commits): AGNOS 20.8.3, which ships the tuned software renderer, and Galaxy's local
+routes list shows the newest routes first when the scan is capped. `drive_history.py` merged without conflict; its
+tests pass (11), and the Galaxy suite fails the same 18 tests on plain StarPilot in this test setup.
