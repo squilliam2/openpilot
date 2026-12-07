@@ -108,6 +108,7 @@ jobs:
         timeout-minutes: 1
         run: |
           node openpilot/starpilot/galaxy/tests/test_flm_training_results.mjs
+          node openpilot/starpilot/galaxy/tests/test_flm_report_omissions.mjs
           node openpilot/starpilot/galaxy/tests/test_flm_tracking_results.mjs
           node openpilot/starpilot/galaxy/tests/test_flm.mjs
           node openpilot/starpilot/galaxy/tests/test_tuning_editor.mjs

@@ -967,3 +967,46 @@ Lane changes.
   hazards end it at 12 mph only; a detected blind spot still blocks the start at 12 and 45; a turn signalled at a stop
   stays a turn with steering coming on at 0.7, 8 or 15 mph (8 and 15 fail with StarPilot's line); from 20 mph a held
   signal behaves exactly as on StarPilot (fails with Codex's line).
+
+## Dec 6 (night): Codex's `chat` 630d51ae on besttest; StarPilot 0c955879c; Auto Tune report; routes 15 and 16
+
+besttest now carries Codex's `chat` 630d51ae: StarPilot `testing` through 44286de23 (on-road UI draw time and frame
+pacing, Boost and border animation, stop signs kept when a rolling lead clears the line, alert subtitles), lane
+changes as StarPilot's, and the Auto Tune report fix below. Then StarPilot 0c955879c (confirmed updates back up
+conflicting untracked files); one conflict, the prebuilt receipt, recomputed.
+
+Lane changes. The owner (Dec 6): "Lane changes still didn't work under 20 mph so it's whatever now, just make it
+like upstream". `selfdrive/controls/lib/desire_helper.py` and `selfdrive/modeld/modeld.py` are StarPilot's files
+byte for byte; `test_desire_helper_nudge_below_guidance.py` is gone. With StarPilot's hidden Turn Signal Guidance on
+(its default), lane changes start from 20 mph or the Galaxy minimum, whichever is higher. The FLM source-hash table
+(`producer_clock_equivalence.py`) pins modeld.py's new hash (Codex); it is only read by a private FLM experiment the
+driving code never calls, but `test_upstream_producer_transport.py` fails when it is stale.
+
+Auto Tune "The device returned an unsupported training report." The Galaxy page checks every field of the device's
+report and refused all of it when one field failed. The device's own limits are looser in places (texts 512 bytes
+vs the page's 500 characters, keys 96 vs 80 characters, lists and nesting the page limits to 16 items and two
+levels). Which field failed on this car is not known: the live report needs a Galaxy sign-in. Now
+(`trainingReportForDisplay`, Codex, extended here): unreadable parts are left out and the rest is shown; single
+detail fields, the learning preference, saved tune history, history rows and live tracking views each go alone,
+except the four suggestion fields, which refer to each other and go together. A notice on every tab but Live plots
+names what was left out ("Some parts of the device report could not be read and are hidden: ..."): that name is
+the field to fix on the device. What is shown still passes the original strict check; a report whose core
+(version, status, reason, progress, fit, application) is malformed is still refused with the old message.
+Tests: galaxy/tests/test_flm_report_omissions.mjs (in the flm-offroad workflow) and test_flm_ux_browser.mjs.
+
+Route 16 (Dec 6 evening, besttest 997fd5b0c): ten "TAKE CONTROL IMMEDIATELY / Driving Model Lagging" alerts,
+segments 5 to 9. The alert fires when modeld's filtered frame-drop rate passes 1 % (comma's own threshold, same in
+StarPilot); each was a frame the model finished too late (47-49 ms of the 50 ms budget). Not this fork's code:
+- Route 15, the same commit four hours earlier: model 39-40 ms per frame for all 27 segments, no alert. No alert
+  on any drive since Nov 29 either (14 drives).
+- Route 16 from about two minutes in: card, selfdrived, modeld, controlsd and the driver-monitoring model all got
+  slower at once for the rest of the drive (model 41 -> 45 ms); modeld waited on the GPU (20 ms of CPU inside 47 ms).
+  Temperatures normal (37-70 C), memory 61 %. The logs record no CPU or GPU clock.
+- Jetlink (StarPilot's phone/Jetson model link) logged "no phone dialed in, retrying" all drive on route 16, so
+  the comma ran the model itself. Route 15 logged exactly the same all drive and ran at 39-40 ms with no lag, so
+  Jetlink does not explain the difference.
+What made the device slower on route 16 is not visible in the logs.
+
+Steering past 90 degrees (the Dec 6 reset-pulse pacing): route 15 had 25 turns past 90 degrees with steering
+active, up to 420 degrees of wheel and 8 s long (8,480 carState frames past 90 degrees with steering active), and
+no steering fault in any of the drive's 156,531 carState frames.

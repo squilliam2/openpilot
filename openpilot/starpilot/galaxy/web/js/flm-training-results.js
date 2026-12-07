@@ -51,7 +51,7 @@ export function validTrainingResults(value) {
   if (!value || value.version !== 1 || !Array.isArray(value.history) || value.history.length > 20) return false
   if (value.preference !== undefined && !validLearningPreference(value.preference)) return false
   if (value.savedHistory !== undefined && !validSavedHistory(value.savedHistory)) return false
-  if (!value.history.every(row => row && text(row.time, 80) && text(row.status, 64) && reportReason(row.reason) && typeof row.applied === "boolean")) return false
+  if (!value.history.every(validHistoryRow)) return false
   const row = value.current
   if (row === null) return true
   if (!row || typeof row.fresh !== "boolean" || !Number.isFinite(row.ageSeconds) || row.ageSeconds < 0 ||
@@ -67,23 +67,43 @@ export function validTrainingResults(value) {
     Object.keys(row.details).length <= 64 && Object.entries(row.details).every(([key, item]) => detailValid(key, item))
 }
 
-export function trainingReportForDisplay(value) {
-  if (validTrainingResults(value)) return { report: value, omittedDetails: false }
-  const current = value?.current
-  if (!record(current?.details)) return null
-  const entries = Object.entries(current.details)
-  if (entries.length > 64) return null
-  const valid = entries.filter(([key, item]) => detailValid(key, item))
-  if (valid.length === entries.length) return null
+const validHistoryRow = row => !!row && text(row.time, 80) && text(row.status, 64) && reportReason(row.reason) && typeof row.applied === "boolean"
 
-  const details = Object.fromEntries(valid)
-  const recommendationFields = ['Recorded coordinate recommendations', 'Recorded suggestion sources',
-    'Recorded suggestion assessments', 'Recorded route suggestions']
-  if (recommendationFields.some(key => Object.hasOwn(current.details, key) && !Object.hasOwn(details, key))) {
-    for (const key of recommendationFields) delete details[key]
+// One unreadable optional part must not hide the whole report (owner, Dec 6: "The device returned an unsupported
+// training report"). Parts that fail their own checks are left out and listed in `omitted`, so the page can name them
+// and the device side can be fixed; what remains always passes validTrainingResults unchanged. A report whose core
+// (version, status, reason, progress, fit, application) is malformed is still refused: null.
+export function trainingReportForDisplay(value) {
+  if (validTrainingResults(value)) return { report: value, omittedDetails: false, omitted: [] }
+  if (!record(value) || value.version !== 1 || !Array.isArray(value.history)) return null
+  const report = { ...value }, omitted = []
+  if (report.preference !== undefined && !validLearningPreference(report.preference)) { delete report.preference; omitted.push('Learning preference') }
+  if (report.savedHistory !== undefined && !validSavedHistory(report.savedHistory)) { delete report.savedHistory; omitted.push('Saved tune history') }
+  const history = report.history.filter(validHistoryRow).slice(0, 20)
+  if (history.length !== report.history.length) omitted.push('Earlier results')
+  report.history = history
+  const current = value.current
+  if (record(current)) {
+    const row = report.current = { ...current }
+    for (const [key, valid, label] of [['tracking', validTrackingResults, 'Live tracking'],
+      ['trackingValues', validTrackingValues, 'Live tracking values'], ['trackingPlot', validTrackingPlot, 'Live tracking plot']])
+      if (row[key] !== undefined && row[key] !== null && !valid(row[key])) { delete row[key]; omitted.push(label) }
+    if (record(current.details)) {
+      const details = {}
+      for (const [key, item] of Object.entries(current.details)) {
+        if (Object.keys(details).length < 64 && detailValid(key, item)) details[key] = item
+        else omitted.push(String(key).slice(0, 80))
+      }
+      // The suggestion fields refer to each other: when one is unreadable, all of them are left out together.
+      const recommendationFields = ['Recorded coordinate recommendations', 'Recorded suggestion sources',
+        'Recorded suggestion assessments', 'Recorded route suggestions']
+      if (recommendationFields.some(key => Object.hasOwn(current.details, key) && !Object.hasOwn(details, key))) {
+        for (const key of recommendationFields) if (Object.hasOwn(details, key)) { delete details[key]; omitted.push(key) }
+      }
+      row.details = details
+    } else if (current.details !== undefined) { delete row.details; omitted.push('Report details') }
   }
-  const report = { ...value, current: { ...current, details } }
-  return validTrainingResults(report) ? { report, omittedDetails: true } : null
+  return omitted.length && validTrainingResults(report) ? { report, omittedDetails: true, omitted } : null
 }
 export function validSavedHistory(value) {
   return keysAre(value, ['status', 'historicalOnly', 'profiles']) && ['readable', 'unavailable'].includes(value.status) &&
