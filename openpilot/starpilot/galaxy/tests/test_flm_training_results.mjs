@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { parkedAnalysisProgress, validTrainingResults, trainingSummary, detailText, learningReason, offroadView, tunerStatus, SURFACE_NAMES, FRICTION_NAMES, surfaceRows, offroadCoordinateEvidence, UNSUPPORTED_TRAINING_REPORT } from "../web/js/flm-training-results.js"
+import { parkedAnalysisProgress, trainingReportForDisplay, validTrainingResults, trainingSummary, detailText, learningReason, offroadView, tunerStatus, SURFACE_NAMES, FRICTION_NAMES, surfaceRows, offroadCoordinateEvidence, UNSUPPORTED_TRAINING_REPORT } from "../web/js/flm-training-results.js"
 
 const report = () => ({ version: 1, current: { fresh: true, ageSeconds: .1, enabled: true,
   status: "collecting", reason: "independent_evidence", progress: { samples: 140, blocks: 3, requiredBlocks: 16 },
@@ -63,6 +63,24 @@ completed.current.details = {
     'turn_in_boost_right', 'unwind_taper_right'].map(name => [name, .005, 9, 'controller_native_checks_not_passed']),
 }
 assert(validTrainingResults(completed))
+const unfamiliarDetail = structuredClone(completed)
+unfamiliarDetail.current.details['Recorded steering response'] = { version: 2 }
+assert(!validTrainingResults(unfamiliarDetail))
+const display = trainingReportForDisplay(unfamiliarDetail)
+assert.equal(display.omittedDetails, true)
+assert.equal(offroadView(display.report).samples, 241573)
+assert.equal(offroadView(display.report).suggestions.length, 5)
+const malformedCore = structuredClone(unfamiliarDetail)
+malformedCore.current.progress.samples = -1
+assert.equal(trainingReportForDisplay(malformedCore), null)
+unfamiliarDetail.current.details['Recorded suggestion assessments'] = [['ff_gain_left', 'unverified', 'unverified']]
+assert.deepEqual(offroadView(trainingReportForDisplay(unfamiliarDetail).report).suggestions, [])
+const longReset = report()
+longReset.current.details['Collection reset reasons'] = { ['sequence changed after steering source was interrupted and the original control input expired']: 1 }
+assert(!validTrainingResults(longReset), 'The device allows 96-character detail keys, while generic browser detail keys are capped at 80')
+assert.equal(trainingReportForDisplay(longReset).report.current.progress.samples, 140)
+assert.equal(trainingReportForDisplay({ ...completed, version: 2 }), null)
+
 const fastReview = structuredClone(completed)
 fastReview.current.details['Recorded coordinate recommendations'] = [
   ['turn_in_boost_left', .005, .025, 8, 'recorded_candidate_requires_automatic_checks'],

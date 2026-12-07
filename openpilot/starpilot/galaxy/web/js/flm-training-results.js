@@ -36,6 +36,17 @@ const detailValue = (value, depth = 0) => value === null || typeof value === "bo
   depth < 2 && (Array.isArray(value) ? value.length <= 16 && value.every(item => detailValue(item, depth + 1)) :
     value && typeof value === "object" && Object.keys(value).length <= 64 &&
     Object.entries(value).every(([key, item]) => text(key, 80) && detailValue(item, depth + 1)))
+const detailValid = (key, item) => text(key, 80) &&
+  (["Full surface coordinates", "Actual full surface coordinates"].includes(key) ? fullCoordinates(item) !== null :
+    key === 'Applied correction coordinates' && Array.isArray(item) && item.length === 30 ?
+      item.every(number => typeof number === 'number' && Number.isFinite(number) && Math.abs(number) <= .25) :
+    key === 'GLOBAL source observation refusals' ? validSourceRefusals(item) :
+    key === 'Recorded steering response' ? item === null || recordedSteeringView(item) !== null :
+    key === 'Recorded coordinate recommendations' ? validCoordinateRecommendations(item) :
+    key === 'Recorded suggestion sources' ? validSuggestionSources(item) :
+    key === 'Recorded suggestion assessments' ? validSuggestionAssessments(item) :
+    key === 'Automatic tune refusal reasons' ? validTuneRefusals(item) : detailValue(item))
+
 export function validTrainingResults(value) {
   if (!value || value.version !== 1 || !Array.isArray(value.history) || value.history.length > 20) return false
   if (value.preference !== undefined && !validLearningPreference(value.preference)) return false
@@ -53,16 +64,26 @@ export function validTrainingResults(value) {
   if (row.trackingValues !== undefined && row.trackingValues !== null && !validTrackingValues(row.trackingValues)) return false
   if (row.trackingPlot !== undefined && row.trackingPlot !== null && !validTrackingPlot(row.trackingPlot)) return false
   return row.details === undefined || row.details && typeof row.details === "object" && !Array.isArray(row.details) &&
-    Object.keys(row.details).length <= 64 && Object.entries(row.details).every(([key, item]) => text(key, 80) &&
-      (["Full surface coordinates", "Actual full surface coordinates"].includes(key) ? fullCoordinates(item) !== null :
-        key === 'Applied correction coordinates' && Array.isArray(item) && item.length === 30 ?
-          item.every(number => typeof number === 'number' && Number.isFinite(number) && Math.abs(number) <= .25) :
-        key === 'GLOBAL source observation refusals' ? validSourceRefusals(item) :
-        key === 'Recorded steering response' ? item === null || recordedSteeringView(item) !== null :
-        key === 'Recorded coordinate recommendations' ? validCoordinateRecommendations(item) :
-        key === 'Recorded suggestion sources' ? validSuggestionSources(item) :
-        key === 'Recorded suggestion assessments' ? validSuggestionAssessments(item) :
-        key === 'Automatic tune refusal reasons' ? validTuneRefusals(item) : detailValue(item)))
+    Object.keys(row.details).length <= 64 && Object.entries(row.details).every(([key, item]) => detailValid(key, item))
+}
+
+export function trainingReportForDisplay(value) {
+  if (validTrainingResults(value)) return { report: value, omittedDetails: false }
+  const current = value?.current
+  if (!record(current?.details)) return null
+  const entries = Object.entries(current.details)
+  if (entries.length > 64) return null
+  const valid = entries.filter(([key, item]) => detailValid(key, item))
+  if (valid.length === entries.length) return null
+
+  const details = Object.fromEntries(valid)
+  const recommendationFields = ['Recorded coordinate recommendations', 'Recorded suggestion sources',
+    'Recorded suggestion assessments', 'Recorded route suggestions']
+  if (recommendationFields.some(key => Object.hasOwn(current.details, key) && !Object.hasOwn(details, key))) {
+    for (const key of recommendationFields) delete details[key]
+  }
+  const report = { ...value, current: { ...current, details } }
+  return validTrainingResults(report) ? { report, omittedDetails: true } : null
 }
 export function validSavedHistory(value) {
   return keysAre(value, ['status', 'historicalOnly', 'profiles']) && ['readable', 'unavailable'].includes(value.status) &&

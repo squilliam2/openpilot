@@ -538,9 +538,7 @@ def main(demo=False):
   runtime_lane_policy = session_policy(saved_lane_policy, auto_vehicle_capable)
   initial_mono_ns, initial_boot_ns, initial_skew_ns = paired_clocks_ns()
   lane_clock_guard = ClockEpochGuard(initial_mono_ns, initial_boot_ns, initial_skew_ns)
-  # Sonata Hybrid (owner's car): below 20 mph a nudge with a straight wheel changes lanes, down to the owner's minimum
-  # speed; with Automatic Turn Initiation off the signal also shows the lane-change prompt, as above 20 mph.
-  DH = DesireHelper(runtime_lane_policy, nudge_below_guidance=str(CP.carFingerprint) == 'HYUNDAI_SONATA_HYBRID')
+  DH = DesireHelper(runtime_lane_policy)
   navigation_turn = TurnIntent(params, CP)
   lane_status_session = uuid.uuid4().hex
   lane_status_sequence = 0
@@ -724,8 +722,7 @@ def main(demo=False):
       DH.update(car_state, lane_change_available and sm['carControl'].latActive, lane_change_prob,
                 auto_evidence=auto_ready, engaged=auto_trigger_engaged(sm, runtime_lane_policy,
                   openpilot_longitudinal=bool(CP.openpilotLongitudinalControl), now_mono_ns=mono_now_ns),
-                navigation_turn=signal_turn, route_turn=matching_turn_signal(sm, mono_now_ns, supported=navigation_turn.automatic_turn_enabled),
-                automatic_turns=navigation_turn.automatic_turn_enabled)
+                navigation_turn=signal_turn, route_turn=matching_turn_signal(sm, mono_now_ns, supported=navigation_turn.automatic_turn_enabled))
       modelv2_send.modelV2.meta.laneChangeState = DH.lane_change_state
       modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
 
