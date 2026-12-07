@@ -48,6 +48,15 @@ def smooth(value):
   return x * x * (3.0 - 2.0 * x)
 
 
+try:
+  from openpilot.starpilot.ui.native._ribbon import blend_edge
+except ImportError:
+  blend_edge = None
+
+START_WEIGHT = smooth(PHASE / .024)
+RETURN_WEIGHT = smooth((PHASE - .90) / .10)
+
+
 class Sweep:
   def __init__(self):
     self.single_lap = False
@@ -80,10 +89,7 @@ class Sweep:
         head = n - 0.16 * math.sin(math.pi * min(n, 1)) ** 2
         age = head - PHASE
         heat = smooth(age / .035) * (1 - smooth(age / width))
-        moving = ramp(self.role)[(511 * heat).astype(int)]
-        color = moving + (self.static.astype(float) - moving) * smooth(age / width)[:, None]
-        alpha = smooth(age / .025)[:, None]
-        self.pixels[:, :3] = np.rint(background + (color - background) * alpha)
+        self._paint(heat, smooth(age / width), smooth(age / .025), background)
         return
     if self.single_lap or n >= 3:
       self.pixels[:, :3] = self.static
@@ -96,24 +102,30 @@ class Sweep:
     age = head - PHASE
     last = age >= 2
     behind = np.where(last, age - 2, age % 1)
-    incoming = (age >= 1) * smooth((PHASE - 0.90) / 0.10)
+    incoming = (age >= 1) * RETURN_WEIGHT
     closing = np.where(last, 1.0, incoming)
     width = TAIL * (1 - 0.85 * closing * smooth(head - 2))
     body = 1 - smooth(behind / width)
     heat = smooth(behind / np.minimum(0.036, 0.18 * width)) * (body + (1 - body) * closing)
-    color = ramp(self.role)[(511 * heat).astype(int)]
     settle = closing * (1 - body)
     settle += last * (1 - settle) * np.maximum(incoming, 1 - (1 - smooth(dock))**2)
-    color = color + (self.static.astype(float) - color) * settle[:, None]
-    origin = smooth(PHASE / 0.024)
-    alpha = smooth(age / 0.018) * (origin + (1 - origin) * smooth((age - 1) / 0.018))
+    alpha = smooth(age / 0.018) * (START_WEIGHT + (1 - START_WEIGHT) * smooth((age - 1) / 0.018))
+    self._paint(heat, settle, alpha, background)
+
+  def _paint(self, heat, settle, alpha, background):
+    indices = 511 * heat
+    palette = ramp(self.role)
+    if blend_edge is not None:
+      blend_edge(self.pixels, background, self.static, palette, np.asarray(indices, dtype=np.float64),
+                 np.asarray(settle, dtype=np.float64), np.asarray(alpha, dtype=np.float64))
+      return
+    moving = palette[indices.astype(int)]
+    color = moving + (self.static.astype(float) - moving) * settle[:, None]
     self.pixels[:, :3] = np.rint(background + (color - background) * alpha[:, None])
 
 
 # UVs stay local under every camera, projection and preview transform.
-FRAGMENT = (
-  GL_VERSION
-  + """
+FRAGMENT_BODY = """
 in vec2 fragTexCoord;
 in vec4 fragColor;
 uniform sampler2D texture0;
@@ -133,8 +145,32 @@ void main() {
     vec3 c = warm ? vec3(255,164,56) : vec3(133,246,95);
     vec3 e = warm ? vec3(255,236,153) : vec3(224,255,166);
     vec3 tint = u < 1.0 ? mix(a,b,u) : u < 2.0 ? mix(b,c,u-1.0) : mix(c,e,u-2.0);
-    float delta = max(-d-geometry.w, 0.0) / (size.y/48.0);
-    finalColor = vec4(tint/255.0 * abs(curvePulse) * exp(-.5*delta*delta) * clamp(-d,0.0,1.0), 0.0);
+    float inner = -d - geometry.w;
+    float spread = size.y/48.0;
+    float power = abs(curvePulse);
+    float rim = 0.0;
+#ifdef COMPACT_BOOST
+    if (!warm) {
+      a = vec3(0,160,115);
+      b = vec3(38,236,125);
+      c = vec3(167,255,120);
+      e = vec3(226,255,183);
+      tint = u < 1.0 ? mix(a,b,u) : u < 2.0 ? mix(b,c,u-1.0) : mix(c,e,u-2.0);
+      spread = 7.0;
+      float aa = max(fwidth(d), 0.001);
+      // Grow inward by 2 px only as the Boost pulse brightens.
+      rim = (.18/.48) * power * clamp(.5+inner/aa,0.0,1.0) * clamp(.5+(2.0-inner)/aa,0.0,1.0);
+      inner -= 2.0;
+      power *= 1.5;
+    }
+#endif
+    float delta = max(inner, 0.0) / spread;
+    vec3 light = tint/255.0 * (power * exp(-.5*delta*delta) + rim) * clamp(-d,0.0,1.0);
+#ifdef COMPACT_BOOST
+    // Two screen-blended passes in one: 1 - (1 - light)^2.
+    if (!warm) light *= 2.0 - light;
+#endif
+    finalColor = vec4(light, 0.0);
     return;
   }
   float aa = max(fwidth(d), 0.001);
@@ -151,7 +187,8 @@ void main() {
   finalColor=vec4(rgb*bezelEdge,coverage);
 }
 """
-)
+FRAGMENT = GL_VERSION + FRAGMENT_BODY
+COMPACT_BOOST_FRAGMENT = GL_VERSION + "#define COMPACT_BOOST\n" + FRAGMENT_BODY
 VERTEX = (
   GL_VERSION
   + """
@@ -167,7 +204,8 @@ void main() { fragColor=vertexColor; fragTexCoord=vertexTexCoord; gl_Position=mv
 
 
 class StatusEdge:
-  def __init__(self):
+  def __init__(self, *, compact_boost=False):
+    self.fragment = COMPACT_BOOST_FRAGMENT if compact_boost else FRAGMENT
     self.shader = self.texture = self.bounds = None
     self.corner_mask = self.corner_key = None
     self.cruise_mode = self.pending_since = None
@@ -176,12 +214,13 @@ class StatusEdge:
     self.failed = False
     self.sweep = Sweep()
     self.boost_started = None
+    self.boost_breath_end = 0.
     self.curve_started = self.curve_left = None
 
   def prepare(self):
     if self.shader is not None or self.failed or not rl.is_window_ready():
       return
-    self.shader = rl.load_shader_from_memory(VERTEX, FRAGMENT)
+    self.shader = rl.load_shader_from_memory(VERTEX, self.fragment)
     self.location = rl.get_shader_location(self.shader, 'geometry')
     self.pulse_location = rl.get_shader_location(self.shader, 'curvePulse')
     self.pulse_value = np.zeros(1, dtype=np.float32)
@@ -293,7 +332,7 @@ class StatusEdge:
     phase = elapsed % (2 / 3)
     return .48 * math.sin(2 * math.pi * phase)**2 if phase < .5 else 0.
 
-  def glow(self, role, warning, curvature, longitudinal_active, boost):
+  def glow(self, role, warning, curvature, longitudinal_active, boost, *, boost_allowed=True):
     if warning or role not in (CRUISE, EXPERIMENTAL, OFF, (255, 105, 180)):
       self.curve_started = self.curve_left = self.boost_started = None
       return role, 0.
@@ -312,16 +351,22 @@ class StatusEdge:
         self.curve_left = now
       elif now - self.curve_left >= CRUISE_DWELL:
         self.curve_started = self.curve_left = None
-    if boost and longitudinal_active:
+    if longitudinal_active and boost_allowed and (boost or self.boost_started is not None):
       now = rl.get_time()
       if self.boost_started is None:
         self.boost_started = now
-      return role, -self.pulse_strength(now - self.boost_started)
+      elapsed = now - self.boost_started
+      if boost:
+        # Only finish a breath that has already been displayed.
+        self.boost_breath_end = self.boost_started + math.ceil(elapsed)
+      if boost or now < self.boost_breath_end:
+        return role, -(.48 * math.sin(math.pi * elapsed)**2)
     self.boost_started = None
     return role, 0.
 
-  def draw(self, rect, segments, stroke, color, warning, *, curvature=None, longitudinal_active=False, boost=False, roundness=0.12, halves=(None, None)):
-    role, pulse = self.glow((color.r, color.g, color.b), warning, curvature, longitudinal_active, boost)
+  def draw(self, rect, segments, stroke, color, warning, *, curvature=None, longitudinal_active=False, boost=False, boost_allowed=True,
+           roundness=0.12, halves=(None, None)):
+    role, pulse = self.glow((color.r, color.g, color.b), warning, curvature, longitudinal_active, boost, boost_allowed=boost_allowed)
     role, single_lap = self.cruise_handoff(role, longitudinal_active and not warning)
     if role != (color.r, color.g, color.b):
       color = rl.Color(*role, color.a)
@@ -400,6 +445,7 @@ class StatusEdge:
     self.shader = self.texture = self.bounds = None
     self.corner_mask = self.corner_key = None
     self.boost_started = None
+    self.boost_breath_end = 0.
     self.curve_started = self.curve_left = None
     self.cruise_mode = self.pending_since = None
     self.established_role = None

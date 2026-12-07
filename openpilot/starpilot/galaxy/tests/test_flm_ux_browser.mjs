@@ -102,12 +102,17 @@ function report() {
     value.current.details['Earlier analysis shown while updating'] = true
     value.current.details['Parked analysis progress'] = [phase, phase === 'preparing' ? null : phase === 'reading' ? 23 : 101, phase === 'preparing' ? null : 101]
   }
+  if (scenario === 'analysis-reading-optional-detail') {
+    value.current.details['Parked analysis progress'] = ['reading', 23, 101]
+    value.current.details['Recorded steering response'] = { version: 2 }
+  }
   if (value.current) {
     if (freshReports.length) freshOverride = freshReports.shift()
     if (freshOverride !== null) { value.current.fresh = freshOverride;value.current.ageSeconds = freshOverride ? 0 : 5 }
   }
   lastReportFresh = value.current?.fresh === true
-  assert(validTrainingResults(value), 'Browser fixtures must pass the real report validator')
+  assert.equal(validTrainingResults(value), scenario !== 'analysis-reading-optional-detail',
+    'Only the optional-detail fixture should fail strict report validation')
   return value
 }
 function settings() {
@@ -520,6 +525,10 @@ try {
   await until(() => execute('const e=document.querySelector(".gx-tuner__manual-error");if(!e)return false;const r=e.getBoundingClientRect(),t=document.querySelector(".gx-tuner__tabs").getBoundingClientRect();return document.activeElement===e&&r.top>=t.bottom&&r.bottom<innerHeight-100'))
   await capture('save-error')
   saveError = false;await until(() => execute('return !window.flm.manualState.error && window.flm.manualWrite.status==="checked"'));assert(await execute('return window.flm.manualReadbackText.includes("requested 0.5% is not the current saved value")'));await capture('save-error-recovered')
+  await change('analysis-reading-optional-detail')
+  assert(await execute('return !window.flm.error && window.flm.reportDetailsOmitted && window.flm.analysisProgress?.completed === 23'))
+  await click('#tuner-tab-activity')
+  assert(await execute('return document.body.innerText.includes("Some report details are unavailable")'))
   reportError = true;await execute('return window.flm.load()')
   await until(() => execute('return !!window.flm.error'));await capture('connection-error')
   reportError = false;await change('ideas');await click('#tuner-tab-tune')
