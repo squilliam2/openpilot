@@ -53,6 +53,11 @@ try:
 except ImportError:
   blend_edge = None
 
+try:
+  from openpilot.starpilot.ui.native._ribbon import fill_glow
+except ImportError:
+  fill_glow = None
+
 START_WEIGHT = smooth(PHASE / .024)
 RETURN_WEIGHT = smooth((PHASE - .90) / .10)
 
@@ -205,6 +210,7 @@ void main() { fragColor=vertexColor; fragTexCoord=vertexTexCoord; gl_Position=mv
 
 class StatusEdge:
   def __init__(self, *, compact_boost=False):
+    self._compact_boost = compact_boost
     self.fragment = COMPACT_BOOST_FRAGMENT if compact_boost else FRAGMENT
     self.shader = self.texture = self.bounds = None
     self.corner_mask = self.corner_key = None
@@ -213,12 +219,13 @@ class StatusEdge:
     self.solid_role = None
     self.failed = False
     self.sweep = Sweep()
+    self._software_glow = {}
     self.boost_started = None
     self.boost_breath_end = 0.
     self.curve_started = self.curve_left = None
 
   def prepare(self):
-    if self.shader is not None or self.failed or not rl.is_window_ready():
+    if getattr(getattr(rl, "cpu", None), "software", False) or self.shader is not None or self.failed or not rl.is_window_ready():
       return
     self.shader = rl.load_shader_from_memory(VERTEX, self.fragment)
     self.location = rl.get_shader_location(self.shader, 'geometry')
@@ -370,6 +377,9 @@ class StatusEdge:
     role, single_lap = self.cruise_handoff(role, longitudinal_active and not warning)
     if role != (color.r, color.g, color.b):
       color = rl.Color(*role, color.a)
+    if getattr(getattr(rl, "cpu", None), "software", False):
+      self._draw_software(rect, stroke, roundness, role, warning, single_lap, pulse, halves)
+      return
     self.prepare()
     if self.texture is None:
       if not rl.is_window_ready():
@@ -434,7 +444,148 @@ class StatusEdge:
     finally:
       rl.end_shader_mode()
 
+  def _draw_software(self, rect, stroke, roundness, role, warning, single_lap, pulse, halves):
+    bounds = rect.x, rect.y, rect.width, rect.height, stroke, roundness
+    resized = bounds != self.bounds
+    changed = resized
+    if resized:
+      self.bounds = bounds
+      self.layout(rect, stroke, roundness)
+      self._software_tiles = [self._edge_tile(src, dst) for src, dst in self.tiles]
+      self._software_halves = [[self._edge_tile(src, dst) for src, dst in group] for group in self.half_tiles]
+      self._close_software_glow()
+    if warning or (role not in COLORS and role != OFF):
+      if warning or role != OVERRIDE:
+        self.established_role = None
+      if role != self.solid_role:
+        self.sweep.role = self.sweep.started = None
+        self.sweep.pixels[:, :3] = role
+        self.solid_role = role
+        changed = True
+    elif resized or role != self.sweep.role or self.sweep.started is not None:
+      from_override = self.solid_role == OVERRIDE
+      self.solid_role = None
+      now = rl.get_time()
+      self.sweep.select(role, self.diagonal, now, resized=resized, single_lap=single_lap)
+      if from_override and role in COLORS and self.established_role not in (None, role):
+        self.sweep.started = now
+      self.established_role = role
+      self.sweep.advance(now)
+      changed = True
+
+    tint_key = tuple(None if tint is None else (tint.r, tint.g, tint.b) for tint in halves)
+    if changed or tint_key != getattr(self, '_software_tint', None):
+      self._software_tint = tint_key
+      self._software_draw_tiles = []
+      groups = ((self._software_tiles, None),) if halves == (None, None) else zip(self._software_halves, halves, strict=True)
+      for tiles, tint in groups:
+        for dest, solid_idx, partial_idx, solid_phase, partial_phase, coverage, pixels in tiles:
+          flat = pixels.reshape(-1, 4)
+          if tint is None:
+            flat[solid_idx, :3] = self.sweep.pixels[solid_phase, :3]
+            flat[partial_idx, :3] = np.rint(self.sweep.pixels[partial_phase, :3] * coverage)
+          else:
+            flat[solid_idx, :3] = tint.r, tint.g, tint.b
+            flat[partial_idx, :3] = np.rint(np.array((tint.r, tint.g, tint.b)) * coverage)
+          self._software_draw_tiles.append((dest, pixels))
+    rl.cpu.target_raylib()
+    for dest, pixels in self._software_draw_tiles:
+      h, w = pixels.shape[:2]
+      rl.cpu.blit(pixels, w, h, 4 * w, False, rl.Rectangle(0, 0, w, h), dest, self.zero, 0.0, rl.WHITE, False)
+
+    intensity = round(min(abs(pulse) / .48, 1.0) * 255)
+    if intensity and halves == (None, None):
+      warm = pulse > 0
+      tiles = self._software_glow.get(warm)
+      if tiles is None:
+        tiles = [self._glow_tile(src, dst, warm) for src, dst in self.glow_tiles]
+        self._software_glow[warm] = tiles
+      tint = rl.Color(255, 255, 255, intensity)
+      for dest, source, texture in tiles:
+        rl.draw_texture_pro(texture, source, dest, self.zero, 0., tint)
+        if self._compact_boost and not warm:
+          rl.draw_texture_pro(texture, source, dest, self.zero, 0., tint)
+
+  def _close_software_glow(self):
+    if rl.is_window_ready():
+      for tiles in self._software_glow.values():
+        for _, _, texture in tiles:
+          rl.unload_texture(texture)
+    self._software_glow.clear()
+
+  def _tile_geometry(self, source, dest):
+    w, h, radius, stroke = self.geometry
+    dw, dh = max(1, round(dest.width)), max(1, round(dest.height))
+    x = source.x / SAMPLES + (np.arange(dw, dtype=np.float32) + .5) * (source.width / SAMPLES / dw)
+    y = source.y + (np.arange(dh, dtype=np.float32) + .5) * (source.height / dh)
+    radius += stroke
+    px, py = x[None, :] - .5, y[:, None] - .5
+    qx, qy = abs(px) * w - w / 2 + radius, abs(py) * h - h / 2 + radius
+    distance = np.maximum(qx, qy)
+    # Only rounded corners need both axes. A straight edge uses the maximum alone.
+    xs = np.flatnonzero(qx[0] > 0)
+    ys = np.flatnonzero(qy[:, 0] > 0)
+    if xs.size and ys.size:
+      corners = np.ix_(ys, xs)
+      distance[corners] = np.hypot(qx[0, xs][None, :], qy[ys, 0][:, None])
+    distance -= radius
+    return px, py, distance
+
+  def _edge_tile(self, source, dest):
+    w, h, _, stroke = self.geometry
+    px, py, distance = self._tile_geometry(source, dest)
+    divisor = .5 / np.maximum(np.maximum(abs(px), abs(py)), .00001)
+    hx, hy = .5 + px * divisor, .5 + py * divisor
+    perimeter = np.where(abs(py) >= abs(px),
+                         np.where(py < 0, hx * w, w + h + (1 - hx) * w),
+                         np.where(px > 0, w + hy * h, 2 * w + h + (1 - hy) * h))
+    phase = np.rint((perimeter - w / 2) * SAMPLES / (2 * (w + h))).astype(np.int32) % SAMPLES
+    outer = np.clip(.5 - distance, 0, 1)
+    inner = np.rint(255 * np.clip(.5 + distance + stroke, 0, 1)).astype(np.uint8)
+    coverage = (outer * (inner / 255)).ravel()
+    solid = np.flatnonzero(coverage == 1)
+    partial = np.flatnonzero((coverage > 0) & (coverage < 1))
+    pixels = np.zeros((*distance.shape, 4), dtype=np.uint8)
+    pixels[..., 3] = inner
+    phase = phase.ravel()
+    return dest, solid, partial, phase[solid], phase[partial], coverage[partial, None], pixels
+
+  def _glow_tile(self, source, dest, warm):
+    width, height, radius, stroke = self.geometry
+    compact = self._compact_boost and not warm
+    if warm:
+      stops = ((179, 45, 49), (245, 87, 38), (255, 164, 56), (255, 236, 153))
+    elif compact:
+      stops = ((0, 160, 115), (38, 236, 125), (167, 255, 120), (226, 255, 183))
+    else:
+      stops = ((0, 117, 94), (30, 201, 105), (133, 246, 95), (224, 255, 166))
+    w, h = max(1, round(dest.width)), max(1, round(dest.height))
+    if fill_glow is not None and not self._compact_boost:
+      pixels = np.zeros((h, w, 4), dtype=np.uint8)
+      fill_glow(pixels, np.asarray(stops, dtype=np.uint8), source.x / SAMPLES, source.y,
+                source.width / SAMPLES / w, source.height / h, width, height, radius, stroke)
+    else:
+      px, py, distance = self._tile_geometry(source, dest)
+      u = 3 * np.clip(1 - (.74 * (px + .5) + .26 * (py + .5)), 0, 1)
+      inner = -distance - stroke
+      bezel = np.clip(-distance, 0, 1)
+      if compact:
+        rim = (.18 / .48) * np.clip(.5 + inner, 0, 1) * np.clip(2.5 - inner, 0, 1)
+        amount = 1.5 * np.exp(-.5 * (np.maximum(inner - 2, 0) / 7)**2) + rim
+      else:
+        spread = height / 48
+        amount = np.exp(-.5 * (np.maximum(inner, 0) / spread)**2)
+
+      # Software Raylib ignores custom screen blend factors. Fade the glow through alpha.
+      pixels = np.empty((h, w, 4), dtype=np.uint8)
+      for index, channel in enumerate(zip(*stops, strict=True)):
+        pixels[..., index] = np.rint(np.interp(u, np.arange(4), channel))
+      pixels[..., 3] = np.rint(255 * .48 * bezel * amount)
+    image = rl.Image(pixels, w, h, 1, rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8)
+    return dest, rl.Rectangle(0, 0, w, h), rl.load_texture_from_image(image)
+
   def close(self):
+    self._close_software_glow()
     if rl.is_window_ready():
       if self.corner_mask is not None:
         rl.unload_texture(self.corner_mask)
