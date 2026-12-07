@@ -1010,3 +1010,27 @@ What made the device slower on route 16 is not visible in the logs.
 Steering past 90 degrees (the Dec 6 reset-pulse pacing): route 15 had 25 turns past 90 degrees with steering
 active, up to 420 degrees of wheel and 8 s long (8,480 carState frames past 90 degrees with steering active), and
 no steering fault in any of the drive's 156,531 carState frames.
+
+## Dec 7: StarPilot testing 616973eaa (81 commits)
+
+Merged StarPilot `testing` through 616973eaa: StarPilot's UI ported to Software Raylib (comma-deps-raylib post115)
+with less border, glow and side-camera draw work; AGNOS 20.8.2; comma's upstream (driver-monitoring sleep policy,
+long MPC fallbacks and both leads, selfdrived reading the Jetlink "chestnut" settings in its settings thread instead
+of the 100 Hz loop, mici UI fixes); "Preserve steering through creeping turns"; Jetlink falling back resets
+Chronos history; plus other cars' fixes (Bolt, Pacifica, Sportage, EV6, Mach-E, VW). Conflicts: the prebuilt
+receipt (recomputed) and `ui/tests/test_covered_camera.py`, where besttest had an earlier test-only fix for the
+same assertions; StarPilot's version is kept.
+
+Driving Model Lagging (route 16, Dec 6). No commit says it fixes this alert. The ones that bear on it: the UI is now
+drawn by Software Raylib with less draw work per frame, which takes the UI off the GPU the driving model runs on
+(route 16's slowdown showed modeld waiting on the GPU), and selfdrived no longer reads settings in its 100 Hz loop
+(selfdrived's CPU use rose with the others on route 16). Whether the alert is gone can only be seen on drives.
+
+Creeping turns (eac2a780b, every car including this one): below 2.5 m/s (5.6 mph) with steering active, in Drive,
+no driver torque, brake or steering fault, modeld adds up to 0.016 1/m of curvature where the model's planned path
+supports more turn than its action asks for; filtered, and faded in from the low-speed steering limit and out by
+2.5 m/s. It applies to the stock model (ModelState) and catalog models with behavior v15/v16.
+
+`modeld.py` and `car/volkswagen/model_smoothing.py` are StarPilot's byte for byte; the FLM source-hash pins (`producer_clock_equivalence.py` and
+`test_upstream_producer_transport.py`) name their new hashes. `test_sonata_dec5_fixes.py` now allows StarPilot's creeping-turn
+gate `sm.all_checks(["carState", "carControl"])` and still fails on any other frequency check in modeld's main().

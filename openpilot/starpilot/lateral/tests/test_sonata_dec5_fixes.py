@@ -64,7 +64,11 @@ def test_modeld_no_longer_gates_lane_changes_on_frequency_checks_or_the_near_fie
   names = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
   names |= {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
   names |= {node.arg for node in ast.walk(tree) if isinstance(node, ast.keyword)}
-  assert not names & {"all_checks", "require_verified_adjacent_lane", "near_field", "lane_inputs_current"}
+  assert not names & {"require_verified_adjacent_lane", "near_field", "lane_inputs_current"}
+  # The only frequency check left in main() is StarPilot's creeping-turn gate (Dec 7, eac2a780b) on carState and
+  # carControl; nothing gates lane changes on one.
+  checks = [node for node in ast.walk(tree) if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "all_checks"]
+  assert all(len(call.args) == 1 and ast.literal_eval(call.args[0]) == ["carState", "carControl"] for call in checks)
   constructed = [node for node in ast.walk(tree)
                  if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "DesireHelper"]
   # The only option modeld passes is the Sonata Hybrid's nudge-below-20-mph switch (no lane check returns with it).
