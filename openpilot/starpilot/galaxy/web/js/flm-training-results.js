@@ -45,6 +45,7 @@ const detailValid = (key, item) => text(key, 80) &&
     key === 'Recorded coordinate recommendations' ? validCoordinateRecommendations(item) :
     key === 'Recorded suggestion sources' ? validSuggestionSources(item) :
     key === 'Recorded suggestion assessments' ? validSuggestionAssessments(item) :
+    key === 'Suggestions held to the combined steering limit' ? validCombinedLimitHeld(item) :
     key === 'Automatic tune refusal reasons' ? validTuneRefusals(item) : detailValue(item))
 
 export function validTrainingResults(value) {
@@ -378,6 +379,16 @@ function validSuggestionSources(rows) {
       text(row[1], 180) && row[1].length > 0)
 }
 
+// besttest: findings capped or held back by StarPilot's combined 25% check (combined_limit.py), as
+// [setting, current value, value the drives pointed to, value offered or null when there is no room].
+const limitValue = value => typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= .25
+export function validCombinedLimitHeld(rows) {
+  return Array.isArray(rows) && rows.length <= 16 && new Set(rows.map(row => row?.[0])).size === rows.length &&
+    rows.every(row => Array.isArray(row) && row.length === 4 && [...SURFACE_NAMES, ...FRICTION_NAMES].includes(row[0]) &&
+      limitValue(row[1]) && limitValue(row[2]) && row[2] !== row[1] && (row[3] === null || limitValue(row[3]) &&
+        row[3] !== row[1] && row[3] !== row[2] && (row[3] - row[1]) * (row[2] - row[3]) > 0))
+}
+
 function validSuggestionAssessments(rows) {
   return Array.isArray(rows) && rows.length <= 35 && new Set(rows.map(row => row?.[0])).size === rows.length &&
     rows.every(row => Array.isArray(row) && row.length === 3 && [...SURFACE_NAMES, ...FRICTION_NAMES].includes(row[0]) &&
@@ -402,6 +413,10 @@ export function offroadView(report) {
   const assessments = details['Recorded suggestion assessments'] ?? []
   if (!validSuggestionAssessments(assessments) || assessments.some(([name]) => !recommendations?.some(row => row[0] === name))) return null
   const assessmentFor = Object.fromEntries(assessments.map(([name, hash]) => [name, hash]))
+  const heldRaw = details['Suggestions held to the combined steering limit'] ?? []
+  const held = validCombinedLimitHeld(heldRaw) ? heldRaw : []
+  const limitedFor = Object.fromEntries(held.filter(row => row[3] !== null).map(([name, , evidence, offered]) => [name, { evidence, offered }]))
+  const heldBack = held.filter(row => row[3] === null).map(([parameter, baseline, evidence]) => ({ parameter, baseline, evidence }))
   const savedCount = details['Saved route adjustment count']
   const partial = details['Drive analysis is partial'] === true
   const partialSegments = details['Partial drive segments']
@@ -425,7 +440,8 @@ export function offroadView(report) {
     Array.isArray(overallRows) && overallRows.length <= 16 && overallRows.every(row => text(row, 160)) ?
     { drives: overallRaw[0], withFindings: overallRaw[1], coordinates: overallRows.map(row => {
       const [parameter, up, down, state] = row.split(':')
-      return { parameter, up: Number(up), down: Number(down), agreed: state === 'agreed' }
+      // 'combined_limit': the drives agreed, but the combined 25% check leaves no room (besttest).
+      return { parameter, up: Number(up), down: Number(down), agreed: state === 'agreed' || state === 'combined_limit' }
     }).filter(row => Number.isSafeInteger(row.up) && Number.isSafeInteger(row.down)),
     // Which drives were reviewed, newest first (older reports have none).
     routes: Array.isArray(overallRoutes) && overallRoutes.length <= 16 &&
@@ -444,10 +460,11 @@ export function offroadView(report) {
       recommendations.map(([parameter, baseline, target, windows, reason]) => ({ parameter, baseline, target,
         delta: target === null ? null : target - baseline, windows, reason, sourceRoute: sourceFor[parameter] ?? details['Completed drive analyzed'],
         ...(assessmentFor[parameter] ? { assessment: assessmentFor[parameter] } : {}),
+        ...(target !== null && limitedFor[parameter]?.offered === target ? { limitedFrom: limitedFor[parameter].evidence } : {}),
         earlierDrive: sourceFor[parameter] !== undefined && sourceFor[parameter] !== details['Completed drive analyzed'],
         qualification: 'controller_native_checks_not_passed' }))
         .filter(row => row.target === null || row.target !== { ...savedSurface, ...savedFriction }[row.parameter])).filter(isConsistentSuggestion),
-    moreSuggestions: details['More recorded suggestions omitted'] === true }
+    heldBack, moreSuggestions: details['More recorded suggestions omitted'] === true }
 }
 
 export function recordedSteeringView(value) {

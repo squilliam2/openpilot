@@ -89,6 +89,8 @@ jobs:
             openpilot/starpilot/flm/tests/test_device_vehicle_identity.py \
             openpilot/starpilot/galaxy/tests/test_drive_history.py \
             openpilot/starpilot/galaxy/tests/test_flm_acceptance.py \
+            openpilot/starpilot/galaxy/tests/test_flm_acceptance_combined_limit.py \
+            openpilot/starpilot/flm/tests/test_combined_limit.py \
             --json-output ci-results/flm-offroad.json
           .venv/bin/python -m pytest -q --import-mode=importlib \
             openpilot/starpilot/flm/tests/test_steering_compatibility.py \
@@ -109,6 +111,7 @@ jobs:
         run: |
           node openpilot/starpilot/galaxy/tests/test_flm_training_results.mjs
           node openpilot/starpilot/galaxy/tests/test_flm_report_omissions.mjs
+          node openpilot/starpilot/galaxy/tests/test_flm_combined_limit.mjs
           node openpilot/starpilot/galaxy/tests/test_flm_tracking_results.mjs
           node openpilot/starpilot/galaxy/tests/test_flm.mjs
           node openpilot/starpilot/galaxy/tests/test_tuning_editor.mjs

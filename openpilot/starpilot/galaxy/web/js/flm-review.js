@@ -137,5 +137,14 @@ export function ideaDetails(row) {
     ...(Number.isFinite(row.baseline) ? [{ label: 'Starting value', value: dialPercent(row.baseline) }] : []) ]
   if (row.target === null) return [...baseline, { label: 'Suggested value', value: 'No single suggested value' }]
   if (row.target === undefined) return [...baseline, { label: 'Suggested change', value: (row.delta > 0 ? '+' : '') + dialPercent(row.delta) }]
-  return [...baseline, { label: 'Suggested value', value: dialPercent(row.target) }]
+  const limited = Number.isFinite(row.limitedFrom) ? [{ label: 'Drives pointed to', value: dialPercent(row.limitedFrom) },
+    { label: 'Why it is lower', value: 'Kept within StarPilot’s 25% combined steering limit' }] : []
+  return [...baseline, { label: 'Suggested value', value: dialPercent(row.target) }, ...limited]
+}
+
+// besttest: a finding with no room under StarPilot's combined 25% check, in words.
+export function heldBackText(row, label) {
+  return `${label}: your drives pointed from ${dialPercent(row.baseline)} to ${dialPercent(row.evidence)}, but your current tune ` +
+    'has no room for it under StarPilot’s 25% combined steering limit, so it is not offered. To use it, lower another ' +
+    'steering setting on the same side first.'
 }

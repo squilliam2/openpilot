@@ -734,7 +734,8 @@ def recent_findings(cache, results, display):
       votes.setdefault(name, []).append(entry)
       if entry[0] is not None:
         contributing.add(route)
-  found, origins, assessments, support = {}, {}, {}, []
+  from openpilot.starpilot.flm.combined_limit import within_combined_limit
+  found, origins, assessments, support, held = {}, {}, {}, [], []
   for name in NAMES:
     ordered = votes.get(name, ())
     entries = [entry for entry in ordered if entry[0] is not None]
@@ -755,6 +756,14 @@ def recent_findings(cache, results, display):
     target = round(max(low, min(high, current[name] + max(-MAX_ROUTE_STEP, min(MAX_ROUTE_STEP, delta)))), 12)
     if not 1e-12 < abs(target - current[name]):
       continue
+    # Offer only what StarPilot's combined 25% check would accept with the rest of the current tune (besttest).
+    limited = within_combined_limit(current, name, target)
+    if limited != target:
+      held.append([name, current[name], target, limited])
+    if limited is None:
+      support.append([name, len(up), len(down), 'combined_limit'])
+      continue
+    target = limited
     newest = major[0]
     # Evidence is the newest agreeing drive's own windows: drives are never summed into stronger evidence.
     row = dict(newest[1], target=target)
@@ -776,6 +785,7 @@ def recent_findings(cache, results, display):
               drive_recommendation_sources=list(display.get('drive_recommendation_sources' if own else 'recommendation_sources', ())),
               recommendation_sources=[[row['parameter'], origins[row['parameter']]] for row in rows],
               recommendation_assessments=[assessments[row['parameter']] for row in rows],
+              combined_limit_held=held,
               overall_review={'drives_reviewed': len(listed), 'drives_with_findings': len(contributing), 'coordinates': support,
                               # newest first; bounded so the stored review stays small (Galaxy lists the newest 16)
                               'routes': [[route, reviewed[route], route in contributing] for route in listed[:MAX_LISTED_ROUTES]]})

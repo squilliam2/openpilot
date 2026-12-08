@@ -1048,3 +1048,19 @@ Siennas, and the rest is UI (Large UI, Horizon, speed-limit sign) and Galaxy lay
 UI, Galaxy, StarPort, lateral, Hyundai and modeld tests the branch fails nothing plain StarPilot passes, apart from two
 parallel-run flakes that pass alone: test_plots' 0.1 s worker-release timing (identical to StarPilot), and an xdist
 serialization error for test_sonata_turn_assist's enum subtest parameter.
+
+## Dec 8: Auto Tune findings stay inside StarPilot's combined 25% limit
+
+The owner could not accept a partial-drive finding (Left turn-in boost 6.3% -> 8.7%, drive 00000017--c41d1a3206);
+Galaxy showed "Composed route FF envelope exceeds 25%". That is StarPilot's own check (`offroad_surface.py`, unchanged):
+a saved tune's left or right FF settings (FF gain, turn-in boost, unwind taper, both center tapers, the curvy trims
+and crawl boost) may add up to at most 25%, and the friction-threshold curve stays in its 25% band. Findings were
+only checked one setting at a time, so a finding could be shown that the whole-tune check refuses on Accept.
+
+- `flm/combined_limit.py` asks StarPilot's check about the complete tune. The overall review (`recent_findings`)
+  now offers the largest 0.1% step toward a finding that the check accepts, or holds the finding back when there is
+  no room. Capped and held-back findings are reported as "Suggestions held to the combined steering limit".
+- Galaxy shows a capped finding's offered value with "Drives pointed to" and "Why it is lower", and lists a held-back
+  finding with what to change. Drives that agreed but hit the limit are not counted as disagreeing.
+- A refused Accept now says which side is full and that nothing was changed, instead of the internal message.
+- The 25% limit itself is unchanged.

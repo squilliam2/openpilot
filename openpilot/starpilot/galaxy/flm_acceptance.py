@@ -150,8 +150,16 @@ def accept_finding(settings, reports, payload, *, authorized):
     automatic = set(() if previous is None else previous.automatic or ()) | {parameter}
     if active is not None:
       automatic.update(name for name, value in source_values.items() if value != 0 and (previous is None or name not in previous.locked))
-    accepted = ManualCoordinates(identity, tuple(values.items()), '' if previous is None else previous.compatibility,
-                                 tuple(name for name in ROUTE_NAMES if name in automatic)).validate()
+    try:
+      accepted = ManualCoordinates(identity, tuple(values.items()), '' if previous is None else previous.compatibility,
+                                   tuple(name for name in ROUTE_NAMES if name in automatic)).validate()
+    except ValueError as error:
+      # besttest: StarPilot's combined 25% check, in words that say what to do.
+      from openpilot.starpilot.flm.combined_limit import refusal_message
+      message = refusal_message(str(error), parameter)
+      if message is None:
+        raise
+      raise ValueError(message) from error
     profiles[fingerprint] = replace(profile, manual_coordinates=accepted)
     desired = serialize_document(profiles)
     def permitted():

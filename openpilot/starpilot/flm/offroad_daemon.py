@@ -19,7 +19,7 @@ from openpilot.starpilot.galaxy.drive_history import MAX_ROOT_ENTRIES
 REVIEW_FIELDS = ('completed_route', 'vehicle', 'analysis_counts', 'recorded_tracking', 'source_sha256', 'assessment_sha256',
                 'recommendations', 'suggestions', 'suggestion_count', 'source_is_latest', 'latest_recording', 'skipped_routes',
                 'partial_drive', 'partial_segments', 'omitted_segments', 'recommendation_sources', 'recommendation_assessments',
-                'overall_review')
+                'overall_review', 'combined_limit_held')
 
 
 class StatusReport:
@@ -207,6 +207,11 @@ class StatusReport:
           details['Recorded suggestion sources'] = value['recommendation_sources']
         if 'recommendation_assessments' in value:
           details['Recorded suggestion assessments'] = value['recommendation_assessments']
+        # besttest: findings capped or held back by StarPilot's combined 25% check, as [setting, current value,
+        # value the drives pointed to, value offered or None when there is no room].
+        held = value.get('combined_limit_held')
+        if type(held) is list and held:
+          details['Suggestions held to the combined steering limit'] = [list(row) for row in held][:16]
       overall = value.get('overall_review')
       if type(overall) is dict:
         # Galaxy detail values may nest at most two levels and 16 items.
