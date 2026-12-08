@@ -21,8 +21,6 @@ from openpilot.starpilot.ui.wheel_feature import WheelFeature
 @pytest.mark.parametrize('alternate', [False, True])
 @pytest.mark.parametrize('offset', [0, 4])
 def test_camera_scc_wheel_choice_survives_alpha_long(identity, hybrid, base, alternate, offset, tmp_path):
-  params = Params(str(tmp_path))
-  params.put_bool('AlwaysOnLateral', True, block=True)
   fp = gen_empty_fingerprint()
   fp[offset].update({0x35: 32, 0xA0: 24, 0xEA: 24, 0x175: 24, 0x130: 16})
   fp[offset + 2].update({0x12A: 16, 0x1A0: 32})
@@ -30,6 +28,8 @@ def test_camera_scc_wheel_choice_survives_alpha_long(identity, hybrid, base, alt
   if hybrid:
     fp[offset][0xFA] = 8
 
+  params = Params(str(tmp_path))
+  params.put_bool("AlwaysOnLateral", True, block=True)
   for alpha in (False, True):
     cp = CarInterface.get_params(identity, fp, [], alpha, False, False)
     assert cp.alphaLongitudinalAvailable and cp.openpilotLongitudinalControl == alpha
