@@ -1064,3 +1064,15 @@ only checked one setting at a time, so a finding could be shown that the whole-t
   finding with what to change. Drives that agreed but hit the limit are not counted as disagreeing.
 - A refused Accept now says which side is full and that nothing was changed, instead of the internal message.
 - The 25% limit itself is unchanged.
+
+## Dec 8 (later): a finding with no room stays in the review
+
+After the change above, the owner saw the review empty itself ("nothing you need to do") and the 8.7% finding
+disappear. A finding with no room under the 25% limit was taken out of the review list and only mentioned in a note,
+so when every finding was held back the review counted none and said no change was supported.
+
+- `recent_findings` now reports each held-back finding with its evidence: windows, reason and source drive.
+- Galaxy lists it as a finding ("Over the 25% combined limit") showing the starting value, what the drives pointed to,
+  and why it cannot be accepted yet. Its Accept button reads "No room to accept" and is disabled. It is counted, so
+  the review no longer says there is nothing to do.
+- The 25% limit and the Accept check are unchanged: a held-back finding still cannot be saved.

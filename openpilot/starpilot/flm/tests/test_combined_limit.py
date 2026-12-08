@@ -92,7 +92,7 @@ def test_overall_review_offers_only_findings_that_fit(review):
   left = rows['turn_in_boost_left']['target']
   assert .063 < left < .087 and limit_issue(current | {'turn_in_boost_left': left}) is None
   assert rows['turn_in_boost_right']['target'] == pytest.approx(.02)
-  assert result['combined_limit_held'] == [['turn_in_boost_left', .063, .087, left]]
+  assert result['combined_limit_held'] == [['turn_in_boost_left', .063, .087, left, 6, 'partial_drive_provisional_only', drives[0]['completed_route']]]
   assert {name: state for name, _, _, state in result['overall_review']['coordinates']}['turn_in_boost_left'] == 'agreed'
 
 
@@ -101,7 +101,7 @@ def test_overall_review_holds_back_a_finding_with_no_room(review):
   drives = [drive(review, 6, current, {'turn_in_boost_left': .087}), drive(review, 5, current, {'turn_in_boost_left': .087})]
   result = recent_findings(review.cache, drives, drives[0])
   assert all(row['parameter'] != 'turn_in_boost_left' for row in result['recommendations'])
-  assert result['combined_limit_held'] == [['turn_in_boost_left', .0645, .087, None]]
+  assert result['combined_limit_held'] == [['turn_in_boost_left', .0645, .087, None, 6, 'partial_drive_provisional_only', drives[0]['completed_route']]]
   assert ['turn_in_boost_left', 2, 0, 'combined_limit'] in result['overall_review']['coordinates']
 
 
@@ -113,3 +113,24 @@ def test_every_offered_finding_passes_the_combined_check(review):
   assert result['recommendations']
   for row in result['recommendations']:
     assert limit_issue(current | {row['parameter']: row['target']}) is None, row
+
+
+def test_a_held_finding_is_published_with_its_evidence_for_review(review, tmp_path):
+  # Owner, Dec 8: a finding with no room vanished from the review. The device report keeps it, with what the drives pointed
+  # to, the evidence windows, the reason and the source drive, so Galaxy can still list it (it cannot be accepted).
+  import json
+  from openpilot.starpilot.flm.offroad_daemon import StatusReport
+
+  current = ZERO | {'ff_gain_left': .185, 'turn_in_boost_left': .0645}
+  drives = [drive(review, 6, current, {'turn_in_boost_left': .087, 'turn_in_boost_right': .02}),
+            drive(review, 5, current, {'turn_in_boost_left': .087, 'turn_in_boost_right': .02})]
+  result = recent_findings(review.cache, drives, drives[0])
+  status = StatusReport(path=tmp_path / 'report.json', clock_ns=lambda: 1_000_000_000)
+  status.set(result)
+  status.publish()
+  details = json.loads((tmp_path / 'report.json').read_bytes())['current']['details']
+  assert details['Suggestions held to the combined steering limit'] == [
+    ['turn_in_boost_left', .0645, .087, None, 6, 'partial_drive_provisional_only', drives[0]['completed_route']]]
+  assert [row[0] for row in details['Recorded coordinate recommendations']] == ['turn_in_boost_right']
+  assert 'turn_in_boost_left:2:0:combined_limit' in details['Overall review coordinates']
+  (tmp_path / 'published.json').write_text(json.dumps(details))

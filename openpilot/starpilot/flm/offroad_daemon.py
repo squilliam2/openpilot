@@ -208,7 +208,7 @@ class StatusReport:
         if 'recommendation_assessments' in value:
           details['Recorded suggestion assessments'] = value['recommendation_assessments']
         # besttest: findings capped or held back by StarPilot's combined 25% check, as [setting, current value,
-        # value the drives pointed to, value offered or None when there is no room].
+        # value the drives pointed to, value offered or None when there is no room, evidence windows, reason, source drive].
         held = value.get('combined_limit_held')
         if type(held) is list and held:
           details['Suggestions held to the combined steering limit'] = [list(row) for row in held][:16]

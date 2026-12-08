@@ -7,6 +7,7 @@ export function dialPercent(value) {
 }
 
 export function ideaStatus(row) {
+  if (row.heldBack) return 'Over the 25% combined limit'
   if (row.reason === 'partial_drive_provisional_only') return 'Partial-drive suggestion'
   if (row.target === null) return 'Conflicting findings'
   if (row.reason === 'heldout_profile_does_not_support_training_step') return 'Not confirmed across the drive'
@@ -18,6 +19,9 @@ export function ideaStatus(row) {
 export function ideaExplanation(row) {
   if (!isConsistentSuggestion(row)) return 'Different parts of the drive did not support the same change. Your tune was left unchanged.'
   const source = row.earlierDrive ? 'From an earlier drive with the same setup. ' : ''
+  if (row.heldBack)
+    return source + 'Your drives agree on this change, but your current tune has no room for it under StarPilot’s 25% combined ' +
+      'steering limit, so it cannot be accepted yet. To use it, lower another steering setting on the same side first.'
   const next = SURFACE_NAMES.includes(row.parameter) ? ' You can review the suggested value and adjust this setting manually while parked.' :
     ' Auto Learn will review it as more driving is recorded.'
   if (row.reason === 'partial_drive_provisional_only')
@@ -137,14 +141,9 @@ export function ideaDetails(row) {
     ...(Number.isFinite(row.baseline) ? [{ label: 'Starting value', value: dialPercent(row.baseline) }] : []) ]
   if (row.target === null) return [...baseline, { label: 'Suggested value', value: 'No single suggested value' }]
   if (row.target === undefined) return [...baseline, { label: 'Suggested change', value: (row.delta > 0 ? '+' : '') + dialPercent(row.delta) }]
+  if (row.heldBack) return [...baseline, { label: 'Drives pointed to', value: dialPercent(row.target) },
+    { label: 'Why it cannot be accepted', value: 'No room under StarPilot’s 25% combined steering limit' }]
   const limited = Number.isFinite(row.limitedFrom) ? [{ label: 'Drives pointed to', value: dialPercent(row.limitedFrom) },
     { label: 'Why it is lower', value: 'Kept within StarPilot’s 25% combined steering limit' }] : []
   return [...baseline, { label: 'Suggested value', value: dialPercent(row.target) }, ...limited]
-}
-
-// besttest: a finding with no room under StarPilot's combined 25% check, in words.
-export function heldBackText(row, label) {
-  return `${label}: your drives pointed from ${dialPercent(row.baseline)} to ${dialPercent(row.evidence)}, but your current tune ` +
-    'has no room for it under StarPilot’s 25% combined steering limit, so it is not offered. To use it, lower another ' +
-    'steering setting on the same side first.'
 }
