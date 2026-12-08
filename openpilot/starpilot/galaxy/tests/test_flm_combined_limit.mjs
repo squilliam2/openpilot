@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { trainingReportForDisplay, validTrainingResults, offroadView, validCombinedLimitHeld } from "../web/js/flm-training-results.js"
-import { ideaDetails, heldBackText, reviewModel } from "../web/js/flm-review.js"
+import { ideaDetails, ideaExplanation, ideaStatus, reviewModel } from "../web/js/flm-review.js"
 
 // Owner, Dec 8: accepting Left turn-in boost 6.3% -> 8.7% failed with "Composed route FF envelope exceeds 25%".
 // The device now offers only what StarPilot's combined 25% check accepts and reports what it capped or held back.
@@ -32,11 +32,28 @@ assert.equal(finding.limitedFrom, .087)
 assert.deepEqual(ideaDetails(finding).slice(-3), [{ label: "Suggested value", value: "8%" },
   { label: "Drives pointed to", value: "8.7%" }, { label: "Why it is lower", value: "Kept within StarPilot’s 25% combined steering limit" }])
 
-// A finding with no room is not offered; it is listed with plain words saying what to do.
+// Old blocked reports still display the finding alongside values that can be accepted.
 assert.deepEqual(view.heldBack, [{ parameter: "ff_gain_left", baseline: .17, evidence: .2 }])
-assert.equal(heldBackText(view.heldBack[0], "Left FF gain"), "Left FF gain: your drives pointed from 17% to 20%, but your current " +
-  "tune has no room for it under StarPilot’s 25% combined steering limit, so it is not offered. To use it, lower another steering " +
-  "setting on the same side first.")
+const mixed = reviewModel(view)
+assert.equal(mixed.count, 2)
+assert.equal(mixed.available, 1)
+assert.equal(ideaStatus(mixed.findings[1]), 'Combined steering limit')
+assert.match(ideaExplanation(mixed.findings[1]), /25% combined steering limit/)
+
+// A blocked finding on its own stays in the report with the route, recorded windows and unmodified target.
+const blocked = report([["turn_in_boost_left", .063, .087, null, route, 3]])
+delete blocked.current.details["Recorded coordinate recommendations"]
+delete blocked.current.details["Recorded route suggestions"]
+delete blocked.current.details["Recorded suggestion sources"]
+delete blocked.current.details["Recorded suggestion assessments"]
+assert(validTrainingResults(blocked))
+const heldOnly = reviewModel(offroadView(blocked))
+assert.equal(heldOnly.count, 1)
+assert.equal(heldOnly.available, 0)
+assert.equal(heldOnly.findings[0].windows, 3)
+assert.equal(heldOnly.findings[0].target, null)
+assert.deepEqual(ideaDetails(heldOnly.findings[0]), [{ label: "Source drive", value: route },
+  { label: "Starting value", value: "6.3%" }, { label: "Drives pointed to", value: "8.7%" }])
 // Drives that agreed but hit the limit are not counted as disagreeing.
 assert(view.overall.coordinates.every(row => row.agreed))
 assert(!reviewModel(view).description.includes("disagreeing"))
@@ -54,6 +71,7 @@ assert.equal(offroadView(report([["turn_in_boost_left", .063, .087, .07]])).sugg
 // Shape checks: a malformed field is left out by name and the rest of the report is still shown.
 for (const bad of [[["not_a_setting", 0, .01, null]], [["ff_gain_left", 0, .3, null]], [["ff_gain_left", 0, .02, .03]],
   [["ff_gain_left", 0, .02, 0]], [["ff_gain_left", .01, .01, null]], [["ff_gain_left", 0, .02]], "text",
+  [["ff_gain_left", 0, .02, null, route, 0]], [["ff_gain_left", 0, .02, null, "", 3]],
   Array.from({ length: 17 }, () => ["ff_gain_left", 0, .02, null])]) {
   assert.equal(validCombinedLimitHeld(bad), false, JSON.stringify(bad))
   const shown = trainingReportForDisplay(report(bad))

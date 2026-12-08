@@ -758,13 +758,13 @@ def recent_findings(cache, results, display):
       continue
     # Offer only what StarPilot's combined 25% check would accept with the rest of the current tune (besttest).
     limited = within_combined_limit(current, name, target)
+    newest = major[0]
     if limited != target:
-      held.append([name, current[name], target, limited])
+      held.append([name, current[name], target, limited, newest[3], newest[1]['whole_windows']])
     if limited is None:
       support.append([name, len(up), len(down), 'combined_limit'])
       continue
     target = limited
-    newest = major[0]
     # Evidence is the newest agreeing drive's own windows: drives are never summed into stronger evidence.
     row = dict(newest[1], target=target)
     if all(entry[4] for entry in major):

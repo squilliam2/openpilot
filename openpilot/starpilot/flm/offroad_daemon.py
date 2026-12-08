@@ -207,11 +207,10 @@ class StatusReport:
           details['Recorded suggestion sources'] = value['recommendation_sources']
         if 'recommendation_assessments' in value:
           details['Recorded suggestion assessments'] = value['recommendation_assessments']
-        # besttest: findings capped or held back by StarPilot's combined 25% check, as [setting, current value,
-        # value the drives pointed to, value offered or None when there is no room].
-        held = value.get('combined_limit_held')
-        if type(held) is list and held:
-          details['Suggestions held to the combined steering limit'] = [list(row) for row in held][:16]
+      # Limit history is independent of the list of values available to accept.
+      held = value.get('combined_limit_held')
+      if type(held) is list and held:
+        details['Suggestions held to the combined steering limit'] = [list(row) for row in held]
       overall = value.get('overall_review')
       if type(overall) is dict:
         # Galaxy detail values may nest at most two levels and 16 items.

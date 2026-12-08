@@ -95,6 +95,13 @@ function report() {
     value.current.details['Saved route adjustment count'] = null
     if (scenario === 'earlier-saved-no-report') value.current = null
   }
+  if (scenario === 'blocked-finding' || scenario === 'capped-finding') {
+    const blocked = scenario === 'blocked-finding'
+    const name = 'turn_in_boost_left', baseline = .063, evidence = .087, offered = blocked ? null : .08
+    const details = value.current.details
+    details['Recorded coordinate recommendations'] = blocked ? [] : [[name, baseline, offered, 3, 'partial_drive_provisional_only']]
+    details['Suggestions held to the combined steering limit'] = [[name, baseline, evidence, offered, 'declared-ui-drive', 3]]
+  }
   if (scenario === 'history-unavailable') value.savedHistory = { status: 'unavailable', historicalOnly: true, profiles: [] }
   if (scenario.startsWith('analysis-')) {
     const phase = scenario.slice('analysis-'.length)
@@ -158,7 +165,8 @@ const server = createServer(async (req, res) => {
       const body = JSON.parse(raw); requests.push({ path: pathname, body })
       if (!parked || saveError) return json({ error: 'Declared save refusal' }, 503)
       if (pathname === '/api/settings/flm-finding/accept') {
-        const hint = hints.find(([name, target]) => body.parameter === name && body.target === target)
+        const available = scenario === 'capped-finding' ? [['turn_in_boost_left', .08]] : hints
+        const hint = available.find(([name, target]) => body.parameter === name && body.target === target)
         if (!lastReportFresh || !hint || body.assessment !== 'a'.repeat(64)) return json({ error: 'Finding changed' }, 409)
         manualLocks.delete(body.parameter)
         acceptedFindings.add(body.parameter);manual[body.parameter] = body.target * 100
@@ -668,6 +676,21 @@ try {
   await layout('finding/accept-review-desktop');await capture('finding-accept-review-desktop')
   await click('dialog[aria-labelledby=accept-finding-title] .gx-dialog__actions button:first-child')
   checks.push('finding/explicit-accept/cancel/learning-on/no-auto-qualification/error/no-retry/driving-lockout')
+
+  await change('blocked-finding');await click('#tuner-tab-tune')
+  const leftFinding = '[data-coordinate=turn_in_boost_left]'
+  await click(leftFinding + ' details > summary')
+  assert(await execute("return document.querySelector(arguments[0] + ' details[open]').innerText.includes('8.7%')", leftFinding))
+  assert(await execute("return document.querySelector(arguments[0]).textContent.includes('Combined steering limit')", leftFinding))
+  assert.equal(await execute("return !!document.querySelector(arguments[0] + ' [data-action=accept-finding]')", leftFinding), false)
+  await change('capped-finding');await click('#tuner-tab-tune')
+  assert(await execute("return document.querySelector(arguments[0]).textContent.includes('8.7%')", leftFinding))
+  await click(leftFinding + ' [data-action=accept-finding]')
+  await click('dialog[aria-labelledby=accept-finding-title] .gx-dialog__actions button:last-child')
+  await until(() => execute('return !!window.flm.findingNotice && !window.flm.findingBusy'))
+  assert.equal(requests.at(-1).body.parameter, 'turn_in_boost_left')
+  assert.equal(requests.at(-1).body.target, .08)
+  checks.push('finding/combined-limit-visibility-and-capped-acceptance')
 
   // A heartbeat expiring during a parked scan must not turn review into a timing game.
   await viewport(416);await change('ideas');await click('#tuner-tab-tune')

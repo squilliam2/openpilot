@@ -379,12 +379,13 @@ function validSuggestionSources(rows) {
       text(row[1], 180) && row[1].length > 0)
 }
 
-// besttest: findings capped or held back by StarPilot's combined 25% check (combined_limit.py), as
-// [setting, current value, value the drives pointed to, value offered or null when there is no room].
+// Rows from older drives may omit the source route and number of windows.
 const limitValue = value => typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= .25
 export function validCombinedLimitHeld(rows) {
-  return Array.isArray(rows) && rows.length <= 16 && new Set(rows.map(row => row?.[0])).size === rows.length &&
-    rows.every(row => Array.isArray(row) && row.length === 4 && [...SURFACE_NAMES, ...FRICTION_NAMES].includes(row[0]) &&
+  const names = [...SURFACE_NAMES, ...FRICTION_NAMES]
+  return Array.isArray(rows) && rows.length <= names.length && new Set(rows.map(row => row?.[0])).size === rows.length &&
+    rows.every(row => Array.isArray(row) && (row.length === 4 || row.length === 6 &&
+        text(row[4], 180) && row[4].length > 0 && stamp(row[5]) && row[5] > 0) && names.includes(row[0]) &&
       limitValue(row[1]) && limitValue(row[2]) && row[2] !== row[1] && (row[3] === null || limitValue(row[3]) &&
         row[3] !== row[1] && row[3] !== row[2] && (row[3] - row[1]) * (row[2] - row[3]) > 0))
 }
@@ -416,7 +417,10 @@ export function offroadView(report) {
   const heldRaw = details['Suggestions held to the combined steering limit'] ?? []
   const held = validCombinedLimitHeld(heldRaw) ? heldRaw : []
   const limitedFor = Object.fromEntries(held.filter(row => row[3] !== null).map(([name, , evidence, offered]) => [name, { evidence, offered }]))
-  const heldBack = held.filter(row => row[3] === null).map(([parameter, baseline, evidence]) => ({ parameter, baseline, evidence }))
+  const heldBack = held.filter(([name, , , offered]) => offered === null && !recommendations?.some(row => row[0] === name && row[2] !== null))
+    .map(([parameter, baseline, evidence, , sourceRoute, windows]) => ({
+      parameter, baseline, evidence, ...(sourceRoute === undefined ? {} : { sourceRoute, windows }),
+    }))
   const savedCount = details['Saved route adjustment count']
   const partial = details['Drive analysis is partial'] === true
   const partialSegments = details['Partial drive segments']

@@ -52,10 +52,11 @@ def test_the_threshold_curve_check_is_applied_too():
   assert offered is not None and .1 < offered < .14 and limit_issue(current | {'friction_threshold_low': offered}) is None
 
 
-def test_an_already_refused_profile_is_left_for_the_accept_check():
+def test_an_already_refused_profile_only_offers_a_target_that_validates():
   current = ZERO | {'ff_gain_left': .2, 'turn_in_boost_left': .1}
   assert limit_issue(current) == FF_ERROR
-  assert within_combined_limit(current, 'turn_in_boost_left', .11) == .11
+  assert within_combined_limit(current, 'turn_in_boost_left', .11) is None
+  assert within_combined_limit(current, 'turn_in_boost_left', .05) == .05
 
 
 def test_refusal_messages_say_what_to_do():
@@ -92,7 +93,7 @@ def test_overall_review_offers_only_findings_that_fit(review):
   left = rows['turn_in_boost_left']['target']
   assert .063 < left < .087 and limit_issue(current | {'turn_in_boost_left': left}) is None
   assert rows['turn_in_boost_right']['target'] == pytest.approx(.02)
-  assert result['combined_limit_held'] == [['turn_in_boost_left', .063, .087, left]]
+  assert result['combined_limit_held'] == [['turn_in_boost_left', .063, .087, left, drives[0]['completed_route'], 6]]
   assert {name: state for name, _, _, state in result['overall_review']['coordinates']}['turn_in_boost_left'] == 'agreed'
 
 
@@ -101,7 +102,7 @@ def test_overall_review_holds_back_a_finding_with_no_room(review):
   drives = [drive(review, 6, current, {'turn_in_boost_left': .087}), drive(review, 5, current, {'turn_in_boost_left': .087})]
   result = recent_findings(review.cache, drives, drives[0])
   assert all(row['parameter'] != 'turn_in_boost_left' for row in result['recommendations'])
-  assert result['combined_limit_held'] == [['turn_in_boost_left', .0645, .087, None]]
+  assert result['combined_limit_held'] == [['turn_in_boost_left', .0645, .087, None, drives[0]['completed_route'], 6]]
   assert ['turn_in_boost_left', 2, 0, 'combined_limit'] in result['overall_review']['coordinates']
 
 
