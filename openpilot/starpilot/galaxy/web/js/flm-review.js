@@ -7,7 +7,7 @@ export function dialPercent(value) {
 }
 
 export function ideaStatus(row) {
-  if (row.heldBack) return 'Over the 25% combined limit'
+  if (row.blockedByLimit) return 'Combined steering limit'
   if (row.reason === 'partial_drive_provisional_only') return 'Partial-drive suggestion'
   if (row.target === null) return 'Conflicting findings'
   if (row.reason === 'heldout_profile_does_not_support_training_step') return 'Not confirmed across the drive'
@@ -17,11 +17,9 @@ export function ideaStatus(row) {
 }
 
 export function ideaExplanation(row) {
+  if (row.blockedByLimit) return 'Your current tune has no room for this adjustment within StarPilot’s 25% combined steering limit.'
   if (!isConsistentSuggestion(row)) return 'Different parts of the drive did not support the same change. Your tune was left unchanged.'
   const source = row.earlierDrive ? 'From an earlier drive with the same setup. ' : ''
-  if (row.heldBack)
-    return source + 'Your drives agree on this change, but your current tune has no room for it under StarPilot’s 25% combined ' +
-      'steering limit, so it cannot be accepted yet. To use it, lower another steering setting on the same side first.'
   const next = SURFACE_NAMES.includes(row.parameter) ? ' You can review the suggested value and adjust this setting manually while parked.' :
     ' Auto Learn will review it as more driving is recorded.'
   if (row.reason === 'partial_drive_provisional_only')
@@ -42,8 +40,9 @@ export function coordinateStatus(row) {
 
 export function reviewModel(route, historical = false, updating = false) {
   if (!route) return { title: 'Your next drive starts here', description: 'After a completed drive, Auto Learn will show what it found and whether it saved a change.',
-    next: 'Wait for a completed-drive report.', tone: 'neutral', manual: [], manualGroups: [], curve: [], other: [], findings: [], saved: [], areas: [], count: 0 }
-  const findings = route.suggestions.filter(isConsistentSuggestion).map(row => ({ ...row,
+    next: 'Wait for a completed-drive report.', tone: 'neutral', manual: [], manualGroups: [], curve: [], other: [], findings: [], saved: [], areas: [], count: 0, available: 0 }
+  const blocked = (route.heldBack || []).map(row => ({ ...row, target: null, blockedByLimit: true }))
+  const findings = [...route.suggestions.filter(isConsistentSuggestion), ...blocked].map(row => ({ ...row,
     kind: SURFACE_NAMES.includes(row.parameter) ? 'manual' : FRICTION_NAMES.includes(row.parameter) ? 'curve' : 'earlier',
     destination: SURFACE_NAMES.includes(row.parameter) ? 'tuner-dial-' + row.parameter : FRICTION_NAMES.includes(row.parameter) ? 'tuner-friction' : 'tuner-earlier-findings',
   }))
@@ -56,6 +55,7 @@ export function reviewModel(route, historical = false, updating = false) {
   if (curve.length) areas.push('Small corrections by speed')
   if (other.length) areas.push('Earlier grouped findings')
   const count = findings.length
+  const available = count - blocked.length
   let title = count ? 'Your drive suggestions' : 'Your drive review'
   if (['no_new_native_feasible_training_step', 'no_consistent_adjustment_in_completed_drive',
     'recorded_tracking_suggestion_not_yet_qualified_for_automatic_application',
@@ -111,10 +111,15 @@ export function reviewModel(route, historical = false, updating = false) {
       'No supported suggestion was found in the usable sections. Your existing tune was kept.'
     tone = count ? 'review' : 'neutral'
   }
-  return { title, description, next, tone, manual, manualGroups, curve, other, findings, saved, areas, count, historical }
+  if (!available && blocked.length) {
+    description = 'Your drives supported changes that exceed the combined steering limit with your current tune.'
+    next = 'Review the recorded values below.'
+  }
+  return { title, description, next, tone, manual, manualGroups, curve, other, findings, saved, areas, count, available, historical }
 }
 
 export function ideaValue(row) {
+  if (row.blockedByLimit) return dialPercent(row.baseline) + ' → ' + dialPercent(row.evidence)
   if (row.target === null) return 'No single suggested value'
   if (row.target === undefined) return `Change ${row.delta > 0 ? '+' : ''}${dialPercent(row.delta)}`
   return `${dialPercent(row.baseline)} → ${dialPercent(row.target)}`
@@ -139,10 +144,9 @@ export function curvePointLabel(name) {
 export function ideaDetails(row) {
   const baseline = [ ...(row.sourceRoute ? [{ label: 'Source drive', value: row.sourceRoute }] : []),
     ...(Number.isFinite(row.baseline) ? [{ label: 'Starting value', value: dialPercent(row.baseline) }] : []) ]
+  if (row.blockedByLimit) return [...baseline, { label: 'Drives pointed to', value: dialPercent(row.evidence) }]
   if (row.target === null) return [...baseline, { label: 'Suggested value', value: 'No single suggested value' }]
   if (row.target === undefined) return [...baseline, { label: 'Suggested change', value: (row.delta > 0 ? '+' : '') + dialPercent(row.delta) }]
-  if (row.heldBack) return [...baseline, { label: 'Drives pointed to', value: dialPercent(row.target) },
-    { label: 'Why it cannot be accepted', value: 'No room under StarPilot’s 25% combined steering limit' }]
   const limited = Number.isFinite(row.limitedFrom) ? [{ label: 'Drives pointed to', value: dialPercent(row.limitedFrom) },
     { label: 'Why it is lower', value: 'Kept within StarPilot’s 25% combined steering limit' }] : []
   return [...baseline, { label: 'Suggested value', value: dialPercent(row.target) }, ...limited]

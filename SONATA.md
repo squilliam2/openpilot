@@ -1071,8 +1071,11 @@ After the change above, the owner saw the review empty itself ("nothing you need
 disappear. A finding with no room under the 25% limit was taken out of the review list and only mentioned in a note,
 so when every finding was held back the review counted none and said no change was supported.
 
-- `recent_findings` now reports each held-back finding with its evidence: windows, reason and source drive.
-- Galaxy lists it as a finding ("Over the 25% combined limit") showing the starting value, what the drives pointed to,
-  and why it cannot be accepted yet. Its Accept button reads "No room to accept" and is disabled. It is counted, so
-  the review no longer says there is nothing to do.
+Two fixes for this were made at the same time (Codex 037a01841 and Claude f51ef32b0). Codex's is kept, because it
+was already on besttest and still reads the older 4-field report rows:
+
+- `recent_findings` reports each held-back finding with its source drive and evidence windows.
+- Galaxy lists it as a finding ("Combined steering limit") with the starting value and what the drives pointed to,
+  without an Accept button. When every finding is held back, the review says the drives supported changes that
+  exceed the combined limit, instead of "nothing you need to do".
 - The 25% limit and the Accept check are unchanged: a held-back finding still cannot be saved.

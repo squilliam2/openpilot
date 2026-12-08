@@ -756,20 +756,19 @@ def recent_findings(cache, results, display):
     target = round(max(low, min(high, current[name] + max(-MAX_ROUTE_STEP, min(MAX_ROUTE_STEP, delta)))), 12)
     if not 1e-12 < abs(target - current[name]):
       continue
+    # Offer only what StarPilot's combined 25% check would accept with the rest of the current tune (besttest).
+    limited = within_combined_limit(current, name, target)
     newest = major[0]
+    if limited != target:
+      held.append([name, current[name], target, limited, newest[3], newest[1]['whole_windows']])
+    if limited is None:
+      support.append([name, len(up), len(down), 'combined_limit'])
+      continue
+    target = limited
     # Evidence is the newest agreeing drive's own windows: drives are never summed into stronger evidence.
     row = dict(newest[1], target=target)
     if all(entry[4] for entry in major):
       row['reason'] = 'partial_drive_provisional_only'
-    # Offer only what StarPilot's combined 25% check would accept with the rest of the current tune (besttest).
-    # A capped or held finding is still reported with its evidence, so Galaxy keeps listing it for review.
-    limited = within_combined_limit(current, name, target)
-    if limited != target:
-      held.append([name, current[name], target, limited, row['whole_windows'], row['reason'], newest[2]['completed_route']])
-    if limited is None:
-      support.append([name, len(up), len(down), 'combined_limit'])
-      continue
-    row['target'] = limited
     found[name] = row
     origins[name] = newest[2]['completed_route']
     assessments[name] = [name, newest[2]['assessment_sha256'], newest[2]['source_sha256']]

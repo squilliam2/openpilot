@@ -26,12 +26,13 @@ def limit_issue(values):
 def within_combined_limit(current, name, target):
   """The target, or the largest 0.1% step from current toward it that the combined check accepts, or None.
 
-  Moving one setting toward its target only ever raises the combined total or only ever lowers it, so the
-  accepted steps are the ones up to some size; a bisection finds the largest. A current profile that is already
-  refused is left alone: the target is returned and the accept check reports the refusal.
+  The valid values of a single setting form an interval. When the current value is in it, bisection
+  finds the furthest valid step toward the target. A target that repairs an invalid profile is also allowed.
   """
-  if limit_issue(current) is not None or limit_issue(current | {name: target}) is None:
+  if limit_issue(current | {name: target}) is None:
     return target
+  if limit_issue(current) is not None:
+    return None
   base = current[name]
   direction = 1.0 if target > base else -1.0
   steps = math.floor(abs(target - base) / STEP + 1e-9)
