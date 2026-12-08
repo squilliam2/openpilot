@@ -1038,3 +1038,13 @@ gate `sm.all_checks(["carState", "carControl"])` and still fails on any other fr
 Then StarPilot 9a39e13cb (3 more commits): AGNOS 20.8.3, which ships the tuned software renderer, and Galaxy's local
 routes list shows the newest routes first when the scan is capped. `drive_history.py` merged without conflict; its
 tests pass (11), and the Galaxy suite fails the same 18 tests on plain StarPilot in this test setup.
+
+## Dec 7 (later): StarPilot testing 4be7cbf3d (12 commits)
+
+Merged without conflicts; every file it touches was StarPilot's byte for byte. GPU drawing comes back only for
+high-resolution comma panels (short side 1080 px or more) and StarPort's car view; the comma four's own screen keeps the
+software renderer. The Hyundai changes are for the Kona EV without SCC and the Sportage, the steering change for SmartDSU
+Siennas, and the rest is UI (Large UI, Horizon, speed-limit sign) and Galaxy layout. No FLM-pinned file changed. In the
+UI, Galaxy, StarPort, lateral, Hyundai and modeld tests the branch fails nothing plain StarPilot passes, apart from two
+parallel-run flakes that pass alone: test_plots' 0.1 s worker-release timing (identical to StarPilot), and an xdist
+serialization error for test_sonata_turn_assist's enum subtest parameter.
