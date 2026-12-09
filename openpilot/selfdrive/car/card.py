@@ -1976,8 +1976,9 @@ class Car:
         suppressed.latActive = False
         CC = suppressed.as_reader()
       self.last_actuators_output, can_sends = self.CI.apply(CC, now_nanos)
-      if getattr(self, 'stock_slc', None) is not None:
-        frame = self.stock_slc.update(self, CS, CC, now_nanos)
+      stock_slc = getattr(self, 'stock_slc', None)
+      if stock_slc is not None:
+        frame = stock_slc.update(self, CS, CC, now_nanos)
         if frame is not None:
           can_sends.append(frame)
       pulse_pacing = getattr(self.CI.CC, 'reset_pulse_pacing', None)
