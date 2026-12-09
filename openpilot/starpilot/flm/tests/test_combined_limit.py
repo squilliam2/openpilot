@@ -183,7 +183,7 @@ def test_the_owners_exported_tune_takes_both_full_findings_on_sonata_inside_the_
   assert within_combined_limit(OWNER_TUNE, 'turn_in_boost_left', .087, controller_mode='sonata') == .087
   assert within_combined_limit(OWNER_TUNE | {'turn_in_boost_left': .087}, 'unwind_taper_left', .0475, controller_mode='sonata') == .0475
   source = RouteSurfaceEffects({'ff_gain_left': both['ff_gain_left']}, 'a' * 64, accumulated=both, controller_mode='sonata')
-  speeds = [x * .5 for x in range(0, 91)]
+  speeds = [x * .5 for x in range(91)]
   for tick, (speed, setpoint, jerk) in enumerate(product(speeds, (-4, -1, -.2, .2, 1, 4), (-10, -1, 0, 1, 10)), 1):
     source.begin_frame(tick)
     ff, _ = source.selected_stage(StageFrame(speed, setpoint, jerk, 1.0, .2, True, False, False), original_anchor=source.original_effect_anchor)
@@ -258,3 +258,28 @@ def test_a_finding_cut_for_one_drive_does_not_change_another_drives_vote(review,
   result = recent_findings(review.cache, [six, five], six)
   votes = sorted(entry for entry in [cut, .087])
   assert result['recommendations'][0]['target'] == pytest.approx(sum(votes) / 2)  # median of the two drives' own values
+
+
+@pytest.mark.parametrize('same_source', [False, True])
+def test_old_cut_does_not_rewrite_a_new_assessment_of_the_same_drive(review, monkeypatch, same_source):
+  profile = replace(policy_tests.scope(), controller_mode='sonata')
+  restore = old_check(monkeypatch)
+  old = drive(review, 5, SONATA_TUNE, {'turn_in_boost_left': .087}, profile=profile)
+  old = recent_findings(review.cache, [old], old)
+  offered = old['recommendations'][0]['target']
+  restore()
+
+  refreshed = drive(review, 5, SONATA_TUNE, {'turn_in_boost_left': offered}, profile=profile)
+  document = review.cache.get(refreshed['assessment_sha256'])
+  route = document['assessment']['route']
+  route['completed_wall_ns'] += 1
+  if not same_source:
+    route['source_sha256'] = refreshed['source_sha256'] = 'a' * 64
+  refreshed['assessment_sha256'] = review.cache.put(document)
+
+  carrier = drive(review, 6, SONATA_TUNE, {}, profile=profile)
+  carrier = recent_findings(review.cache, [carrier, refreshed], carrier)
+  latest = drive(review, 7, SONATA_TUNE, {}, profile=profile)
+  result = recent_findings(review.cache, [latest, carrier, old], latest)
+  assert [(row['parameter'], row['target']) for row in result['recommendations']] == [('turn_in_boost_left', offered)]
+  assert result['recommendation_assessments'] == [['turn_in_boost_left', refreshed['assessment_sha256'], refreshed['source_sha256']]]

@@ -654,28 +654,40 @@ def recent_findings(cache, results, display):
   def note(route, stamp):
     reviewed[route] = max(reviewed.get(route, stamp), stamp)
 
-  # candidates[route][name]: that route's votes, one per reviewed source of the route (first seen = newest view).
-  # A pooled finding the combined check cut down was stored at the cut-down value, and later reviews carried that copy
-  # forward, so the original drive's value never came back. The cutting review recorded the original next to the cut:
-  # [name, baseline, target, offered, route, windows] (route = the finding's source drive), or [name, baseline, target,
-  # offered] in the first version, whose source drive is in that review's recommendation_sources. Votes use the
-  # original; this review applies the current check again (besttest, Dec 9).
+  # Recover a capped pooled target only for its exact source assessment. The
+  # same drive can be reviewed again with fuller logs or a different result.
+  compatible.sort(key=lambda row: (-row[0], row[1]))
   cut = {}
-  for _, _, _, value in sorted(compatible, key=lambda row: (-row[0], row[1])):
+  for _, _, _, value in compatible:
     held_rows = value.get('combined_limit_held')
-    for held_row in held_rows if type(held_rows) in (list, tuple) else ():
-      if (type(held_row) not in (list, tuple) or len(held_row) not in (4, 6) or held_row[0] not in NAMES
-          or not all(type(number) in (int, float) and math.isfinite(number) for number in held_row[1:4])):
+    provenance = value.get('recommendation_assessments', ())
+    if type(held_rows) not in (list, tuple) or type(provenance) not in (list, tuple):
+      continue
+    try:
+      routes = dict(value.get('recommendation_sources', ()))
+    except (TypeError, ValueError):
+      continue
+    for held_row in held_rows:
+      if type(held_row) not in (list, tuple) or len(held_row) not in (4, 6) or held_row[0] not in NAMES:
         continue
-      try:
-        origin = held_row[4] if len(held_row) == 6 else dict(value.get('recommendation_sources', ())).get(held_row[0])
-      except (TypeError, ValueError):
+      name, baseline, target, offered = held_row[:4]
+      low, high = route_bounds(name)
+      if not all(type(number) in (int, float) and low <= number <= high for number in (baseline, target, offered)):
         continue
-      if type(origin) is str:
-        cut.setdefault((held_row[0], held_row[1], held_row[3], origin), held_row[2])  # newest review first
+      if (offered - baseline) * (target - offered) <= 0:
+        continue
+      route = routes.get(name)
+      if type(route) is not str or (len(held_row) == 6 and held_row[4] != route):
+        continue
+      links = [link for link in provenance if type(link) in (list, tuple) and len(link) == 3 and link[0] == name]
+      if len(links) == 1 and all(type(digest) is str for digest in links[0][1:]):
+        assessment, source_hash = links[0][1:]
+        cut.setdefault((name, baseline, offered, route, assessment, source_hash), target)
+
+  # candidates[route][source][name] stores a vote from a particular review.
   candidates, best, seen = {}, {}, set()  # best[route] = (rank, source_sha256): whole-drive review first, then newest
   order = 0
-  for checkpoint_stamp, _, checkpoint_partial, value in sorted(compatible, key=lambda row: (-row[0], row[1])):
+  for checkpoint_stamp, _, checkpoint_partial, value in compatible:
     if value['source_sha256'] in seen:
       continue
     if len(seen) >= MAX_CHECKPOINTS:
@@ -723,8 +735,8 @@ def recent_findings(cache, results, display):
       if name in per_source:
         continue
       target = row.get('target')
-      if link_key == 'recommendation_assessments' and type(target) in (int, float):  # pooled copy: undo an earlier cut
-        target = cut.get((name, row['baseline'], target, origin_route), target)
+      if link_key == 'recommendation_assessments' and links and type(target) in (int, float):
+        target = cut.get((name, row['baseline'], target, origin_route, origin['assessment_sha256'], origin_source), target)
       if target is None or row.get('reason') in (
         'conflicting_recorded_candidates', 'heldout_profile_does_not_support_training_step', 'controller_checks_did_not_support_change'
       ):
