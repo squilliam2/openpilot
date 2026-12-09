@@ -69,8 +69,30 @@ def route_values(values, *, legacy_allowed=False):
   return result
 
 
+def _within_sonata_ff_envelope(values, side):
+  # Entry and exit use disjoint signed phase weights in _scale. Bound each
+  # phase with weights in [0, 1], including the multiplicative composition.
+  gain = values['ff_gain_' + side]
+  boost = values['turn_in_boost_' + side]
+  trim = values['curvy_turn_in_trim_' + side]
+  crawl = values['crawl_turn_in_ff_boost_' + side]
+  taper = values['unwind_taper_' + side]
+  relief = values['curvy_unwind_floor_relief_' + side] + values['curvy_unwind_extra_reduction_' + side]
+  center = 1.0 - min(0.20, values['center_taper_max'] + values['highway_center_taper_max'])
+  turn_in_trim = max(0.55, 1.0 - trim)
+  boost_up = max(0.0, boost)
+  entry_min = (1.0 + gain + min(0.0, boost)) * turn_in_trim * center
+  entry_max = (1.0 + gain + boost_up) * (1.0 + crawl)
+  exit_min = (1.0 + gain - taper) * max(0.55, 1.0 - relief) * center
+  # selected_stage also runs the canonical stage guard before composing route FF.
+  # Its FF gain and entry boost are multiplied, and both are speed/accel weighted.
+  canonical_min = (1.0 + min(0.0, gain) * (1.0 + boost_up)) * turn_in_trim * center
+  canonical_max = 1.0 + max(0.0, gain) * (1.0 + boost_up) + crawl
+  return min(entry_min, exit_min, canonical_min) >= 0.75 and max(entry_max, canonical_max) <= 1.25
+
+
 class RouteSurfaceEffects(CanonicalSurfaceEffects):
-  def __init__(self, coordinates, baseline_revision, *, accumulated, revision=REVISION):
+  def __init__(self, coordinates, baseline_revision, *, accumulated, revision=REVISION, controller_mode=''):
     self.revision = revision
     locks, canonical_manual = revision_locks(revision)
     values = route_values(accumulated, legacy_allowed=True)
@@ -109,7 +131,7 @@ class RouteSurfaceEffects(CanonicalSurfaceEffects):
     ) < 0.75 - 1e-12:
       raise ValueError('Composed route threshold profile exceeds original 25% envelope')
     for side in ('left', 'right'):
-      # Worst-case original phase weights are in [0,1]; reject combined excess.
+      # Keep profiles admitted by the original sum check compatible.
       bound = (
         abs(self.values['ff_gain_' + side])
         + abs(self.values['turn_in_boost_' + side])
@@ -121,8 +143,12 @@ class RouteSurfaceEffects(CanonicalSurfaceEffects):
         + self.values['curvy_unwind_extra_reduction_' + side]
         + self.values['crawl_turn_in_ff_boost_' + side]
       )
-      if bound > 0.25:
+      if bound <= 0.25:
+        continue
+      if controller_mode != 'sonata' or locks:
         raise ValueError('Composed route FF envelope exceeds 25%')
+      if not _within_sonata_ff_envelope(self.values, side):
+        raise ValueError('Sonata route FF phase envelope exceeds 25%')
 
   def _scale(self, frame):
     if frame.setpoint == 0.0:
@@ -188,13 +214,14 @@ class RouteSurfaceEffects(CanonicalSurfaceEffects):
     return self._ff(frame)
 
 
-def replay_source(values, baseline_revision, *, revision=REVISION):
+def replay_source(values, baseline_revision, *, revision=REVISION, controller_mode=''):
   """Child-only numeric probe; never builds a live envelope or authority."""
   from openpilot.starpilot.flm.selected_effects import EffectReplaySource
 
   complete = route_values(values, legacy_allowed=True)
   obj = EffectReplaySource.from_coordinates({NAMES[0]: complete[NAMES[0]]}, baseline_revision, accumulated={name: complete[name] for name in NAMES})
-  obj.source = RouteSurfaceEffects({NAMES[0]: complete[NAMES[0]]}, baseline_revision, accumulated=complete, revision=revision)
+  obj.source = RouteSurfaceEffects({NAMES[0]: complete[NAMES[0]]}, baseline_revision, accumulated=complete, revision=revision,
+                                   controller_mode=controller_mode)
   obj.original_effect_anchor = obj.source.original_effect_anchor
   obj.applied_coordinates = obj.source.applied_coordinates
   return obj

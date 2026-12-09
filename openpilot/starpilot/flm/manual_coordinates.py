@@ -97,7 +97,7 @@ class ManualCoordinates:
     # Validate the complete composed surface as well as each individual value.
     from openpilot.starpilot.flm.canonical_surface_adapter import CanonicalSurfaceEffects
     effects = RouteSurfaceEffects if recovered else CanonicalSurfaceEffects
-    kwargs = {}
+    kwargs = {'controller_mode': self.context[1]} if recovered else {}
     if self.automatic is not None:
       from openpilot.starpilot.flm.offroad_surface import revision_for_manual
       kwargs['revision'] = revision_for_manual(self)
@@ -142,7 +142,7 @@ class ManualEffects:
     self.profile = profile
     from openpilot.starpilot.flm.offroad_surface import RouteSurfaceEffects
     effects = RouteSurfaceEffects if profile.route_format else CanonicalSurfaceEffects
-    kwargs = {}
+    kwargs = {'controller_mode': profile.context[1]} if profile.route_format else {}
     if profile.automatic is not None:
       from openpilot.starpilot.flm.offroad_surface import revision_for_manual
       kwargs['revision'] = revision_for_manual(profile)

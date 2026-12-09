@@ -1,10 +1,7 @@
-"""Keep drive findings inside StarPilot's combined 25% route envelope (besttest).
+"""Keep drive findings within the selected controller’s route envelope.
 
-Each finding changes one setting, but a saved tune is checked as a whole: RouteSurfaceEffects refuses a tune whose
-left or right FF adjustments could add up past 25%, or whose friction-threshold curve could leave its 25% band.
-A finding that would break that check can never be accepted, so the overall review offers the largest step toward
-it, in 0.1% steps, that still passes, or holds it back when there is no room. The check itself is StarPilot's,
-unchanged; this only asks it before a finding is shown.
+A saved tune is checked as a whole. Use the selected controller's profile
+validation before offering a bounded step in the review.
 """
 import math
 
@@ -14,29 +11,37 @@ STEP = 0.001  # Galaxy shows these values to 0.1%
 _REVISION = '0' * 64  # the envelope checks do not depend on the source baseline revision
 
 
-def limit_issue(values):
-  """StarPilot's refusal for this complete route profile, or None if it would be accepted."""
+def limit_issue(values, *, controller_mode=''):
+  """The validation error for this complete route profile, or None if it would be accepted."""
   try:
-    RouteSurfaceEffects({NAMES[0]: values[NAMES[0]]}, _REVISION, accumulated={name: values[name] for name in ROUTE_NAMES})
+    RouteSurfaceEffects({NAMES[0]: values[NAMES[0]]}, _REVISION, accumulated={name: values[name] for name in ROUTE_NAMES},
+                        controller_mode=controller_mode)
   except ValueError as error:
     return str(error)
   return None
 
 
-def within_combined_limit(current, name, target):
+def within_combined_limit(current, name, target, *, controller_mode=''):
   """The target, or the largest 0.1% step from current toward it that the combined check accepts, or None.
 
-  The valid values of a single setting form an interval. When the current value is in it, bisection
-  finds the furthest valid step toward the target. A target that repairs an invalid profile is also allowed.
+  The original check has one valid interval per setting, so bisection finds the furthest step.
+  Sonata admits profiles using either check, so try the bounded steps from furthest to nearest.
+  A target that repairs an invalid profile is also allowed.
   """
-  if limit_issue(current | {name: target}) is None:
+  if limit_issue(current | {name: target}, controller_mode=controller_mode) is None:
     return target
-  if limit_issue(current) is not None:
+  if limit_issue(current, controller_mode=controller_mode) is not None:
     return None
   base = current[name]
   direction = 1.0 if target > base else -1.0
   steps = math.floor(abs(target - base) / STEP + 1e-9)
-  fits = lambda count: limit_issue(current | {name: round(base + direction * count * STEP, 12)}) is None
+
+  def fits(count):
+    values = current | {name: round(base + direction * count * STEP, 12)}
+    return limit_issue(values, controller_mode=controller_mode) is None
+
+  if controller_mode == 'sonata':
+    return next((round(base + direction * count * STEP, 12) for count in range(steps, 0, -1) if fits(count)), None)
   low, high = 0, steps  # fits(low) holds: the current profile is accepted
   while low < high:
     middle = (low + high + 1) // 2
@@ -57,6 +62,9 @@ SIDE_SETTINGS = {
 
 def refusal_message(issue, parameter):
   """Plain words for a refused accept, naming what to change."""
+  if issue == 'Sonata route FF phase envelope exceeds 25%':
+    return ('Accepting this would exceed the Sonata’s 25% feedforward limit during turn entry or unwind. '
+            'Your saved tune was kept.')
   if issue == 'Composed route FF envelope exceeds 25%':
     sides = [side for side, names in SIDE_SETTINGS.items() if parameter in names]
     side = sides[0] if len(sides) == 1 else 'left or right'

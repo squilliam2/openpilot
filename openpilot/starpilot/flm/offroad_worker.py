@@ -756,8 +756,7 @@ def recent_findings(cache, results, display):
     target = round(max(low, min(high, current[name] + max(-MAX_ROUTE_STEP, min(MAX_ROUTE_STEP, delta)))), 12)
     if not 1e-12 < abs(target - current[name]):
       continue
-    # Offer only what StarPilot's combined 25% check would accept with the rest of the current tune (besttest).
-    limited = within_combined_limit(current, name, target)
+    limited = within_combined_limit(current, name, target, controller_mode=current_scope.controller_mode)
     newest = major[0]
     if limited != target:
       held.append([name, current[name], target, limited, newest[3], newest[1]['whole_windows']])

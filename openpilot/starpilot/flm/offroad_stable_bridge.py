@@ -134,7 +134,7 @@ class StableRouteSelector:
     from openpilot.starpilot.flm.canonical_surface_adapter import NAMES
     from openpilot.starpilot.flm.offroad_surface import CURVE_NAMES
 
-    self.catalog = current_catalog({n: previous[n] for n in NAMES}, scope.baseline_revision)
+    self.catalog = current_catalog({n: previous[n] for n in NAMES}, scope.baseline_revision, controller_mode=scope.controller_mode)
     brand = str(assessment.cp.brand)
     self.family = 'gm' if brand == 'gm' else 'standard'
     if brand == 'hyundai':
@@ -356,7 +356,8 @@ class StableRouteSelector:
       mapped = None
     else:
       try:
-        mapped = recommended_route_profile(recommended, self.previous, self.scope.baseline_revision, domain='torque')
+        mapped = recommended_route_profile(recommended, self.previous, self.scope.baseline_revision, domain='torque',
+                                           controller_mode=self.scope.controller_mode)
       except ValueError as error:
         mapped = None
         report['conversion_refusal'] = str(error)

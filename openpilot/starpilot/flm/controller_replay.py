@@ -772,7 +772,8 @@ class ControllerReplay:
           raise ValueError('Distinct explicit route replay policy required')
         _valid(frame.route_applied_coordinates, frame.route_configuration_scope, frame.route_effect_revision)
         if any(value for _, value in frame.route_applied_coordinates):
-          recorded_effect = replay_source(dict(frame.route_applied_coordinates), self.baseline_revision, revision=frame.route_effect_revision)
+          recorded_effect = replay_source(dict(frame.route_applied_coordinates), self.baseline_revision, revision=frame.route_effect_revision,
+                                          controller_mode=getattr(self.factory, 'mode', ''))
         _verify_only = True
       actual, _ = _run(
         self.actual,

@@ -7,7 +7,7 @@ export function dialPercent(value) {
 }
 
 export function ideaStatus(row) {
-  if (row.blockedByLimit) return 'Combined steering limit'
+  if (row.blockedByLimit) return 'Steering adjustment limit'
   if (row.reason === 'partial_drive_provisional_only') return 'Partial-drive suggestion'
   if (row.target === null) return 'Conflicting findings'
   if (row.reason === 'heldout_profile_does_not_support_training_step') return 'Not confirmed across the drive'
@@ -17,7 +17,7 @@ export function ideaStatus(row) {
 }
 
 export function ideaExplanation(row) {
-  if (row.blockedByLimit) return 'Your current tune has no room for this adjustment within StarPilot’s 25% combined steering limit.'
+  if (row.blockedByLimit) return 'Your current tune has no room for this adjustment within StarPilot’s 25% steering adjustment limit.'
   if (!isConsistentSuggestion(row)) return 'Different parts of the drive did not support the same change. Your tune was left unchanged.'
   const source = row.earlierDrive ? 'From an earlier drive with the same setup. ' : ''
   const next = SURFACE_NAMES.includes(row.parameter) ? ' You can review the suggested value and adjust this setting manually while parked.' :
@@ -148,6 +148,6 @@ export function ideaDetails(row) {
   if (row.target === null) return [...baseline, { label: 'Suggested value', value: 'No single suggested value' }]
   if (row.target === undefined) return [...baseline, { label: 'Suggested change', value: (row.delta > 0 ? '+' : '') + dialPercent(row.delta) }]
   const limited = Number.isFinite(row.limitedFrom) ? [{ label: 'Drives pointed to', value: dialPercent(row.limitedFrom) },
-    { label: 'Why it is lower', value: 'Kept within StarPilot’s 25% combined steering limit' }] : []
+    { label: 'Why it is lower', value: 'Kept within StarPilot’s 25% steering adjustment limit' }] : []
   return [...baseline, { label: 'Suggested value', value: dialPercent(row.target) }, ...limited]
 }

@@ -153,7 +153,7 @@ def check_candidate(cp, controls, values, *, score_start_ns=0, score_end_ns=2**6
   if cp.lateralTuning.which() not in ('torque', 'pid') or str(cp.steerControlType) != 'torque':
     raise ValueError('Registered torque or torque-actuated PID required')
   baseline = first.baseline_revision
-  RouteSurfaceEffects({NAMES[0]: values[NAMES[0]]}, baseline, accumulated=values)
+  RouteSurfaceEffects({NAMES[0]: values[NAMES[0]]}, baseline, accumulated=values, controller_mode=first.controller_mode)
   pid = cp.lateralTuning.which() == 'pid'
   if pid:
     from openpilot.starpilot.flm.pid_controller_replay import PidControllerFactory, pid_snapshot_from_values
@@ -221,7 +221,7 @@ def check_candidate(cp, controls, values, *, score_start_ns=0, score_end_ns=2**6
     configured = dict(configuration_values(evidence.route_applied_coordinates, evidence.route_configured_coordinates, evidence.replay_inputs))
     if any(values[name] != configured.get(name) for name in locks):
       return {'qualified': False, 'reason': 'candidate_changes_manually_locked_coordinate', 'verified_frames': verified}
-    trial = replay_source(values, baseline, revision=revision)
+    trial = replay_source(values, baseline, revision=revision, controller_mode=first.controller_mode)
     candidate, _ = _run(probe, probe_vm, frame.inputs, actual.objective, (0.0,) * len(frame.applied_coordinates), frame.torque_values, effect_trial=trial)
     reference = frame.actual_lac_command
     if reference is None:

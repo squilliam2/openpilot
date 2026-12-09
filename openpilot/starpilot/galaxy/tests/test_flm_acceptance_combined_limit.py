@@ -1,10 +1,16 @@
 """A finding refused by StarPilot's combined 25% check says what to do and changes nothing (besttest)."""
+from dataclasses import replace
 import unittest
+
+from opendbc.car.hyundai.interface import CarInterface
+from opendbc.car.hyundai.values import CAR
 
 from openpilot.starpilot.flm.combined_limit import within_combined_limit
 from openpilot.starpilot.flm.manual_coordinates import selected_manual
 from openpilot.starpilot.flm.offroad_store import KEY
 from openpilot.starpilot.flm.offroad_surface import ROUTE_NAMES
+from openpilot.starpilot.flm.runtime_adapter_registry import car_params_digest
+from openpilot.starpilot.flm.tests.test_combined_limit import SONATA_TUNE, SONATA_FINDINGS
 from openpilot.starpilot.galaxy.tests import test_flm_acceptance as acceptance  # module import: its tests run once, in their own file
 
 
@@ -48,3 +54,36 @@ class TestCombinedLimitAcceptance(unittest.TestCase):
     self.assertTrue(.063 < offered < .087)
     self.assertEqual(self.accept('turn_in_boost_left', offered)['status'], 'saved')
     self.assertEqual(self.values()['turn_in_boost_left'], offered)
+
+
+  def select_sonata(self):
+    cp = CarInterface.get_non_essential_params(CAR.HYUNDAI_SONATA_HYBRID)
+    fixture = self.base.fixture
+    fixture.fixture.context.value = replace(fixture.fixture.context.value, cp=cp, cp_raw=cp.to_bytes())
+    self.base.cp = cp
+    digest = car_params_digest(cp)
+    fixture.scope = replace(fixture.scope, cp_sha256=digest, controller_mode='sonata')
+    self.base.report['vehicle'] = str(cp.carFingerprint)
+    self.base.assessment = self.base.cache.put({'kind': 'completed_assessment', 'assessment': {
+      'route': {'cp_sha256': digest, 'source_sha256': self.base.source}}})
+    self.base.report['current']['details']['Offroad assessment hash'] = self.base.assessment
+    self.assertEqual(fixture.owner._mode(cp), 'sonata')
+
+  def test_sonata_saves_the_full_turn_in_and_unwind_findings(self):
+    self.select_sonata()
+    for name, value in SONATA_TUNE.items():
+      if value:
+        self.accept(name, value)
+    for name, target in SONATA_FINDINGS.items():
+      with self.subTest(name=name):
+        self.assertEqual(self.accept(name, target)['status'], 'saved')
+    self.assertEqual(self.values(), SONATA_TUNE | SONATA_FINDINGS)
+    self.assertEqual(selected_manual(self.base.cp, self.base.params).locked, ())
+
+  def test_sonata_refuses_excess_during_turn_entry_and_preserves_its_saved_value(self):
+    self.select_sonata()
+    self.build_left_side()
+    before = self.base.raw()
+    with self.assertRaisesRegex(ValueError, 'Sonata’s 25% feedforward limit during turn entry or unwind'):
+      self.accept('turn_in_boost_left', .087)
+    self.assertEqual(self.base.raw(), before)
