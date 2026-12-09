@@ -655,6 +655,24 @@ def recent_findings(cache, results, display):
     reviewed[route] = max(reviewed.get(route, stamp), stamp)
 
   # candidates[route][name]: that route's votes, one per reviewed source of the route (first seen = newest view).
+  # A pooled finding the combined check cut down was stored at the cut-down value, and later reviews carried that copy
+  # forward, so the original drive's value never came back. The cutting review recorded the original next to the cut:
+  # [name, baseline, target, offered, route, windows] (route = the finding's source drive), or [name, baseline, target,
+  # offered] in the first version, whose source drive is in that review's recommendation_sources. Votes use the
+  # original; this review applies the current check again (besttest, Dec 9).
+  cut = {}
+  for _, _, _, value in sorted(compatible, key=lambda row: (-row[0], row[1])):
+    held_rows = value.get('combined_limit_held')
+    for held_row in held_rows if type(held_rows) in (list, tuple) else ():
+      if (type(held_row) not in (list, tuple) or len(held_row) not in (4, 6) or held_row[0] not in NAMES
+          or not all(type(number) in (int, float) and math.isfinite(number) for number in held_row[1:4])):
+        continue
+      try:
+        origin = held_row[4] if len(held_row) == 6 else dict(value.get('recommendation_sources', ())).get(held_row[0])
+      except (TypeError, ValueError):
+        continue
+      if type(origin) is str:
+        cut.setdefault((held_row[0], held_row[1], held_row[3], origin), held_row[2])  # newest review first
   candidates, best, seen = {}, {}, set()  # best[route] = (rank, source_sha256): whole-drive review first, then newest
   order = 0
   for checkpoint_stamp, _, checkpoint_partial, value in sorted(compatible, key=lambda row: (-row[0], row[1])):
@@ -705,6 +723,8 @@ def recent_findings(cache, results, display):
       if name in per_source:
         continue
       target = row.get('target')
+      if link_key == 'recommendation_assessments' and type(target) in (int, float):  # pooled copy: undo an earlier cut
+        target = cut.get((name, row['baseline'], target, origin_route), target)
       if target is None or row.get('reason') in (
         'conflicting_recorded_candidates', 'heldout_profile_does_not_support_training_step', 'controller_checks_did_not_support_change'
       ):

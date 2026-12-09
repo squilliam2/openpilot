@@ -1079,3 +1079,18 @@ was already on besttest and still reads the older 4-field report rows:
   without an Accept button. When every finding is held back, the review says the drives supported changes that
   exceed the combined limit, instead of "nothing you need to do".
 - The 25% limit and the Accept check are unchanged: a held-back finding still cannot be saved.
+
+## Dec 9: findings the old check cut down come back at their original value (best)
+
+Codex's phase-aware check (ca83d8529) lets the Sonata controller take findings the old 25% sum check refused, such as
+Left turn-in boost 6.3% -> 8.7% on the owner's tune. A finding the old check had held back entirely came back, but one
+it had cut down (8.7% -> 6.9%) did not: the review saved the cut-down copy, the next drive's review carried that copy
+forward under the original drive's name, and the newest copy won the vote.
+
+- `recent_findings` now reads each kept review's record of a cut (original target, cut-down value, source drive) and
+  votes with the original. The current check then decides what is offered, so on a non-Sonata controller the finding
+  is cut again as before. Both saved record formats are read. If the review that made the cut is no longer kept
+  (more than 16 reviews ago), the original cannot be recovered.
+- The Sonata refusal message now names the side and what to lower, like the older message.
+- Tests: the owner's exported 35-value tune takes both full findings (8.7% and 4.75%) inside the per-frame 25% limit;
+  reviews recorded under the old check are recreated with the real code and restore 8.7%.
