@@ -161,3 +161,100 @@ def test_sonata_review_can_restore_findings_held_by_the_old_check(review):
   result = recent_findings(review.cache, drives, drives[0])
   assert {row['parameter']: row['target'] for row in result['recommendations']} == SONATA_FINDINGS
   assert result['combined_limit_held'] == []
+
+
+# The owner's exported tune (Dec 9, Sonata controller, 35 coordinates, full precision).
+OWNER_TUNE = ZERO | {
+  'ff_gain_left': 0.02, 'ff_gain_right': 0.035311414809, 'turn_in_boost_left': 0.063, 'turn_in_boost_right': 0.05725,
+  'unwind_taper_left': 0.0375, 'unwind_taper_right': 0.0325, 'center_deadband_highway_deg': 0.024,
+  'turn_in_threshold_reduction_left': 0.12, 'turn_in_threshold_reduction_right': 0.095506643188,
+  'crawl_turn_in_ff_boost_left': 0.024, 'crawl_turn_in_ff_boost_right': 0.072, 'low_speed_angle_assist_max_torque': 0.048,
+  'curvy_speed_min': -0.024, 'curvy_speed_max': 0.016744186047, 'curvy_turn_in_trim_speed_max': 0.02168292683,
+  'curvy_unwind_floor_relief_left': 0.046488054582, 'curvy_unwind_floor_relief_right': 0.022891363638,
+  'curvy_unwind_extra_reduction_left': 0.052488054582, 'curvy_unwind_extra_reduction_right': 0.015391363638,
+  'friction_threshold_crawl': -0.0144, 'friction_threshold_low': -0.024, 'friction_threshold_mid': 0.009,
+  'friction_threshold_fast': 0.0261, 'friction_threshold_highway': 0.0671,
+}
+
+
+def test_the_owners_exported_tune_takes_both_full_findings_on_sonata_inside_the_frame_limit():
+  both = OWNER_TUNE | SONATA_FINDINGS
+  assert limit_issue(OWNER_TUNE) is None and limit_issue(both) == FF_ERROR
+  assert within_combined_limit(OWNER_TUNE, 'turn_in_boost_left', .087, controller_mode='sonata') == .087
+  assert within_combined_limit(OWNER_TUNE | {'turn_in_boost_left': .087}, 'unwind_taper_left', .0475, controller_mode='sonata') == .0475
+  source = RouteSurfaceEffects({'ff_gain_left': both['ff_gain_left']}, 'a' * 64, accumulated=both, controller_mode='sonata')
+  speeds = [x * .5 for x in range(0, 91)]
+  for tick, (speed, setpoint, jerk) in enumerate(product(speeds, (-4, -1, -.2, .2, 1, 4), (-10, -1, 0, 1, 10)), 1):
+    source.begin_frame(tick)
+    ff, _ = source.selected_stage(StageFrame(speed, setpoint, jerk, 1.0, .2, True, False, False), original_anchor=source.original_effect_anchor)
+    assert .75 <= ff <= 1.25
+
+
+def test_sonata_refusal_names_the_side_and_what_to_do():
+  message = refusal_message(PHASE_ERROR, 'unwind_taper_right')
+  assert 'Sonata’s 25% feedforward limit during turn entry or unwind on the right side' in message
+  assert 'nothing was changed' in message and 'Lower another right-side steering setting' in message
+
+
+def old_check(monkeypatch):
+  """Reviews as the device made them before the Sonata phase check: the sum check cut findings down."""
+  import openpilot.starpilot.flm.combined_limit as module
+  original = module.within_combined_limit
+  monkeypatch.setattr(module, 'within_combined_limit', lambda current, name, target, **_: original(current, name, target))
+  return lambda: monkeypatch.setattr(module, 'within_combined_limit', original)
+
+
+@pytest.mark.parametrize('first_version', [False, True])
+def test_sonata_review_restores_a_finding_the_old_check_cut_down_and_a_later_review_carried(review, monkeypatch, first_version):
+  profile = replace(policy_tests.scope(), controller_mode='sonata')
+  restore = old_check(monkeypatch)
+  # Drive 5 found 6.3% -> 8.7%; the old check cut the pooled finding to what fit under the 25% sum.
+  five = drive(review, 5, SONATA_TUNE, {'turn_in_boost_left': .087}, profile=profile)
+  five = recent_findings(review.cache, [five], five)
+  cut = five['recommendations'][0]['target']
+  assert .063 < cut < .087 and five['drive_recommendations'][0]['target'] == .087
+  if first_version:  # the first held format had no source drive or windows
+    five['combined_limit_held'] = [row[:4] for row in five['combined_limit_held']]
+  # Drive 6 had no finding of its own and carried drive 5's cut-down copy forward. The old code saw a copy that fit
+  # and recorded nothing, so its stored review has no trace of the cut.
+  six = drive(review, 6, SONATA_TUNE, {}, profile=profile)
+  six = recent_findings(review.cache, [six, five], six)
+  assert [(row['parameter'], row['target']) for row in six['recommendations']] == [('turn_in_boost_left', cut)]
+  assert six['recommendation_sources'] == [['turn_in_boost_left', five['completed_route']]]
+  six['combined_limit_held'] = []
+  restore()
+  seven = drive(review, 7, SONATA_TUNE, {}, profile=profile)
+  result = recent_findings(review.cache, [seven, six, five], seven)
+  assert [(row['parameter'], row['target']) for row in result['recommendations']] == [('turn_in_boost_left', .087)]
+  assert result['recommendation_sources'] == [['turn_in_boost_left', five['completed_route']]]
+  assert result['combined_limit_held'] == []
+
+
+def test_a_restored_original_is_cut_again_when_the_current_check_still_has_no_room(review, monkeypatch):
+  # The original is restored as the vote only; the current check still decides what is offered.
+  restore = old_check(monkeypatch)
+  current = ZERO | {'ff_gain_left': .17, 'turn_in_boost_left': .063}
+  five = drive(review, 5, current, {'turn_in_boost_left': .087})
+  five = recent_findings(review.cache, [five], five)
+  six = drive(review, 6, current, {})
+  six = recent_findings(review.cache, [six, five], six)
+  restore()
+  seven = drive(review, 7, current, {})
+  result = recent_findings(review.cache, [seven, six, five], seven)
+  offered = result['recommendations'][0]['target']
+  assert offered == five['recommendations'][0]['target'] and limit_issue(current | {'turn_in_boost_left': offered}) is None
+  assert result['combined_limit_held'] == [['turn_in_boost_left', .063, .087, offered, five['completed_route'], 6]]
+
+
+def test_a_finding_cut_for_one_drive_does_not_change_another_drives_vote(review, monkeypatch):
+  profile = replace(policy_tests.scope(), controller_mode='sonata')
+  restore = old_check(monkeypatch)
+  five = drive(review, 5, SONATA_TUNE, {'turn_in_boost_left': .087}, profile=profile)
+  five = recent_findings(review.cache, [five], five)
+  cut = five['recommendations'][0]['target']
+  restore()
+  # Drive 6 found exactly the cut-down value on its own: its own vote is not rewritten.
+  six = drive(review, 6, SONATA_TUNE, {'turn_in_boost_left': cut}, profile=profile)
+  result = recent_findings(review.cache, [six, five], six)
+  votes = sorted(entry for entry in [cut, .087])
+  assert result['recommendations'][0]['target'] == pytest.approx(sum(votes) / 2)  # median of the two drives' own values
