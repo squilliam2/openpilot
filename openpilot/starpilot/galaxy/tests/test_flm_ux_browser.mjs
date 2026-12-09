@@ -681,7 +681,7 @@ try {
   const leftFinding = '[data-coordinate=turn_in_boost_left]'
   await click(leftFinding + ' details > summary')
   assert(await execute("return document.querySelector(arguments[0] + ' details[open]').innerText.includes('8.7%')", leftFinding))
-  assert(await execute("return document.querySelector(arguments[0]).textContent.includes('Combined steering limit')", leftFinding))
+  assert(await execute("return document.querySelector(arguments[0]).textContent.includes('Steering adjustment limit')", leftFinding))
   assert.equal(await execute("return !!document.querySelector(arguments[0] + ' [data-action=accept-finding]')", leftFinding), false)
   await change('capped-finding');await click('#tuner-tab-tune')
   assert(await execute("return document.querySelector(arguments[0]).textContent.includes('8.7%')", leftFinding))

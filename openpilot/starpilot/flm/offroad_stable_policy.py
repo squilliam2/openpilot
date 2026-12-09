@@ -1004,7 +1004,7 @@ def cadenced_runs(samples):
   return tuple(runs)
 
 
-def current_catalog(previous, baseline_revision):
+def current_catalog(previous, baseline_revision, *, controller_mode=''):
   """Use the actual registered universal constructor, not an old car table.
 
   The old selector can choose from the fields this controller actually exposes.
@@ -1015,7 +1015,7 @@ def current_catalog(previous, baseline_revision):
   from openpilot.starpilot.flm.offroad_surface import RouteSurfaceEffects
 
   full_profile_sha256(baseline_revision, previous)
-  source = RouteSurfaceEffects({NAMES[0]: previous[NAMES[0]]}, baseline_revision, accumulated=previous)
+  source = RouteSurfaceEffects({NAMES[0]: previous[NAMES[0]]}, baseline_revision, accumulated=previous, controller_mode=controller_mode)
   dynamic = set(DEADBANDS) | {'low_speed_angle_assist_max_torque'}
   return {
     'torque_universal.' + name: {'defaultValue': float(source.surface.knobs[name]), 'min': limits[0], 'max': limits[1], 'precision': 0.001}
@@ -1024,7 +1024,7 @@ def current_catalog(previous, baseline_revision):
   }
 
 
-def recommended_coordinates(profile, previous, baseline_revision, *, domain):
+def recommended_coordinates(profile, previous, baseline_revision, *, domain, controller_mode=''):
   """Translate ONLY generated, representable Recommended proposals.
 
   Numeric legacy base/friction parameters remain a separate controller contract.
@@ -1059,7 +1059,7 @@ def recommended_coordinates(profile, previous, baseline_revision, *, domain):
     or not overrides['vehicleKnobs']
   ):
     raise ValueError('Legacy friction curves are not canonical amplitude knobs')
-  catalog = current_catalog(previous, baseline_revision)
+  catalog = current_catalog(previous, baseline_revision, controller_mode=controller_mode)
   original = {name: value for name, value, _ in RAW_DOMAINS}
   deltas = {}
   for symbol, target in overrides['vehicleKnobs'].items():
@@ -1089,7 +1089,7 @@ def recommended_coordinates(profile, previous, baseline_revision, *, domain):
   full_profile_sha256(baseline_revision, values)
   from openpilot.starpilot.flm.offroad_surface import RouteSurfaceEffects
 
-  RouteSurfaceEffects({NAMES[0]: values[NAMES[0]]}, baseline_revision, accumulated=values)
+  RouteSurfaceEffects({NAMES[0]: values[NAMES[0]]}, baseline_revision, accumulated=values, controller_mode=controller_mode)
   return {
     'values': values,
     'changed_parameters': tuple(name for name in NAMES if values[name] != previous[name]),
@@ -1663,7 +1663,7 @@ CURRENT_CLASSIFIER_BLOB = 'd3be0d72fd4ecdf50c7a456d31b46c0184a45210'
 classify_current_stable = _current_stable_classify_torque_samples
 
 
-def recommended_route_profile(profile, previous, baseline_revision, *, domain):
+def recommended_route_profile(profile, previous, baseline_revision, *, domain, controller_mode=''):
   from openpilot.starpilot.flm.offroad_surface import NAMES, ROUTE_NAMES, CURVE_NAMES, CURVE_SPEEDS, route_values, route_bounds, RouteSurfaceEffects
   from openpilot.starpilot.flm.canonical_surface_adapter import RAW_DOMAINS, WINDOWS
   from openpilot.starpilot.flm.fast_tune import rate as tune_rate
@@ -1686,7 +1686,7 @@ def recommended_route_profile(profile, previous, baseline_revision, *, domain):
   if type(overrides) is not dict or set(overrides) != {'schemaVersion', 'baseFrictionThresholds', 'vehicleKnobs'} or overrides['schemaVersion'] != 1:
     raise ValueError('Exact generated route proposal required')
   amp = {name: current[name] for name in NAMES}
-  catalog = current_catalog(amp, baseline_revision)
+  catalog = current_catalog(amp, baseline_revision, controller_mode=controller_mode)
   original = {name: value for name, value, _ in RAW_DOMAINS}
   deltas = {}
   for symbol, target in overrides['vehicleKnobs'].items():
@@ -1724,7 +1724,7 @@ def recommended_route_profile(profile, previous, baseline_revision, *, domain):
 
     if any(values[n] for n in (*UNSUPPORTED, *CURVE_NAMES)):
       raise ValueError('No fabricated PID friction')
-  RouteSurfaceEffects({NAMES[0]: values[NAMES[0]]}, baseline_revision, accumulated=values)
+  RouteSurfaceEffects({NAMES[0]: values[NAMES[0]]}, baseline_revision, accumulated=values, controller_mode=controller_mode)
   return {
     'values': values,
     'changed_parameters': tuple(n for n in ROUTE_NAMES if values[n] != current[n]),

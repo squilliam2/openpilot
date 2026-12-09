@@ -99,7 +99,7 @@ def _coordinates(value, scope):
 
     if any(value.get(name, 0.0) != 0 for name in (*UNSUPPORTED, *CURVE_NAMES)):
       raise ValueError('Torque PID cannot use friction-only coordinates')
-  RouteSurfaceEffects({NAMES[0]: value[NAMES[0]]}, scope.baseline_revision, accumulated=value)
+  RouteSurfaceEffects({NAMES[0]: value[NAMES[0]]}, scope.baseline_revision, accumulated=value, controller_mode=scope.controller_mode)
   return value
 
 

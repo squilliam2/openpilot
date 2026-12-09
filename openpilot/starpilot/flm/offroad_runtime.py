@@ -177,7 +177,8 @@ class RouteEffects:
     self.quality_markers = frozenset(stop_marker(scope.key(), dict(values), r) for r in STOP_REASONS)
     from openpilot.starpilot.flm.offroad_surface import REVISION
     self.revision = REVISION if revision is None else revision
-    self.source = RouteSurfaceEffects(dict(values[:1]), scope.baseline_revision, accumulated=dict(values), revision=self.revision)
+    self.source = RouteSurfaceEffects(dict(values[:1]), scope.baseline_revision, accumulated=dict(values), revision=self.revision,
+                                      controller_mode=scope.controller_mode)
     self.original_effect_anchor = self.source.original_effect_anchor
     self.enabled = True
     self.frame_allowed = False
@@ -195,7 +196,8 @@ class RouteEffects:
       self.frame_allowed = False
       self.quality_stopped = True
       self.values = self.previous
-      self.source = RouteSurfaceEffects(dict(self.values[:1]), self.scope.baseline_revision, accumulated=dict(self.values), revision=self.revision)
+      self.source = RouteSurfaceEffects(dict(self.values[:1]), self.scope.baseline_revision, accumulated=dict(self.values), revision=self.revision,
+                                        controller_mode=self.scope.controller_mode)
       self.original_effect_anchor = self.source.original_effect_anchor
       self.status = 'quality_guard_returned_to_prior_accepted_map'
 

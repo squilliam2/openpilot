@@ -30,15 +30,15 @@ const [finding] = view.suggestions
 assert.equal(finding.target, .08)
 assert.equal(finding.limitedFrom, .087)
 assert.deepEqual(ideaDetails(finding).slice(-3), [{ label: "Suggested value", value: "8%" },
-  { label: "Drives pointed to", value: "8.7%" }, { label: "Why it is lower", value: "Kept within StarPilot’s 25% combined steering limit" }])
+  { label: "Drives pointed to", value: "8.7%" }, { label: "Why it is lower", value: "Kept within StarPilot’s 25% steering adjustment limit" }])
 
 // Old blocked reports still display the finding alongside values that can be accepted.
 assert.deepEqual(view.heldBack, [{ parameter: "ff_gain_left", baseline: .17, evidence: .2 }])
 const mixed = reviewModel(view)
 assert.equal(mixed.count, 2)
 assert.equal(mixed.available, 1)
-assert.equal(ideaStatus(mixed.findings[1]), 'Combined steering limit')
-assert.match(ideaExplanation(mixed.findings[1]), /25% combined steering limit/)
+assert.equal(ideaStatus(mixed.findings[1]), 'Steering adjustment limit')
+assert.match(ideaExplanation(mixed.findings[1]), /25% steering adjustment limit/)
 
 // A blocked finding on its own stays in the report with the route, recorded windows and unmodified target.
 const blocked = report([["turn_in_boost_left", .063, .087, null, route, 3]])

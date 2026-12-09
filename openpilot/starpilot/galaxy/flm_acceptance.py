@@ -154,7 +154,6 @@ def accept_finding(settings, reports, payload, *, authorized):
       accepted = ManualCoordinates(identity, tuple(values.items()), '' if previous is None else previous.compatibility,
                                    tuple(name for name in ROUTE_NAMES if name in automatic)).validate()
     except ValueError as error:
-      # besttest: StarPilot's combined 25% check, in words that say what to do.
       from openpilot.starpilot.flm.combined_limit import refusal_message
       message = refusal_message(str(error), parameter)
       if message is None:
