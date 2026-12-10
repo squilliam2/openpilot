@@ -274,7 +274,7 @@ def diagnostics(report, params):
         if key in seen:
           continue
         seen.add(key)
-        validate_row(row)
+        validate_row(row, allow_legacy_highway=True)  # preserved history may predate the highway FF check
         previous.append({'controller_mode': row['scope']['controller_mode'], 'state': row['state'], 'values': row['values']})
     result['saved_history'] = {'snapshots': len(snapshots), 'historical_only': True, 'previous_setups': previous}
   except (OSError, ValueError, TypeError, KeyError) as error:

@@ -1139,3 +1139,6 @@ The review found five problems; each now has a test in test_sonata_calibration_r
 Saved profiles from before the highway envelope check remain readable and exportable. If a profile exceeds the
 new envelope, only the midpoint and width are reduced for application. A pending trial with changed values
 returns to its bounded prior. A later automatic save preserves the original history document.
+
+Review of that change (Dec 10): Galaxy's diagnostics report read the preserved history strictly, so the very
+document kept above made its saved-history section "unavailable". It now reads history the same way the store does.

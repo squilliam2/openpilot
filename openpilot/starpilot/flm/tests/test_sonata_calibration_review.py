@@ -293,3 +293,30 @@ def test_old_manual_highway_adjustment_keeps_its_original_document():
   assert limit_issue(bounded, controller_mode='sonata') is None
   assert bounded == ManualEffects(profile).source.route_values
   assert all(bounded[key] == val for key, val in values.items() if key not in (HIGHWAY_MIDPOINT, HIGHWAY_WIDTH))
+
+
+def test_diagnostics_still_list_saved_history_that_predates_the_highway_check(tmp_path):
+  from dataclasses import replace
+  import json
+
+  from openpilot.common.params import Params
+  from openpilot.starpilot.flm.offroad_store import KEY, RouteScope, RouteStorage, startup_row
+  from openpilot.starpilot.flm.tests.test_offroad_coordinate_policy import TestSavedSetupCapacity
+  from openpilot.starpilot.galaxy.flm_diagnostics import diagnostics
+
+  params = Params(str(tmp_path / 'params'))
+  legacy = TestSavedSetupCapacity.row(1)
+  scope = replace(RouteScope(**legacy['scope']), controller_mode='sonata')
+  values = ZERO | {HIGHWAY_MIDPOINT: .23, HIGHWAY_WIDTH: -.25, LANE_BIAS: .025, 'ff_gain_left': .02}
+  legacy.update(scope=scope.document(), values=values, previous=values, state='accepted_after_drive')
+  raw = json.dumps({'version': 3, 'profiles': {}, 'fullSurfaces': {}, 'routeSurfaces': {scope.key(): legacy}}).encode()
+  params.put(KEY, raw, block=True)
+  bounded, _ = startup_row(params, scope)
+  trial = dict(bounded, state='ready_for_next_drive', sequence=2, route_sha256s=['c' * 64], completed_wall_ns=3,
+               previous=bounded['values'], values=bounded['values'] | {LANE_BIAS: .03})
+  assert RouteStorage(params).save(trial, expected=raw, authorized=lambda: True)
+
+  history = diagnostics({}, params)['saved_history']
+  assert 'status' not in history, history
+  assert history['snapshots'] == 1
+  assert history['previous_setups'] == [{'controller_mode': 'sonata', 'state': 'accepted_after_drive', 'values': values}]
