@@ -8,7 +8,7 @@ from openpilot.starpilot.flm.review_settings import review_settings, same_review
 from openpilot.starpilot.flm.offroad_cache import AssessmentCache, directory_for_params
 from openpilot.starpilot.flm.offroad_store import KEY, MAX_BYTES, NAMESPACE, RouteScope
 from openpilot.starpilot.flm.offroad_runtime import current_scope
-from openpilot.starpilot.flm.offroad_surface import ROUTE_NAMES
+from openpilot.starpilot.flm.offroad_surface import BASE_ROUTE_NAMES, ROUTE_NAMES
 from openpilot.starpilot.flm.runtime_adapter_registry import car_params_digest
 from openpilot.starpilot.lateral.controller_selection import read_selection, DOCUMENT_KEY as CONTROLLER_KEY
 from openpilot.starpilot.lateral.learning_preferences import read_preference, KEY as LEARNING_KEY
@@ -139,7 +139,10 @@ def accept_finding(settings, reports, payload, *, authorized):
       if previous.compatibility != digest(current_compatibility(cp, settings.params)):
         raise ValueError('Review the recovered tune before accepting this finding.')
     source_values = dict(active['values']) if active is not None else {} if previous is None else dict(previous.values)
-    values = dict.fromkeys(ROUTE_NAMES, 0.) | source_values
+    names = ROUTE_NAMES if str(selection.mode) == 'sonata' else BASE_ROUTE_NAMES
+    if parameter not in names:
+      raise ValueError('This finding requires the Sonata controller.')
+    values = {name: source_values.get(name, 0.) for name in names}
     if previous is not None and any(values[name] != dict(previous.values)[name] for name in previous.locked):
       raise ValueError('The saved automatic tune conflicts with a manual setting. Review the saved tune.')
     if previous is not None and parameter in previous.locked:
@@ -152,7 +155,7 @@ def accept_finding(settings, reports, payload, *, authorized):
       automatic.update(name for name, value in source_values.items() if value != 0 and (previous is None or name not in previous.locked))
     try:
       accepted = ManualCoordinates(identity, tuple(values.items()), '' if previous is None else previous.compatibility,
-                                   tuple(name for name in ROUTE_NAMES if name in automatic)).validate()
+                                   tuple(name for name in names if name in automatic)).validate()
     except ValueError as error:
       from openpilot.starpilot.flm.combined_limit import refusal_message
       message = refusal_message(str(error), parameter)

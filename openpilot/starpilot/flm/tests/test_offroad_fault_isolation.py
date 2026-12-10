@@ -559,6 +559,8 @@ class TestPartialDriveReview(unittest.TestCase):
       if event.which() == 'clocks':
         event.clocks.wallTimeNanos += number * 2_000_000_000
       elif event.which() == 'sentinel':
+        if ending is None:
+          continue
         event.sentinel.type = ending
       messages.append(event.to_bytes())
     body = b''.join(messages)

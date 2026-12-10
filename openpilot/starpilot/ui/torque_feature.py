@@ -52,8 +52,28 @@ class TorqueFeature:
   def _manual_token(self):
     return json.dumps(self._manual_context(), separators=(",", ":")).encode()
 
+  def _sonata_learned(self):
+    from openpilot.starpilot.flm.offroad_store import KEY, startup_row
+
+    if not self._readable(KEY):
+      raise ValueError("Saved Auto Learn tune is unreadable")
+    if self._raw(KEY) is None:
+      return None
+    from openpilot.starpilot.flm.offroad_runtime import current_scope
+
+    try:
+      scope = current_scope(self.owner.vehicle_params(), self.params)
+    except ValueError:
+      return None  # Learning off or no compatible registered setup.
+    row, status = startup_row(self.params, scope)
+    if status in ('invalid', 'unreadable'):
+      raise ValueError("Saved Auto Learn tune is unreadable")
+    return row
+
   def manual_rows(self, capability, allowed):
-    from openpilot.starpilot.flm.canonical_surface_adapter import NAMES, coordinate_bounds
+    from openpilot.starpilot.flm.canonical_surface_adapter import NAMES
+    from openpilot.starpilot.flm.offroad_store import KEY
+    from openpilot.starpilot.flm.offroad_surface import CURVE_NAMES, ROUTE_NAMES, route_bounds
     raw = self._raw(DOCUMENT_KEY)
     if capability is None or not self._readable(DOCUMENT_KEY):
       return (FeatureRow("", "Manual tune", "Unavailable", reason="Current vehicle and readable saved settings are required"),)
@@ -69,25 +89,29 @@ class TorqueFeature:
       values = dict(saved.values) if saved is not None else dict.fromkeys(NAMES, 0.)
       locked = () if saved is None else saved.locked
       accepted = () if saved is None else saved.automatic or ()
-      common = {"source": raw, "capability": capability, "related_source": token,
-        "dependencies": self._dependents(SELECTION_KEY, *TORQUE_NUMBERS, "ForceAutoTuneOff")}
       seeds = current is not None and len(current) > 1 and current[1] == 'sonata'
+      learned = self._sonata_learned() if seeds and matches else None
+      pending = learned is not None and learned['state'] == 'ready_for_next_drive'
+      if learned is not None:
+        values = dict(learned['values'])
+      common = {"source": raw, "capability": capability, "related_source": token,
+        "dependencies": self._dependents(SELECTION_KEY, *TORQUE_NUMBERS, "ForceAutoTuneOff", *((KEY,) if seeds else ()))}
       reason = ("Parked only. Saved for the next drive; zero restores this stage's original baseline. " +
                 ("Sonata controller: your value is where Auto Learn starts, and Auto Learn may keep moving it either way."
                  if seeds else "Only changed settings are locked; the other settings continue Auto Learn.")) if matches else (
                 "Vehicle tune, controller or effect definition changed. Reset this manual tune before editing.")
       rows = []
-      for name in NAMES:
-        low, high = coordinate_bounds(name)
+      for name in ROUTE_NAMES if seeds else NAMES:
+        low, high = route_bounds(name)
         rows.append(FeatureRow("torque:surface:" + name, name.replace("_", " ").capitalize(),
-          f"{100 * values[name]:.4f}", step=.25, minimum=100 * low, maximum=100 * high, unit="%",
-          available=allowed and matches,
-          reason='Change confirmed. Eligible for Auto Learn.' if name in accepted and matches else reason,
-          accepted_finding_value=values[name] if name in accepted else None,
+          f"{100 * values.get(name, 0.0):.4f}", step=.1 if name not in NAMES else .25, minimum=100 * low, maximum=100 * high, unit="%",
+          available=allowed and matches and not pending,
+          reason=("A trial is saved for the next drive. Finish its review before changing the tune." if pending else
+                  'Change confirmed. Eligible for Auto Learn.' if name in accepted and matches else reason),
+          accepted_finding_value=dict(saved.values).get(name) if name in accepted and saved is not None else None,
           coordinate_locked=name in locked, learning_eligible=matches and name not in locked,
           default_value="0", **common))
-      if saved is not None and saved.route_format:
-        from openpilot.starpilot.flm.offroad_surface import CURVE_NAMES
+      if not seeds and saved is not None and saved.route_format:
         for name in CURVE_NAMES:
           rows.append(FeatureRow('torque:surface:' + name, name.replace('_', ' ').capitalize(),
             f'{100 * values[name]:.4f}', unit='%', available=False,
@@ -104,7 +128,8 @@ class TorqueFeature:
 
   def _edit_manual(self, profiles, request, fingerprint, basis):
     from openpilot.starpilot.flm.canonical_surface_adapter import NAMES
-    from openpilot.starpilot.flm.manual_coordinates import ManualCoordinates
+    from openpilot.starpilot.flm.manual_coordinates import ManualCoordinates, context
+    from openpilot.starpilot.flm.offroad_surface import ROUTE_NAMES
     if not self.authority("parked_preferences") or request.related_source != self._manual_token():
       raise ValueError("Manual tuning requires the same parked vehicle and controller")
     prior = profiles.get(fingerprint, PlatformProfile(basis, FieldChoice(), FieldChoice()))
@@ -115,13 +140,23 @@ class TorqueFeature:
       return {**profiles, fingerprint: replace(prior, manual_coordinates=None)}
     current = self._manual_context()
     saved = prior.manual_coordinates
-    if (name not in NAMES or prior.basis != basis or prior.active_legacy_flm
+    seeds = current[1] == 'sonata'
+    if (name not in (ROUTE_NAMES if seeds else NAMES) or prior.basis != basis or prior.active_legacy_flm
         or saved is not None and (not saved.matches_context(current) or not self._manual_compatible(saved))):
       raise ValueError("Manual tune context changed")
     values = dict(saved.values) if saved is not None else dict.fromkeys(NAMES, 0.)
-    values[name] = float(request.value) / 100
     automatic = None if saved is None or saved.automatic is None else tuple(n for n in saved.automatic if n != name)
-    manual = ManualCoordinates(current, tuple((n, values[n]) for n in values), '' if saved is None else saved.compatibility, automatic).validate()
+    if seeds:
+      learned = self._sonata_learned()
+      if learned is not None:
+        if learned['state'] == 'ready_for_next_drive':
+          raise ValueError("Complete the saved tune's next-drive review before editing")
+        values = dict(learned['values'])
+      values = {key: values.get(key, 0.0) for key in ROUTE_NAMES}
+      automatic = automatic or ()
+      current = context(self.owner.vehicle_params(), current[1], recovered=True)
+    values[name] = float(request.value) / 100
+    manual = ManualCoordinates(current, tuple(values.items()), '' if saved is None else saved.compatibility, automatic).validate()
     return {**profiles, fingerprint: replace(prior, manual_coordinates=manual if any(values.values()) else None)}
 
   def _factor_editable(self, fingerprint: str) -> bool:

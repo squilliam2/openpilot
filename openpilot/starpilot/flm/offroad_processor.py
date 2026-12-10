@@ -427,9 +427,12 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
     if any(b[0] <= a[0] for a, b in zip(timeline, timeline[1:], strict=False)):
       raise ValueError('Original controller envelope order changed')
     times = tuple(header for header, _ in timeline)
+    # Admit crawling data only where the original selected controller identifies as Sonata.
+    sonata = bool(controls and all(control.controller_mode == 'sonata' for control in controls))
+    minimum_speed = 0.44704 if sonata else 2.0
     for key, groups in rows.items():
       for points in groups:
-        raw = whole_windows(tuple(points))
+        raw = whole_windows(tuple(points), minimum_speed=minimum_speed)
         raw_windows.setdefault(key, []).extend(raw)
         from openpilot.starpilot.flm.offroad_observed import observed_sources
 
@@ -445,7 +448,7 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
         # passing metadata, and never interpolate missing controller ticks.
         selected = {}
         run_context = None
-        eligible = {p.mono_ns for p in eligible_points(tuple(points))}
+        eligible = {p.mono_ns for p in eligible_points(tuple(points), minimum_speed=minimum_speed)}
         for point in points:
           if point.mono_ns not in eligible:
             run_context = None
@@ -475,7 +478,7 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
         for context, runs in selected.items():
           for qualified in runs:
             for duration, destination in ((2_000_000_000, segment_windows), (6_000_000_000, stable_windows)):
-              for window in whole_windows(tuple(qualified), duration_ns=duration):
+              for window in whole_windows(tuple(qualified), duration_ns=duration, minimum_speed=minimum_speed):
                 if continuous_control_window(window, timeline, metadata_for, context_metadata[context]):
                   destination.setdefault(context, []).append(window)
                 else:

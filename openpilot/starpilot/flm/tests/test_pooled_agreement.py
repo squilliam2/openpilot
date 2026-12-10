@@ -4,6 +4,7 @@ It still has to pass the controller/encoder checks on the newest drive's own win
 next-drive trial (compared and rolled back if tracking gets worse). One drive, or any disagreeing drive, is
 never enough.
 """
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 import tempfile
@@ -34,8 +35,8 @@ def review():
   fixture.doCleanups()
 
 
-def drive(review, number, targets, reason='recorded_candidate_requires_automatic_checks'):
-  value = review.result(number, windows=6, findings=0, drives=1)
+def drive(review, number, targets, reason='recorded_candidate_requires_automatic_checks', *, profile=None):
+  value = review.result(number, windows=6, findings=0, drives=1, profile=profile)
   value['recommendations'] = [{'parameter': name, 'baseline': 0, 'target': target, 'whole_windows': 6, 'reason': reason}
                               for name, target in targets.items()]
   return value
@@ -53,6 +54,17 @@ def test_two_agreeing_drives_including_this_one_give_a_bounded_proposal(review):
   assert {k: v for k, v in found[0]['values'].items() if v} == {'friction_threshold_low': pytest.approx(.005)}
   capped = proposals(review, [drive(review, 6, {'friction_threshold_low': .03}), drive(review, 5, {'friction_threshold_low': .03})])
   assert capped[0]['delta'] == pytest.approx(.01)  # never more than the per-drive step
+
+
+@pytest.mark.parametrize('name', ['center_response_1_mph', 'center_response_85_mph', 'friction_threshold_90_mph'])
+def test_sonata_speed_findings_can_enter_the_existing_trial_path(review, name):
+  profile = replace(scope(), controller_mode='sonata')
+  drives = [drive(review, n, {name: .03}, profile=profile) for n in (7, 6)]
+  assert proposals(review, drives[:1], SONATA) == []
+  assert proposals(review, drives, SONATA)[0]['values'][name] == pytest.approx(.01)
+  assert proposals(review, drives, SONATA, step=.04)[0]['values'][name] == pytest.approx(.03)
+  contrary = drive(review, 5, {name: -.02}, profile=profile)
+  assert proposals(review, [*drives, contrary], SONATA) == []
 
 
 def test_one_drive_or_any_disagreement_is_not_enough(review):

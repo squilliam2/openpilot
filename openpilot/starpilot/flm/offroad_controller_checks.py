@@ -1,7 +1,7 @@
 """Numerical controller checks on immutable historical input, never a permission."""
 
 import math
-from openpilot.starpilot.flm.offroad_surface import ROUTE_NAMES as NAMES, RouteSurfaceEffects
+from openpilot.starpilot.flm.offroad_surface import ROUTE_NAMES as NAMES, RouteSurfaceEffects, route_values
 
 
 def original_delivery_context(control, outputs):
@@ -153,6 +153,7 @@ def check_candidate(cp, controls, values, *, score_start_ns=0, score_end_ns=2**6
   if cp.lateralTuning.which() not in ('torque', 'pid') or str(cp.steerControlType) != 'torque':
     raise ValueError('Registered torque or torque-actuated PID required')
   baseline = first.baseline_revision
+  values = route_values(values)
   RouteSurfaceEffects({NAMES[0]: values[NAMES[0]]}, baseline, accumulated=values, controller_mode=first.controller_mode)
   pid = cp.lateralTuning.which() == 'pid'
   if pid:

@@ -5,6 +5,7 @@ transition knobs act on actual native FF. Original phase/speed shapes,
 per-coordinate bounds, sign and 25% stage envelopes remain authoritative.
 """
 
+from bisect import bisect_right
 import hashlib
 import math
 import re
@@ -12,9 +13,30 @@ from openpilot.starpilot.flm.canonical_surface_adapter import CanonicalSurfaceEf
 
 LEGACY_REVISION = 'route-reference-relative-v2'
 REVISION = 'route-reference-relative-v3'
+SONATA_REVISION = 'route-sonata-speed-v1'
 CURVE_NAMES = ('friction_threshold_crawl', 'friction_threshold_low', 'friction_threshold_mid', 'friction_threshold_fast', 'friction_threshold_highway')
 CURVE_SPEEDS = (0.0, 5.0, 10.0, 15.0, 25.0)
-ROUTE_NAMES = NAMES + CURVE_NAMES
+BASE_ROUTE_NAMES = NAMES + CURVE_NAMES
+SONATA_FRICTION_NAMES = ('friction_threshold_65_mph', 'friction_threshold_90_mph')
+SONATA_FRICTION_SPEEDS = (CURVE_SPEEDS[-1], 65 * 0.44704, 90 * 0.44704)
+SONATA_CENTER_MPH = (1, 3, 5, 8, 10, 15, 20, 25, 35, 40, 45, 55, 65, 75, 85, 90)
+SONATA_CENTER_SPEEDS = tuple(speed * 0.44704 for speed in SONATA_CENTER_MPH)
+SONATA_CENTER_NAMES = tuple(f'center_response_{speed}_mph' for speed in SONATA_CENTER_MPH)
+SONATA_SPEED_NAMES = SONATA_FRICTION_NAMES + SONATA_CENTER_NAMES
+THRESHOLD_NAMES = CURVE_NAMES + SONATA_FRICTION_NAMES
+ROUTE_NAMES = BASE_ROUTE_NAMES + SONATA_SPEED_NAMES
+
+
+def interpolate_curve(speed, knots, values):
+  index = bisect_right(knots, speed)
+  if index == 0:
+    return values[0]
+  if index == len(knots):
+    return values[-1]
+  weight = (speed - knots[index - 1]) / (knots[index] - knots[index - 1])
+  return values[index - 1] * (1.0 - weight) + values[index] * weight
+
+
 LEGACY_MANIFEST_SHA256 = hashlib.sha256((MANIFEST_SHA256 + ':' + LEGACY_REVISION).encode()).hexdigest()
 ROUTE_MANIFEST_SHA256 = hashlib.sha256(
   repr((MANIFEST_SHA256, REVISION, CURVE_NAMES, CURVE_SPEEDS, 'fraction_of_actual_selected_threshold', (-0.25, 0.25))).encode()
@@ -29,10 +51,10 @@ def revision_for_manual(manual):
 
 
 def revision_locks(revision):
-  if revision == REVISION:
+  if revision in (REVISION, SONATA_REVISION):
     return (), False
   matched = re.fullmatch(r'route-coordinate-locks-v1-([cr])-([0-9a-f]{9})', revision) if type(revision) is str else None
-  if matched is None or not 0 < int(matched[2], 16) < 1 << len(ROUTE_NAMES):
+  if matched is None or not 0 < int(matched[2], 16) < 1 << len(BASE_ROUTE_NAMES):
     raise ValueError('Unknown route coordinate-lock revision')
   names = tuple(name for i, name in enumerate(ROUTE_NAMES) if int(matched[2], 16) & (1 << i))
   if matched[1] == 'c' and any(name not in NAMES for name in names):
@@ -51,13 +73,17 @@ def current_revision(revision):
 def route_bounds(name):
   if name in CURVE_NAMES:
     return -0.25, 0.25
+  if name in SONATA_FRICTION_NAMES:
+    return -0.12, 0.12
+  if name in SONATA_CENTER_NAMES:
+    return -0.10, 0.10
   from openpilot.starpilot.flm.canonical_surface_adapter import coordinate_bounds
 
   return coordinate_bounds(name)
 
 
 def route_values(values, *, legacy_allowed=False):
-  if type(values) is not dict or set(values) not in (set(ROUTE_NAMES), set(NAMES)):
+  if type(values) is not dict or set(values) not in (set(ROUTE_NAMES), set(BASE_ROUTE_NAMES), set(NAMES)):
     raise ValueError('Complete explicit route profile required')
   if set(values) == set(NAMES) and not legacy_allowed:
     raise ValueError('Explicit route curve fields required')
@@ -69,7 +95,7 @@ def route_values(values, *, legacy_allowed=False):
   return result
 
 
-def _within_sonata_ff_envelope(values, side):
+def _within_sonata_ff_envelope(values, side, center_min=1.0, center_max=1.0):
   # Entry and exit use disjoint signed phase weights in _scale. Bound each
   # phase with weights in [0, 1], including the multiplicative composition.
   gain = values['ff_gain_' + side]
@@ -88,7 +114,7 @@ def _within_sonata_ff_envelope(values, side):
   # Its FF gain and entry boost are multiplied, and both are speed/accel weighted.
   canonical_min = (1.0 + min(0.0, gain) * (1.0 + boost_up)) * turn_in_trim * center
   canonical_max = 1.0 + max(0.0, gain) * (1.0 + boost_up) + crawl
-  return min(entry_min, exit_min, canonical_min) >= 0.75 and max(entry_max, canonical_max) <= 1.25
+  return min(entry_min * center_min, exit_min * center_min, canonical_min) >= 0.75 and max(entry_max * center_max, canonical_max) <= 1.25
 
 
 class RouteSurfaceEffects(CanonicalSurfaceEffects):
@@ -101,7 +127,17 @@ class RouteSurfaceEffects(CanonicalSurfaceEffects):
     super().__init__(coordinates, baseline_revision, accumulated={name: values[name] for name in NAMES})
     self.route_values = {name: self.values[name] if name in NAMES else values[name] for name in ROUTE_NAMES}
     self.curve_values = tuple(values[name] for name in CURVE_NAMES)
+    self.speed_center = tuple(values[name] for name in SONATA_CENTER_NAMES)
+    self.speed_friction = (0.0, *(values[name] for name in SONATA_FRICTION_NAMES))
+    self.has_speed_center = any(self.speed_center)
+    self.has_speed_friction = any(self.speed_friction)
+    if (self.has_speed_center or self.has_speed_friction) and (controller_mode != 'sonata' or locks):
+      raise ValueError('Extended speed settings require the Sonata controller')
+    if self.has_speed_center or self.has_speed_friction:
+      self.revision = SONATA_REVISION
     self.full_profile_sha256 = hashlib.sha256(repr((ROUTE_MANIFEST_SHA256, self.full_profile_sha256, self.curve_values)).encode()).hexdigest()
+    if self.has_speed_center or self.has_speed_friction:
+      self.full_profile_sha256 = hashlib.sha256(repr((self.full_profile_sha256, self.speed_center, self.speed_friction)).encode()).hexdigest()
     self.manual_surface = None
     self.automatic_surface = self.surface
     self.relative_values = self.values
@@ -126,7 +162,8 @@ class RouteSurfaceEffects(CanonicalSurfaceEffects):
     # at ANY phase, before admitting it to a real controller.
     reduction = max(self.values['turn_in_threshold_reduction_' + side] for side in ('left', 'right'))
     increase = max(self.values['unwind_threshold_increase_' + side] for side in ('left', 'right'))
-    if (1.0 + max(self.curve_values)) * (1.0 + min(0.18, increase)) > 1.25 + 1e-12 or (1.0 + min(self.curve_values)) * (
+    threshold_values = self.curve_values + tuple(self.curve_values[-1] + value for value in self.speed_friction[1:])
+    if (1.0 + max(threshold_values)) * (1.0 + min(0.18, increase)) > 1.25 + 1e-12 or (1.0 + min(threshold_values)) * (
       1.0 - min(0.18, reduction)
     ) < 0.75 - 1e-12:
       raise ValueError('Composed route threshold profile exceeds original 25% envelope')
@@ -143,11 +180,11 @@ class RouteSurfaceEffects(CanonicalSurfaceEffects):
         + self.values['curvy_unwind_extra_reduction_' + side]
         + self.values['crawl_turn_in_ff_boost_' + side]
       )
-      if bound <= 0.25:
+      if bound <= 0.25 and not self.has_speed_center:
         continue
       if controller_mode != 'sonata' or locks:
         raise ValueError('Composed route FF envelope exceeds 25%')
-      if not _within_sonata_ff_envelope(self.values, side):
+      if not _within_sonata_ff_envelope(self.values, side, 1 + min(0.0, *self.speed_center), 1 + max(0.0, *self.speed_center)):
         raise ValueError('Sonata route FF phase envelope exceeds 25%')
 
   def _scale(self, frame):
@@ -170,6 +207,10 @@ class RouteSurfaceEffects(CanonicalSurfaceEffects):
       manual = self.manual_surface
       remaining *= m._gm_get_flm_full_surface_ff_scale(manual, manual.profile, frame.setpoint, frame.jerk, frame.speed, True)
     center = m._gm_get_flm_full_surface_center_taper_scale(self.surface, self.surface.profile, frame.setpoint, frame.speed, True)
+    if self.has_speed_center:
+      # Fade the straight-road correction smoothly before full turn demand.
+      weight = min(1.0, max(0.0, (0.35 - abs(frame.setpoint)) / 0.25))
+      center *= 1.0 + weight * weight * (3.0 - 2.0 * weight) * interpolate_curve(frame.speed, SONATA_CENTER_SPEEDS, self.speed_center)
     return relative * remaining * center
 
   def _ff(self, frame):
@@ -179,19 +220,11 @@ class RouteSurfaceEffects(CanonicalSurfaceEffects):
     return value
 
   def _threshold(self, frame, threshold):
-    if not any(self.curve_values):
+    if not any(self.curve_values) and not self.has_speed_friction:
       return threshold
-    speed = frame.speed
-    if speed <= CURVE_SPEEDS[0]:
-      fraction = self.curve_values[0]
-    elif speed >= CURVE_SPEEDS[-1]:
-      fraction = self.curve_values[-1]
-    else:
-      for i in range(len(CURVE_SPEEDS) - 1):
-        if CURVE_SPEEDS[i] <= speed <= CURVE_SPEEDS[i + 1]:
-          weight = (speed - CURVE_SPEEDS[i]) / (CURVE_SPEEDS[i + 1] - CURVE_SPEEDS[i])
-          fraction = self.curve_values[i] * (1.0 - weight) + self.curve_values[i + 1] * weight
-          break
+    fraction = interpolate_curve(frame.speed, CURVE_SPEEDS, self.curve_values)
+    if self.has_speed_friction:
+      fraction += interpolate_curve(frame.speed, SONATA_FRICTION_SPEEDS, self.speed_friction)
     result = threshold * (1.0 + fraction)
     if not math.isfinite(result) or result <= 0 or abs(result - frame.baseline_threshold) > 0.25 * frame.baseline_threshold + 1e-12:
       raise ValueError('Composed route threshold exceeds original 25% stage envelope')
@@ -206,7 +239,7 @@ class RouteSurfaceEffects(CanonicalSurfaceEffects):
 
   def selected_pid_stage(self, frame, *, original_anchor):
     # PID has no fabricated friction baseline; its own CI FF is the normalizer.
-    if any(self.curve_values):
+    if any(self.curve_values) or self.has_speed_friction:
       raise ValueError('Torque-PID has no fabricated friction threshold')
     super().selected_pid_stage(frame, original_anchor=original_anchor)
     if not frame.valid() or not frame.active or frame.driver_override or frame.limited:
@@ -236,5 +269,7 @@ def stop_marker(scope_key, values, reason):
 
   if reason not in STOP_REASONS:
     raise ValueError('Known route withdrawal reason required')
+  if not any(values.get(name, 0.0) for name in SONATA_SPEED_NAMES) and all(name in values for name in BASE_ROUTE_NAMES):
+    values = {name: values[name] for name in BASE_ROUTE_NAMES}
   digest = hashlib.sha256(json.dumps(values, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
   return 'route_quality_stop:' + scope_key + ':' + digest + ':' + reason

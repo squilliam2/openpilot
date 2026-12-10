@@ -87,3 +87,22 @@ class TestCombinedLimitAcceptance(unittest.TestCase):
     with self.assertRaisesRegex(ValueError, 'Sonata’s 25% feedforward limit during turn entry or unwind'):
       self.accept('turn_in_boost_left', .087)
     self.assertEqual(self.base.raw(), before)
+
+
+  def test_sonata_can_edit_the_speed_curve_through_the_galaxy_settings_gateway(self):
+    self.select_sonata()
+    self.accept('ff_gain_left', .02)
+    self.accept('friction_threshold_low', -.024)
+    fixture = self.base.fixture.fixture
+    for name, entered in (('friction_threshold_low', -2.0), ('friction_threshold_90_mph', 1.5), ('center_response_1_mph', 1.0)):
+      page = fixture.page('tuning')
+      index, row = next((i, row) for i, row in enumerate(page['rows']) if row.get('coordinate') == name)
+      self.assertTrue(row['available'])
+      intent = self.base.settings.preview(page['view'], index, 0, fixture.session, fixture.generation, value=entered)
+      self.assertTrue(self.base.settings.confirm(intent['intent'], fixture.session, fixture.generation))
+      self.assertAlmostEqual(self.values()[name], entered / 100)
+    selected = selected_manual(self.base.cp, self.base.params)
+    self.assertEqual(dict(selected.values)['ff_gain_left'], .02)
+    self.assertEqual(selected.locked, ())
+    self.assertEqual(self.accept('center_response_85_mph', -.02)['status'], 'saved')
+    self.assertEqual(self.values()['center_response_85_mph'], -.02)

@@ -55,6 +55,8 @@ class StatusReport:
     # They are historical display data, never current application or permission.
     previous = {key: self.previous[key] for key in REVIEW_FIELDS if key in self.previous}
     if previous:
+      if self.previous.get('dropped_findings'):
+        previous['dropped_findings'] = self.previous['dropped_findings']
       previous['retained_decision'] = self.previous.get('retained_decision', self.previous.get('reason', 'waiting_for_completed_drive'))
       if self.previous.get('configuration_state') in ('ready_for_next_drive', 'accepted', 'accepted_after_drive', 'retained_after_drive', 'rolled_back'):
         for key in ('configuration_state', 'configured_values', 'saved_adjustments', 'qualification_summary'):
@@ -157,7 +159,7 @@ class StatusReport:
       if key in value:
         details[title] = value[key]
     from openpilot.starpilot.flm.canonical_surface_adapter import NAMES
-    from openpilot.starpilot.flm.offroad_surface import CURVE_NAMES, route_values
+    from openpilot.starpilot.flm.offroad_surface import CURVE_NAMES, SONATA_CENTER_NAMES, SONATA_FRICTION_NAMES, ROUTE_NAMES, route_values
 
     if 'completed_route' in value:
       details['Earlier analysis shown while updating'] = value.get('retained_analysis') is True
@@ -192,7 +194,7 @@ class StatusReport:
       details['Recorded suggestion count'] = value.get('suggestion_count', len(suggestions))
       details['More recorded suggestions omitted'] = value.get('suggestion_count', len(suggestions)) > len(suggestions)
       if 'recommendations' in value:
-        recommendations = value['recommendations'][:35]
+        recommendations = value['recommendations'][:len(ROUTE_NAMES)]
         details['Recorded coordinate recommendations'] = [
           [s['parameter'], s['baseline'], s['target'], s['whole_windows'], s['reason']]
           for s in recommendations
@@ -235,6 +237,9 @@ class StatusReport:
       details['Full surface coordinates'] = [[n, value['configured_values'][n]] for n in NAMES]
       if all(n in value['configured_values'] for n in CURVE_NAMES):
         details['Saved friction-curve adjustments'] = [[n, value['configured_values'][n]] for n in CURVE_NAMES]
+      if any(value['configured_values'].get(n, 0.0) for n in (*SONATA_CENTER_NAMES, *SONATA_FRICTION_NAMES)):
+        details['Saved Sonata center response'] = [[n, value['configured_values'].get(n, 0.0)] for n in SONATA_CENTER_NAMES]
+        details['Saved Sonata highway friction'] = [[n, value['configured_values'].get(n, 0.0)] for n in SONATA_FRICTION_NAMES]
       details['Saved route configuration state'] = value['configuration_state']
     actual_values = None
     if value.get('actual_coordinates') is not None:
@@ -249,6 +254,9 @@ class StatusReport:
       details['Actual full surface coordinates'] = [[n, actual[n]] for n in NAMES]
       if all(n in actual for n in CURVE_NAMES):
         details['Actual friction-curve adjustments'] = [[n, actual[n]] for n in CURVE_NAMES]
+      if any(actual[n] for n in (*SONATA_CENTER_NAMES, *SONATA_FRICTION_NAMES)):
+        details['Actual Sonata center response'] = [[n, actual[n]] for n in SONATA_CENTER_NAMES]
+        details['Actual Sonata highway friction'] = [[n, actual[n]] for n in SONATA_FRICTION_NAMES]
       details['Actual route control timestamp'] = value['actual_control_ns']
       details['Native delivery is not asserted by this status'] = True
     from openpilot.starpilot.flm.fullrate_collector import ControlEvidence

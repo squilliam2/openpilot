@@ -317,7 +317,7 @@ class StableRouteSelector:
     sections, owners = profile_sections(windows, rows, self.contexts)
     for values in sections:
       for run in cadenced_runs(values):
-        summaries, _ = classify_current_stable(list(run))
+        summaries, _ = classify_current_stable(list(run), sonata=self.scope.controller_mode == 'sonata')
         for summary in summaries:
           if not summary['events']:
             continue
@@ -354,7 +354,8 @@ class StableRouteSelector:
     report = {'original_windows': windows, 'supported_dimensions': len(selected), 'unavailable_dimensions': unavailable, 'profile': recommended,
               'notchy_mid_curve_observed': any(row['bucket'] == 'notchy_mid_curve' for _, row in observations)}
     from openpilot.starpilot.flm.offroad_coordinate_policy import offsets_for
-    report['coordinate_candidates'] = coordinate_candidates(observations, self.previous, offsets=offsets_for(self.scope))
+    report['coordinate_candidates'] = coordinate_candidates(observations, self.previous, offsets=offsets_for(self.scope),
+                                                             sonata=self.scope.controller_mode == 'sonata')
     if observations_only:
       report['coordinate_observations'] = observations
     if recommended is None:
@@ -394,7 +395,8 @@ class StableRouteSelector:
     return {
       'original_windows': ordered,
       'unavailable_original_windows': [key for key in ordered if key not in available_ids],
-      'coordinate_candidates': (coordinate_candidates(observations, self.previous, offsets=offsets_for(self.scope))
+      'coordinate_candidates': (coordinate_candidates(observations, self.previous, offsets=offsets_for(self.scope),
+                                                        sonata=self.scope.controller_mode == 'sonata')
                                 + curve_candidates(profiles, self.previous)),
       'automatic_application_allowed': False,
     }

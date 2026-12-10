@@ -8,7 +8,7 @@ import { once } from 'node:events'
 import { tmpdir } from 'node:os'
 import { resolve, dirname, join, extname } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { SURFACE_NAMES, FRICTION_NAMES, validTrainingResults } from '../web/js/flm-training-results.js'
+import { SURFACE_NAMES, FRICTION_NAMES, SPEED_FRICTION_NAMES, SONATA_CENTER_NAMES, validTrainingResults } from '../web/js/flm-training-results.js'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../web')
 const output = resolve('ci-results/flm-offroad.json')
@@ -26,7 +26,7 @@ const tuneBackup = { format: 'starpilot-flm-tune', version: 1, vehicle: 'DECLARE
   manual: [{ page: 'tuning', key: 'torque:surface:highway_center_taper_max', value: '0.5' }], learned: {} }
 const acceptedFindings = new Set()
 const manualLocks = new Set()
-const manual = Object.fromEntries(SURFACE_NAMES.map(name => [name, 0]))
+const manual = Object.fromEntries([...SURFACE_NAMES, ...SPEED_FRICTION_NAMES, ...SONATA_CENTER_NAMES].map(name => [name, 0]))
 const hints = [['highway_center_taper_max', .005], ['friction_threshold_low', .002],
   ['friction_threshold_mid', .004], ['friction_threshold_fast', .005], ['friction_threshold_highway', .006]]
 function report() {
@@ -87,6 +87,10 @@ function report() {
       [name, 0, target, i < 3 ? 10 : 24, i < 3 ? 'partial_drive_provisional_only' : 'recorded_candidate_requires_automatic_checks'])
     value.current.details['Recorded suggestion sources'] = recent.map(([name], i) => [name, i < 3 ? 'earlier-partial-drive' : 'earlier-completed-drive'])
   }
+  if (scenario === 'sonata-speeds') {
+    value.current.details['Recorded coordinate recommendations'].push(['center_response_85_mph', 0, -.01, 5, 'recorded_provisional_suggestion'])
+    value.current.details['Suggestions no longer shown'] = [['friction_threshold_90_mph', 'no_longer_supported', 0, 0, 'earlier-drive', '']]
+  }
   if (scenario === 'incomplete') delete value.current.details['Recorded steering observations']
   if (scenario === 'unknown-change') value.current.details['Automatic configuration changed'] = true
   if (scenario.startsWith('earlier-saved')) {
@@ -124,7 +128,8 @@ function report() {
 }
 function settings() {
   return { page: 'tuning', title: 'Manual tuning', view: 'declared-ui-view', parked,
-    rows: [...SURFACE_NAMES.map(coordinate => ({ coordinate, label: coordinate,
+    rows: [...(scenario === 'sonata-speeds' ? [...SURFACE_NAMES, ...SPEED_FRICTION_NAMES, ...SONATA_CENTER_NAMES] : SURFACE_NAMES)
+      .map(coordinate => ({ coordinate, label: coordinate,
       // This highlighted dial uses the published help; other fixture rows stay generic.
       reason: coordinate === 'highway_center_taper_max' ? 'Adds straight-ahead softening at highway speeds. Higher softens small corrections more; lower keeps more steering response. This changes steering feel, not your target position in the lane. Parked only. Manual overrides lock only the changed setting.' :
         'Shapes small steering corrections at this stage. Higher and lower values change the controller response. Parked only. Manual overrides lock only the changed setting.',
@@ -754,6 +759,18 @@ try {
   await layout('analysis/checking/clean-mobile');await capture('analysis-checking-clean-416')
   await change('ideas')
   assert.equal(await execute('return !!document.querySelector("[data-role=analysis-progress]")'), false, 'Finished analysis removes processing progress')
+  await change('sonata-speeds');await click('#tuner-tab-tune')
+  await until(() => execute('return window.flm.sonataSpeedSettings'))
+  await execute('return window.flm.reviewSetting("friction_threshold_90_mph")')
+  await until(() => execute('return !!document.querySelector("#tuner-dial-friction_threshold_90_mph")'))
+  assert.equal(await execute('return window.flm.frictionPreviewRows.length'), 21)
+  assert(await execute('return !!document.querySelector("#tuner-dial-friction_threshold_90_mph input")'))
+  assert(await execute('return !!document.querySelector("#tuner-dial-friction_threshold_90_mph [data-dropped]")'))
+  await execute('return window.flm.reviewSetting("center_response_85_mph")')
+  assert(await execute('return !!document.querySelector("#tuner-dial-center_response_85_mph input")'))
+  assert(await execute('return window.flm.dialIdeas("center_response_85_mph")[0].target === -.01'))
+  checks.push('sonata-speed/center-slider/curve-preview/retained-reason')
+
   assert.deepEqual(errors, [])
 
   console.log(`Real Chromium FLM UI: ${checks.length} responsive/theme/state checks, 5 findings/7 destinations, parked save/reset, driving lockout, errors and retained evidence passed`)

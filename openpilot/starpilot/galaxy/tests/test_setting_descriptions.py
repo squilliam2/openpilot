@@ -146,7 +146,7 @@ def test_manual_coordinate_purposes_preserve_startup_and_context_warnings():
     assert description(row).endswith(startup)
     assert description(replace(row, available=False, reason=changed)).endswith(changed)
   reset = FeatureRow('torque:surface:reset', 'Reset manual tune', 'Reset')
-  assert purpose(reset) == 'Removes the thirty manual steering overrides while keeping saved Auto Learn history.'
+  assert purpose(reset) == 'Resets the manual steering values while keeping saved Auto Learn history.'
 
 
 def test_manual_descriptions_explain_direction_dependencies_and_pid_limits():

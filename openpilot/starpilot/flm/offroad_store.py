@@ -21,7 +21,9 @@ from openpilot.starpilot.flm.offroad_surface import (
   LEGACY_MANIFEST_SHA256,
   RouteSurfaceEffects,
   ROUTE_NAMES as NAMES,
-  CURVE_NAMES,
+  THRESHOLD_NAMES,
+  BASE_ROUTE_NAMES,
+  route_values,
   route_bounds as coordinate_bounds,
 )
 from openpilot.starpilot.saved_document import commit_exact
@@ -88,8 +90,10 @@ class RouteScope:
 
 def _coordinates(value, scope):
   names = CANONICAL_NAMES if scope.manifest_sha256 == LEGACY_MANIFEST_SHA256 else NAMES
-  if type(value) is not dict or set(value) != set(names):
+  if type(value) is not dict or set(value) != set(names) and (names != NAMES or set(value) != set(BASE_ROUTE_NAMES)):
     raise ValueError('Complete route coordinates for this exact manifest required')
+  if names == NAMES:
+    value = route_values(value)
   for name in names:
     low, high = canonical_bounds(name) if scope.manifest_sha256 == LEGACY_MANIFEST_SHA256 else coordinate_bounds(name)
     if not _number(value[name]) or not low <= value[name] <= high:
@@ -97,7 +101,7 @@ def _coordinates(value, scope):
   if scope.controller_domain == 'torque_pid':
     from openpilot.starpilot.flm.pid_stages import UNSUPPORTED
 
-    if any(value.get(name, 0.0) != 0 for name in (*UNSUPPORTED, *CURVE_NAMES)):
+    if any(value.get(name, 0.0) != 0 for name in (*UNSUPPORTED, *THRESHOLD_NAMES)):
       raise ValueError('Torque PID cannot use friction-only coordinates')
   RouteSurfaceEffects({NAMES[0]: value[NAMES[0]]}, scope.baseline_revision, accumulated=value, controller_mode=scope.controller_mode)
   return value
@@ -159,7 +163,7 @@ def remember(raw, row):
   else:
     if (
       row['sequence'] != previous['sequence'] + 1
-      or row['previous'] != previous['values']
+      or _coordinates(row['previous'], scope) != _coordinates(previous['values'], scope)
       or set(row['route_sha256s']) & set(previous['route_sha256s'])
       or row['completed_wall_ns'] <= previous['completed_wall_ns']
     ):
@@ -291,4 +295,4 @@ def startup_row(params, scope):
 
 def startup_profile(params, scope):
   row, status = startup_row(params, scope)
-  return (None if row is None else tuple((n, float(row['values'][n])) for n in NAMES)), status
+  return (None if row is None else tuple((n, float(row['values'].get(n, 0.0))) for n in NAMES)), status

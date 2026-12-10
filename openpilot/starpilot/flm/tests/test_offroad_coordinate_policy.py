@@ -563,7 +563,7 @@ class TestAllThirtyCoordinateProposals(unittest.TestCase):
 
     # Declared symptoms, not measured road improvement. Nonzero prior trims make
     # their window edges meaningful; zero-amplitude windows must not be moved.
-    previous = dict.fromkeys(ROUTE_NAMES, 0.01)
+    previous = values() | dict.fromkeys(NAMES, 0.01)
     cases: list[tuple[str, float]] = [('center_chatter', speed) for speed in (2, 7, 12, 20, 30)]
     buckets = ('understeer', 'oversteer', 'late_turn_in', 'early_turn_in', 'low_speed_unwillingness', 'unwind_too_slow', 'unwind_too_fast')
     cases += [(bucket, speed) for bucket in buckets for speed in (2, 7.2, 11.5, 20.5, 21.5, 26)]
@@ -1190,14 +1190,14 @@ class TestRecordedRecommendationMetadata(unittest.TestCase):
     self.assertTrue(all(r['whole_windows'] == 16 and r['reason'] == proof['reason'] for r in result))
     self.assertEqual(proof['frozen_training_profile']['values'], targets)
 
-  def test_all_thirty_five_coordinates_survive_without_a_sixteen_row_limit(self):
+  def test_all_route_coordinates_survive_without_a_sixteen_row_limit(self):
     from openpilot.starpilot.flm.offroad_surface import route_bounds
     from openpilot.starpilot.flm.offroad_worker import recorded_recommendations
 
     targets = {name: 0.005 if route_bounds(name)[1] >= 0.005 else -0.005 for name in ROUTE_NAMES}
     result = recorded_recommendations(self.assessment([{'values': targets}]), values(), {})
     self.assertEqual([r['parameter'] for r in result], list(ROUTE_NAMES))
-    self.assertEqual(len(result), 35)
+    self.assertEqual(len(result), len(ROUTE_NAMES))
     self.assertTrue(all(r['baseline'] == 0 for r in result))
 
   def test_conflicting_candidates_do_not_invent_a_best_setting(self):
@@ -1334,9 +1334,9 @@ class TestRetainedDriveRecommendationReport(unittest.TestCase):
       self.assertIsNotNone(report['current'])
       assert report['current'] is not None
       details = report['current']['details']
-      self.assertEqual(len(details['Recorded coordinate recommendations']), 35)
+      self.assertEqual(len(details['Recorded coordinate recommendations']), len(ROUTE_NAMES))
       self.assertEqual(len(details['Recorded route suggestions']), 16)
-      self.assertEqual(details['Recorded suggestion count'], 35)
+      self.assertEqual(details['Recorded suggestion count'], len(ROUTE_NAMES))
       self.assertFalse(details['More recorded suggestions omitted'])
       self.assertLess(path.stat().st_size, READ_MAX_BYTES)
       self.assertFalse(report['current']['application']['applied'])
@@ -1805,7 +1805,7 @@ class TestProvisionalRecommendations(unittest.TestCase):
     assessment = TestRecordedRecommendationMetadata.assessment()
     rows = recorded_recommendations(assessment, values(), {'stable_profile_reports': [proof]})
     self.assertEqual({r['parameter'] for r in rows}, set(ROUTE_NAMES))
-    self.assertEqual(len(rows), 35)
+    self.assertEqual(len(rows), len(ROUTE_NAMES))
     self.assertTrue(all(r['reason'] == 'training_candidate_not_independently_confirmed' for r in rows))
     self.assertEqual({r['parameter']: r['target'] for r in rows}, targets)
 

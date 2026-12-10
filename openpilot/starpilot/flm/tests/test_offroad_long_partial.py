@@ -93,3 +93,15 @@ def test_long_drive_without_its_end_marker_is_still_reviewed_whole(tmp_path):
   result = worker.run_once()
   assert result['partial_drive'] and result['partial_segments'] == [LONG, LONG], result
   assert result['analysis_counts']['recorded_lateral_request_rows'] == LONG * 50
+
+
+def test_parked_terminal_segment_without_sentinel_keeps_complete_windows(tmp_path):
+  maker = recordings.TestPartialDriveReview()
+  route_id, _, _ = maker.segment(tmp_path, 18, 0)
+  maker.segment(tmp_path, 18, 1, ending=None)
+  route = partial_inventory(tmp_path, route_id, permitted=lambda: True)
+  consumed = []
+  receipt = walk_partial_route(tmp_path, route, permitted=lambda: True, consume=lambda n, events: consumed.append((n, len(events))))
+  assert [number for number, count in consumed if count > 0] == [0, 1]
+  assert receipt.completed_wall_ns == 0
+  assert receipt.omitted_segments == ((1, 'Closing marker missing. Complete windows reviewed provisionally.'),)

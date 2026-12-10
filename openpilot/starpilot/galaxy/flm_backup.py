@@ -284,7 +284,7 @@ class FlmBackup:
           if local['state'] == 'rolled_back' or local['values'] != selected['values']:
             raise BackupRefused('A newer local outcome supersedes this backup. Existing rollback history was preserved.')
       manual = ManualCoordinates(context(ctx.cp, self._mode(ctx.cp), recovered=True),
-                                 tuple((name, selected['values'][name]) for name in ROUTE_NAMES), token).validate()
+                                 tuple((name, selected['values'][name]) for name in ROUTE_NAMES if name in selected['values']), token).validate()
     if (manual.compatibility != token and not (manual.automatic is not None and manual.compatibility == '')
         or manual.context != context(ctx.cp, self._mode(ctx.cp), recovered=True)):
       raise BackupRefused('The recovered manual tune needs a different controller or vehicle. Nothing was changed.')

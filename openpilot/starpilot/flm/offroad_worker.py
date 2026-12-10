@@ -22,7 +22,7 @@ from openpilot.starpilot.flm.offroad_processor import analyze_latest, CompletedA
 from openpilot.starpilot.flm.offroad_route import latest_route, logger_marker, route_inventory, source_revisions, RouteInputError, LOCAL_ID
 from openpilot.starpilot.flm.offroad_runtime import current_configuration as _current_configuration, VehicleIdentityUnavailable
 from openpilot.starpilot.flm.offroad_store import RouteScope, RouteStorage, KEY, MAX_BYTES, MAX_ROUTE_STEP, NAMESPACE
-from openpilot.starpilot.flm.offroad_surface import REVISION, current_revision, revision_for_manual
+from openpilot.starpilot.flm.offroad_surface import BASE_ROUTE_NAMES, REVISION, SONATA_REVISION, current_revision, revision_for_manual, route_values
 from openpilot.starpilot.flm.offroad_tracking import TrackingEstimate, compare_observed
 from openpilot.starpilot.saved_source import read_saved
 from openpilot.starpilot.flm.log_decode import LogDecodeCancelled
@@ -92,6 +92,8 @@ def recorded_source_contract(cp, metadata, scope, params):
   from openpilot.starpilot.flm.manual_coordinates import selected_manual
   expected_revision = revision_for_manual(selected_manual(cp, params))
   recorded_revision = metadata.get('route_revision', '')
+  if recorded_revision == SONATA_REVISION and scope.controller_mode == 'sonata':
+    recorded_revision = REVISION  # Extended coordinate transport carries the same unlocked route math.
   if (recorded_revision and recorded_revision != expected_revision) or (not recorded_revision and expected_revision != REVISION):
     return None
   if metadata['route_scope'] == scope.key():
@@ -131,9 +133,9 @@ def _recorded_values(metadata):
   pairs = metadata['route_values']
   if not pairs:
     return dict(ZERO) if not metadata['route_revision'] else None
-  if not current_revision(metadata['route_revision']) or tuple(n for n, _ in pairs) != tuple(NAMES):
+  if not current_revision(metadata['route_revision']) or tuple(n for n, _ in pairs) not in (NAMES, BASE_ROUTE_NAMES):
     return None
-  return dict(pairs)
+  return route_values(dict(pairs))
 
 
 def _est(value):
@@ -302,7 +304,7 @@ def assess_next_drive(trial, assessment, scope, *, trial_started=True, recorded_
     metadata = group['original_metadata']
     if (
       metadata['route_scope'] != scope.key()
-      or _recorded_values(metadata) != trial['values']
+      or _recorded_values(metadata) != route_values(trial['values'])
       # Live vehicle-model estimates are evidence, not fixed vehicle identity.
       or _digest([metadata[key] for key in ('cp_sha256', 'controller_mode', 'domain', 'baseline_values')])
       != _digest([before[key] for key in ('cp_sha256', 'controller_mode', 'domain', 'baseline_values')])
@@ -742,7 +744,7 @@ def recent_findings(cache, results, display):
       shown_routes = {}
     for row in value.get('recommendations', ()) if type(value.get('recommendations')) in (list, tuple) else ():
       if (type(row) is dict and row.get('parameter') in NAMES and row['parameter'] not in latest.get('manual_locked_parameters', ())
-          and all(type(row.get(key)) in (int, float) and math.isfinite(row[key]) for key in ('baseline', 'target'))):
+          and all(type(row.get(key)) in (int, float) and -.25 <= row[key] <= .25 for key in ('baseline', 'target'))):
         route = shown_routes.get(row['parameter'], value['completed_route'])
         shown.setdefault(row['parameter'], (row['baseline'], row['target'], route if type(route) is str else ''))
     # A stored checkpoint's 'recommendations' is the pooled view: it carries older drives' findings
@@ -1231,7 +1233,7 @@ class OffroadWorker:
       locked = {} if manual is None else {name: value for name, value in manual.values if name in manual.locked}
       state['locked'] = locked
       state['starting'] = {} if manual is None else manual.starting_values
-      current = dict(ZERO) | state['starting'] if row is None else dict(row['values'])
+      current = dict(ZERO) | state['starting'] if row is None else route_values(row['values'])
       if any(current[name] != value for name, value in locked.items()):
         raise ValueError('Saved automatic map conflicts with manually locked coordinates')
       return current
@@ -1330,7 +1332,7 @@ class OffroadWorker:
     if scope is not None:
       report['current_scope'] = scope.document()
     locked = state.get('locked', {})
-    current = dict(ZERO) | state.get('starting', {}) if row is None else dict(row['values'])
+    current = dict(ZERO) | state.get('starting', {}) if row is None else route_values(row['values'])
     recorded['review_values'] = current
     review_settings = self._review_settings(assessment.cp)
     if review_settings is not None:
@@ -1577,7 +1579,7 @@ class OffroadWorker:
       if not quality_withdrawn(actual_drive, scope, row['values']):
         stable = trial['before']['training'].get('kind') == 'uncommanded_residual_v1'
         for group in actual_drive.stable_groups if stable else actual_drive.groups:
-          if group['original_metadata']['route_scope'] != scope.key() or _recorded_values(group['original_metadata']) != row['values']:
+          if group['original_metadata']['route_scope'] != scope.key() or _recorded_values(group['original_metadata']) != current:
             continue
           for cohort in group['cohorts']:
             if cohort['cohort'] == trial['cohort'] and 'training' in cohort and 'heldout' in cohort:

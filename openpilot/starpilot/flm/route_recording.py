@@ -12,6 +12,8 @@ from openpilot.starpilot.flm.offroad_surface import (
   REVISION,
   LEGACY_REVISION,
   ROUTE_NAMES,
+  BASE_ROUTE_NAMES,
+  SONATA_REVISION,
   route_bounds,
   current_revision,
 )
@@ -48,11 +50,17 @@ def configured_schema(schema):
   return parts is not None and parts[2]
 
 
+def _wire_names(revision):
+  return NAMES if revision == LEGACY_REVISION else ROUTE_NAMES if revision == SONATA_REVISION else BASE_ROUTE_NAMES
+
+
 def _valid(values, scope, revision=REVISION):
   if revision != LEGACY_REVISION and not current_revision(revision):
     raise ValueError('Unknown route revision')
-  names = NAMES if revision == LEGACY_REVISION else ROUTE_NAMES
-  if type(values) is not tuple or tuple(n for n, _ in values) != tuple(names) or type(scope) is not str or len(scope) != 64 or scope.strip('0123456789abcdef'):
+  names = _wire_names(revision)
+  actual_names = tuple(n for n, _ in values) if type(values) is tuple else ()
+  padded_base = names == BASE_ROUTE_NAMES and actual_names == ROUTE_NAMES and not any(v for _, v in values[len(names):])
+  if (actual_names != names and not padded_base) or type(scope) is not str or len(scope) != 64 or scope.strip('0123456789abcdef'):
     raise ValueError('Complete original route fields and actual scope required')
   for name, value in values:
     low, high = coordinate_bounds(name) if revision == LEGACY_REVISION else route_bounds(name)
@@ -80,8 +88,9 @@ def encode(evidence):
     if len(evidence.stage_values) > 40 or any(n.startswith('route.') for n, _ in evidence.stage_values):
       raise ValueError('Duplicate or overbound original stage metadata')
     words = tuple((SCOPE_PREFIX + str(i), float(int(evidence.route_configuration_scope[i * 8 : (i + 1) * 8], 16))) for i in range(8))
-    settings = tuple((CONFIGURED_PREFIX + n, v) for n, v in configured)
-    return evidence.stage_values + tuple((PREFIX + n, v) for n, v in evidence.route_applied_coordinates) + settings + words
+    count = len(_wire_names(revision))
+    settings = tuple((CONFIGURED_PREFIX + n, v) for n, v in configured[:count])
+    return evidence.stage_values + tuple((PREFIX + n, v) for n, v in evidence.route_applied_coordinates[:count]) + settings + words
   if (
     evidence.route_applied_coordinates or evidence.route_configuration_scope
     or evidence.route_configured_coordinates or schema_base(evidence.stage_schema_revision) is not None
@@ -102,7 +111,7 @@ def decode_configuration(schema, pairs):
       raise ValueError('Unknown route stage schema')
     return pairs, (), '', '', ()
   _, revision, configured_version = parts
-  names = NAMES if revision == LEGACY_REVISION else ROUTE_NAMES
+  names = _wire_names(revision)
   tail = len(names) * (2 if configured_version else 1) + 8
   if not tail <= len(pairs) <= 40 + tail:
     raise ValueError('Recorded route cardinality for this exact version')
@@ -123,6 +132,11 @@ def decode_configuration(schema, pairs):
   _valid(coordinates, scope, revision)
   if configured_version:
     _valid(configured, scope, revision)
+  if names == BASE_ROUTE_NAMES:
+    padding = tuple((name, 0.0) for name in ROUTE_NAMES[len(names):])
+    coordinates += padding
+    if configured_version:
+      configured += padding
   return base, coordinates, revision, scope, configured
 
 

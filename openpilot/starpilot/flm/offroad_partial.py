@@ -124,7 +124,12 @@ def walk_partial_route(root, route, *, permitted, consume, on_progress=None, on_
             end = max(end, stamp)
         if selected_segment is None and 'endOfRoute' in endings and number != len(route['segments']) - 1:
           raise RouteInputError(route_id, 'Route ended before its final original segment')
-        if cp is None or start is None or start >= end or len(endings) != 1 or clock is None or not 0 <= end - clock[0] <= 10_000_000_000:
+        # A parked final log can be fully decodable even if power was lost
+        # before loggerd wrote its sentinel. Its complete windows can inform a
+        # provisional review, but cannot prove that the route is complete.
+        terminal_without_sentinel = bool(decoded) and selected_segment is None and number == route['segments'][-1]['number'] and not endings
+        if (cp is None or start is None or start >= end or (len(endings) != 1 and not terminal_without_sentinel)
+            or clock is None or not 0 <= end - clock[0] <= 10_000_000_000):
           raise LogDecodeError('Segment has no complete identity, closing record or clock')
         if not current() or not allowed():
           raise RouteInputCancelled('Partial source changed or review cancelled')
@@ -138,6 +143,8 @@ def walk_partial_route(root, route, *, permitted, consume, on_progress=None, on_
             evidence = event.starpilotLateralState.learningEvidence
             contexts.add((str(evidence.controllerMode), str(evidence.controllerRevision), str(evidence.baselineRevision)))
         decoded.append(number)
+        if terminal_without_sentinel:
+          omitted.append((number, 'Closing marker missing. Complete windows reviewed provisionally.'))
         _reading_progress(on_progress, 'reading', len(decoded), len(route['segments']))
         seen.add(receipts[-1][1])
         first = start if first is None else min(first, start)

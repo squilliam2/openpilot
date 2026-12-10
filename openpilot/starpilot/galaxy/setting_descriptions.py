@@ -3,6 +3,7 @@
 Rows and their availability still come from the canonical feature owners.
 This presentation catalog supplies the purpose before any genuine prerequisite.
 """
+from openpilot.starpilot.flm.offroad_surface import SONATA_CENTER_MPH, SONATA_CENTER_NAMES, SONATA_FRICTION_NAMES
 from openpilot.starpilot.ui.long_profile_feature import CATEGORY_HELP, VALUE_HELP
 from openpilot.starpilot.ui.feature_settings_state import SLC_OFFSET_KEYS
 
@@ -383,6 +384,18 @@ FLM_DESCRIPTIONS.update({
 })
 
 
+FLM_DESCRIPTIONS.update({
+  name: (f'Adjusts near-center feedforward around {speed} mph. Higher adds response and lower softens it. ' +
+         'The adjustment blends between speeds and fades under larger turn demand.')
+  for name, speed in zip(SONATA_CENTER_NAMES, SONATA_CENTER_MPH, strict=True)
+})
+FLM_DESCRIPTIONS.update({
+  name: (f'Adds an offset to the highway friction-curve point around {speed} mph. ' +
+         'Higher builds compensation more gradually and lower makes it respond sooner.')
+  for name, speed in zip(SONATA_FRICTION_NAMES, (65, 90), strict=True)
+})
+
+
 def purpose(row):
   key = row.key
   if key.startswith("longdev:"):
@@ -433,7 +446,7 @@ def purpose(row):
   if key.startswith('pip:mask:'):
     return 'Moves the camera-image crop center along the indicated axis.'
   if key.startswith('torque:surface:'):
-    return ('Removes the thirty manual steering overrides while keeping saved Auto Learn history.'
+    return ('Resets the manual steering values while keeping saved Auto Learn history.'
             if key == 'torque:surface:reset' else
             FLM_DESCRIPTIONS.get(key.removeprefix('torque:surface:')))
   if key.startswith('torque:'):

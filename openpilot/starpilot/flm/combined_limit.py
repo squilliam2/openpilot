@@ -5,7 +5,7 @@ validation before offering a bounded step in the review.
 """
 import math
 
-from openpilot.starpilot.flm.offroad_surface import NAMES, ROUTE_NAMES, RouteSurfaceEffects
+from openpilot.starpilot.flm.offroad_surface import NAMES, RouteSurfaceEffects, SONATA_CENTER_NAMES
 
 STEP = 0.001  # Galaxy shows these values to 0.1%
 _REVISION = '0' * 64  # the envelope checks do not depend on the source baseline revision
@@ -14,7 +14,7 @@ _REVISION = '0' * 64  # the envelope checks do not depend on the source baseline
 def limit_issue(values, *, controller_mode=''):
   """The validation error for this complete route profile, or None if it would be accepted."""
   try:
-    RouteSurfaceEffects({NAMES[0]: values[NAMES[0]]}, _REVISION, accumulated={name: values[name] for name in ROUTE_NAMES},
+    RouteSurfaceEffects({NAMES[0]: values[NAMES[0]]}, _REVISION, accumulated=values,
                         controller_mode=controller_mode)
   except ValueError as error:
     return str(error)
@@ -64,6 +64,8 @@ def refusal_message(issue, parameter):
   """Plain words for a refused accept, naming what to change."""
   sides = [side for side, names in SIDE_SETTINGS.items() if parameter in names]
   side = sides[0] if len(sides) == 1 else 'left or right'
+  if issue == 'Sonata route FF phase envelope exceeds 25%' and parameter in SONATA_CENTER_NAMES:
+    return 'This center response would exceed the Sonata’s 25% feedforward limit. Try a smaller change.'
   if issue == 'Sonata route FF phase envelope exceeds 25%':
     return (f'Accepting this would exceed the Sonata’s 25% feedforward limit during turn entry or unwind on the {side} side, so ' +
             f'nothing was changed. Lower another {side}-side steering setting first to make room, or keep the current value.')

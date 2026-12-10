@@ -72,13 +72,14 @@ class ManualCoordinates:
     return self.context == current if self.compatibility else self.context[1:] == current[1:]
 
   def validate(self):
-    from openpilot.starpilot.flm.offroad_surface import ROUTE_NAMES, route_bounds, RouteSurfaceEffects
+    from openpilot.starpilot.flm.offroad_surface import BASE_ROUTE_NAMES, ROUTE_NAMES, route_bounds, RouteSurfaceEffects
     recovered = self.route_format
-    names = ROUTE_NAMES if recovered else NAMES
+    extended = recovered and type(self.values) is tuple and len(self.values) == len(ROUTE_NAMES)
+    names = (ROUTE_NAMES if extended else BASE_ROUTE_NAMES) if recovered else NAMES
     if type(self.compatibility) is not str or self.compatibility and (len(self.compatibility) != 64 or self.compatibility.strip('0123456789abcdef')):
       raise ValueError('Recovered manual tune needs its selected steering identity')
     if self.automatic is not None and (type(self.automatic) is not tuple or
-        self.automatic != tuple(name for name in ROUTE_NAMES if name in self.automatic)):
+        self.automatic != tuple(name for name in names if name in self.automatic)):
       raise ValueError('Accepted findings need unique ordered route coordinates')
     if (type(self.context) is not tuple or len(self.context) != 3
         or any(type(v) is not str for v in self.context)
@@ -121,10 +122,11 @@ class ManualCoordinates:
         or type(value['context']) is not list
         or type(value['values']) is not dict):
       raise ValueError('Invalid manual coordinate document')
-    from openpilot.starpilot.flm.offroad_surface import ROUTE_NAMES
+    from openpilot.starpilot.flm.offroad_surface import BASE_ROUTE_NAMES, ROUTE_NAMES
     if 'automatic' in value and type(value['automatic']) is not list:
       raise ValueError('Accepted finding coordinates must be a list')
-    names = ROUTE_NAMES if value.get('compatibility') or 'automatic' in value else NAMES
+    recovered = value.get('compatibility') or 'automatic' in value
+    names = (ROUTE_NAMES if set(value['values']) == set(ROUTE_NAMES) else BASE_ROUTE_NAMES) if recovered else NAMES
     if set(value['values']) != set(names):
       raise ValueError('Complete manual coordinates required')
     automatic = tuple(value['automatic']) if 'automatic' in value else None

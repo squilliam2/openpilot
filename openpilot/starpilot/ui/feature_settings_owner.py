@@ -622,6 +622,10 @@ class FeatureSettingsOwner:
     return value, value is not None and 0.0 <= value <= 100.0, canonical, legacy
 
   def _read_saved(self, key: str, limit: int | None = None) -> tuple[bytes | None, bool]:
+    if limit is None and key == 'AutomaticSteeringProfiles':
+      from openpilot.starpilot.flm.offroad_store import MAX_BYTES
+
+      limit = MAX_BYTES
     if limit is None:
       limit = 65536 if key == PERSONALITY_PROFILES_PARAM else 16384 if key == DOCUMENT_KEY else (
         CURVE_DOCUMENT_LIMIT if key in (CURVE_DOCUMENT_KEY, CURVE_LEGACY_KEY) else 128)

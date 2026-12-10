@@ -137,7 +137,7 @@ def read_point(event, companions, *, route, segment, context_key):
   return point if point.valid() else None
 
 
-def eligible_points(points):
+def eligible_points(points, *, minimum_speed=2.0):
   """Preserve the original override buffers; gaps are never interpolated."""
   if not isinstance(points, tuple) or len(points) > MAX_SAMPLES or any(not p.valid() for p in points):
     raise ValueError('bounded valid original route points required')
@@ -152,18 +152,18 @@ def eligible_points(points):
     while cursor < len(overrides) and overrides[cursor] + 1_000_000_000 < point.mono_ns:
       cursor += 1
     excluded = cursor < len(overrides) and overrides[cursor] - 350_000_000 <= point.mono_ns
-    if not excluded and point.active and point.healthy and not point.saturated and point.speed_mps >= 2.0:
+    if not excluded and point.active and point.healthy and not point.saturated and point.speed_mps >= minimum_speed:
       result.append(point)
   return tuple(result)
 
 
-def whole_windows(points, *, duration_ns=2_000_000_000, minimum_samples=40):
+def whole_windows(points, *, duration_ns=2_000_000_000, minimum_samples=40, minimum_speed=2.0):
   """Fixed source-time windows, selected before inspecting tracking errors."""
   if type(duration_ns) is not int or not 1_000_000_000 <= duration_ns <= 10_000_000_000:
     raise ValueError('window duration')
   if type(minimum_samples) is not int or not 20 <= minimum_samples <= 1000:
     raise ValueError('window sample bound')
-  eligible = eligible_points(points)
+  eligible = eligible_points(points, minimum_speed=minimum_speed)
   groups = []
   for point in eligible:
     previous = groups[-1][-1] if groups else None

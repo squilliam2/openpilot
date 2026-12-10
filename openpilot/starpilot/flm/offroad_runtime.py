@@ -6,7 +6,7 @@ No permissions, response witnesses, ACKs or source clocks are loaded from disk.
 import time
 import os
 
-from openpilot.starpilot.flm.offroad_surface import ROUTE_NAMES as NAMES
+from openpilot.starpilot.flm.offroad_surface import ROUTE_NAMES as NAMES, route_values
 from openpilot.starpilot.flm.offroad_store import RouteScope, startup_row
 from openpilot.starpilot.flm.offroad_surface import RouteSurfaceEffects, STOP_REASONS, stop_marker
 
@@ -310,8 +310,8 @@ def configure(cp, ci, controller, params, *, manual_status):
 
       if os.path.lexists(directory_for_params(params) / ('trial-' + row['analysis_sha256'] + '.json')):
         return None, 'provisional_trial_already_started'
-    current = dict.fromkeys(NAMES, 0.0) | starting if row is None else dict(row['values'])
-    prior = current if row is None else dict(row['previous'])
+    current = dict.fromkeys(NAMES, 0.0) | starting if row is None else route_values(row['values'])
+    prior = current if row is None else route_values(row['previous'])
     if any(current[name] != value or prior[name] != value for name, value in locked.items()):
       raise ValueError('Automatic configuration conflicts with a manually locked coordinate')
     values = tuple((n, float(current[n])) for n in NAMES)

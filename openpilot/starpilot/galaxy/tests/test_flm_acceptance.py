@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from openpilot.starpilot.flm.manual_coordinates import selected_manual
 from openpilot.starpilot.flm.offroad_cache import AssessmentCache, directory_for_params
-from openpilot.starpilot.flm.offroad_surface import ROUTE_NAMES
+from openpilot.starpilot.flm.offroad_surface import BASE_ROUTE_NAMES, ROUTE_NAMES
 from openpilot.starpilot.flm.runtime_adapter_registry import car_params_digest
 from openpilot.starpilot.galaxy.flm_acceptance import accept_finding
 from openpilot.starpilot.galaxy.tests import test_flm_backup as fixtures
@@ -55,7 +55,7 @@ class TestFindingAcceptance(unittest.TestCase):
     return read_saved(self.params, DOCUMENT_KEY, 16384)[0]
 
   def test_every_supported_coordinate_can_be_accepted_without_locking_it(self):
-    for name in ROUTE_NAMES:
+    for name in BASE_ROUTE_NAMES:
       with self.subTest(name=name):
         previous = selected_manual(self.cp, self.params)
         baseline = self.fixture.row['values'][name] if previous is None else dict(previous.values)[name]

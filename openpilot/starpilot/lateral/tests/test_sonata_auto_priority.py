@@ -142,7 +142,8 @@ def test_sonata_manual_coordinates_are_starting_points_not_locks():
   assert revision_for_manual(sonata) == REVISION and revision_for_manual(starpilot) != REVISION
 
 
-def test_first_sonata_trial_may_move_a_manual_value(tmp_path):
+@pytest.mark.parametrize('coordinate', ['center_taper_max', 'center_response_1_mph', 'friction_threshold_90_mph'])
+def test_first_sonata_trial_may_move_a_manual_value(coordinate):
   from openpilot.starpilot.flm.offroad_store import KEY, MAX_BYTES, RouteScope, startup_row
   from openpilot.starpilot.flm.offroad_worker import _save_route_trial
   from openpilot.starpilot.saved_source import read_saved
@@ -151,16 +152,15 @@ def test_first_sonata_trial_may_move_a_manual_value(tmp_path):
     params = Params()
     params.put(LEARNING_KEY, replace_preference(None, cp, True), block=True)
     params.put(CONTROLLER_KEY, json.loads(replace_mode(None, cp, ControllerMode.SONATA)), block=True)
-    prior = dict.fromkeys(ROUTE_NAMES, 0.) | {'ff_gain_left': .005, 'center_taper_max': .01}
+    prior = dict.fromkeys(ROUTE_NAMES, 0.) | {'ff_gain_left': .005, coordinate: .01}
     selected = ManualCoordinates(context(cp, 'sonata', recovered=True), tuple(prior.items()), automatic=()).validate()
     params.put(DOCUMENT_KEY, json.loads(serialize_document({str(cp.carFingerprint): manual_profile(cp, None, None, selected)})), block=True)
     scope = RouteScope(selected.context[0], 'selected-controller', 'a' * 64, 'b' * 64, '0', 'sonata', 'torque')
-    # Auto tune moves the manually set center taper further (0.010 -> 0.011): allowed for the Sonata controller.
-    row = {'scope': scope.document(), 'previous': prior, 'values': dict(prior, center_taper_max=.011),
+    row = {'scope': scope.document(), 'previous': prior, 'values': prior | {coordinate: .011},
            'route_sha256s': ['c' * 64], 'source_start_ns': 1, 'source_end_ns': 2, 'completed_wall_ns': 3,
            'analysis_sha256': 'd' * 64, 'sequence': 1, 'state': 'ready_for_next_drive'}
     assert _save_route_trial(params, cp, row, expected=None, authorized=lambda: True)
-    assert startup_row(params, scope)[0]['values']['center_taper_max'] == .011
+    assert startup_row(params, scope)[0]['values'][coordinate] == .011
     assert read_saved(params, KEY, MAX_BYTES)[1]
 
 

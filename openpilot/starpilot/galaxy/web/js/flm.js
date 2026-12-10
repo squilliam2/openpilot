@@ -9,7 +9,7 @@ import { requestJson } from "./startup.js"
 import { bluetoothConnection } from "./bluetooth-notice.js"
 import { FlmBackup } from './flm-backup.js'
 import { PlotGraph, PlotsPage, chartGeometry } from "./plots.js"
-import { trainingReportForDisplay, readable, detailText, surfaceRows, coordinateText, trackingView, measurementText, validTrackingValues, trackingPlotView, sourceSeconds, validLearningPreference, SURFACE_GROUPS, tunerStatus, learningReason, sourceCaptureCounts, historyTitle, offroadView, FRICTION_NAMES, offroadCoordinateEvidence, recommendationText } from "./flm-training-results.js"
+import { trainingReportForDisplay, readable, detailText, surfaceRows, coordinateText, trackingView, measurementText, validTrackingValues, trackingPlotView, sourceSeconds, validLearningPreference, SURFACE_GROUPS, tunerStatus, learningReason, sourceCaptureCounts, historyTitle, offroadView, SPEED_FRICTION_NAMES as FRICTION_NAMES, HIGHWAY_FRICTION_NAMES, SONATA_CENTER_NAMES, routeAppliedValues, sonataFrictionPreview, offroadCoordinateEvidence, recommendationText } from "./flm-training-results.js"
 
 import { reviewModel, dialPercent, ideaStatus, ideaExplanation, ideaValue, ideaHeading, curvePointLabel, ideaDetails, coordinateStatus, droppedText } from "./flm-review.js"
 import { parkedAnalysisProgress, UNSUPPORTED_TRAINING_REPORT } from './flm-training-results.js'
@@ -182,10 +182,25 @@ export const FlmPage = {
     appliedCount() { return this.currentApplied && this.rows.every(row => row.applied !== null) ? this.rows.filter(row => row.applied !== 0).length : null },
     acceptedCount() { return this.offroad ? this.offroad.savedCount : this.trackingValues ? this.rows.filter(row => row.accepted !== null && row.accepted !== 0).length : null },
     groupRows() { return this.rows.filter(row => this.selectedGroup.names.includes(row.name)) },
-    navigationGroups() { return [...this.groups.map(group => ({ ...group, description: GROUP_DESCRIPTIONS[group.id] || group.description })), { id: 'friction', label: 'Small corrections by speed', icon: 'bi-bezier2',
-      description: 'Five speed settings managed by Auto Learn, separate from the manual sliders.', names: FRICTION_NAMES }] },
+    sonataSpeedSettings() { return this.manualState.data?.rows?.some(row => SONATA_CENTER_NAMES.includes(row.coordinate)) === true },
+    navigationGroups() {
+      const groups = this.groups.map(group => ({ ...group, description: GROUP_DESCRIPTIONS[group.id] || group.description }))
+      if (this.sonataSpeedSettings || this.review?.manual?.some(row => SONATA_CENTER_NAMES.includes(row.parameter))) {
+        groups.push({ id: 'sonata-center', label: 'Center response by speed', icon: 'bi-bullseye', names: SONATA_CENTER_NAMES,
+          description: 'Adjust steering response near straight travel. Positive values add response. Larger turns fade out the adjustment.' })
+      }
+      groups.push({ id: 'friction', label: 'Small corrections by speed', icon: 'bi-bezier2',
+        description: this.sonataSpeedSettings ? 'Edit the five original curve points and two highway offsets. The offsets add to the highway point.' :
+          'Five speed settings managed by Auto Learn.', names: this.sonataSpeedSettings ? FRICTION_NAMES : FRICTION_NAMES.filter(name => !HIGHWAY_FRICTION_NAMES.includes(name)) })
+      return groups
+    },
     selectedGroup() { return this.navigationGroups.find(group => group.id === this.group) || this.groups[0] },
-    frictionRows() { return FRICTION_NAMES.map(name => ({ name, saved: this.offroad?.savedValues?.[name] ?? null,
+    appliedRouteValues() { return this.currentApplied ? routeAppliedValues(this.report) : {} },
+    frictionPreviewRows() {
+      const values = Object.fromEntries(this.manualRows.map(({ row }) => [row.coordinate, Number(row.value) / 100]))
+      return sonataFrictionPreview(values)
+    },
+    frictionRows() { return FRICTION_NAMES.filter(name => !HIGHWAY_FRICTION_NAMES.includes(name)).map(name => ({ name, saved: this.offroad?.savedValues?.[name] ?? null,
       ideas: this.review.curve.filter(row => row.parameter === name) })) },
     recordedDuration() { const points = this.offroad?.observed?.points; return points?.length > 1 ? ((points.at(-1).at - points[0].at) / 1000).toFixed(1) : null },
     historyRows() { return this.showAllHistory ? this.report?.history || [] : (this.report?.history || []).slice(0, 6) },
@@ -291,7 +306,11 @@ export const FlmPage = {
 
     detailLabel(key) { return ['Fit attempts', 'Fit results', 'Fit in progress', 'Submitted fit jobs (reporter lifetime)'].includes(key) ? 'Legacy fitter · ' + key : readable(key) },
     amount(value) { return value === null || value === undefined ? "—" : value.toLocaleString() },
-    parameterLabel(name) { return PARAMETER_LABELS[name] || readable(name) },
+    parameterLabel(name) {
+      if (SONATA_CENTER_NAMES.includes(name)) return name.split('_')[2] + ' mph center response'
+      if (HIGHWAY_FRICTION_NAMES.includes(name)) return curvePointLabel(name)
+      return PARAMETER_LABELS[name] || readable(name)
+    },
     groupChanges(group) {
       if (this.offroad) {
         const saved = this.review.saved.filter(row => group.names.includes(row.parameter)).length
@@ -307,9 +326,12 @@ export const FlmPage = {
       return help ? help.split('. ')[0] + (help.includes('. ') ? '.' : '') : 'Review what this setting changes before making a manual adjustment.'
     },
     groupHasIdeas(group) { return [...this.review.manual, ...this.review.curve].some(row => group.names.includes(row.parameter)) },
-    dialIdeas(name) { return this.review.manual.filter(row => row.parameter === name) || [] },
+    dialIdeas(name) { return this.review.findings.filter(row => row.parameter === name) },
     droppedFor(name) { return (this.review.dropped || []).filter(row => row.parameter === name) },
-    dialState(name) { return this.rows.find(row => row.name === name) },
+    dialState(name) {
+      return this.rows.find(row => row.name === name) || { saved: this.offroad?.savedValues?.[name],
+        applied: this.appliedRouteValues[name] ?? null }
+    },
     async reviewSetting(name) {
       this.selectView('tune')
       const group = this.navigationGroups.find(group => group.names.includes(name))
@@ -355,7 +377,7 @@ export const FlmPage = {
       if (!this.manualState.pending) this.manualResetRequested = false
     },
     cancelManualReset() { this.manualResetRequested = false; this.manualFeed.cancel() },
-    async confirmManualReset() { this.beginManualWrite((this.manualState.data?.rows || []).filter(row => row.coordinate && !FRICTION_NAMES.includes(row.coordinate)).map(row => [row.coordinate, 0, row.unit])); await this.manualFeed.confirm(); this.manualResetRequested = false },
+    async confirmManualReset() { this.beginManualWrite((this.manualState.data?.rows || []).filter(row => row.coordinate && (!FRICTION_NAMES.includes(row.coordinate) || this.sonataSpeedSettings)).map(row => [row.coordinate, 0, row.unit])); await this.manualFeed.confirm(); this.manualResetRequested = false },
     async saveManual(index, value) {
       const row = this.manualState.data?.rows?.[index]
       if (this.view !== "tune" || !this.manualFeed?.active || this.manualBusy || this.manualState.error ||
@@ -487,9 +509,9 @@ export const FlmPage = {
         </section>
         </div>
         <FlmBackup :unauthorized="unauthorized" :parked="preference?.parked === true" :bluetooth="bluetooth" @restored="backupRestored" />
-        <div class="gx-tuner__tune-layout"><div class="gx-tuner__section-heading"><div><h3>Explore your settings</h3><p>Choose an area below. Amber labels show findings from your drive.</p></div></div><nav class="gx-tuner__groups" aria-label="Steering parameter groups"><button v-for="item in navigationGroups" :key="item.id" type="button" :aria-pressed="group === item.id" :class="{ 'has-ideas': groupHasIdeas(item), 'gx-tuner__curve-tile': item.id === 'friction' }" @click="reviewGroup(item.id)"><i :class="['bi', item.icon]" aria-hidden="true"></i><span>{{ item.label }}<small>{{ item.id === 'friction' ? 'Auto Learn only · ' : '' }}{{ groupChanges(item) }}</small></span><i class="bi" :class="groupHasIdeas(item) ? 'bi-lightbulb' : 'bi-chevron-right'" aria-hidden="true"></i></button></nav>
-          <section class="gx-card gx-tuner__section gx-tuner__parameters" :id="group === 'friction' ? 'tuner-friction' : undefined" :aria-labelledby="'tuner-group-' + group + '-title'" tabindex="-1"><div class="gx-tuner__section-heading"><div><p class="gx-tuner__eyebrow">{{ group === 'friction' ? 'MANAGED BY AUTO LEARN' : 'YOUR MANUAL CONTROLS' }}</p><h3 :id="'tuner-group-' + group + '-title'">{{ selectedGroup.label }}</h3><p>{{ selectedGroup.description }}</p></div></div>
-            <section v-if="group !== 'friction'" class="gx-tuner__manual" aria-label="Manual tuning"><div class="gx-tuner__manual-note"><i class="bi bi-info-circle" aria-hidden="true"></i><p>Moving a slider locks only that setting. Default releases it. Accepting a finding uses its value while keeping Auto Learn enabled for it.</p></div>
+        <div class="gx-tuner__tune-layout"><div class="gx-tuner__section-heading"><div><h3>Explore your settings</h3><p>Choose an area below. Amber labels show findings from your drive.</p></div></div><nav class="gx-tuner__groups" aria-label="Steering parameter groups"><button v-for="item in navigationGroups" :key="item.id" type="button" :aria-pressed="group === item.id" :class="{ 'has-ideas': groupHasIdeas(item), 'gx-tuner__curve-tile': item.id === 'friction' }" @click="reviewGroup(item.id)"><i :class="['bi', item.icon]" aria-hidden="true"></i><span>{{ item.label }}<small>{{ item.id === 'friction' && !sonataSpeedSettings ? 'Auto Learn only · ' : '' }}{{ groupChanges(item) }}</small></span><i class="bi" :class="groupHasIdeas(item) ? 'bi-lightbulb' : 'bi-chevron-right'" aria-hidden="true"></i></button></nav>
+          <section class="gx-card gx-tuner__section gx-tuner__parameters" :id="group === 'friction' ? 'tuner-friction' : undefined" :aria-labelledby="'tuner-group-' + group + '-title'" tabindex="-1"><div class="gx-tuner__section-heading"><div><p class="gx-tuner__eyebrow">{{ group === 'friction' && !sonataSpeedSettings ? 'MANAGED BY AUTO LEARN' : 'YOUR MANUAL CONTROLS' }}</p><h3 :id="'tuner-group-' + group + '-title'">{{ selectedGroup.label }}</h3><p>{{ selectedGroup.description }}</p></div></div>
+            <section v-if="group !== 'friction' || sonataSpeedSettings" class="gx-tuner__manual" aria-label="Manual tuning"><div class="gx-tuner__manual-note"><i class="bi bi-info-circle" aria-hidden="true"></i><p v-if="sonataSpeedSettings">Park to edit. A change starts from the saved tune and stays eligible for Auto Learn. Review a finding to see its value and evidence before accepting it.</p><p v-else>Moving a slider locks only that setting. Default releases it. Accepting a finding uses its value while keeping Auto Learn enabled for it.</p></div>
               <GxNotice v-if="manualState.data?.parked === false">Manual tuning is locked while driving. Park to make changes.</GxNotice>
               <div v-if="manualErrorText" class="gx-tuner__manual-error" tabindex="-1"><GxNotice tone="danger">{{ manualErrorText }}</GxNotice><details v-if="manualWrite?.status === 'unconfirmed' && manualState.error" class="gx-tuner__disclosure"><summary>Connection details</summary><p>{{ manualState.error }}</p></details></div><div v-if="manualReadbackText" class="gx-tuner__manual-readback" tabindex="-1"><GxNotice>{{ manualReadbackText }}</GxNotice></div>
               <p v-if="!manualState.data" class="gx-tuner__caption">{{ manualState.status === 'loading' ? 'Loading saved manual tune…' : 'Manual tuning unavailable. Reconnecting…' }}</p>
@@ -500,8 +522,11 @@ export const FlmPage = {
               </article>
               <GalaxySettingRow v-for="{ row, index } in manualActions" :key="index" :row="row" :index="index" :busy="manualBusy" :disabled="!!manualState.error" :save-value="saveManual" @review="reviewManualReset" />
             </section>
-            <section v-if="group === 'friction'" class="gx-tuner__curve"><p class="gx-tuner__manual-note">Auto Learn manages this curve automatically. Reviewing these values does not change them, and there are no manual sliders here.</p><article v-for="point in frictionRows" :key="point.name" class="gx-tuner__curve-point" :class="{ 'has-ideas': point.ideas.length }" :data-coordinate="point.name"><h4>{{ curvePointLabel(point.name) }}</h4><span v-if="point.saved !== null" class="gx-tuner__badge" data-tone="saved">Saved {{ dialPercent(point.saved) }}</span><span v-else class="gx-tuner__caption">No saved value reported</span><template v-for="idea in point.ideas" :key="idea.parameter"><span class="gx-tuner__badge" data-tone="review">{{ findingAccepted(idea) ? 'Accepted for next drive' : ideaStatus(idea) }}</span><p>{{ ideaExplanation(idea) }}</p><details class="gx-tuner__disclosure"><summary>Evidence &amp; exact values</summary><p>{{ parameterLabel(idea.parameter) }}. {{ ideaExplanation(idea) }}</p><dl class="gx-tuner__exact-values"><template v-for="value in ideaDetails(idea)" :key="value.label"><dt>{{ value.label }}</dt><dd>{{ value.value }}</dd></template></dl><p v-if="idea.windows">{{ amount(idea.windows) }} recorded windows. {{ learningReason(idea.reason) }}</p></details></template><template v-if="!point.ideas.length"><p v-for="old in droppedFor(point.name)" :key="'dropped-' + old.parameter" class="gx-tuner__caption" :data-dropped="old.parameter">Earlier suggestion no longer shown. {{ droppedText(old) }}</p><small v-if="!droppedFor(point.name).length">No new finding from this drive</small></template></article></section>
-            <details v-if="group !== 'friction'" class="gx-tuner__disclosure gx-tuner__all-values">            <summary>All saved &amp; applied values</summary><p class="gx-tuner__caption">These reported results are separate from your manual settings.</p>
+            <details v-if="group === 'friction' && frictionPreviewRows.length" class="gx-tuner__disclosure"><summary>Review the interpolated curve</summary>
+              <dl class="gx-tuner__exact-values"><template v-for="point in frictionPreviewRows" :key="point.mph"><dt>{{ point.mph }} mph</dt><dd>{{ dialPercent(point.value) }}</dd></template></dl>
+            </details>
+            <section v-if="group === 'friction' && !sonataSpeedSettings" class="gx-tuner__curve"><p class="gx-tuner__manual-note">Auto Learn manages this curve automatically. Reviewing these values does not change them, and there are no manual sliders here.</p><article v-for="point in frictionRows" :key="point.name" class="gx-tuner__curve-point" :class="{ 'has-ideas': point.ideas.length }" :data-coordinate="point.name"><h4>{{ curvePointLabel(point.name) }}</h4><span v-if="point.saved !== null" class="gx-tuner__badge" data-tone="saved">Saved {{ dialPercent(point.saved) }}</span><span v-else class="gx-tuner__caption">No saved value reported</span><template v-for="idea in point.ideas" :key="idea.parameter"><span class="gx-tuner__badge" data-tone="review">{{ findingAccepted(idea) ? 'Accepted for next drive' : ideaStatus(idea) }}</span><p>{{ ideaExplanation(idea) }}</p><details class="gx-tuner__disclosure"><summary>Evidence &amp; exact values</summary><p>{{ parameterLabel(idea.parameter) }}. {{ ideaExplanation(idea) }}</p><dl class="gx-tuner__exact-values"><template v-for="value in ideaDetails(idea)" :key="value.label"><dt>{{ value.label }}</dt><dd>{{ value.value }}</dd></template></dl><p v-if="idea.windows">{{ amount(idea.windows) }} recorded windows. {{ learningReason(idea.reason) }}</p></details></template><template v-if="!point.ideas.length"><p v-for="old in droppedFor(point.name)" :key="'dropped-' + old.parameter" class="gx-tuner__caption" :data-dropped="old.parameter">Earlier suggestion no longer shown. {{ droppedText(old) }}</p><small v-if="!droppedFor(point.name).length">No new finding from this drive</small></template></article></section>
+            <details v-if="group !== 'friction' && group !== 'sonata-center'" class="gx-tuner__disclosure gx-tuner__all-values">            <summary>All saved &amp; applied values</summary><p class="gx-tuner__caption">These reported results are separate from your manual settings.</p>
             <div class="gx-tuner__parameter-head" aria-hidden="true"><span>Parameter</span><span>{{ offroad ? 'Saved' : trackingValues ? 'Accepted' : 'Proposal' }}</span><span>{{ offroad ? 'Recommendation · not saved' : 'Trial' }}</span><span>Applied now</span></div>
             <div v-for="row in groupRows" :key="row.name" class="gx-tuner__parameter"><div><h4>{{ parameterLabel(row.name) }}</h4><small v-if="!row.pidSupported">Torque only · PID unsupported</small></div><div><span class="gx-tuner__mobile-label">{{ offroad ? 'Saved' : trackingValues ? 'Accepted' : 'Proposal' }}</span><strong>{{ coordinateText(offroad ? row.saved : trackingValues ? row.accepted : row.learned) }}</strong></div><div><span class="gx-tuner__mobile-label">{{ offroad ? 'Recommendation · not saved' : 'Trial' }}</span><template v-if="offroad"><strong v-for="(suggestion, index) in row.recommendations" :key="index">{{ recommendationText(suggestion) }}</strong><strong v-if="!row.recommendations.length">None reported</strong></template><strong v-else :class="{ 'gx-tuner__pending': row.pending !== null && row.pending !== row.accepted }">{{ coordinateText(row.pending) }}</strong></div><div><span class="gx-tuner__mobile-label">Applied now</span><strong :class="{ 'gx-tuner__applied': row.applied !== null && row.applied !== 0 }">{{ coordinateText(row.applied) }}</strong></div></div>
             <details class="gx-tuner__disclosure"><summary>How to read these values</summary><p>Zero is the original baseline. These are correction coordinates, not raw degrees or torque. Speed-window coordinates scale the original speed range; deadband and angle assistance use the controller's physical normalizer. A trial is an offer, not proof of application. All 30 stages exist for torque; 26 exist for torque-actuated PID.</p></details>

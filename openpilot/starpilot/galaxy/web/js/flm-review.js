@@ -1,4 +1,4 @@
-import { FRICTION_NAMES, SURFACE_GROUPS, SURFACE_NAMES, isConsistentSuggestion } from './flm-training-results.js'
+import { SPEED_FRICTION_NAMES as FRICTION_NAMES, SURFACE_GROUPS, SURFACE_NAMES, SONATA_CENTER_NAMES, ROUTE_REVIEW_NAMES, isConsistentSuggestion } from './flm-training-results.js'
 
 export function dialPercent(value) {
   if (!Number.isFinite(value)) return 'Not reported'
@@ -30,7 +30,7 @@ export function ideaExplanation(row) {
 }
 
 export function coordinateStatus(row) {
-  if (![...SURFACE_NAMES, ...FRICTION_NAMES].includes(row?.coordinate)) return null
+  if (!ROUTE_REVIEW_NAMES.includes(row?.coordinate)) return null
   if (row.coordinateLocked === true) return { label: 'Manual override', tone: 'manual', learning: 'Auto Learn locked for this setting' }
   if (typeof row.acceptedFindingValue !== 'number' || !Number.isFinite(row.acceptedFindingValue)) return null
   if (row.coordinateLocked === false && row.learningEligible === true)
@@ -43,13 +43,13 @@ export function reviewModel(route, historical = false, updating = false) {
     next: 'Wait for a completed-drive report.', tone: 'neutral', manual: [], manualGroups: [], curve: [], other: [], findings: [], saved: [], areas: [], count: 0, available: 0, dropped: [] }
   const blocked = (route.heldBack || []).map(row => ({ ...row, target: null, blockedByLimit: true }))
   const findings = [...route.suggestions.filter(isConsistentSuggestion), ...blocked].map(row => ({ ...row,
-    kind: SURFACE_NAMES.includes(row.parameter) ? 'manual' : FRICTION_NAMES.includes(row.parameter) ? 'curve' : 'earlier',
-    destination: SURFACE_NAMES.includes(row.parameter) ? 'tuner-dial-' + row.parameter : FRICTION_NAMES.includes(row.parameter) ? 'tuner-friction' : 'tuner-earlier-findings',
+    kind: SURFACE_NAMES.includes(row.parameter) || SONATA_CENTER_NAMES.includes(row.parameter) ? 'manual' : FRICTION_NAMES.includes(row.parameter) ? 'curve' : 'earlier',
+    destination: SURFACE_NAMES.includes(row.parameter) || SONATA_CENTER_NAMES.includes(row.parameter) ? 'tuner-dial-' + row.parameter : FRICTION_NAMES.includes(row.parameter) ? 'tuner-friction' : 'tuner-earlier-findings',
   }))
   const manual = findings.filter(row => row.kind === 'manual')
   const curve = findings.filter(row => row.kind === 'curve')
   const other = findings.filter(row => row.kind === 'earlier')
-  const manualGroups = SURFACE_GROUPS.map(group => ({ ...group, findings: manual.filter(row => group.names.includes(row.parameter)) })).filter(group => group.findings.length)
+  const manualGroups = [...SURFACE_GROUPS, { id: 'sonata-center', label: 'Center response by speed', names: SONATA_CENTER_NAMES }].map(group => ({ ...group, findings: manual.filter(row => group.names.includes(row.parameter)) })).filter(group => group.findings.length)
   const saved = Object.entries(route.savedValues || {}).filter(([, value]) => value !== 0).map(([parameter, value]) => ({ parameter, value }))
   const areas = manualGroups.map(group => group.label)
   if (curve.length) areas.push('Small corrections by speed')
@@ -163,7 +163,8 @@ export function ideaHeading(name) {
 
 export function curvePointLabel(name) {
   return { friction_threshold_crawl: 'Crawling speed', friction_threshold_low: 'Low speed',
-    friction_threshold_mid: 'Mid speed', friction_threshold_fast: 'Higher speeds', friction_threshold_highway: 'Highway speed' }[name] || name
+    friction_threshold_mid: 'Mid speed', friction_threshold_fast: 'Higher speeds', friction_threshold_highway: 'Highway speed',
+    friction_threshold_65_mph: '65 mph highway offset', friction_threshold_90_mph: '90 mph highway offset' }[name] || name
 }
 
 export function ideaDetails(row) {

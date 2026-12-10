@@ -113,9 +113,9 @@ export function validSavedHistory(value) {
     (value.status !== 'unavailable' || value.profiles.length === 0) && value.profiles.every(row =>
       keysAre(row, ['completedAt', 'state', 'values']) && stamp(row.completedAt) &&
       ['ready_for_next_drive', 'accepted', 'accepted_after_drive', 'retained_after_drive', 'rolled_back'].includes(row.state) &&
-      Array.isArray(row.values) && row.values.length > 0 && row.values.length <= 35 &&
+      Array.isArray(row.values) && row.values.length > 0 && row.values.length <= ROUTE_REVIEW_NAMES.length &&
       new Set(row.values.map(pair => Array.isArray(pair) ? pair[0] : null)).size === row.values.length &&
-      row.values.every(pair => Array.isArray(pair) && pair.length === 2 && [...SURFACE_NAMES, ...FRICTION_NAMES].includes(pair[0]) &&
+      row.values.every(pair => Array.isArray(pair) && pair.length === 2 && ROUTE_REVIEW_NAMES.includes(pair[0]) &&
         Number.isFinite(pair[1]) && pair[1] !== 0 && Math.abs(pair[1]) <= .25))
 }
 const labels = { collecting: "Gathering driving examples", unavailable: "Waiting for usable driving data",
@@ -208,9 +208,40 @@ export const coordinateText = value => value === null ? "Not reported" :
 
 export const FRICTION_NAMES = Object.freeze(['friction_threshold_crawl', 'friction_threshold_low', 'friction_threshold_mid',
   'friction_threshold_fast', 'friction_threshold_highway'])
-const frictionCoordinates = rows => Array.isArray(rows) && rows.length === 5 && rows.every((row, i) =>
-  Array.isArray(row) && row.length === 2 && row[0] === FRICTION_NAMES[i] && typeof row[1] === 'number' &&
-  Number.isFinite(row[1]) && Math.abs(row[1]) <= .25) ? Object.fromEntries(rows) : null
+export const HIGHWAY_FRICTION_NAMES = Object.freeze(['friction_threshold_65_mph', 'friction_threshold_90_mph'])
+export const SPEED_FRICTION_NAMES = Object.freeze([...FRICTION_NAMES, ...HIGHWAY_FRICTION_NAMES])
+export const SONATA_CENTER_NAMES = Object.freeze([1, 3, 5, 8, 10, 15, 20, 25, 35, 40, 45, 55, 65, 75, 85, 90]
+  .map(speed => 'center_response_' + speed + '_mph'))
+export const ROUTE_REVIEW_NAMES = Object.freeze([...SURFACE_NAMES, ...SPEED_FRICTION_NAMES, ...SONATA_CENTER_NAMES])
+const namedCoordinates = (rows, names, limit) => Array.isArray(rows) && rows.length === names.length && rows.every((row, i) =>
+  Array.isArray(row) && row.length === 2 && row[0] === names[i] && Number.isFinite(row[1]) && Math.abs(row[1]) <= limit) ? Object.fromEntries(rows) : null
+const frictionCoordinates = rows => namedCoordinates(rows, FRICTION_NAMES, .25)
+
+function sonataSpeedValues(details, prefix) {
+  return { ...namedCoordinates(details?.[prefix + ' Sonata center response'], SONATA_CENTER_NAMES, .10),
+    ...namedCoordinates(details?.[prefix + ' Sonata highway friction'], HIGHWAY_FRICTION_NAMES, .12) }
+}
+
+export function routeAppliedValues(report) {
+  const details = report?.current?.details
+  return { ...fullCoordinates(details?.['Actual full surface coordinates']),
+    ...frictionCoordinates(details?.['Actual friction-curve adjustments']), ...sonataSpeedValues(details, 'Actual') }
+}
+
+export function sonataFrictionPreview(values) {
+  if (!SPEED_FRICTION_NAMES.every(name => Number.isFinite(values[name]))) return []
+  const base = [0, 5, 10, 15, 25].map((speed, index) => [speed, values[FRICTION_NAMES[index]]])
+  const offsets = [[25, 0], [65 * .44704, values[HIGHWAY_FRICTION_NAMES[0]]], [90 * .44704, values[HIGHWAY_FRICTION_NAMES[1]]]]
+  const interpolate = (speed, points) => {
+    const next = points.findIndex(point => point[0] > speed)
+    if (next < 0) return points.at(-1)[1]
+    const [start, low] = points[next - 1], [end, high] = points[next]
+    return low + (high - low) * (speed - start) / (end - start)
+  }
+  const speeds = new Set([...base.map(([speed]) => speed), ...[1, 3, 5, 8, 10, 15, 20, 25, 35, 40, 45, 55, 65, 75, 85, 90].map(mph => mph * .44704)])
+  return [...speeds].sort((a, b) => a - b).map(speed => ({ mph: Number((speed / .44704).toFixed(2)),
+    value: interpolate(speed, base) + interpolate(Math.max(25, speed), offsets) }))
+}
 
 export function recommendationText(row, unit = null) {
   if (row.target === null) return 'No consistent suggested value'
@@ -354,7 +385,7 @@ const HISTORY_LABELS = { collecting: 'Collecting samples', calibrating: 'Measuri
 export const historyTitle = status => Object.hasOwn(HISTORY_LABELS, status) ? HISTORY_LABELS[status] : readable(status)
 
 export function validCoordinateRecommendations(rows) {
-  const names = [...SURFACE_NAMES, ...FRICTION_NAMES]
+  const names = ROUTE_REVIEW_NAMES
   return Array.isArray(rows) && rows.length <= names.length && new Set(rows.map(row => row?.[0])).size === rows.length &&
     rows.every(row => Array.isArray(row) && row.length === 5 && names.includes(row[0]) &&
       typeof row[1] === 'number' && Number.isFinite(row[1]) && Math.abs(row[1]) <= 1000 &&
@@ -375,15 +406,15 @@ export function isConsistentSuggestion(row) {
 }
 
 function validSuggestionSources(rows) {
-  return Array.isArray(rows) && rows.length <= 35 && new Set(rows.map(row => row?.[0])).size === rows.length &&
-    rows.every(row => Array.isArray(row) && row.length === 2 && [...SURFACE_NAMES, ...FRICTION_NAMES].includes(row[0]) &&
+  return Array.isArray(rows) && rows.length <= ROUTE_REVIEW_NAMES.length && new Set(rows.map(row => row?.[0])).size === rows.length &&
+    rows.every(row => Array.isArray(row) && row.length === 2 && ROUTE_REVIEW_NAMES.includes(row[0]) &&
       text(row[1], 180) && row[1].length > 0)
 }
 
 // Rows from older drives may omit the source route and number of windows.
 const limitValue = value => typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= .25
 export function validCombinedLimitHeld(rows) {
-  const names = [...SURFACE_NAMES, ...FRICTION_NAMES]
+  const names = ROUTE_REVIEW_NAMES
   return Array.isArray(rows) && rows.length <= names.length && new Set(rows.map(row => row?.[0])).size === rows.length &&
     rows.every(row => Array.isArray(row) && (row.length === 4 || row.length === 6 &&
         text(row[4], 180) && row[4].length > 0 && stamp(row[5]) && row[5] > 0) && names.includes(row[0]) &&
@@ -396,15 +427,15 @@ export function validCombinedLimitHeld(rows) {
 export const DROPPED_STATES = ['saved', 'setting_changed', 'refused', 'conflicting', 'whole_drive_did_not_confirm', 'no_longer_supported']
 const shortText = (value, limit) => typeof value === 'string' && value.length <= limit
 export function validDroppedFindings(rows) {
-  const names = [...SURFACE_NAMES, ...FRICTION_NAMES]
+  const names = ROUTE_REVIEW_NAMES
   return Array.isArray(rows) && rows.length <= 16 && new Set(rows.map(row => row?.[0])).size === rows.length &&
     rows.every(row => Array.isArray(row) && row.length === 6 && names.includes(row[0]) && DROPPED_STATES.includes(row[1]) &&
       stamp(row[2]) && stamp(row[3]) && row[2] <= 64 && row[3] <= 64 && shortText(row[4], 180) && shortText(row[5], 240))
 }
 
 function validSuggestionAssessments(rows) {
-  return Array.isArray(rows) && rows.length <= 35 && new Set(rows.map(row => row?.[0])).size === rows.length &&
-    rows.every(row => Array.isArray(row) && row.length === 3 && [...SURFACE_NAMES, ...FRICTION_NAMES].includes(row[0]) &&
+  return Array.isArray(rows) && rows.length <= ROUTE_REVIEW_NAMES.length && new Set(rows.map(row => row?.[0])).size === rows.length &&
+    rows.every(row => Array.isArray(row) && row.length === 3 && ROUTE_REVIEW_NAMES.includes(row[0]) &&
       row.slice(1).every(value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)))
 }
 
@@ -454,6 +485,7 @@ export function offroadView(report) {
   const stored = ['ready_for_next_drive', 'accepted', 'accepted_after_drive', 'retained_after_drive', 'rolled_back'].includes(configurationState)
   const savedSurface = stored ? fullCoordinates(details['Full surface coordinates']) : null
   const savedFriction = stored ? frictionCoordinates(details['Saved friction-curve adjustments']) : null
+  const savedValues = savedSurface ? { ...savedSurface, ...savedFriction, ...sonataSpeedValues(details, 'Saved') } : null
   const overallRaw = details['Overall review'], overallRows = details['Overall review coordinates'] ?? []
   const overallRoutes = details['Overall review routes'] ?? []
   const overall = Array.isArray(overallRaw) && overallRaw.length === 2 && overallRaw.every(stamp) && overallRaw[1] <= overallRaw[0] &&
@@ -472,8 +504,8 @@ export function offroadView(report) {
     evidenceDrives: stamp(details['Drives in steering evidence history']) && details['Drives in steering evidence history'] <= 8 ?
       details['Drives in steering evidence history'] : null,
     reason: details['Analysis decision'], saved: details['Automatic configuration changed'] === true,
-    configurationState, savedValues: savedSurface ? { ...savedSurface, ...(savedFriction || {}) } : null,
-    observed, checks, savedCount: stamp(savedCount) && savedCount <= 35 ? savedCount : null,
+    configurationState, savedValues,
+    observed, checks, savedCount: stamp(savedCount) && savedCount <= ROUTE_REVIEW_NAMES.length ? savedCount : null,
     retained: details['Earlier analysis shown while updating'] === true,
     earlierDrive, latestRecording: earlierDrive ? latestRecording : null,
     suggestions: (recommendations === undefined ? rows.map(([parameter, delta, windows, qualification]) => ({ parameter, delta, windows, qualification })) :
@@ -483,7 +515,7 @@ export function offroadView(report) {
         ...(target !== null && limitedFor[parameter]?.offered === target ? { limitedFrom: limitedFor[parameter].evidence } : {}),
         earlierDrive: sourceFor[parameter] !== undefined && sourceFor[parameter] !== details['Completed drive analyzed'],
         qualification: 'controller_native_checks_not_passed' }))
-        .filter(row => row.target === null || row.target !== { ...savedSurface, ...savedFriction }[row.parameter])).filter(isConsistentSuggestion),
+        .filter(row => row.target === null || row.target !== savedValues?.[row.parameter])).filter(isConsistentSuggestion),
     heldBack, dropped, moreSuggestions: details['More recorded suggestions omitted'] === true }
 }
 

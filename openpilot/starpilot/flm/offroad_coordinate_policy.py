@@ -5,7 +5,9 @@ from statistics import median
 
 from openpilot.starpilot.flm.canonical_surface_adapter import NAMES, DEADBANDS, RAW_DOMAINS, WINDOWS
 from openpilot.starpilot.flm.fast_tune import rate as tune_rate
-from openpilot.starpilot.flm.offroad_surface import route_bounds, route_values
+from openpilot.starpilot.flm.offroad_surface import (
+  SONATA_CENTER_NAMES, SONATA_CENTER_SPEEDS, SONATA_FRICTION_NAMES, SONATA_FRICTION_SPEEDS, route_bounds, route_values,
+)
 
 
 def recorded_observation(bucket, direction, peak_score, speed_mps):
@@ -32,7 +34,7 @@ def recorded_observation(bucket, direction, peak_score, speed_mps):
           'raw_peak_score': peak_score, 'score_scale': scale, 'severity_units': 'classifier_threshold_multiple'}
 
 
-def _symptom_steps(summary, previous):
+def _symptom_steps(summary, previous, *, sonata=False):
   bucket, side = summary['bucket'], summary['direction']
   speed = summary.get('speed_mps')
   severity = summary['severity']
@@ -43,6 +45,12 @@ def _symptom_steps(summary, previous):
     return {}
   strength = tune_rate().vote_strength * min(severity, 1.2)
   steps = {}
+  if sonata and bucket in ('center_chatter', 'center_wander'):
+    index = min(range(len(SONATA_CENTER_NAMES)), key=lambda i: abs(SONATA_CENTER_SPEEDS[i] - speed))
+    steps[SONATA_CENTER_NAMES[index]] = strength if bucket == 'center_wander' else -strength
+  if sonata and speed >= 60 * 0.44704 and bucket in ('center_chatter', 'center_wander', 'notchy_mid_curve'):
+    index = min(range(len(SONATA_FRICTION_NAMES)), key=lambda i: abs(SONATA_FRICTION_SPEEDS[i + 1] - speed))
+    steps[SONATA_FRICTION_NAMES[index]] = -strength if bucket == 'center_wander' else strength
   if bucket == 'center_chatter':
     steps['highway_center_taper_max' if speed >= 25 else 'center_taper_max'] = strength
     knots = (0, 5, 10, 15, 25)
@@ -61,7 +69,7 @@ def _symptom_steps(summary, previous):
         steps[name] = -strength
     return steps
   if side not in ('left', 'right'):
-    return {}
+    return steps
   if bucket in ('understeer', 'oversteer'):
     steps['ff_gain_' + side] = strength * (1 if bucket == 'understeer' else -1)
   if bucket in ('late_turn_in', 'early_turn_in', 'low_speed_unwillingness'):
@@ -113,7 +121,7 @@ def offsets_for(scope):
   return SONATA_OFFSETS if getattr(scope, 'controller_mode', None) == 'sonata' else None
 
 
-def coordinate_candidates(observations, previous, *, offsets=None):
+def coordinate_candidates(observations, previous, *, offsets=None, sonata=False):
   """Freeze one-coordinate alternatives from at least three original windows.
 
   Deadbands/assist remain physical-normalized coordinates, and speed-window
@@ -126,11 +134,11 @@ def coordinate_candidates(observations, previous, *, offsets=None):
   votes = {}
   symptoms = {}
   for window, summary in observations:
-    for name, step in _symptom_steps(summary, previous).items():
+    for name, step in _symptom_steps(summary, previous, sonata=sonata).items():
       votes.setdefault(name, {}).setdefault(window, []).append(step)
       symptoms.setdefault(name, set()).add((summary['bucket'], summary['direction']))
   candidates = []
-  for name in NAMES:
+  for name in (*SONATA_CENTER_NAMES, *SONATA_FRICTION_NAMES, *NAMES) if sonata else NAMES:
     windows = votes.get(name, {})
     all_steps = [step for steps in windows.values() for step in steps]
     if len(windows) < min_windows or not all_steps or min(all_steps) * max(all_steps) <= 0:
@@ -152,13 +160,15 @@ def coordinate_candidates(observations, previous, *, offsets=None):
       if other_target != previous[other]:
         changed[other] = other_target
         applied_offsets[other] = other_target - previous[other]
+    speed_coordinate = name in SONATA_CENTER_NAMES or name in SONATA_FRICTION_NAMES
     candidates.append({
       **({'offsets': applied_offsets} if applied_offsets else {}),
       'values': changed,
       'parameter': 'stable:' + name,
       'delta': target - previous[name],
-      'policy': 'original_stable_recommended_bounded_route_v1' if not current_rate.fast else 'fast_auto_tune_bounded_route_v1',
-      'coordinate_policy': 'symptom_bound_all30_v1',
+      'policy': ('original_stable_recommended_bounded_route_v1' if speed_coordinate or not current_rate.fast
+                 else 'fast_auto_tune_bounded_route_v1'),
+      'coordinate_policy': 'sonata_speed_response_v1' if speed_coordinate else 'symptom_bound_all30_v1',
       'original_windows': sorted(windows),
       'symptoms': [list(row) for row in sorted(symptoms[name])],
       'coordinate_units': (
