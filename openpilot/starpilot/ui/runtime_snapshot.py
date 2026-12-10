@@ -18,6 +18,8 @@ from capnp.lib.capnp import _DynamicStructReader
 from openpilot.starpilot.galaxy.access import AccessStatus, GalaxyAccessOwner
 from openpilot.starpilot.ui.appearance_preferences import CameraViewChoice, OnroadAppearance, onroad_appearance
 from openpilot.starpilot.ui.brand import DISPLAY_VERSION, home_description
+from openpilot.starpilot.conditional_mode.curve import CRUISING_SPEED_MPS
+from openpilot.starpilot.model_geometry import road_curvature
 from openpilot.starpilot.curve_speed.status import CurvatureDisplay, observation as curve_observation
 from openpilot.starpilot.conditional_mode.policy import ModeChoice
 from openpilot.starpilot.conditional_mode.manual import TRAFFIC_MODE_ACTION, read_button_map
@@ -58,7 +60,7 @@ from openpilot.starpilot.ui.onroad_camera import ReverseDriverCamera
 from openpilot.starpilot.ui.navigation_state import navigation_display, official_navigation_display
 from openpilot.starpilot.ui.settings_state import Destination, DestinationAvailability, SettingsState
 from openpilot.starpilot.ui.shell import ShellMode, ShellSnapshot
-from openpilot.starpilot.ui.software_state import DownloadLabel, SoftwareRequest, SoftwareState
+from openpilot.starpilot.ui.software_state import SoftwareRequest, SoftwareState
 from openpilot.starpilot.ui.toggles_state import Personality, ToggleKey, TogglesState
 from openpilot.starpilot.saved_source import read_saved
 from openpilot.starpilot.speed_limits import offset_document
@@ -336,6 +338,7 @@ class RuntimeSnapshotAdapter:
                mono_clock: Callable[[], int] = time.monotonic_ns,
                boot_clock: Callable[[], int] = _boot_time_ns):
     self.ui_state = ui_state
+    self.software_update = None
     self.galaxy_access = galaxy_access
     self.bluetooth_powered = bluetooth_powered
     self.home_stats = home_stats
@@ -364,6 +367,8 @@ class RuntimeSnapshotAdapter:
     self._traffic = TrafficDisplayProjector()
     self._switchback = SwitchbackStatusOwner()
     self._curve_curvature = CurvatureDisplay()
+    self._manual_curve_stamp: tuple[int, int] | None = None
+    self._manual_curve_ahead = False
     self._traffic_settings = ConditionalSettingsOwner(ui_state.params)
     self._traffic_context_ns: int | None = None
     self._traffic_map_fingerprint: str | None = None
@@ -870,11 +875,27 @@ class RuntimeSnapshotAdapter:
         model_target = getattr(model_action, 'desiredAcceleration', 0.0)
         if math.isfinite(plan_target) and plan_target < -0.15 and source in ('lead0', 'lead1') and display_lead:
           e2e_preview_slowdown = "Lead vehicle"
-        elif (math.isfinite(plan_target) and plan_target < -0.15 and source == 'cruise' and
-              curve is not None and curve.applied and curve.controlling):
+        elif curve is not None and (
+            (math.isfinite(plan_target) and plan_target < -0.15 and source == 'cruise' and curve.applied and curve.controlling)
+            or (curve.configured and curve.candidate_mps is not None and raw_speed is not None
+                and curve.candidate_mps + 0.5 < min(raw_speed, cruise / 3.6 if cruise is not None else math.inf))
+        ):
           e2e_preview_slowdown = "Curve"
         elif math.isfinite(model_target) and model_target < -0.15:
           e2e_preview_slowdown = "Slowing"
+    # SET speed and controller selection can both be absent before first engagement.
+    if (known_axes and not display_lat_active and not display_long_active and not display_selfdrive.enabled
+        and not timer_reverse and display_model is not None and raw_speed is not None and raw_speed > CRUISING_SPEED_MPS
+        and not getattr(display_car, 'leftBlinker', False) and not getattr(display_car, 'rightBlinker', False)
+        and not getattr(getattr(display_model, 'action', None), 'shouldStop', False)
+        and e2e_preview_slowdown in (None, 'Slowing')):
+      stamp = (after, int(sm.logMonoTime['modelV2']))
+      if stamp != self._manual_curve_stamp:
+        geometry = road_curvature(display_model, raw_speed)
+        self._manual_curve_ahead = geometry is not None and abs(geometry[0]) * raw_speed**2 > 1.0
+        self._manual_curve_stamp = stamp
+      if self._manual_curve_ahead:
+        e2e_preview_slowdown = 'Curve'
     e2e_slowdown = None
     if (e2e_mode and
         display_long_active and not longitudinal_overridden and display_plan is not None):
@@ -1061,37 +1082,14 @@ class RuntimeSnapshotAdapter:
                                galaxy_status=galaxy_status, galaxy_local_only=self.galaxy_access is not None,
                                offroad=confirmed_offroad,
                                available_actions=frozenset(device_actions))
-    updater_state = _text(params, "UpdaterState")
-    fast = params.get('UpdaterFastState')
-    fast = fast if isinstance(fast, dict) else {}
-    checking_metadata = fast.get('check', {}).get('state') == 'checking'
-    background = fast.get('background') and updater_state in ('downloading...', 'finalizing update...')
-    available = _flag(params, "UpdaterFetchAvailable")
-    status = "updater status unavailable" if not updater_state else updater_state if updater_state != "idle" else (
-      "update available" if available else "up to date, last checked " + ("previously" if _text(params, "LastUpdateTime") else "never"))
-    if updater_state == "idle" and _text(params, "UpdateFailedCount", "0") not in ("", "0"):
-      error = _text(params, "LastUpdateException", "Updater reported a failure")[:4096]
-      status = "Update failed: " + " ".join(error.split())
-    software_actions: set[SoftwareRequest] = set()
-    if confirmed_offroad:
-      software_actions.update((SoftwareRequest.OPEN_UNINSTALL_CONFIRMATION, SoftwareRequest.OPEN_ERROR_LOG))
-      if updater_state == "idle":
-        software_actions.update((SoftwareRequest.FAST_UPDATE, SoftwareRequest.ROLLBACK))
-        software_actions.add(SoftwareRequest.DOWNLOAD_UPDATE if available else SoftwareRequest.CHECK_FOR_UPDATES)
-      elif background and not checking_metadata:
-        software_actions.add(SoftwareRequest.CHECK_FOR_UPDATES)
-      if checking_metadata:
-        software_actions.discard(SoftwareRequest.CHECK_FOR_UPDATES)
-        software_actions.discard(SoftwareRequest.DOWNLOAD_UPDATE)
-      if not _flag(params, "IsTestedBranch") and _text(params, "UpdaterAvailableBranches"):
-        software_actions.add(SoftwareRequest.OPEN_BRANCH_CHOOSER)
-    software = SoftwareState(current_version=home_description(_text(params, "UpdaterCurrentDescription")),
-                             automatic_updates=(None if _text(params, "DisableUpdates") == "" else
-                                                not _flag(params, "DisableUpdates")),
-                             download_status=status,
-                             download_label=DownloadLabel.DOWNLOAD if available and updater_state == "idle" else DownloadLabel.CHECK,
-                             target_branch=_text(params, "UpdaterTargetBranch"),
-                             available_actions=frozenset(software_actions))
+    software = SoftwareState(current_version=home_description(_text(params, 'UpdaterCurrentDescription')),
+                             automatic_updates=None, download_status='Updater status unavailable',
+                             available_actions=frozenset((SoftwareRequest.OPEN_UNINSTALL_CONFIRMATION, SoftwareRequest.OPEN_ERROR_LOG))
+                             if confirmed_offroad else frozenset())
+    if mode == ShellMode.SETTINGS and selected == Destination.SOFTWARE and self.software_update is not None:
+      self.software_update.refresh()
+      software = self.software_update.view_state(software.current_version, offroad=confirmed_offroad,
+                                                 branch_locked=_flag(params, 'IsTestedBranch'))
     toggles = TogglesState(enabled=_flag(params, "OpenpilotEnabledToggle"),
                            experimental=experimental, disengage_accelerator=_flag(params, "DisengageOnAccelerator"),
                            lane_departure=_flag(params, "IsLdwEnabled"),
