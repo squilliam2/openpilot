@@ -509,6 +509,8 @@ def _candidate_order(choice):
 MAX_LISTED_OMISSIONS = 64
 # The overall review's list of pooled drives (route, time, found); the count itself is never truncated.
 MAX_LISTED_ROUTES = 64
+# Suggestions no longer shown, with why (Galaxy lists 16). Recomputed for every report, never stored in a checkpoint.
+MAX_DROPPED = 16
 
 
 def _save_route_trial(params, cp, trial, *, expected, authorized):
@@ -686,6 +688,9 @@ def recent_findings(cache, results, display):
 
   # candidates[route][source][name] stores a vote from a particular review.
   candidates, best, seen = {}, {}, set()  # best[route] = (rank, source_sha256): whole-drive review first, then newest
+  # shown[name]: the newest suggestion a kept review showed for a setting (baseline, target, source drive), so a
+  # suggestion that is gone now can say why (besttest, Dec 9). partial_source: which reviews were partial sections.
+  shown, partial_source = {}, {}
   order = 0
   for checkpoint_stamp, _, checkpoint_partial, value in compatible:
     if value['source_sha256'] in seen:
@@ -693,6 +698,15 @@ def recent_findings(cache, results, display):
     if len(seen) >= MAX_CHECKPOINTS:
       break
     seen.add(value['source_sha256'])
+    try:
+      shown_routes = dict(value.get('recommendation_sources', ()))
+    except (TypeError, ValueError):
+      shown_routes = {}
+    for row in value.get('recommendations', ()) if type(value.get('recommendations')) in (list, tuple) else ():
+      if (type(row) is dict and row.get('parameter') in NAMES and row['parameter'] not in latest.get('manual_locked_parameters', ())
+          and all(type(row.get(key)) in (int, float) and math.isfinite(row[key]) for key in ('baseline', 'target'))):
+        route = shown_routes.get(row['parameter'], value['completed_route'])
+        shown.setdefault(row['parameter'], (row['baseline'], row['target'], route if type(route) is str else ''))
     # A stored checkpoint's 'recommendations' is the pooled view: it carries older drives' findings
     # forward (with provenance) but drops coordinates its own drive disagreed on. The drive's own findings
     # vote first, then the carried ones; checkpoints written before this field use the pooled view only.
@@ -749,6 +763,7 @@ def recent_findings(cache, results, display):
         continue
       per_source[name] = (target - current[name], row, origin, origin_route, origin_partial)
     for route, digest, partial, stamp in sources:
+      partial_source[(route, digest)] = partial
       note(route, stamp)
       rank = (not partial, stamp, -order)
       if route not in best or rank > best[route][0]:
@@ -768,6 +783,7 @@ def recent_findings(cache, results, display):
         contributing.add(route)
   from openpilot.starpilot.flm.combined_limit import within_combined_limit
   found, origins, assessments, support, held = {}, {}, {}, [], []
+  refusals = {}  # name -> (route, reason) of the newest drive's refusal
   for name in NAMES:
     ordered = votes.get(name, ())
     entries = [entry for entry in ordered if entry[0] is not None]
@@ -778,6 +794,7 @@ def recent_findings(cache, results, display):
     if ordered[0][0] is None:
       # The newest drive refused or could not support this change: older suggestions are not resurrected.
       support.append([name, len(up), len(down), 'refused'])
+      refusals[name] = (ordered[0][3], ordered[0][1].get('reason', '') if ordered[0][1].get('target') is not None else 'no_target')
       continue
     major, minor = (up, down) if len(up) >= len(down) else (down, up)
     if len(major) < 2 * len(minor):
@@ -805,6 +822,35 @@ def recent_findings(cache, results, display):
     assessments[name] = [name, newest[2]['assessment_sha256'], newest[2]['source_sha256']]
     support.append([name, len(up), len(down), 'agreed'])
   rows = [found[name] for name in NAMES if name in found]
+  # Suggestions a kept review showed that this review no longer shows, with why (besttest, Dec 9). A drive that was
+  # reviewed in sections and then as a whole votes from the whole drive, so a section-only finding is replaced.
+  superseded = {}
+  for route, reviews in candidates.items():
+    if route not in best or not best[route][0][0]:  # no whole-drive review of this route
+      continue
+    kept = reviews.get(best[route][1], {})
+    for digest, names in reviews.items():
+      if digest != best[route][1] and partial_source.get((route, digest)):
+        for name, entry in names.items():
+          if entry[0] is not None and name not in kept:
+            superseded.setdefault(name, route)
+  state_for = {row[0]: row for row in support}
+  dropped = []
+  for name in NAMES:
+    if name in found or name not in shown or state_for.get(name, [None] * 4)[3] == 'combined_limit':
+      continue
+    baseline, target, route = shown[name]
+    _, up, down, state = state_for.get(name, (name, 0, 0, None))
+    if baseline != current[name]:
+      dropped.append([name, 'saved' if abs(current[name] - target) <= 1e-9 else 'setting_changed', up, down, route, ''])
+    elif state == 'refused':
+      dropped.append([name, 'refused', up, down, *refusals[name]])
+    elif state == 'conflicting':
+      dropped.append([name, 'conflicting', up, down, '', ''])
+    elif name in superseded:
+      dropped.append([name, 'whole_drive_did_not_confirm', up, down, superseded[name], ''])
+    else:
+      dropped.append([name, 'no_longer_supported', up, down, route, ''])
   # Drives reviewed: the current drive and every drive behind a pooled finding or refusal, so the summary is the
   # same whichever kept reviews a caller passes (a fresh review or a repeated poll of the same drive).
   voters = {latest['completed_route']} | {entry[3] for entries in votes.values() for entry in entries}
@@ -816,7 +862,7 @@ def recent_findings(cache, results, display):
               drive_recommendation_sources=list(display.get('drive_recommendation_sources' if own else 'recommendation_sources', ())),
               recommendation_sources=[[row['parameter'], origins[row['parameter']]] for row in rows],
               recommendation_assessments=[assessments[row['parameter']] for row in rows],
-              combined_limit_held=held,
+              combined_limit_held=held, dropped_findings=dropped[:MAX_DROPPED],
               overall_review={'drives_reviewed': len(listed), 'drives_with_findings': len(contributing), 'coordinates': support,
                               # newest first; bounded so the stored review stays small (Galaxy lists the newest 16)
                               'routes': [[route, reviewed[route], route in contributing] for route in listed[:MAX_LISTED_ROUTES]]})
@@ -1022,7 +1068,8 @@ class OffroadWorker:
 
   def _checkpoint(self, route, fingerprint, result):
     if not self.backfill_input:
-      self.cache.checkpoint({'input_fingerprint': fingerprint, 'result': result})
+      # dropped_findings is recomputed from the kept reviews whenever a report is built; keep checkpoints small.
+      self.cache.checkpoint({'input_fingerprint': fingerprint, 'result': {k: v for k, v in result.items() if k != 'dropped_findings'}})
     route_id = route['routeId']
     if isinstance(route_id, str) and LOCAL_ID.fullmatch(route_id) and self.reviewed_inputs.get(route_id) != fingerprint:
       self.reviewed_inputs[route_id] = fingerprint

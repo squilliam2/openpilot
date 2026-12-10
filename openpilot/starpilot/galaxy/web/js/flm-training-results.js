@@ -46,6 +46,7 @@ const detailValid = (key, item) => text(key, 80) &&
     key === 'Recorded suggestion sources' ? validSuggestionSources(item) :
     key === 'Recorded suggestion assessments' ? validSuggestionAssessments(item) :
     key === 'Suggestions held to the combined steering limit' ? validCombinedLimitHeld(item) :
+    key === 'Suggestions no longer shown' ? validDroppedFindings(item) :
     key === 'Automatic tune refusal reasons' ? validTuneRefusals(item) : detailValue(item))
 
 export function validTrainingResults(value) {
@@ -390,6 +391,17 @@ export function validCombinedLimitHeld(rows) {
         row[3] !== row[1] && row[3] !== row[2] && (row[3] - row[1]) * (row[2] - row[3]) > 0))
 }
 
+// Suggestions an earlier review showed that the newest review no longer shows, and why (besttest, Dec 9):
+// [setting, why, drives pointing up, drives pointing down, drive, reason code].
+export const DROPPED_STATES = ['saved', 'setting_changed', 'refused', 'conflicting', 'whole_drive_did_not_confirm', 'no_longer_supported']
+const shortText = (value, limit) => typeof value === 'string' && value.length <= limit
+export function validDroppedFindings(rows) {
+  const names = [...SURFACE_NAMES, ...FRICTION_NAMES]
+  return Array.isArray(rows) && rows.length <= 16 && new Set(rows.map(row => row?.[0])).size === rows.length &&
+    rows.every(row => Array.isArray(row) && row.length === 6 && names.includes(row[0]) && DROPPED_STATES.includes(row[1]) &&
+      stamp(row[2]) && stamp(row[3]) && row[2] <= 64 && row[3] <= 64 && shortText(row[4], 180) && shortText(row[5], 240))
+}
+
 function validSuggestionAssessments(rows) {
   return Array.isArray(rows) && rows.length <= 35 && new Set(rows.map(row => row?.[0])).size === rows.length &&
     rows.every(row => Array.isArray(row) && row.length === 3 && [...SURFACE_NAMES, ...FRICTION_NAMES].includes(row[0]) &&
@@ -421,6 +433,10 @@ export function offroadView(report) {
     .map(([parameter, baseline, evidence, , sourceRoute, windows]) => ({
       parameter, baseline, evidence, ...(sourceRoute === undefined ? {} : { sourceRoute, windows }),
     }))
+  const droppedRaw = details['Suggestions no longer shown'] ?? []
+  const dropped = (validDroppedFindings(droppedRaw) ? droppedRaw : [])
+    .filter(([name]) => !recommendations?.some(row => row[0] === name) && !heldBack.some(row => row.parameter === name))
+    .map(([parameter, state, up, down, sourceRoute, why]) => ({ parameter, state, up, down, sourceRoute, why }))
   const savedCount = details['Saved route adjustment count']
   const partial = details['Drive analysis is partial'] === true
   const partialSegments = details['Partial drive segments']
@@ -468,7 +484,7 @@ export function offroadView(report) {
         earlierDrive: sourceFor[parameter] !== undefined && sourceFor[parameter] !== details['Completed drive analyzed'],
         qualification: 'controller_native_checks_not_passed' }))
         .filter(row => row.target === null || row.target !== { ...savedSurface, ...savedFriction }[row.parameter])).filter(isConsistentSuggestion),
-    heldBack, moreSuggestions: details['More recorded suggestions omitted'] === true }
+    heldBack, dropped, moreSuggestions: details['More recorded suggestions omitted'] === true }
 }
 
 export function recordedSteeringView(value) {

@@ -211,6 +211,10 @@ class StatusReport:
       held = value.get('combined_limit_held')
       if type(held) is list and held:
         details['Suggestions held to the combined steering limit'] = [list(row) for row in held]
+      # Suggestions shown before that this review no longer shows: [name, why, up, down, drive, reason] (besttest).
+      dropped = value.get('dropped_findings')
+      if type(dropped) is list and dropped:
+        details['Suggestions no longer shown'] = [list(row) for row in dropped][:16]
       overall = value.get('overall_review')
       if type(overall) is dict:
         # Galaxy detail values may nest at most two levels and 16 items.

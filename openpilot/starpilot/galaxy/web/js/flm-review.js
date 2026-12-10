@@ -40,7 +40,7 @@ export function coordinateStatus(row) {
 
 export function reviewModel(route, historical = false, updating = false) {
   if (!route) return { title: 'Your next drive starts here', description: 'After a completed drive, Auto Learn will show what it found and whether it saved a change.',
-    next: 'Wait for a completed-drive report.', tone: 'neutral', manual: [], manualGroups: [], curve: [], other: [], findings: [], saved: [], areas: [], count: 0, available: 0 }
+    next: 'Wait for a completed-drive report.', tone: 'neutral', manual: [], manualGroups: [], curve: [], other: [], findings: [], saved: [], areas: [], count: 0, available: 0, dropped: [] }
   const blocked = (route.heldBack || []).map(row => ({ ...row, target: null, blockedByLimit: true }))
   const findings = [...route.suggestions.filter(isConsistentSuggestion), ...blocked].map(row => ({ ...row,
     kind: SURFACE_NAMES.includes(row.parameter) ? 'manual' : FRICTION_NAMES.includes(row.parameter) ? 'curve' : 'earlier',
@@ -115,7 +115,32 @@ export function reviewModel(route, historical = false, updating = false) {
     description = 'Your drives supported changes that exceed the combined steering limit with your current tune.'
     next = 'Review the recorded values below.'
   }
-  return { title, description, next, tone, manual, manualGroups, curve, other, findings, saved, areas, count, available, historical }
+  // Earlier suggestions this review no longer shows, with why; never counted as findings.
+  const dropped = (route.dropped || []).map(row => ({ ...row, kind: FRICTION_NAMES.includes(row.parameter) ? 'curve' : 'manual' }))
+  return { title, description, next, tone, manual, manualGroups, curve, other, findings, saved, areas, count, available, historical, dropped }
+}
+
+const REFUSAL_WHY = {
+  heldout_profile_does_not_support_training_step: 'the sections held back for checking did not confirm it',
+  controller_checks_did_not_support_change: 'the controller checks did not support it',
+  conflicting_recorded_candidates: 'different parts of that drive pointed different ways',
+}
+
+// Why an earlier suggestion is no longer shown (besttest, Dec 9).
+export function droppedText(row) {
+  const drive = row.sourceRoute ? ` (${row.sourceRoute})` : ''
+  if (row.state === 'saved') return 'It is now part of your saved tune.'
+  if (row.state === 'setting_changed')
+    return 'Your saved value for this setting changed after this suggestion, so it no longer applies. New drives are reviewed from the new value.'
+  if (row.state === 'refused') {
+    const why = REFUSAL_WHY[row.why] ? `: ${REFUSAL_WHY[row.why]}` : ''
+    return `Your newest drive with this setting${drive} did not support the change${why}. Earlier suggestions for it stay set aside until a newer drive supports it again.`
+  }
+  if (row.state === 'conflicting')
+    return `Your drives disagree: ${row.up} pointed up and ${row.down} pointed down. A change needs at least two thirds of the drives that voted on it.`
+  if (row.state === 'whole_drive_did_not_confirm')
+    return `It came from part of a drive${drive} reviewed before the recording finished. The review of the whole drive did not show the same change, so the whole drive's result is used.`
+  return 'None of the drives kept for review (the newest 16) point to a change for this setting any more.'
 }
 
 export function ideaValue(row) {

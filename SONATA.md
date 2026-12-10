@@ -1094,3 +1094,26 @@ forward under the original drive's name, and the newest copy won the vote.
 - The Sonata refusal message now names the side and what to lower, like the older message.
 - Tests: the owner's exported 35-value tune takes both full findings (8.7% and 4.75%) inside the per-frame 25% limit;
   reviews recorded under the old check are recreated with the real code and restore 8.7%.
+
+## Dec 9 (later): Galaxy says why a suggestion disappeared (chat)
+
+The owner saw a "Small corrections by speed" suggestion appear and then vanish after the routes were analyzed again,
+with nothing saying why. The review now compares the newest suggestion each kept review showed for a setting with
+what it shows now, and lists every one that is gone with the reason (`dropped_findings`, published as
+"Suggestions no longer shown"; recomputed for each report, never stored in a checkpoint):
+
+- saved: the saved value now equals the suggestion.
+- setting_changed: the saved value changed since, so the suggestion no longer applies.
+- refused: the newest drive with that setting did not support it (held-back sections, controller checks, or parts of
+  the drive disagreeing). Older suggestions stay set aside until a newer drive supports it again.
+- conflicting: the drives disagree (up and down counts; a change needs two thirds).
+- whole_drive_did_not_confirm: it came from the intact sections of an unfinished recording, and the whole-drive review
+  of that drive did not show it.
+- no_longer_supported: none of the newest 16 kept reviews point to a change.
+
+Galaxy shows the reason on the setting's own panel, on the speed-curve point, and in a "no longer shown" list on the
+review. Findings held by the 25% limit keep their own card. A malformed section is left out on its own.
+
+The five "new adjustments" in the Dec 9 starting-values file (high-speed centering transition, near-center
+correction by speed, extra turn-entry boost and curve-exit release, steering-response delay compensation,
+lane-bias correction) are not implemented on any branch: Auto Learn does not tune them yet.
