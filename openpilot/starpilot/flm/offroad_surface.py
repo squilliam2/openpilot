@@ -153,6 +153,40 @@ def _within_sonata_ff_envelope(values, side, center_min=1.0, center_max=1.0):
   return min(entry_min * center_min, exit_min * center_min, canonical_min) >= 0.75 and max(entry_max * center_max, canonical_max) <= 1.25
 
 
+class SonataHighwayEnvelopeError(ValueError):
+  pass
+
+
+SONATA_HIGHWAY_COORDINATES = (HIGHWAY_MIDPOINT, HIGHWAY_WIDTH)
+
+
+def saved_route_surface(values, baseline_revision, *, controller_mode='', revision=REVISION):
+  """Load old authored values and bound only the newly restricted highway adjustment."""
+
+  def build(candidate):
+    return RouteSurfaceEffects({NAMES[0]: candidate[NAMES[0]]}, baseline_revision, accumulated=candidate,
+                               controller_mode=controller_mode, revision=revision)
+
+  try:
+    return build(values)
+  except SonataHighwayEnvelopeError:
+    # The old surface with neutral highway offsets must still pass every check.
+    safe = build(dict(values, **dict.fromkeys(SONATA_HIGHWAY_COORDINATES, 0.0)))
+    low, high = 0.0, 1.0
+    # At a fixed speed the sigmoid argument is linear-fractional along this
+    # segment, so every frame's ratio moves monotonically away from neutral.
+    for _ in range(7):
+      midpoint = (low + high) / 2
+      candidate = dict(values, **{name: values[name] * midpoint for name in SONATA_HIGHWAY_COORDINATES})
+      try:
+        safe = build(candidate)
+      except SonataHighwayEnvelopeError:
+        high = midpoint
+      else:
+        low = midpoint
+    return safe
+
+
 class RouteSurfaceEffects(CanonicalSurfaceEffects):
   def __init__(self, coordinates, baseline_revision, *, accumulated, revision=REVISION, controller_mode=''):
     self.revision = revision
@@ -208,6 +242,7 @@ class RouteSurfaceEffects(CanonicalSurfaceEffects):
       1.0 - min(0.18, reduction)
     ) < 0.75 - 1e-12:
       raise ValueError('Composed route threshold profile exceeds original 25% envelope')
+    taper_low, taper_high = sonata_taper_ff_range(*self.sonata_calibration[2:])
     for side in ('left', 'right'):
       # Keep profiles admitted by the original sum check compatible.
       bound = (
@@ -222,14 +257,14 @@ class RouteSurfaceEffects(CanonicalSurfaceEffects):
         + self.values['crawl_turn_in_ff_boost_' + side]
       )
       # The highway centering calibration scales FF outside the route effects, so it counts here too.
-      taper_low, taper_high = sonata_taper_ff_range(*self.sonata_calibration[2:])
       if bound <= 0.25 and not self.has_speed_center and taper_low == taper_high == 1.0:
         continue
       if controller_mode != 'sonata' or locks:
         raise ValueError('Composed route FF envelope exceeds 25%')
       if not _within_sonata_ff_envelope(self.values, side, (1 + min(0.0, *self.speed_center)) * taper_low,
                                         (1 + max(0.0, *self.speed_center)) * taper_high):
-        raise ValueError('Sonata route FF phase envelope exceeds 25%')
+        error = SonataHighwayEnvelopeError if taper_low != 1.0 or taper_high != 1.0 else ValueError
+        raise error('Sonata route FF phase envelope exceeds 25%')
 
   def _scale(self, frame):
     if frame.setpoint == 0.0:

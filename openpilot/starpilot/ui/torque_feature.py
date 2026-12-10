@@ -86,7 +86,7 @@ class TorqueFeature:
       saved = None if profile is None else profile.manual_coordinates
       matches = profile is None or (profile.basis == basis and not profile.active_legacy_flm
         and (saved is None or saved.matches_context(current)) and self._manual_compatible(saved))
-      values = dict(saved.values) if saved is not None else dict.fromkeys(NAMES, 0.)
+      values = saved.active_values() if saved is not None else dict.fromkeys(NAMES, 0.)
       locked = () if saved is None else saved.locked
       accepted = () if saved is None else saved.automatic or ()
       seeds = current is not None and len(current) > 1 and current[1] == 'sonata'
@@ -147,7 +147,7 @@ class TorqueFeature:
     if (name not in (ROUTE_NAMES if seeds else NAMES) or prior.basis != basis or prior.active_legacy_flm
         or saved is not None and (not saved.matches_context(current) or not self._manual_compatible(saved))):
       raise ValueError("Manual tune context changed")
-    values = dict(saved.values) if saved is not None else dict.fromkeys(NAMES, 0.)
+    values = saved.active_values() if saved is not None else dict.fromkeys(NAMES, 0.)
     automatic = None if saved is None or saved.automatic is None else tuple(n for n in saved.automatic if n != name)
     if seeds:
       learned = self._sonata_learned()

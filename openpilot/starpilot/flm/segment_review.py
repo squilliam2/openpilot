@@ -110,10 +110,9 @@ def run_pending(worker, *, path=None, review=None):
 
 def _review(worker, job):
   from opendbc.car.structs import car
-  from openpilot.starpilot.flm.learned_lifecycle import decode
   from openpilot.starpilot.flm.manual_coordinates import selected_manual
   from openpilot.starpilot.flm.offroad_partial import analyze_partial
-  from openpilot.starpilot.flm.offroad_store import KEY, MAX_BYTES as SETTINGS_BYTES, NAMESPACE
+  from openpilot.starpilot.flm.offroad_store import KEY, MAX_BYTES as SETTINGS_BYTES, active_route_row
   from openpilot.starpilot.flm.offroad_worker import (
     SETTINGS, ZERO, VehicleIdentityUnavailable, observed_profile_reports, recorded_recommendations, recorded_source_contract,
   )
@@ -146,7 +145,7 @@ def _review(worker, job):
     except VehicleIdentityUnavailable:
       scope, row = None, None
     else:
-      row = decode(before[KEY][0]).get(NAMESPACE, {}).get(scope.key())
+      row, _ = active_route_row(before[KEY][0], scope)
   locked = () if manual is None else manual.locked
   current = dict(ZERO) | ({} if manual is None else manual.starting_values) if row is None else dict(row['values'])
 

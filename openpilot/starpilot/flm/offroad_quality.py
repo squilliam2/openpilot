@@ -163,7 +163,7 @@ class TrialGuard:
 
 def from_configuration(cp, params, cache_directory, *, vehicle_session):
   from openpilot.starpilot.flm.offroad_runtime import current_scope
-  from openpilot.starpilot.flm.offroad_store import startup_row, KEY, MAX_BYTES
+  from openpilot.starpilot.flm.offroad_store import BOUNDED_HIGHWAY, startup_row, KEY, MAX_BYTES
   from openpilot.starpilot.flm.offroad_cache import AssessmentCache, trial_document
   from openpilot.starpilot.saved_source import read_saved
 
@@ -172,11 +172,11 @@ def from_configuration(cp, params, cache_directory, *, vehicle_session):
     if not readable or raw is None:
       return None
     scope = current_scope(cp, params)
-    row, _ = startup_row(params, scope)
+    row, status = startup_row(params, scope)
   except (OSError, KeyError, TypeError, ValueError, AttributeError, OverflowError):
     return None
-  if row is None:
-    return None
+  if row is None or status == BOUNDED_HIGHWAY:
+    return None  # A projected tune has no matching prior trial to revoke.
   try:
     cache = AssessmentCache(cache_directory)
     trial = trial_document(cache, row['analysis_sha256'])

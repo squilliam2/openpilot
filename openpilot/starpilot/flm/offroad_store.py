@@ -20,6 +20,9 @@ from openpilot.starpilot.flm.offroad_surface import (
   ROUTE_MANIFEST_SHA256,
   LEGACY_MANIFEST_SHA256,
   RouteSurfaceEffects,
+  SONATA_HIGHWAY_COORDINATES,
+  SonataHighwayEnvelopeError,
+  saved_route_surface,
   ROUTE_NAMES as NAMES,
   THRESHOLD_NAMES,
   BASE_ROUTE_NAMES, SONATA_SPEED_ROUTE_NAMES,
@@ -30,6 +33,7 @@ from openpilot.starpilot.saved_document import commit_exact
 from openpilot.starpilot.saved_source import read_saved
 
 NAMESPACE = 'routeSurfaces'
+BOUNDED_HIGHWAY = 'route_tune_loaded_with_bounded_highway'
 MAX_SCOPES = 8
 # Validation ceiling for one drive's step. Fast Auto Tune (default On) may use
 # up to this bound; the original conservative policy steps 0.01 per drive.
@@ -88,7 +92,7 @@ class RouteScope:
     return _digest(self.document())
 
 
-def _coordinates(value, scope):
+def _coordinates(value, scope, *, allow_legacy_highway=False):
   names = CANONICAL_NAMES if scope.manifest_sha256 == LEGACY_MANIFEST_SHA256 else NAMES
   if type(value) is not dict or set(value) != set(names) and (names != NAMES or set(value) not in (set(BASE_ROUTE_NAMES), set(SONATA_SPEED_ROUTE_NAMES))):
     raise ValueError('Complete route coordinates for this exact manifest required')
@@ -103,11 +107,17 @@ def _coordinates(value, scope):
 
     if any(value.get(name, 0.0) != 0 for name in (*UNSUPPORTED, *THRESHOLD_NAMES)):
       raise ValueError('Torque PID cannot use friction-only coordinates')
-  RouteSurfaceEffects({NAMES[0]: value[NAMES[0]]}, scope.baseline_revision, accumulated=value, controller_mode=scope.controller_mode)
+  try:
+    RouteSurfaceEffects({NAMES[0]: value[NAMES[0]]}, scope.baseline_revision, accumulated=value, controller_mode=scope.controller_mode)
+  except SonataHighwayEnvelopeError:
+    if not allow_legacy_highway:
+      raise
+    neutral = dict(value, **dict.fromkeys(SONATA_HIGHWAY_COORDINATES, 0.0))
+    RouteSurfaceEffects({NAMES[0]: value[NAMES[0]]}, scope.baseline_revision, accumulated=neutral, controller_mode=scope.controller_mode)
   return value
 
 
-def validate_row(row):
+def validate_row(row, *, allow_legacy_highway=False):
   fields = {'scope', 'values', 'previous', 'route_sha256s', 'source_start_ns', 'source_end_ns', 'analysis_sha256', 'completed_wall_ns', 'sequence', 'state'}
   if type(row) is not dict or set(row) != fields or type(row['scope']) is not dict:
     raise ValueError('Versioned route tune row required')
@@ -115,7 +125,7 @@ def validate_row(row):
     scope = RouteScope(**row['scope']).validate()
   except TypeError as error:
     raise ValueError('Route tune scope shape') from error
-  values, previous = (_coordinates(row[key], scope) for key in ('values', 'previous'))
+  values, previous = (_coordinates(row[key], scope, allow_legacy_highway=allow_legacy_highway) for key in ('values', 'previous'))
   if any(abs(values[n] - previous[n]) > MAX_ROUTE_STEP + 1e-12 for n in values):
     raise ValueError('One route cannot accumulate more than its bounded step')
   if (
@@ -137,13 +147,47 @@ def validate_row(row):
   return scope
 
 
-def validate_rows(rows):
+def validate_rows(rows, *, allow_legacy_highway=False):
   if type(rows) is not dict or len(rows) > MAX_SCOPES:
     raise ValueError('Bounded route tune history required')
   for key, row in rows.items():
-    if key != validate_row(row).key():
+    if key != validate_row(row, allow_legacy_highway=allow_legacy_highway).key():
       raise ValueError('Route scope key differs from actual row')
   return rows
+
+
+def _bounded_row(row, scope):
+  if row is None or scope.controller_mode != 'sonata':
+    return row
+
+  def bounded(field):
+    original = row[field]
+    if not any(original.get(name, 0.0) for name in SONATA_HIGHWAY_COORDINATES):
+      return original
+    applied = saved_route_surface(original, scope.baseline_revision, controller_mode=scope.controller_mode).route_values
+    return {name: applied[name] for name in original}
+
+  values, previous = bounded('values'), bounded('previous')
+  if values == row['values'] and previous == row['previous']:
+    return row
+  if row['state'] == 'ready_for_next_drive':
+    # The original experiment's target/prior pair has changed. Use the safe
+    # prior and leave the original trial document and chronology intact.
+    return dict(row, values=previous, previous=previous, state='rolled_back')
+  return dict(row, values=values, previous=values)
+
+
+def active_route_row(raw, scope):
+  from openpilot.starpilot.flm.learned_lifecycle import decode
+
+  rows = decode(raw).get(NAMESPACE, {})
+  row = rows.get(scope.key())
+  if row is not None:
+    effective = _bounded_row(row, scope)
+    return effective, BOUNDED_HIGHWAY if effective is not row else 'route_tune_loaded'
+  if any(value['scope']['cp_sha256'] == scope.cp_sha256 and any(value['values'].values()) for value in rows.values()):
+    return None, 'saved_tune_requires_controller_compatibility_review'
+  return None, 'not_configured'
 
 
 def remember(raw, row):
@@ -163,7 +207,7 @@ def remember(raw, row):
   else:
     if (
       row['sequence'] != previous['sequence'] + 1
-      or _coordinates(row['previous'], scope) != _coordinates(previous['values'], scope)
+      or _coordinates(row['previous'], scope) != _coordinates(_bounded_row(previous, scope)['values'], scope)
       or set(row['route_sha256s']) & set(previous['route_sha256s'])
       or row['completed_wall_ns'] <= previous['completed_wall_ns']
     ):
@@ -199,13 +243,15 @@ class RouteStorage:
 
     document = decode(expected)
     rows = document.get(NAMESPACE, {})
-    retired = False
-    if validate_row(row).key() not in rows and len(rows) >= MAX_SCOPES:
+    scope = RouteScope(**row['scope'])
+    previous = rows.get(scope.key())
+    preserve_previous = _bounded_row(previous, scope) is not previous
+    if previous is None and len(rows) >= MAX_SCOPES:
       oldest = min(rows, key=lambda key: (rows[key]['completed_wall_ns'], key))
       del rows[oldest]
-      retired = True
+      preserve_previous = True
     desired = remember(encode(document), row)
-    if retired:
+    if preserve_previous:
       from openpilot.starpilot.flm.offroad_saved_history import SavedHistory
 
       SavedHistory(self.params).preserve(expected)
@@ -219,7 +265,8 @@ class RouteStorage:
 
     doc = decode(expected)
     row = doc.get(NAMESPACE, {}).get(scope.key())
-    if row is None or validate_row(row) != scope or row['state'] not in ('ready_for_next_drive', 'retained_after_drive'):
+    if (row is None or _bounded_row(row, scope) is not row or validate_row(row) != scope
+        or row['state'] not in ('ready_for_next_drive', 'retained_after_drive')):
       return False
     # Exact prior accepted map; no fit or synthetic new route is performed.
     previous = dict(row['previous'])
@@ -243,6 +290,7 @@ class RouteStorage:
     row = doc.get(NAMESPACE, {}).get(scope.key())
     if (
       row is None
+      or _bounded_row(row, scope) is not row
       or validate_row(row) != scope
       or row['state'] not in ('ready_for_next_drive', 'accepted_after_drive', 'retained_after_drive')
       or row['state'] in ('accepted_after_drive', 'retained_after_drive')
@@ -273,22 +321,12 @@ class RouteStorage:
 
 def startup_row(params, scope):
   """Read once after actual CP/controller/settings selection; no stale retagging."""
-  from openpilot.starpilot.flm.learned_lifecycle import decode
-
   scope.validate()
   raw, readable = read_saved(params, KEY, MAX_BYTES)
   if not readable:
     return None, 'unreadable'
   try:
-    rows = decode(raw).get(NAMESPACE, {})
-    row = rows.get(scope.key())
-    if row is None:
-      if any(value['scope']['cp_sha256'] == scope.cp_sha256 and any(value['values'].values()) for value in rows.values()):
-        return None, 'saved_tune_requires_controller_compatibility_review'
-      return None, 'not_configured'
-    if validate_row(row) != scope:
-      return None, 'context_changed'
-    return row, 'route_tune_loaded'
+    return active_route_row(raw, scope)
   except (KeyError, TypeError, ValueError, OverflowError):
     return None, 'invalid'
 

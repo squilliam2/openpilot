@@ -107,7 +107,7 @@ def test_selected_sonata_replay_matches_original_and_each_trial_changes_commands
     cs.steeringTorque = .15 * math.sin(tick * .039)
     actual.reported_steering_torque = -.24 * math.sin(tick * .095)
     actual.sonata_lane_center = .24
-    limited = tick >= 90  # the calibration fades out over 0.5 s once a limit holds (review, Dec 10)
+    limited = 90 <= tick < 95
     values = frame_input(cs, vm, params, active=True, safety_limited=limited, desired_curvature=curvature,
                          curvature_limited=False, lat_delay=.30) + (
                            ('control_frame', float(tick)),
@@ -121,7 +121,7 @@ def test_selected_sonata_replay_matches_original_and_each_trial_changes_commands
     restore_snapshot(replay, replay_vm, snapshot)
     command, _ = _run(replay, replay_vm, values, objective, (0.0,) * len(objective.parameters), effect_trial=proposal)
     assert abs(command) <= actual.steer_max
-    if tick >= 140:
+    if limited:
       assert command == baseline
     changes.append(abs(command - baseline))
   assert max(changes) > 1e-6

@@ -1128,10 +1128,14 @@ The review found five problems; each now has a test in test_sonata_calibration_r
 2. Highway centering scales FF and then the whole output by one taper ratio, outside the route effects, so no 25%
    check saw it: at its limits FF rose 39% near 52 mph. The worst-case ratio squared over a speed/accel grid now
    multiplies the Sonata phase envelope (offered findings are capped to what fits; refusals say so in plain words).
-3. All four values switched to zero in one frame on any press, safety limit or curvature limit. They now fade over
-   0.5 s (policy.calibration_weight, kept in replay checkpoints; older checkpoints restore it as 0).
+3. Calibration ramps back in over 0.5 seconds. Actuator or curvature limits inhibit it immediately so recorded
+   commands and candidate replay agree on the limited frame. Manual calibration can fade out during a steering press.
 4. The neutral identity receipt pinned controlsd.py, controller_replay.py and route_recording.py, which are not part
    of the steering identity, so the next StarPilot merge touching them would change the Sonata identity. Only identity
    files are pinned now; the receipt's reviewed hashes were regenerated (zero calibration is unchanged).
 5. Lane bias was fitted as 30 x the offset left over with the bias applied, so a working bias was voted down. A drive
    still off center on the bias's side no longer lowers it; it can still grow, or reverse if the offset reverses.
+
+Saved profiles from before the highway envelope check remain readable and exportable. If a profile exceeds the
+new envelope, only the midpoint and width are reduced for application. A pending trial with changed values
+returns to its bounded prior. A later automatic save preserves the original history document.

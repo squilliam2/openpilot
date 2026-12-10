@@ -133,7 +133,7 @@ class FlmBackup:
           raise ValueError('Exact decimal coordinates required')
         learned[key] = dict(row, **{name: int(row[name]) for name in TIMESTAMPS},
                             **{name: {coordinate: float(value) for coordinate, value in row[name].items()} for name in ('values', 'previous')})
-      validate_rows(learned)
+      validate_rows(learned, allow_legacy_highway=True)
     except (ValueError, TypeError, KeyError, AttributeError) as error:
       raise BackupRefused('The saved Auto Learn setup is invalid.') from error
     seen = set()
@@ -284,7 +284,8 @@ class FlmBackup:
           if local['state'] == 'rolled_back' or local['values'] != selected['values']:
             raise BackupRefused('A newer local outcome supersedes this backup. Existing rollback history was preserved.')
       manual = ManualCoordinates(context(ctx.cp, self._mode(ctx.cp), recovered=True),
-                                 tuple((name, selected['values'][name]) for name in ROUTE_NAMES if name in selected['values']), token).validate()
+                                 tuple((name, selected['values'][name]) for name in ROUTE_NAMES if name in selected['values']),
+                                 token).validate(allow_legacy_highway=True)
     if (manual.compatibility != token and not (manual.automatic is not None and manual.compatibility == '')
         or manual.context != context(ctx.cp, self._mode(ctx.cp), recovered=True)):
       raise BackupRefused('The recovered manual tune needs a different controller or vehicle. Nothing was changed.')
@@ -297,7 +298,8 @@ class FlmBackup:
     previous = profiles.get(str(ctx.cp.carFingerprint), PlatformProfile(basis, FieldChoice(), FieldChoice()))
     if previous.basis != basis or previous.active_legacy_flm:
       raise BackupRefused('The existing manual baseline differs. Review it before recovering a tune.')
-    prior = {} if previous.manual_coordinates is None else dict(previous.manual_coordinates.values)
+    manual = replace(manual, values=tuple(manual.active_values().items())).validate()
+    prior = {} if previous.manual_coordinates is None else previous.manual_coordinates.active_values()
     changes = [[name, prior.get(name, 0), value] for name, value in manual.values if value != prior.get(name, 0)]
     if not changes and previous.manual_coordinates != manual and any(value for _, value in manual.values):
       changes = [['Manual tune configuration', 'existing manual settings', 'reviewed backup settings']]

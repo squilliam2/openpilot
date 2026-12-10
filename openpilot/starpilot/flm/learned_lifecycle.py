@@ -90,7 +90,7 @@ def decode(raw):
   if doc['version'] == 3:
     from openpilot.starpilot.flm.offroad_store import validate_rows as validate_routes
 
-    validate_routes(doc['routeSurfaces'])
+    validate_routes(doc['routeSurfaces'], allow_legacy_highway=True)
   return doc
 
 
@@ -100,7 +100,7 @@ def encode(doc):
     from openpilot.starpilot.flm.offroad_surface import BASE_ROUTE_NAMES, SONATA_SPEED_ROUTE_NAMES, SONATA_SPEED_NAMES, SONATA_CALIBRATION
     from openpilot.starpilot.flm.offroad_store import validate_rows
 
-    validate_rows(doc['routeSurfaces'])
+    validate_rows(doc['routeSurfaces'], allow_legacy_highway=True)
 
     # Legacy-sized rows need not spend history space on implicit neutral speed offsets.
     compact = {}

@@ -64,15 +64,27 @@ class ManualCoordinates:
 
   @property
   def starting_values(self):
-    return {name: value for name, value in self.values if value != 0}
+    return {name: value for name, value in self.active_values().items() if value != 0}
+
+  def active_values(self):
+    values = dict(self.values)
+    if self.route_format and self.seeds_auto_tune:
+      from openpilot.starpilot.flm.offroad_surface import SONATA_HIGHWAY_COORDINATES, saved_route_surface
+
+      if any(values.get(name, 0.0) for name in SONATA_HIGHWAY_COORDINATES):
+        source = saved_route_surface(values, self.digest(), controller_mode=self.context[1])
+        return {name: source.route_values[name] for name in values}
+    return values
 
   def matches_context(self, current):
     # Local profiles are already keyed by vehicle fingerprint. Explicitly
     # recovered backups retain their full compatibility binding.
     return self.context == current if self.compatibility else self.context[1:] == current[1:]
 
-  def validate(self):
-    from openpilot.starpilot.flm.offroad_surface import BASE_ROUTE_NAMES, ROUTE_NAMES, SONATA_SPEED_ROUTE_NAMES, route_bounds, RouteSurfaceEffects
+  def validate(self, *, allow_legacy_highway=False):
+    from openpilot.starpilot.flm.offroad_surface import (
+      BASE_ROUTE_NAMES, ROUTE_NAMES, SONATA_SPEED_ROUTE_NAMES, SONATA_HIGHWAY_COORDINATES, SonataHighwayEnvelopeError, route_bounds, RouteSurfaceEffects,
+    )
     recovered = self.route_format
     names = next((fields for fields in (ROUTE_NAMES, SONATA_SPEED_ROUTE_NAMES) if type(self.values) is tuple
                   and len(self.values) == len(fields)), BASE_ROUTE_NAMES) if recovered else NAMES
@@ -102,7 +114,13 @@ class ManualCoordinates:
     if self.automatic is not None:
       from openpilot.starpilot.flm.offroad_surface import revision_for_manual
       kwargs['revision'] = revision_for_manual(self)
-    effects(dict(self.values[:1]), self.digest(), accumulated=dict(self.values), **kwargs)
+    try:
+      effects(dict(self.values[:1]), self.digest(), accumulated=dict(self.values), **kwargs)
+    except SonataHighwayEnvelopeError:
+      if not allow_legacy_highway:
+        raise
+      neutral = dict(self.values) | dict.fromkeys(SONATA_HIGHWAY_COORDINATES, 0.0)
+      effects(dict(self.values[:1]), self.digest(), accumulated=neutral, **kwargs)
     return self
 
   def digest(self):
@@ -112,7 +130,7 @@ class ManualCoordinates:
     return hashlib.sha256(json.dumps(payload, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
 
   def document(self):
-    self.validate()
+    self.validate(allow_legacy_highway=True)
     return dict(context=list(self.context), values=dict(self.values), **({'compatibility': self.compatibility} if self.compatibility else {}),
                 **({'automatic': list(self.automatic)} if self.automatic is not None else {}))
 
@@ -131,7 +149,8 @@ class ManualCoordinates:
     if set(value['values']) != set(names):
       raise ValueError('Complete manual coordinates required')
     automatic = tuple(value['automatic']) if 'automatic' in value else None
-    return cls(tuple(value['context']), tuple((n, value['values'][n]) for n in names), value.get('compatibility', ''), automatic).validate()
+    return cls(tuple(value['context']), tuple((n, value['values'][n]) for n in names), value.get('compatibility', ''),
+               automatic).validate(allow_legacy_highway=True)
 
 
 class ManualEffects:
@@ -141,7 +160,7 @@ class ManualEffects:
     from openpilot.starpilot.flm.canonical_surface_adapter import CanonicalSurfaceEffects
     if type(profile) is not ManualCoordinates:
       raise ValueError('Typed manual coordinates required')
-    profile.validate()
+    profile.validate(allow_legacy_highway=True)
     self.profile = profile
     from openpilot.starpilot.flm.offroad_surface import RouteSurfaceEffects
     effects = RouteSurfaceEffects if profile.route_format else CanonicalSurfaceEffects
@@ -149,7 +168,7 @@ class ManualEffects:
     if profile.automatic is not None:
       from openpilot.starpilot.flm.offroad_surface import revision_for_manual
       kwargs['revision'] = revision_for_manual(profile)
-    self.source = effects(dict(profile.values[:1]), profile.digest(), accumulated=dict(profile.values), **kwargs)
+    self.source = effects(dict(profile.values[:1]), profile.digest(), accumulated=profile.active_values(), **kwargs)
     self.original_effect_anchor = self.source.original_effect_anchor
 
   def compatible(self, cp, ci, controller, params=None):

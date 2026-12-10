@@ -6,7 +6,7 @@ import re
 from openpilot.starpilot.flm.manual_coordinates import ManualCoordinates, context, selected_manual
 from openpilot.starpilot.flm.review_settings import review_settings, same_review_controller
 from openpilot.starpilot.flm.offroad_cache import AssessmentCache, directory_for_params
-from openpilot.starpilot.flm.offroad_store import KEY, MAX_BYTES, NAMESPACE, RouteScope
+from openpilot.starpilot.flm.offroad_store import KEY, MAX_BYTES, RouteScope, active_route_row
 from openpilot.starpilot.flm.offroad_runtime import current_scope
 from openpilot.starpilot.flm.offroad_surface import BASE_ROUTE_NAMES, ROUTE_NAMES
 from openpilot.starpilot.flm.runtime_adapter_registry import car_params_digest
@@ -109,8 +109,6 @@ def accept_finding(settings, reports, payload, *, authorized):
     document, issue = review_binding_issue(AssessmentCache(directory), assessment, cp, found[1])
     if issue is not None:
       raise ValueError(REVIEW_REFUSALS[issue])
-    from openpilot.starpilot.flm.learned_lifecycle import decode
-
     scope = current_scope(cp, settings.params)
     origin_scope = document['assessment'].get('current_scope')
     origin_settings = document['assessment'].get('review_settings_sha256')
@@ -119,7 +117,7 @@ def accept_finding(settings, reports, payload, *, authorized):
       raise ValueError('This finding belongs to a different controller setup. Review its current findings.')
     if origin_settings is not None and not settings_match:
       raise ValueError('The steering settings changed since this finding. Review the current findings.')
-    active = decode(dependencies[KEY][0]).get(NAMESPACE, {}).get(scope.key())
+    active, _ = active_route_row(dependencies[KEY][0], scope)
     if active is not None and active['state'] == 'ready_for_next_drive':
       raise ValueError('Complete the saved tune’s next-drive review before accepting another finding. The other findings remain available.')
     raw, readable = read_saved(settings.params, DOCUMENT_KEY, MAX_DOCUMENT_BYTES)
@@ -138,7 +136,7 @@ def accept_finding(settings, reports, payload, *, authorized):
       from openpilot.starpilot.flm.runtime_adapter_registry import digest
       if previous.compatibility != digest(current_compatibility(cp, settings.params)):
         raise ValueError('Review the recovered tune before accepting this finding.')
-    source_values = dict(active['values']) if active is not None else {} if previous is None else dict(previous.values)
+    source_values = dict(active['values']) if active is not None else {} if previous is None else previous.active_values()
     names = ROUTE_NAMES if str(selection.mode) == 'sonata' else BASE_ROUTE_NAMES
     if parameter not in names:
       raise ValueError('This finding requires the Sonata controller.')

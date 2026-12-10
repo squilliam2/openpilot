@@ -42,7 +42,8 @@ def supported_cp(cp):
   return supported_torque_cp(cp, SONATA_CARS)
 
 
-# The learned calibration fades out while the driver presses or a limit holds, and back in after.
+# The learned calibration ramps back in after a limit or driver override. A
+# manual calibration can fade out during a press while it still has authority.
 # Switching it in one frame stepped the output by up to 18% (FF up to 39%) on a single bump.
 CALIBRATION_FADE_S = 0.5
 
@@ -136,12 +137,21 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     parent = self.parent
     pid_log = log.ControlsState.LateralTorqueState.new_message()
     pid_log.version = 2
-    eligible = active and not (cs.steeringPressed or safety_limited or curvature_limited)
+    # Limited frames must send the original command and record no route effects.
+    # Ramp in again when the limiter or the driver's override clears.
     step = self.dt / CALIBRATION_FADE_S
-    target = 1.0 if eligible else 0.0
-    self.calibration_weight = float(np.clip(self.calibration_weight + np.clip(target - self.calibration_weight, -step, step), 0.0, 1.0)) if active else 0.0
+    if not active or safety_limited or curvature_limited:
+      self.calibration_weight = 0.0
+    elif cs.steeringPressed:
+      self.calibration_weight = max(0.0, self.calibration_weight - step)
+    else:
+      self.calibration_weight = min(1.0, self.calibration_weight + step)
+    # Track eligibility even with a zero tune: same-state replay must test a
+    # candidate at the same fade position as the actual controller.
     weight = self.calibration_weight
-    predictor_ms, lane_cm, midpoint_mph, width_mph = tuple(value * weight for value in sonata_calibration(parent)) if weight else (0.0,) * 4
+    predictor_ms, lane_cm, midpoint_mph, width_mph = (
+      tuple(value * weight for value in sonata_calibration(parent)) if weight else (0.0,) * 4
+    )
     curvature = self._smoothed_curvature(active, curvature, cs.vEgo)
     actual = -vm.calc_curvature(math.radians(cs.steeringAngleDeg - params.angleOffsetDeg), cs.vEgo, params.roll) * cs.vEgo**2
     # Feedback (not the log) sees the measured response plus what is still coming from torque already sent.

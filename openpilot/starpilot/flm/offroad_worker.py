@@ -21,7 +21,7 @@ from openpilot.starpilot.flm.offroad_checks import qualify
 from openpilot.starpilot.flm.offroad_processor import analyze_latest, CompletedAssessment
 from openpilot.starpilot.flm.offroad_route import latest_route, logger_marker, route_inventory, source_revisions, RouteInputError, LOCAL_ID
 from openpilot.starpilot.flm.offroad_runtime import current_configuration as _current_configuration, VehicleIdentityUnavailable
-from openpilot.starpilot.flm.offroad_store import RouteScope, RouteStorage, KEY, MAX_BYTES, MAX_ROUTE_STEP, NAMESPACE
+from openpilot.starpilot.flm.offroad_store import BOUNDED_HIGHWAY, RouteScope, RouteStorage, KEY, MAX_BYTES, MAX_ROUTE_STEP, NAMESPACE, active_route_row
 from openpilot.starpilot.flm.offroad_surface import (
   BASE_ROUTE_NAMES, REVISION, SONATA_REVISION, SONATA_SPEED_ROUTE_NAMES, SONATA_CALIBRATION_REVISION,
   current_revision, revision_for_manual, route_values,
@@ -1229,8 +1229,8 @@ class OffroadWorker:
       raw, okay = read_saved(self.params, KEY, MAX_BYTES)
       if not okay:
         raise ValueError('Unreadable automatic tuning history')
-      row = None if scope is None else decode(raw).get(NAMESPACE, {}).get(scope.key())
-      state.update(scope=scope, raw=raw, row=row)
+      row, route_status = (None, None) if scope is None else active_route_row(raw, scope)
+      state.update(scope=scope, raw=raw, row=row, route_status=route_status)
       from openpilot.starpilot.flm.manual_coordinates import selected_manual
       manual = selected_manual(cp, self.params)
       locked = {} if manual is None else {name: value for name, value in manual.values if name in manual.locked}
@@ -1498,8 +1498,9 @@ class OffroadWorker:
     selected_profile_windows = 0
     actual_drive = getattr(assessment, 'single_drive', None)
     actual_drive = actual_drive if type(actual_drive) is CompletedAssessment else assessment
+    trial_row = None if state.get('route_status') == BOUNDED_HIGHWAY else row
     retained_comparison = None
-    if row is not None and row['state'] == 'retained_after_drive':
+    if trial_row is not None and trial_row['state'] == 'retained_after_drive':
       retained_comparison = assess_next_drive(
         trial_document(self.cache, row['analysis_sha256']), actual_drive, scope, recorded_backlog=route != latest,
         previous_segments=trial_segment_history(self.cache, row['analysis_sha256']),
@@ -1575,7 +1576,7 @@ class OffroadWorker:
 
     if row is not None and assessment.receipt.source_sha256 in row['route_sha256s']:
       reason = 'this_completed_drive_already_assessed'
-    elif row is not None and (row['state'] == 'ready_for_next_drive' or quality_withdrawn(actual_drive, scope, row['values'])
+    elif trial_row is not None and (trial_row['state'] == 'ready_for_next_drive' or quality_withdrawn(actual_drive, scope, trial_row['values'])
                              or retained_comparison is not None and retained_comparison['outcome'] == 'rolled_back'):
       trial_sha256, trial = trial_origin(self.cache, row['analysis_sha256'])
       observed_checks = []
@@ -1689,7 +1690,7 @@ class OffroadWorker:
       for group, cohort, proposal in choices:
         selected_profile_windows = cohort['whole_windows']
         offered = {'values': proposal['values'], 'parameter': proposal['parameter'], 'delta': proposal['delta']}
-        blocked = rejected_trial_change(self.cache, row, proposal)
+        blocked = rejected_trial_change(self.cache, trial_row, proposal)
         if blocked:
           reason = 'same_rejected_change_requires_different_evidence_or_reset'
           continue
@@ -1737,7 +1738,7 @@ class OffroadWorker:
             if fitted is not None:
               proposal = fitted
               offered = {'values': proposal['values'], 'parameter': proposal['parameter'], 'delta': proposal['delta']}
-              feasible = not rejected_trial_change(self.cache, row, proposal)
+              feasible = not rejected_trial_change(self.cache, trial_row, proposal)
           if not feasible:
             reason = 'no_new_native_feasible_training_step'
             if independent_checks is not None:
@@ -1782,7 +1783,7 @@ class OffroadWorker:
                    'assessment_sha256': self.cache.put({'kind': 'completed_assessment', 'assessment': report})}
         history = [r['result'].get('pending_review', r['result']) for r in self.cache.checkpoints()]
         for proposal in pooled_agreement_proposals(self.cache, display, [display, *history], current, locked, scope, tune_rate().route_step):
-          if (rejected_trial_change(self.cache, row, proposal)
+          if (rejected_trial_change(self.cache, trial_row, proposal)
               or newer_original_refusal(self.cache, assessment.receipt, scope, proposal['values']) is not None):
             continue
           for group, cohort in guards[:POOLED_MAX_GUARD_COHORTS]:
@@ -1857,7 +1858,7 @@ class OffroadWorker:
     current_raw, readable = read_saved(self.params, KEY, MAX_BYTES)
     if not readable:
       raise ValueError('Saved route configuration unreadable after assessment')
-    configured = decode(current_raw).get(NAMESPACE, {}).get(scope.key())
+    configured, _ = active_route_row(current_raw, scope)
     result['saved_adjustments'] = 0 if configured is None else sum(value != 0 for value in configured['values'].values())
     if configured is not None:
       result['configured_values'] = saved_values = route_values(configured['values'])
