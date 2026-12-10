@@ -1117,3 +1117,21 @@ review. Findings held by the 25% limit keep their own card. A malformed section 
 The five "new adjustments" in the Dec 9 starting-values file (high-speed centering transition, near-center
 correction by speed, extra turn-entry boost and curve-exit release, steering-response delay compensation,
 lane-bias correction) are not implemented on any branch: Auto Learn does not tune them yet.
+
+## Dec 10: review of Codex's Sonata calibration (chat 8f38ff4af), five fixes
+
+Codex added four learned Sonata values (steering-response delay, lane bias, highway centering midpoint and width).
+The review found five problems; each now has a test in test_sonata_calibration_review.py that fails on 8f38ff4af.
+
+1. The fit imported scipy, a developer extra the device does not have: the first Sonata parked analysis would raise
+   ModuleNotFoundError, which nothing catches, and the Auto Tune daemon would stop. The two filters are now numpy.
+2. Highway centering scales FF and then the whole output by one taper ratio, outside the route effects, so no 25%
+   check saw it: at its limits FF rose 39% near 52 mph. The worst-case ratio squared over a speed/accel grid now
+   multiplies the Sonata phase envelope (offered findings are capped to what fits; refusals say so in plain words).
+3. All four values switched to zero in one frame on any press, safety limit or curvature limit. They now fade over
+   0.5 s (policy.calibration_weight, kept in replay checkpoints; older checkpoints restore it as 0).
+4. The neutral identity receipt pinned controlsd.py, controller_replay.py and route_recording.py, which are not part
+   of the steering identity, so the next StarPilot merge touching them would change the Sonata identity. Only identity
+   files are pinned now; the receipt's reviewed hashes were regenerated (zero calibration is unchanged).
+5. Lane bias was fitted as 30 x the offset left over with the bias applied, so a working bias was voted down. A drive
+   still off center on the bias's side no longer lowers it; it can still grow, or reverse if the offset reverses.

@@ -2,10 +2,20 @@
 from statistics import median
 
 import numpy as np
-from scipy.signal import lfilter
 
 from openpilot.starpilot.flm.offroad_surface import LANE_BIAS, PREDICTOR_DELAY, SONATA_CALIBRATION
 from openpilot.starpilot.lateral.sonata_shaping import plant_parameters, predictor_weight
+
+
+def _lag(alpha, values):
+  # First-order lag y[n] = y[n-1] + alpha * (x[n] - y[n-1]) from zero, as the runtime predictor steps it.
+  # numpy only: scipy is a developer extra and is not installed on the device.
+  out = np.empty(len(values))
+  y = 0.0
+  for i, x in enumerate(values):
+    y += alpha * (x - y)
+    out[i] = y
+  return out
 
 
 def delay_target(samples, current_ms):
@@ -34,7 +44,7 @@ def delay_target(samples, current_ms):
     delayed = np.interp(ticks - (baseline_ms + offset) / 10.0, ticks, torque)
     delta = delayed - torque[0]
     a, b = .01 / fast_tau, .01 / slow_tau
-    prediction = (fast * lfilter([a], [1, a - 1], delta) + slow * lfilter([b], [1, b - 1], delta))[55:]
+    prediction = (fast * _lag(a, delta) + slow * _lag(b, delta))[55:]
     prediction -= prediction.mean()
     power = prediction @ prediction
     gain = float((actual @ prediction) / max(power, 1e-12))
@@ -48,7 +58,9 @@ def delay_target(samples, current_ms):
   return offsets[i]
 
 
-def lane_target(samples):
+def lane_target(samples, current_cm=0.0):
+  # The lane center is measured with the current bias already applied, so it is what is left over.
+  # Still off center on the bias's own side means the bias is not too strong: never vote it down for that.
   if len(samples) < 40:
     return None
   offsets = [s.sonata_lane_center_m for s in samples
@@ -58,7 +70,10 @@ def lane_target(samples):
   low, center, high = np.quantile(offsets, (.15, .5, .85))
   if high - low > .14 or low < .09 and high > -.09:
     return None
-  return float(np.clip(center * 30.0, -10.0, 10.0))
+  target = float(np.clip(center * 30.0, -10.0, 10.0))
+  if target * current_cm > 0.0 and abs(target) <= abs(current_cm):
+    return None
+  return target
 
 
 def original_observations(windows, rows, previous):
@@ -66,7 +81,8 @@ def original_observations(windows, rows, previous):
   for window in windows:
     samples = rows[window]
     current_ms = previous[PREDICTOR_DELAY] * SONATA_CALIBRATION[PREDICTOR_DELAY][0]
-    for coordinate, target in ((PREDICTOR_DELAY, delay_target(samples, current_ms)), (LANE_BIAS, lane_target(samples))):
+    current_cm = previous[LANE_BIAS] * SONATA_CALIBRATION[LANE_BIAS][0]
+    for coordinate, target in ((PREDICTOR_DELAY, delay_target(samples, current_ms)), (LANE_BIAS, lane_target(samples, current_cm))):
       if target is None:
         continue
       delta = target / SONATA_CALIBRATION[coordinate][0] - previous[coordinate]

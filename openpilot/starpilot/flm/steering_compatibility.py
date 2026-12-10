@@ -63,9 +63,9 @@ SONATA_REPLACED = frozenset('openpilot/starpilot/flm/' + name + '.py' for name i
   'offroad_surface', 'runtime_adapter_registry', 'selected_effects', 'steering_compatibility',
 )) | frozenset('openpilot/starpilot/lateral/' + name + '.py' for name in ('sonata_policy', 'sonata_shaping'))
 SONATA_NEW = frozenset(('openpilot/starpilot/lateral/sonata_replay_inputs.py', 'openpilot/starpilot/lateral/sonata_lane_witness.py'))
-SONATA_REVIEWED = SONATA_REPLACED | SONATA_NEW | frozenset((
-  'openpilot/selfdrive/controls/controlsd.py', 'openpilot/starpilot/flm/controller_replay.py', 'openpilot/starpilot/flm/route_recording.py',
-))
+# Only files that are part of the steering identity. Pinning others (controlsd.py, replay, recording) let a routine
+# StarPilot merge that never touched steering change the Sonata identity and send the learned tune back to review.
+SONATA_REVIEWED = SONATA_REPLACED | SONATA_NEW
 
 
 def sonata_neutral_revision(root, controller_file, brand_file, names, native):

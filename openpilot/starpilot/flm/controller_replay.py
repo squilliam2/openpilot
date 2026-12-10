@@ -186,6 +186,8 @@ def restore_snapshot(controller, vm, snapshot):
   if type(policy) is SonataTorquePolicy:
     from openpilot.common.filter_simple import FirstOrderFilter
     policy.expected_filter = FirstOrderFilter(0.0, 1.0, policy.dt) if 'policy.expected_filter.x' in values else None
+    # Checkpoints from before the calibration fade had no calibration, so its share was nothing.
+    values.setdefault('policy.calibration_weight', 0.0)
   # Comparing canonical paths rejects dropped filters, unknown fields, and schema
   # drift before restoring. Container sizes may legitimately change PID curves.
   reference = capture_snapshot(controller, vm)

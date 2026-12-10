@@ -42,6 +42,11 @@ def supported_cp(cp):
   return supported_torque_cp(cp, SONATA_CARS)
 
 
+# The learned calibration fades out while the driver presses or a limit holds, and back in after.
+# Switching it in one frame stepped the output by up to 18% (FF up to 39%) on a single bump.
+CALIBRATION_FADE_S = 0.5
+
+
 class SonataTorquePolicy(HKGShapedTorquePolicy):
   FACTOR_MULT = shaping.SONATA_BASE_LAT_ACCEL_FACTOR_MULT
   # LatControlTorque installs this proportional table after creating the
@@ -64,6 +69,7 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     self.released_time = shaping.SONATA_TURN_DEMAND_PRESS_HOLD  # since the driver last touched the wheel
     self.expected_filter = None
     self.output_filter = None
+    self.calibration_weight = 0.0  # 0..1: share of the learned calibration in use
     self.yield_level = 0.0  # 0..1: share of torque against a pressing driver that is being withheld
     self.yield_sign = 0.0   # direction of the driver's last push
     self._apply_gains()
@@ -131,7 +137,11 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     pid_log = log.ControlsState.LateralTorqueState.new_message()
     pid_log.version = 2
     eligible = active and not (cs.steeringPressed or safety_limited or curvature_limited)
-    predictor_ms, lane_cm, midpoint_mph, width_mph = sonata_calibration(parent) if eligible else (0.0,) * 4
+    step = self.dt / CALIBRATION_FADE_S
+    target = 1.0 if eligible else 0.0
+    self.calibration_weight = float(np.clip(self.calibration_weight + np.clip(target - self.calibration_weight, -step, step), 0.0, 1.0)) if active else 0.0
+    weight = self.calibration_weight
+    predictor_ms, lane_cm, midpoint_mph, width_mph = tuple(value * weight for value in sonata_calibration(parent)) if weight else (0.0,) * 4
     curvature = self._smoothed_curvature(active, curvature, cs.vEgo)
     actual = -vm.calc_curvature(math.radians(cs.steeringAngleDeg - params.angleOffsetDeg), cs.vEgo, params.roll) * cs.vEgo**2
     # Feedback (not the log) sees the measured response plus what is still coming from torque already sent.

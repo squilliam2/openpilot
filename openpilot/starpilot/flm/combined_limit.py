@@ -5,7 +5,7 @@ validation before offering a bounded step in the review.
 """
 import math
 
-from openpilot.starpilot.flm.offroad_surface import NAMES, RouteSurfaceEffects, SONATA_CENTER_NAMES
+from openpilot.starpilot.flm.offroad_surface import HIGHWAY_MIDPOINT, HIGHWAY_WIDTH, NAMES, RouteSurfaceEffects, SONATA_CENTER_NAMES
 
 STEP = 0.001  # Galaxy shows these values to 0.1%
 _REVISION = '0' * 64  # the envelope checks do not depend on the source baseline revision
@@ -66,6 +66,8 @@ def refusal_message(issue, parameter):
   side = sides[0] if len(sides) == 1 else 'left or right'
   if issue == 'Sonata route FF phase envelope exceeds 25%' and parameter in SONATA_CENTER_NAMES:
     return 'This center response would exceed the Sonata’s 25% feedforward limit. Try a smaller change.'
+  if issue == 'Sonata route FF phase envelope exceeds 25%' and parameter in (HIGHWAY_MIDPOINT, HIGHWAY_WIDTH):
+    return 'This highway centering change would exceed the Sonata’s 25% feedforward limit. Try a smaller change.'
   if issue == 'Sonata route FF phase envelope exceeds 25%':
     return (f'Accepting this would exceed the Sonata’s 25% feedforward limit during turn entry or unwind on the {side} side, so ' +
             f'nothing was changed. Lower another {side}-side steering setting first to make room, or keep the current value.')

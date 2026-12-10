@@ -6,6 +6,7 @@ per-coordinate bounds, sign and 25% stage envelopes remain authoritative.
 """
 
 from bisect import bisect_right
+from functools import lru_cache
 import hashlib
 import math
 import re
@@ -110,6 +111,26 @@ def route_values(values, *, legacy_allowed=False):
   return result
 
 
+@lru_cache(maxsize=64)
+def sonata_taper_ff_range(midpoint_mph, width_mph):
+  """Smallest and largest factor the highway centering calibration puts on Sonata FF anywhere.
+
+  The policy scales FF and then the whole output by the same taper ratio, so FF sees the ratio squared.
+  Checked on a fine speed and lateral-acceleration grid, with a 0.1% margin on each side.
+  """
+  if not midpoint_mph and not width_mph:
+    return 1.0, 1.0
+  from openpilot.starpilot.lateral.sonata_shaping import get_center_taper_scale
+  low = high = 1.0
+  for i in range(451):  # 0 to 45 m/s
+    speed = i * 0.1
+    for j in range(41):  # the taper only acts near center; it is gone well before 0.4 m/s^2
+      accel = j * 0.01
+      ratio = get_center_taper_scale(accel, speed, midpoint_mph * 0.44704, width_mph * 0.44704) / get_center_taper_scale(accel, speed)
+      low, high = min(low, ratio * ratio), max(high, ratio * ratio)
+  return low * 0.999 if low < 1.0 else 1.0, high * 1.001 if high > 1.0 else 1.0
+
+
 def _within_sonata_ff_envelope(values, side, center_min=1.0, center_max=1.0):
   # Entry and exit use disjoint signed phase weights in _scale. Bound each
   # phase with weights in [0, 1], including the multiplicative composition.
@@ -200,11 +221,14 @@ class RouteSurfaceEffects(CanonicalSurfaceEffects):
         + self.values['curvy_unwind_extra_reduction_' + side]
         + self.values['crawl_turn_in_ff_boost_' + side]
       )
-      if bound <= 0.25 and not self.has_speed_center:
+      # The highway centering calibration scales FF outside the route effects, so it counts here too.
+      taper_low, taper_high = sonata_taper_ff_range(*self.sonata_calibration[2:])
+      if bound <= 0.25 and not self.has_speed_center and taper_low == taper_high == 1.0:
         continue
       if controller_mode != 'sonata' or locks:
         raise ValueError('Composed route FF envelope exceeds 25%')
-      if not _within_sonata_ff_envelope(self.values, side, 1 + min(0.0, *self.speed_center), 1 + max(0.0, *self.speed_center)):
+      if not _within_sonata_ff_envelope(self.values, side, (1 + min(0.0, *self.speed_center)) * taper_low,
+                                        (1 + max(0.0, *self.speed_center)) * taper_high):
         raise ValueError('Sonata route FF phase envelope exceeds 25%')
 
   def _scale(self, frame):
