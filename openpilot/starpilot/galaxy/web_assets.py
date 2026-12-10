@@ -1,6 +1,5 @@
 """Keep each browser module graph on one Galaxy build without touching authentication."""
 
-from functools import lru_cache
 import hashlib
 from pathlib import Path
 import re
@@ -10,12 +9,11 @@ from urllib.parse import unquote
 from openpilot.starpilot.galaxy.http_server import static_asset
 
 
-@lru_cache(maxsize=4)
 def _revision(files):
   digest = hashlib.sha256()
-  for relative, path, _identity in files:
+  for relative, path in files:
     digest.update(relative.encode() + b'\0')
-    digest.update(hashlib.sha256(Path(path).read_bytes()).digest())
+    digest.update(hashlib.sha256(path.read_bytes()).digest())
   return digest.hexdigest()[:24]
 
 
@@ -25,8 +23,9 @@ class WebAssets:
     files = []
     for path in sorted(self.root.rglob('*')):
       if path.is_file() and path.resolve().is_relative_to(self.root):
-        info = path.stat()
-        files.append((path.relative_to(self.root).as_posix(), str(path), (info.st_ino, info.st_mtime_ns, info.st_size)))
+        files.append((path.relative_to(self.root).as_posix(), path))
+    # This runs once per server. Read file contents even when an update
+    # replaced same-length JavaScript within one filesystem timestamp tick.
     self.prefix = '/_assets/' + _revision(tuple(files)) + '/'
 
   def serve(self, handler, path):
@@ -49,7 +48,7 @@ class WebAssets:
       info = target.stat()
       if not stat.S_ISREG(info.st_mode):
         raise FileNotFoundError
-      body, packed, content_type, plain_etag, packed_etag = static_asset(str(target), (info.st_ino, info.st_mtime_ns, info.st_size))
+      body, packed, content_type, plain_etag, packed_etag = static_asset(str(target), (self.prefix, info.st_ino, info.st_mtime_ns, info.st_size))
       if target == self.root / 'index.html' and versioned:
         raise FileNotFoundError
       if path == '/':

@@ -2,6 +2,7 @@ from contextlib import closing
 import gzip
 import hashlib
 import http.client
+import os
 import re
 from pathlib import Path
 import tempfile
@@ -72,7 +73,11 @@ class TestWebAssets(unittest.TestCase):
 
   def test_changed_transitive_module_changes_all_asset_urls(self):
     first = self.assets.prefix
-    (self.root / 'js/app.js').write_text('export const build = "new";\n')
+    self.assertEqual(self.request(first + 'js/app.js')[2], b'export const build = "old";\n')
+    script = self.root / 'js/app.js'
+    info = script.stat()
+    script.write_text('export const build = "new";\n')
+    os.utime(script, ns=(info.st_atime_ns, info.st_mtime_ns))
     fresh = WebAssets(self.root)
     self.assertNotEqual(first, fresh.prefix)
     self.assets.prefix = fresh.prefix

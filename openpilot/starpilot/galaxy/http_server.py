@@ -223,7 +223,7 @@ def allowed_authority(host: str, local_address: str, port: int, *, local_hostnam
 
 
 @lru_cache(maxsize=128)
-def static_asset(path: str, identity: tuple[int, int, int]):
+def static_asset(path: str, identity: tuple[str, int, int, int]):
   body = Path(path).read_bytes()
   content_type = mimetypes.guess_type(path)[0] or 'application/octet-stream'
   compressible = content_type.startswith('text/') or content_type in ('application/javascript', 'application/json', 'image/svg+xml')
