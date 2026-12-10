@@ -229,11 +229,16 @@ class ResponsePredictor:
     self.delayed_fast = self.now_fast = fast * torque
     self.delayed_slow = self.now_slow = slow * torque
 
-  def step(self, torque: float, v_ego: float) -> float:
+  def step(self, torque: float, v_ego: float, delay_offset_s: float = 0.0) -> float:
     fast, fast_tau, slow, slow_tau, delay = plant_parameters(v_ego)
     self.history.append(float(torque))
     self.history.pop(0)
-    delayed = self.history[-1 - min(int(round(delay / self.dt)), len(self.history) - 1)]
+    baseline_frames = round(delay / self.dt)
+    frames = min(max(0, baseline_frames + delay_offset_s / self.dt), len(self.history) - 1) if delay_offset_s else min(baseline_frames, len(self.history) - 1)
+    index = int(frames)
+    delayed = self.history[-1 - index]
+    if frames > index:
+      delayed += (frames - index) * (self.history[-2 - index] - delayed)
     fast_alpha = min(self.dt / fast_tau, 1.0)
     slow_alpha = self.dt / slow_tau
     self.delayed_fast += (fast * delayed - self.delayed_fast) * fast_alpha
@@ -241,6 +246,16 @@ class ResponsePredictor:
     self.now_fast += (fast * torque - self.now_fast) * fast_alpha
     self.now_slow += (slow * torque - self.now_slow) * slow_alpha
     return (self.now_fast + self.now_slow) - (self.delayed_fast + self.delayed_slow)
+
+
+def lane_bias_accel(bias_cm, center_m, setpoint, jerk, speed):
+  # A signed calibration can only help when both credible lines put the center on that side.
+  if not bias_cm or center_m is None or bias_cm * center_m <= 0.0 or speed < 0.44704:
+    return 0.0
+  offset_weight = min(1.0, max(0.0, (abs(center_m) - 0.06) / 0.20))
+  straight_weight = max(0.0, 1.0 - abs(setpoint) / 0.18) * max(0.0, 1.0 - abs(jerk) / 0.25)
+  preview = max(6.0, 1.8 * speed)
+  return 0.02 * bias_cm * offset_weight * straight_weight * (speed / preview) ** 2
 
 
 def _sigmoid(x: float) -> float:
@@ -298,10 +313,10 @@ def turn_demand_scale(desired_lateral_accel: float, v_ego: float) -> float:
   return 1.0 + boost * _sigmoid((abs(desired_lateral_accel) - SONATA_TURN_DEMAND_LAT) / SONATA_TURN_DEMAND_LAT_WIDTH)
 
 
-def get_center_taper_scale(desired_lateral_accel: float, v_ego: float) -> float:
+def get_center_taper_scale(desired_lateral_accel: float, v_ego: float, midpoint_offset=0.0, width_offset=0.0) -> float:
   abs_accel = abs(desired_lateral_accel)
   reduction = (SONATA_CENTER_TAPER_MAX *
-               _sigmoid((v_ego - SONATA_CENTER_TAPER_SPEED) / SONATA_CENTER_TAPER_SPEED_WIDTH) *
+               _sigmoid((v_ego - (SONATA_CENTER_TAPER_SPEED + midpoint_offset)) / (SONATA_CENTER_TAPER_SPEED_WIDTH + width_offset)) *
                _sigmoid((SONATA_CENTER_TAPER_LAT - abs_accel) / SONATA_CENTER_TAPER_LAT_WIDTH))
   reduction += (SONATA_LOW_SPEED_CENTER_TAPER_MAX *
                 _sigmoid((SONATA_LOW_SPEED_CENTER_TAPER_SPEED_MAX - v_ego) / SONATA_LOW_SPEED_CENTER_TAPER_SPEED_WIDTH) *

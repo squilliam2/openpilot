@@ -80,6 +80,10 @@ def valid_inputs(values):
         not (type(value) is bool or type(value) in (int,float) and math.isfinite(value) or
              type(value) is str and len(value) <= 96) for name,value in ordinary):
       return False
+    for name, value in ordinary:
+      if name == 'sonata_inputs_v1':
+        from openpilot.starpilot.lateral.sonata_replay_inputs import unpack
+        unpack(value)
     proof = tuple((name,value) for name,value in values if name == FIELD)
     if proof:
       decode(proof[0][1])

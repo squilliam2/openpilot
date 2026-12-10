@@ -11,7 +11,7 @@ from openpilot.common.params import Params
 from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.starpilot.flm.canonical_surface_adapter import NAMES
 from openpilot.starpilot.flm.manual_coordinates import ManualCoordinates, context
-from openpilot.starpilot.flm.offroad_surface import REVISION, ROUTE_NAMES, revision_for_manual
+from openpilot.starpilot.flm.offroad_surface import REVISION, ROUTE_NAMES, SONATA_CALIBRATION, revision_for_manual
 from openpilot.starpilot.lateral.controller_selection import DOCUMENT_KEY as CONTROLLER_KEY, ControllerMode, replace_mode
 from openpilot.starpilot.lateral.learning_preferences import KEY as LEARNING_KEY, replace_preference
 from openpilot.starpilot.lateral.torque_runtime import TorqueHost, read_settings, sonata_auto_priority, sonata_learning_seed
@@ -142,7 +142,7 @@ def test_sonata_manual_coordinates_are_starting_points_not_locks():
   assert revision_for_manual(sonata) == REVISION and revision_for_manual(starpilot) != REVISION
 
 
-@pytest.mark.parametrize('coordinate', ['center_taper_max', 'center_response_1_mph', 'friction_threshold_90_mph'])
+@pytest.mark.parametrize('coordinate', ['center_taper_max', 'center_response_1_mph', 'friction_threshold_90_mph', *SONATA_CALIBRATION])
 def test_first_sonata_trial_may_move_a_manual_value(coordinate):
   from openpilot.starpilot.flm.offroad_store import KEY, MAX_BYTES, RouteScope, startup_row
   from openpilot.starpilot.flm.offroad_worker import _save_route_trial

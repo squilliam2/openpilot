@@ -13,7 +13,7 @@ from openpilot.starpilot.flm.offroad_surface import (
   LEGACY_REVISION,
   ROUTE_NAMES,
   BASE_ROUTE_NAMES,
-  SONATA_REVISION,
+  SONATA_REVISION, SONATA_SPEED_ROUTE_NAMES, SONATA_CALIBRATION_REVISION,
   route_bounds,
   current_revision,
 )
@@ -51,7 +51,11 @@ def configured_schema(schema):
 
 
 def _wire_names(revision):
-  return NAMES if revision == LEGACY_REVISION else ROUTE_NAMES if revision == SONATA_REVISION else BASE_ROUTE_NAMES
+  if revision == LEGACY_REVISION:
+    return NAMES
+  if revision == SONATA_CALIBRATION_REVISION:
+    return ROUTE_NAMES
+  return SONATA_SPEED_ROUTE_NAMES if revision == SONATA_REVISION else BASE_ROUTE_NAMES
 
 
 def _valid(values, scope, revision=REVISION):
@@ -59,7 +63,7 @@ def _valid(values, scope, revision=REVISION):
     raise ValueError('Unknown route revision')
   names = _wire_names(revision)
   actual_names = tuple(n for n, _ in values) if type(values) is tuple else ()
-  padded_base = names == BASE_ROUTE_NAMES and actual_names == ROUTE_NAMES and not any(v for _, v in values[len(names):])
+  padded_base = names != NAMES and actual_names == ROUTE_NAMES and not any(v for _, v in values[len(names):])
   if (actual_names != names and not padded_base) or type(scope) is not str or len(scope) != 64 or scope.strip('0123456789abcdef'):
     raise ValueError('Complete original route fields and actual scope required')
   for name, value in values:
@@ -132,7 +136,7 @@ def decode_configuration(schema, pairs):
   _valid(coordinates, scope, revision)
   if configured_version:
     _valid(configured, scope, revision)
-  if names == BASE_ROUTE_NAMES:
+  if names in (BASE_ROUTE_NAMES, SONATA_SPEED_ROUTE_NAMES):
     padding = tuple((name, 0.0) for name in ROUTE_NAMES[len(names):])
     coordinates += padding
     if configured_version:

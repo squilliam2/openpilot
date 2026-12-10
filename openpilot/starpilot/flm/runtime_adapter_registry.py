@@ -18,7 +18,7 @@ REVISION = 'actual-controller-registry-v2'
 
 
 @cache
-def implementation_revision(controller_type, interface_type, *, vin_compatible=False):
+def implementation_revision(controller_type, interface_type, *, vin_compatible=False, sonata_compatible=False):
   """Selected steering semantics; startup only, never Controls.tick."""
   from openpilot.starpilot.flm.native_primitives import native_identity
   from openpilot.starpilot.flm.steering_compatibility import revision
@@ -28,6 +28,11 @@ def implementation_revision(controller_type, interface_type, *, vin_compatible=F
   interface = Path(cast(str, importlib.import_module(interface_type.__module__).__file__)).resolve()
   names = (controller_type.__module__ + '.' + controller_type.__qualname__, interface_type.__module__ + '.' + interface_type.__qualname__)
   native = native_identity()
+  if sonata_compatible:
+    from openpilot.starpilot.flm.steering_compatibility import sonata_neutral_revision
+    previous = sonata_neutral_revision(here.parents[2], controller, interface, names, native)
+    if previous is not None:
+      return previous
   if vin_compatible:
     from openpilot.starpilot.flm.identity_transition import known_vin_revision
     previous = known_vin_revision(here.parents[2], controller, interface, names, native)
@@ -432,7 +437,7 @@ def selected_descriptor(cp, ci, controller):
   )
   from opendbc.car.vin import VIN_UNKNOWN, is_valid_vin
   vin_compatible = is_valid_vin(str(cp.carVin)) and str(cp.carVin) != VIN_UNKNOWN
-  implementation = implementation_revision(type(controller), type(ci), vin_compatible=vin_compatible)
+  implementation = implementation_revision(type(controller), type(ci), vin_compatible=vin_compatible, sonata_compatible=mode == 'sonata')
   return ControllerDescriptor(domain, mode, policy, implementation, stage, car_params_digest(cp), conversion, turn_assist)
 
 

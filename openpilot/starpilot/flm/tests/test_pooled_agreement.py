@@ -16,7 +16,7 @@ import pytest
 from openpilot.common.params import Params
 from openpilot.starpilot.flm.learned_lifecycle import decode
 from openpilot.starpilot.flm.offroad_store import KEY, MAX_BYTES, NAMESPACE
-from openpilot.starpilot.flm.offroad_surface import REVISION
+from openpilot.starpilot.flm.offroad_surface import REVISION, SONATA_CALIBRATION
 from openpilot.starpilot.flm.offroad_worker import pooled_agreement_proposals
 from openpilot.starpilot.flm.tests import test_offroad_coordinate_policy as policy_tests
 from openpilot.starpilot.flm.tests.test_offroad_backend import scope, trial, values
@@ -56,7 +56,7 @@ def test_two_agreeing_drives_including_this_one_give_a_bounded_proposal(review):
   assert capped[0]['delta'] == pytest.approx(.01)  # never more than the per-drive step
 
 
-@pytest.mark.parametrize('name', ['center_response_1_mph', 'center_response_85_mph', 'friction_threshold_90_mph'])
+@pytest.mark.parametrize('name', ['center_response_1_mph', 'center_response_85_mph', 'friction_threshold_90_mph', *SONATA_CALIBRATION])
 def test_sonata_speed_findings_can_enter_the_existing_trial_path(review, name):
   profile = replace(scope(), controller_mode='sonata')
   drives = [drive(review, n, {name: .03}, profile=profile) for n in (7, 6)]

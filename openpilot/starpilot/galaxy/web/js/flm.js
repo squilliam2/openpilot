@@ -9,7 +9,7 @@ import { requestJson } from "./startup.js"
 import { bluetoothConnection } from "./bluetooth-notice.js"
 import { FlmBackup } from './flm-backup.js'
 import { PlotGraph, PlotsPage, chartGeometry } from "./plots.js"
-import { trainingReportForDisplay, readable, detailText, surfaceRows, coordinateText, trackingView, measurementText, validTrackingValues, trackingPlotView, sourceSeconds, validLearningPreference, SURFACE_GROUPS, tunerStatus, learningReason, sourceCaptureCounts, historyTitle, offroadView, SPEED_FRICTION_NAMES as FRICTION_NAMES, HIGHWAY_FRICTION_NAMES, SONATA_CENTER_NAMES, routeAppliedValues, sonataFrictionPreview, offroadCoordinateEvidence, recommendationText } from "./flm-training-results.js"
+import { trainingReportForDisplay, readable, detailText, surfaceRows, coordinateText, trackingView, measurementText, validTrackingValues, trackingPlotView, sourceSeconds, validLearningPreference, SURFACE_GROUPS, tunerStatus, learningReason, sourceCaptureCounts, historyTitle, offroadView, SPEED_FRICTION_NAMES as FRICTION_NAMES, HIGHWAY_FRICTION_NAMES, SONATA_CENTER_NAMES, SONATA_CALIBRATION, SONATA_CALIBRATION_NAMES, routeAppliedValues, sonataFrictionPreview, offroadCoordinateEvidence, recommendationText } from "./flm-training-results.js"
 
 import { reviewModel, dialPercent, ideaStatus, ideaExplanation, ideaValue, ideaHeading, curvePointLabel, ideaDetails, coordinateStatus, droppedText } from "./flm-review.js"
 import { parkedAnalysisProgress, UNSUPPORTED_TRAINING_REPORT } from './flm-training-results.js'
@@ -189,6 +189,10 @@ export const FlmPage = {
         groups.push({ id: 'sonata-center', label: 'Center response by speed', icon: 'bi-bullseye', names: SONATA_CENTER_NAMES,
           description: 'Adjust steering response near straight travel. Positive values add response. Larger turns fade out the adjustment.' })
       }
+      if (this.sonataSpeedSettings || this.review?.manual?.some(row => SONATA_CALIBRATION_NAMES.includes(row.parameter))) {
+        groups.push({ id: 'sonata-calibration', label: 'Sonata calibration', icon: 'bi-sliders', names: SONATA_CALIBRATION_NAMES,
+          description: 'Offsets from the existing predictor delay and highway transition, plus a small two-line lane bias correction.' })
+      }
       groups.push({ id: 'friction', label: 'Small corrections by speed', icon: 'bi-bezier2',
         description: this.sonataSpeedSettings ? 'Edit the five original curve points and two highway offsets. The offsets add to the highway point.' :
           'Five speed settings managed by Auto Learn.', names: this.sonataSpeedSettings ? FRICTION_NAMES : FRICTION_NAMES.filter(name => !HIGHWAY_FRICTION_NAMES.includes(name)) })
@@ -307,6 +311,7 @@ export const FlmPage = {
     detailLabel(key) { return ['Fit attempts', 'Fit results', 'Fit in progress', 'Submitted fit jobs (reporter lifetime)'].includes(key) ? 'Legacy fitter · ' + key : readable(key) },
     amount(value) { return value === null || value === undefined ? "—" : value.toLocaleString() },
     parameterLabel(name) {
+      if (SONATA_CALIBRATION[name]) return SONATA_CALIBRATION[name][2]
       if (SONATA_CENTER_NAMES.includes(name)) return name.split('_')[2] + ' mph center response'
       if (HIGHWAY_FRICTION_NAMES.includes(name)) return curvePointLabel(name)
       return PARAMETER_LABELS[name] || readable(name)
@@ -433,7 +438,7 @@ export const FlmPage = {
     <template v-else>
       <p v-if="nonTorqueController" class="gx-tuner__caption" data-autotune-scope="torque-only">Autotune is available for torque steering only. Live plots remain available.</p>
       <GxDialog v-if="findingDraft" labelledby="accept-finding-title" @close="!findingBusy && (findingDraft = null)"><h3 id="accept-finding-title">Accept this finding?</h3>
-        <p>{{ parameterLabel(findingDraft.parameter) }}: {{ dialPercent(findingDraft.target) }}</p><p>Use this value for your next drive. Auto Learn can keep improving this setting.</p>
+        <p>{{ parameterLabel(findingDraft.parameter) }}: {{ dialPercent(findingDraft.target, findingDraft.parameter) }}</p><p>Use this value for your next drive. Auto Learn can keep improving this setting.</p>
         <div class="gx-dialog__actions"><button type="button" class="gx-btn gx-btn--tonal" :disabled="findingBusy" @click="findingDraft = null">Cancel</button>
         <button type="button" class="gx-btn" :disabled="findingBusy || !canReviewFindings" @click="acceptFinding">{{ findingPhase === 'checking' ? 'Checking…' : findingBusy ? 'Saving…' : 'Accept finding' }}</button></div></GxDialog>
       <div v-if="view !== 'plots'" class="gx-tuner__connection" role="status"><span class="gx-tuner__status-dot" :data-tone="connectionTone" aria-hidden="true"></span><span>{{ connectionLabel }}</span><span class="gx-tuner__connection-state">{{ connectionState }}</span></div>
@@ -481,13 +486,13 @@ export const FlmPage = {
           <template v-if="savedSettings.automatic.length">
             <p>{{ review.historical ? 'Earlier saved Auto Learn values' : offroad.configurationState === 'ready_for_next_drive' ? 'Saved for the next drive' : 'Saved Auto Learn values' }}</p>
             <div v-for="row in savedSettings.automatic" :key="row.parameter" :data-saved-coordinate="row.parameter">
-              <span>{{ parameterLabel(row.parameter) }}</span><span class="gx-tuner__saved-value"><strong>{{ dialPercent(row.value) }}</strong><small>Default 0%</small></span>
+              <span>{{ parameterLabel(row.parameter) }}</span><span class="gx-tuner__saved-value"><strong>{{ dialPercent(row.value, row.parameter) }}</strong><small>Default {{ dialPercent(0, row.parameter) }}</small></span>
             </div>
           </template>
           <template v-else-if="!review.saved.length && earlierSaved.length">
             <span class="gx-tuner__badge" data-tone="neutral">Earlier saved setup</span>
             <div v-for="[name, value] in earlierSaved[0].values" :key="name">
-              <span>{{ parameterLabel(name) }}</span><span class="gx-tuner__saved-value"><strong>{{ dialPercent(value) }}</strong><small>Default 0%</small></span>
+              <span>{{ parameterLabel(name) }}</span><span class="gx-tuner__saved-value"><strong>{{ dialPercent(value, name) }}</strong><small>Default {{ dialPercent(0, name) }}</small></span>
             </div>
           </template>
           <p v-else>{{ report?.savedHistory?.status === 'unavailable' ? 'Saved settings are temporarily unavailable.' : savedSummary === 'Saved state not confirmed' ? 'Saved state not confirmed.' : review.saved.length || acceptedCount === null ? 'No automatic save is shown here.' : 'No saved adjustments reported.' }}</p>
@@ -498,7 +503,7 @@ export const FlmPage = {
               <span class="gx-tuner__saved-value"><strong>{{ dialPercent(row.value) }}</strong><small>Default 0%</small></span>
             </div>
           </template>
-          <details v-if="earlierSaved.length" class="gx-tuner__disclosure"><summary>Saved setup history</summary><section v-for="(profile, index) in earlierSaved" :key="index"><p>{{ profile.state === 'rolled_back' ? 'Restored setup' : 'Saved setup' }} · Drive completed {{ new Date(profile.completedAt).toLocaleString() }}</p><dl class="gx-tuner__exact-values"><template v-for="[name, value] in profile.values" :key="name"><dt>{{ parameterLabel(name) }}</dt><dd>{{ dialPercent(value) }}</dd></template></dl></section></details>
+          <details v-if="earlierSaved.length" class="gx-tuner__disclosure"><summary>Saved setup history</summary><section v-for="(profile, index) in earlierSaved" :key="index"><p>{{ profile.state === 'rolled_back' ? 'Restored setup' : 'Saved setup' }} · Drive completed {{ new Date(profile.completedAt).toLocaleString() }}</p><dl class="gx-tuner__exact-values"><template v-for="[name, value] in profile.values" :key="name"><dt>{{ parameterLabel(name) }}</dt><dd>{{ dialPercent(value, name) }}</dd></template></dl></section></details>
         </section>
         <section v-if="offroad" class="gx-card gx-tuner__findings" :class="{ 'gx-tuner__findings--paired': review.manualGroups.length === 1 && review.curve.length > 0 }" aria-labelledby="tuner-suggestions-title"><div class="gx-tuner__section-heading"><div><p class="gx-tuner__eyebrow">SUGGESTIONS FROM RECENT DRIVING</p><h3 id="tuner-suggestions-title">{{ review.available ? 'Suggestions · needs more evidence' : review.count ? 'Drive findings' : 'No new suggestions' }}</h3><p v-if="review.findings.some(idea => findingAccepted(idea))">Accepted findings stay eligible for Auto Learn. Review the other suggested values below.</p><p v-else-if="review.count">These suggestions are not saved. Auto Learn needs more evidence before saving them automatically.</p><p v-else>No additional suggestions were reported for this drive.</p></div><span class="gx-tuner__badge" :data-tone="review.count ? 'review' : 'neutral'">{{ review.count ? 'Review only' : 'No new change' }}</span></div>
           <p v-if="review.count" class="gx-tuner__caption">{{ review.manual.length }} steering {{ review.manual.length === 1 ? 'finding' : 'findings' }} · {{ review.curve.length }} speed-range {{ review.curve.length === 1 ? 'finding' : 'findings' }}<template v-if="review.other.length"> · {{ review.other.length }} earlier grouped findings</template>. Viewing an idea does not change your tune.</p>
@@ -516,7 +521,7 @@ export const FlmPage = {
               <div v-if="manualErrorText" class="gx-tuner__manual-error" tabindex="-1"><GxNotice tone="danger">{{ manualErrorText }}</GxNotice><details v-if="manualWrite?.status === 'unconfirmed' && manualState.error" class="gx-tuner__disclosure"><summary>Connection details</summary><p>{{ manualState.error }}</p></details></div><div v-if="manualReadbackText" class="gx-tuner__manual-readback" tabindex="-1"><GxNotice>{{ manualReadbackText }}</GxNotice></div>
               <p v-if="!manualState.data" class="gx-tuner__caption">{{ manualState.status === 'loading' ? 'Loading saved manual tune…' : 'Manual tuning unavailable. Reconnecting…' }}</p>
               <p v-else-if="!manualRows.length" class="gx-tuner__caption">{{ manualState.data.rows[0]?.reason || 'Manual tuning is unavailable for this controller.' }}</p>
-              <article v-for="{ row, index } in manualRows" :key="row.coordinate" :id="'tuner-dial-' + row.coordinate" tabindex="-1" class="gx-tuner__dial" :class="{ 'has-ideas': dialIdeas(row.coordinate).length }"><div class="gx-tuner__dial-status"><span v-if="dialIdeas(row.coordinate).length || !coordinateStatus(row)" class="gx-tuner__badge" :data-tone="dialIdeas(row.coordinate).length ? 'review' : 'neutral'">{{ dialIdeas(row.coordinate).length ? 'Drive finding' : 'Manual setting' }}</span><span v-if="coordinateStatus(row)" class="gx-tuner__badge" :data-tone="coordinateStatus(row).tone">{{ coordinateStatus(row).label }}</span><small v-if="coordinateStatus(row)">{{ coordinateStatus(row).learning }}</small><span v-if="dialState(row.coordinate)?.applied != null && dialState(row.coordinate)?.applied !== 0" class="gx-tuner__badge" data-tone="saved">Auto Learn applied {{ dialPercent(dialState(row.coordinate).applied) }}</span><span v-else-if="dialState(row.coordinate)?.saved" class="gx-tuner__badge" data-tone="saved">Auto Learn saved {{ dialPercent(dialState(row.coordinate).saved) }}</span></div>
+              <article v-for="{ row, index } in manualRows" :key="row.coordinate" :id="'tuner-dial-' + row.coordinate" tabindex="-1" class="gx-tuner__dial" :class="{ 'has-ideas': dialIdeas(row.coordinate).length }"><div class="gx-tuner__dial-status"><span v-if="dialIdeas(row.coordinate).length || !coordinateStatus(row)" class="gx-tuner__badge" :data-tone="dialIdeas(row.coordinate).length ? 'review' : 'neutral'">{{ dialIdeas(row.coordinate).length ? 'Drive finding' : 'Manual setting' }}</span><span v-if="coordinateStatus(row)" class="gx-tuner__badge" :data-tone="coordinateStatus(row).tone">{{ coordinateStatus(row).label }}</span><small v-if="coordinateStatus(row)">{{ coordinateStatus(row).learning }}</small><span v-if="dialState(row.coordinate)?.applied != null && dialState(row.coordinate)?.applied !== 0" class="gx-tuner__badge" data-tone="saved">Auto Learn applied {{ dialPercent(dialState(row.coordinate).applied, row.coordinate) }}</span><span v-else-if="dialState(row.coordinate)?.saved" class="gx-tuner__badge" data-tone="saved">Auto Learn saved {{ dialPercent(dialState(row.coordinate).saved, row.coordinate) }}</span></div>
                 <div v-for="idea in dialIdeas(row.coordinate)" :key="idea.parameter" class="gx-tuner__dial-idea"><strong>{{ findingAccepted(idea) ? 'Accepted for next drive' : ideaStatus(idea) }}</strong><p>{{ ideaExplanation(idea) }}</p><details class="gx-tuner__disclosure"><summary>Recorded values</summary><dl class="gx-tuner__exact-values"><template v-for="value in ideaDetails(idea)" :key="value.label"><dt>{{ value.label }}</dt><dd>{{ value.value }}</dd></template></dl><p>Your manual value below is separate.</p></details></div><p v-for="old in droppedFor(row.coordinate)" :key="'dropped-' + old.parameter" class="gx-tuner__caption" :data-dropped="old.parameter">Earlier suggestion no longer shown. {{ droppedText(old) }}</p>
                 <GalaxySettingRow :row="{ ...row, label: parameterLabel(row.coordinate) }" :compact="true" :index="index" :busy="manualBusy" :disabled="!!manualState.error" :save-value="saveManual" @reset-default="resetManualDefault" />
               </article>

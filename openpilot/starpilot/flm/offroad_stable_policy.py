@@ -49,6 +49,8 @@ class FLMSample:
   cmd_torque: float
   out_torque: float
   roll_deg: float
+  sonata_lane_center_m: float = 2.0
+  sonata_reported_torque: float = 2.0
 
 
 def _speed_band_label(v_ego: float) -> str:

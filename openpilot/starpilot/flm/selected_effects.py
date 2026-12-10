@@ -356,6 +356,17 @@ def _selected_source(parent):
   return getattr(parent, 'automatic_flm_effects', None)
 
 
+def sonata_calibration(parent):
+  from openpilot.starpilot.flm.offroad_runtime import RouteEffects
+  from openpilot.starpilot.flm.offroad_surface import RouteSurfaceEffects
+
+  owner = _selected_source(parent)
+  if type(owner) is RouteEffects and not (owner.frame_allowed and owner.enabled):
+    return (0.0,) * 4
+  source = getattr(owner, 'source', None)
+  return source.sonata_calibration if type(source) is RouteSurfaceEffects else (0.0,) * 4
+
+
 def manual(parent):
   from openpilot.starpilot.flm.manual_coordinates import ManualEffects
   policy = getattr(getattr(parent, 'starpilot_extension', None), 'policy', None)

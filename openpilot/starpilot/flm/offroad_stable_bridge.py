@@ -218,6 +218,10 @@ class StableRouteSelector:
         if len(raw) != size or hashlib.sha256(raw).hexdigest() != digest:
           raise ValueError('Original Stable input changed')
         events = decode_full_rlog_segment(raw, codec, cancelled=lambda: not self.permitted(), retain=RETAIN)
+        sonata_inputs = {}
+        if self.scope.controller_mode == 'sonata':
+          from openpilot.starpilot.lateral.sonata_replay_inputs import align_original_inputs
+          sonata_inputs = align_original_inputs(events, self.permitted)
         for index, event in enumerate(events):
           if index % 128 == 0 and not self.permitted():
             raise ValueError('Parked Stable analysis cancelled')
@@ -272,6 +276,7 @@ class StableRouteSelector:
             float(point.commanded_torque),
             0.0 if point.emitted_torque is None else float(point.emitted_torque),
             0.0,
+            *sonata_inputs.get(stamp, (2.0, 2.0)),
           )
           for key in members:
             rows[key].append(sample)
@@ -347,6 +352,9 @@ class StableRouteSelector:
               unavailable.append({'window': key, 'dimension': summary['dimensionId'], 'reason': 'legacy_parameter_has_no_verified_canonical_conversion'})
               continue
             selected.append({**summary, 'original_window': key, 'primaryAdjustmentRaw': adjustment})
+    if self.scope.controller_mode == 'sonata':
+      from openpilot.starpilot.flm.sonata_calibration_fit import original_observations
+      observations.extend(original_observations(windows, rows, self.previous))
     profiles = self.policy.build_trial_profiles('stable:' + cohort, selected, {}, capabilities)
     recommended = next((p for p in profiles if p['label'] == 'Recommended'), None)
     if recommended is not None:

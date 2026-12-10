@@ -22,7 +22,7 @@ from openpilot.starpilot.flm.offroad_surface import (
   RouteSurfaceEffects,
   ROUTE_NAMES as NAMES,
   THRESHOLD_NAMES,
-  BASE_ROUTE_NAMES,
+  BASE_ROUTE_NAMES, SONATA_SPEED_ROUTE_NAMES,
   route_values,
   route_bounds as coordinate_bounds,
 )
@@ -90,7 +90,7 @@ class RouteScope:
 
 def _coordinates(value, scope):
   names = CANONICAL_NAMES if scope.manifest_sha256 == LEGACY_MANIFEST_SHA256 else NAMES
-  if type(value) is not dict or set(value) != set(names) and (names != NAMES or set(value) != set(BASE_ROUTE_NAMES)):
+  if type(value) is not dict or set(value) != set(names) and (names != NAMES or set(value) not in (set(BASE_ROUTE_NAMES), set(SONATA_SPEED_ROUTE_NAMES))):
     raise ValueError('Complete route coordinates for this exact manifest required')
   if names == NAMES:
     value = route_values(value)

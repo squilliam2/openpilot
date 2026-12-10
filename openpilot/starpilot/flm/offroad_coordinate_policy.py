@@ -6,6 +6,7 @@ from statistics import median
 from openpilot.starpilot.flm.canonical_surface_adapter import NAMES, DEADBANDS, RAW_DOMAINS, WINDOWS
 from openpilot.starpilot.flm.fast_tune import rate as tune_rate
 from openpilot.starpilot.flm.offroad_surface import (
+  HIGHWAY_MIDPOINT, HIGHWAY_WIDTH, LANE_BIAS, PREDICTOR_DELAY, SONATA_CALIBRATION,
   SONATA_CENTER_NAMES, SONATA_CENTER_SPEEDS, SONATA_FRICTION_NAMES, SONATA_FRICTION_SPEEDS, route_bounds, route_values,
 )
 
@@ -45,6 +46,19 @@ def _symptom_steps(summary, previous, *, sonata=False):
     return {}
   strength = tune_rate().vote_strength * min(severity, 1.2)
   steps = {}
+  if sonata and bucket in (PREDICTOR_DELAY, LANE_BIAS):
+    measured = summary.get('calibration_delta')
+    if type(measured) in (float, int) and math.isfinite(measured) and measured:
+      return {bucket: math.copysign(min(abs(measured), strength), measured)}
+    return steps
+  if sonata and bucket in ('center_chatter', 'center_wander'):
+    from openpilot.starpilot.lateral.sonata_shaping import SONATA_CENTER_TAPER_SPEED, SONATA_CENTER_TAPER_SPEED_WIDTH
+    distance = speed - (SONATA_CENTER_TAPER_SPEED + previous[HIGHWAY_MIDPOINT] * SONATA_CALIBRATION[HIGHWAY_MIDPOINT][0] * .44704)
+    width = SONATA_CENTER_TAPER_SPEED_WIDTH + previous[HIGHWAY_WIDTH] * SONATA_CALIBRATION[HIGHWAY_WIDTH][0] * .44704
+    if .5 * width <= abs(distance) <= 2.5 * width:
+      midpoint_step = strength if bucket == 'center_wander' else -strength
+      steps[HIGHWAY_MIDPOINT] = midpoint_step
+      steps[HIGHWAY_WIDTH] = midpoint_step if distance > 0 else -midpoint_step
   if sonata and bucket in ('center_chatter', 'center_wander'):
     index = min(range(len(SONATA_CENTER_NAMES)), key=lambda i: abs(SONATA_CENTER_SPEEDS[i] - speed))
     steps[SONATA_CENTER_NAMES[index]] = strength if bucket == 'center_wander' else -strength
@@ -133,16 +147,26 @@ def coordinate_candidates(observations, previous, *, offsets=None, sonata=False)
   max_step, min_windows = current_rate.route_step, current_rate.min_windows
   votes = {}
   symptoms = {}
+  transition_sides = {}
   for window, summary in observations:
     for name, step in _symptom_steps(summary, previous, sonata=sonata).items():
       votes.setdefault(name, {}).setdefault(window, []).append(step)
       symptoms.setdefault(name, set()).add((summary['bucket'], summary['direction']))
+      if name in (HIGHWAY_MIDPOINT, HIGHWAY_WIDTH):
+        from openpilot.starpilot.lateral.sonata_shaping import SONATA_CENTER_TAPER_SPEED
+        midpoint = SONATA_CENTER_TAPER_SPEED + previous[HIGHWAY_MIDPOINT] * SONATA_CALIBRATION[HIGHWAY_MIDPOINT][0] * .44704
+        transition_sides.setdefault(name, {}).setdefault(window, set()).add(summary['speed_mps'] > midpoint)
   candidates = []
-  for name in (*SONATA_CENTER_NAMES, *SONATA_FRICTION_NAMES, *NAMES) if sonata else NAMES:
+  for name in (*SONATA_CALIBRATION, *SONATA_CENTER_NAMES, *SONATA_FRICTION_NAMES, *NAMES) if sonata else NAMES:
     windows = votes.get(name, {})
     all_steps = [step for steps in windows.values() for step in steps]
     if len(windows) < min_windows or not all_steps or min(all_steps) * max(all_steps) <= 0:
       continue
+    if name in transition_sides:
+      sides = transition_sides[name]
+      # A speed-window knob needs distinct evidence on both sides of its transition.
+      if not any(a != b and True in sides[a] and False in sides[b] for a in sides for b in sides):
+        continue
     step = median(median(steps) for steps in windows.values())
     low, high = route_bounds(name)
     target = round(max(low, min(high, previous[name] + max(-max_step, min(max_step, step)))), 12)
@@ -160,7 +184,7 @@ def coordinate_candidates(observations, previous, *, offsets=None, sonata=False)
       if other_target != previous[other]:
         changed[other] = other_target
         applied_offsets[other] = other_target - previous[other]
-    speed_coordinate = name in SONATA_CENTER_NAMES or name in SONATA_FRICTION_NAMES
+    speed_coordinate = name in SONATA_CENTER_NAMES or name in SONATA_FRICTION_NAMES or name in SONATA_CALIBRATION
     candidates.append({
       **({'offsets': applied_offsets} if applied_offsets else {}),
       'values': changed,

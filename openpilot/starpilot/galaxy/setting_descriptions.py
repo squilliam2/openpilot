@@ -267,6 +267,10 @@ CONDITIONS = {
 
 
 FLM_DESCRIPTIONS = {
+  'sonata_predictor_delay': 'Adjusts the existing low-speed torque-response predictor delay in milliseconds. Zero retains the original delay schedule.',
+  'sonata_lane_bias': 'Positive nudges right and negative nudges left when two reliable lane markings support that direction on a straight.',
+  'sonata_highway_midpoint': 'Moves the speed where the Sonata starts blending in its highway center damping. The unchanged midpoint is 49.2 mph.',
+  'sonata_highway_width': 'Changes how gradually highway center damping blends in around the midpoint. The unchanged logistic scale is 5.6 mph.',
   'center_taper_max': (
     'Softens planned steering near straight ahead. Higher reduces small steering corrections more; lower keeps a ' +
     'firmer response. This can calm weaving, but too much can make centering less precise.'),
@@ -482,7 +486,7 @@ def description(row):
     suffix = 'Changes apply when the current signal and maneuver end; turning assistance off cancels it after the preference refresh.'
   if row.key.startswith('torque:surface:'):
     suffix = row.reason.strip()
-    if row.key != 'torque:surface:reset':
+    if row.key != 'torque:surface:reset' and row.unit in (None, '', '%'):
       suffix = ('Zero keeps this stage’s original baseline. The % is an adjustment to this stage, ' +
                 'not a percentage of overall steering strength. ' + suffix).strip()
   if row.key.startswith('torque:') and row.key.split(':')[1] in ('factor', 'friction', 'gain'):

@@ -22,7 +22,10 @@ from openpilot.starpilot.flm.offroad_processor import analyze_latest, CompletedA
 from openpilot.starpilot.flm.offroad_route import latest_route, logger_marker, route_inventory, source_revisions, RouteInputError, LOCAL_ID
 from openpilot.starpilot.flm.offroad_runtime import current_configuration as _current_configuration, VehicleIdentityUnavailable
 from openpilot.starpilot.flm.offroad_store import RouteScope, RouteStorage, KEY, MAX_BYTES, MAX_ROUTE_STEP, NAMESPACE
-from openpilot.starpilot.flm.offroad_surface import BASE_ROUTE_NAMES, REVISION, SONATA_REVISION, current_revision, revision_for_manual, route_values
+from openpilot.starpilot.flm.offroad_surface import (
+  BASE_ROUTE_NAMES, REVISION, SONATA_REVISION, SONATA_SPEED_ROUTE_NAMES, SONATA_CALIBRATION_REVISION,
+  current_revision, revision_for_manual, route_values,
+)
 from openpilot.starpilot.flm.offroad_tracking import TrackingEstimate, compare_observed
 from openpilot.starpilot.saved_source import read_saved
 from openpilot.starpilot.flm.log_decode import LogDecodeCancelled
@@ -92,7 +95,7 @@ def recorded_source_contract(cp, metadata, scope, params):
   from openpilot.starpilot.flm.manual_coordinates import selected_manual
   expected_revision = revision_for_manual(selected_manual(cp, params))
   recorded_revision = metadata.get('route_revision', '')
-  if recorded_revision == SONATA_REVISION and scope.controller_mode == 'sonata':
+  if recorded_revision in (SONATA_REVISION, SONATA_CALIBRATION_REVISION) and scope.controller_mode == 'sonata':
     recorded_revision = REVISION  # Extended coordinate transport carries the same unlocked route math.
   if (recorded_revision and recorded_revision != expected_revision) or (not recorded_revision and expected_revision != REVISION):
     return None
@@ -133,7 +136,7 @@ def _recorded_values(metadata):
   pairs = metadata['route_values']
   if not pairs:
     return dict(ZERO) if not metadata['route_revision'] else None
-  if not current_revision(metadata['route_revision']) or tuple(n for n, _ in pairs) not in (NAMES, BASE_ROUTE_NAMES):
+  if not current_revision(metadata['route_revision']) or tuple(n for n, _ in pairs) not in (NAMES, BASE_ROUTE_NAMES, SONATA_SPEED_ROUTE_NAMES):
     return None
   return route_values(dict(pairs))
 
@@ -1857,9 +1860,9 @@ class OffroadWorker:
     configured = decode(current_raw).get(NAMESPACE, {}).get(scope.key())
     result['saved_adjustments'] = 0 if configured is None else sum(value != 0 for value in configured['values'].values())
     if configured is not None:
-      result['configured_values'] = dict(configured['values'])
+      result['configured_values'] = saved_values = route_values(configured['values'])
       result['configuration_state'] = configured['state']
-      result['recommendations'] = [r for r in result['recommendations'] if r['target'] is None or r['target'] != configured['values'][r['parameter']]]
+      result['recommendations'] = [r for r in result['recommendations'] if r['target'] is None or r['target'] != saved_values[r['parameter']]]
     result['recommendation_count'] = len(result['recommendations'])
     if not result['recommendation_count'] and result['reason'] == 'recorded_tracking_suggestion_not_yet_qualified_for_automatic_application':
       result['reason'] = 'no_consistent_adjustment_in_completed_drive'

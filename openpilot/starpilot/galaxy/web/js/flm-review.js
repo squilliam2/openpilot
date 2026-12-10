@@ -1,7 +1,11 @@
-import { SPEED_FRICTION_NAMES as FRICTION_NAMES, SURFACE_GROUPS, SURFACE_NAMES, SONATA_CENTER_NAMES, ROUTE_REVIEW_NAMES, isConsistentSuggestion } from './flm-training-results.js'
+import { SPEED_FRICTION_NAMES as FRICTION_NAMES, SURFACE_GROUPS, SONATA_CENTER_NAMES, SONATA_CALIBRATION, SONATA_CALIBRATION_NAMES, ROUTE_REVIEW_NAMES, isConsistentSuggestion } from './flm-training-results.js'
 
-export function dialPercent(value) {
+export function dialPercent(value, name) {
   if (!Number.isFinite(value)) return 'Not reported'
+  if (SONATA_CALIBRATION[name]) {
+    const [factor, unit] = SONATA_CALIBRATION[name]
+    return `${Number((value * factor).toFixed(4))} ${unit}`
+  }
   const percent = value * 100
   return `${percent !== 0 && Math.abs(percent) < .000001 ? percent.toPrecision(3) : Number(percent.toFixed(6))}%`
 }
@@ -20,7 +24,7 @@ export function ideaExplanation(row) {
   if (row.blockedByLimit) return 'Your current tune has no room for this adjustment within StarPilot’s 25% steering adjustment limit.'
   if (!isConsistentSuggestion(row)) return 'Different parts of the drive did not support the same change. Your tune was left unchanged.'
   const source = row.earlierDrive ? 'From an earlier drive with the same setup. ' : ''
-  const next = SURFACE_NAMES.includes(row.parameter) ? ' You can review the suggested value and adjust this setting manually while parked.' :
+  const next = !FRICTION_NAMES.includes(row.parameter) ? ' You can review the suggested value and adjust this setting manually while parked.' :
     ' Auto Learn will review it as more driving is recorded.'
   if (row.reason === 'partial_drive_provisional_only')
     return source + 'This suggestion comes from intact sections of an incomplete recording. Auto Learn will not save it automatically.' + next
@@ -43,13 +47,14 @@ export function reviewModel(route, historical = false, updating = false) {
     next: 'Wait for a completed-drive report.', tone: 'neutral', manual: [], manualGroups: [], curve: [], other: [], findings: [], saved: [], areas: [], count: 0, available: 0, dropped: [] }
   const blocked = (route.heldBack || []).map(row => ({ ...row, target: null, blockedByLimit: true }))
   const findings = [...route.suggestions.filter(isConsistentSuggestion), ...blocked].map(row => ({ ...row,
-    kind: SURFACE_NAMES.includes(row.parameter) || SONATA_CENTER_NAMES.includes(row.parameter) ? 'manual' : FRICTION_NAMES.includes(row.parameter) ? 'curve' : 'earlier',
-    destination: SURFACE_NAMES.includes(row.parameter) || SONATA_CENTER_NAMES.includes(row.parameter) ? 'tuner-dial-' + row.parameter : FRICTION_NAMES.includes(row.parameter) ? 'tuner-friction' : 'tuner-earlier-findings',
+    kind: ROUTE_REVIEW_NAMES.includes(row.parameter) && !FRICTION_NAMES.includes(row.parameter) ? 'manual' : FRICTION_NAMES.includes(row.parameter) ? 'curve' : 'earlier',
+    destination: ROUTE_REVIEW_NAMES.includes(row.parameter) && !FRICTION_NAMES.includes(row.parameter) ? 'tuner-dial-' + row.parameter : FRICTION_NAMES.includes(row.parameter) ? 'tuner-friction' : 'tuner-earlier-findings',
   }))
   const manual = findings.filter(row => row.kind === 'manual')
   const curve = findings.filter(row => row.kind === 'curve')
   const other = findings.filter(row => row.kind === 'earlier')
-  const manualGroups = [...SURFACE_GROUPS, { id: 'sonata-center', label: 'Center response by speed', names: SONATA_CENTER_NAMES }].map(group => ({ ...group, findings: manual.filter(row => group.names.includes(row.parameter)) })).filter(group => group.findings.length)
+  const manualGroups = [...SURFACE_GROUPS, { id: 'sonata-center', label: 'Center response by speed', names: SONATA_CENTER_NAMES },
+    { id: 'sonata-calibration', label: 'Sonata calibration', names: SONATA_CALIBRATION_NAMES }].map(group => ({ ...group, findings: manual.filter(row => group.names.includes(row.parameter)) })).filter(group => group.findings.length)
   const saved = Object.entries(route.savedValues || {}).filter(([, value]) => value !== 0).map(([parameter, value]) => ({ parameter, value }))
   const areas = manualGroups.map(group => group.label)
   if (curve.length) areas.push('Small corrections by speed')
@@ -144,10 +149,10 @@ export function droppedText(row) {
 }
 
 export function ideaValue(row) {
-  if (row.blockedByLimit) return dialPercent(row.baseline) + ' → ' + dialPercent(row.evidence)
+  if (row.blockedByLimit) return dialPercent(row.baseline, row.parameter) + ' → ' + dialPercent(row.evidence, row.parameter)
   if (row.target === null) return 'No single suggested value'
-  if (row.target === undefined) return `Change ${row.delta > 0 ? '+' : ''}${dialPercent(row.delta)}`
-  return `${dialPercent(row.baseline)} → ${dialPercent(row.target)}`
+  if (row.target === undefined) return `Change ${row.delta > 0 ? '+' : ''}${dialPercent(row.delta, row.parameter)}`
+  return `${dialPercent(row.baseline, row.parameter)} → ${dialPercent(row.target, row.parameter)}`
 }
 
 
@@ -169,11 +174,11 @@ export function curvePointLabel(name) {
 
 export function ideaDetails(row) {
   const baseline = [ ...(row.sourceRoute ? [{ label: 'Source drive', value: row.sourceRoute }] : []),
-    ...(Number.isFinite(row.baseline) ? [{ label: 'Starting value', value: dialPercent(row.baseline) }] : []) ]
-  if (row.blockedByLimit) return [...baseline, { label: 'Drives pointed to', value: dialPercent(row.evidence) }]
+    ...(Number.isFinite(row.baseline) ? [{ label: 'Starting value', value: dialPercent(row.baseline, row.parameter) }] : []) ]
+  if (row.blockedByLimit) return [...baseline, { label: 'Drives pointed to', value: dialPercent(row.evidence, row.parameter) }]
   if (row.target === null) return [...baseline, { label: 'Suggested value', value: 'No single suggested value' }]
-  if (row.target === undefined) return [...baseline, { label: 'Suggested change', value: (row.delta > 0 ? '+' : '') + dialPercent(row.delta) }]
-  const limited = Number.isFinite(row.limitedFrom) ? [{ label: 'Drives pointed to', value: dialPercent(row.limitedFrom) },
+  if (row.target === undefined) return [...baseline, { label: 'Suggested change', value: (row.delta > 0 ? '+' : '') + dialPercent(row.delta, row.parameter) }]
+  const limited = Number.isFinite(row.limitedFrom) ? [{ label: 'Drives pointed to', value: dialPercent(row.limitedFrom, row.parameter) },
     { label: 'Why it is lower', value: 'Kept within StarPilot’s 25% steering adjustment limit' }] : []
-  return [...baseline, { label: 'Suggested value', value: dialPercent(row.target) }, ...limited]
+  return [...baseline, { label: 'Suggested value', value: dialPercent(row.target, row.parameter) }, ...limited]
 }

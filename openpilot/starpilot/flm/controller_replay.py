@@ -87,12 +87,13 @@ def _tree(values, path, value):
 
 def _object(values, prefix, obj, *, ignored=()):
   from openpilot.common.filter_simple import FirstOrderFilter
+  from openpilot.starpilot.lateral.sonata_shaping import ResponsePredictor
 
   for name, value in vars(obj).items():
     if name in ignored:
       continue
     path = prefix + '.' + name
-    if isinstance(value, FirstOrderFilter):
+    if isinstance(value, (FirstOrderFilter, ResponsePredictor)):
       _object(values, path, value)
     elif value is None:
       values.append((path + '.none', 1.0))
@@ -180,6 +181,11 @@ def restore_snapshot(controller, vm, snapshot):
   if not isinstance(snapshot, Snapshot) or snapshot.revision != SNAPSHOT_REVISION:
     raise ValueError('checkpoint revision')
   values = dict(snapshot.values)
+  policy = None if controller.starpilot_extension is None else controller.starpilot_extension.policy
+  from openpilot.starpilot.lateral.sonata_policy import SonataTorquePolicy
+  if type(policy) is SonataTorquePolicy:
+    from openpilot.common.filter_simple import FirstOrderFilter
+    policy.expected_filter = FirstOrderFilter(0.0, 1.0, policy.dt) if 'policy.expected_filter.x' in values else None
   # Comparing canonical paths rejects dropped filters, unknown fields, and schema
   # drift before restoring. Container sizes may legitimately change PID curves.
   reference = capture_snapshot(controller, vm)
@@ -439,8 +445,14 @@ def _car_state(values, *, first_segment_words=None):
   for name in _CS_FIELDS:
     setattr(cs, name, bool(values[name]) if name in ('steeringPressed', 'standstill', 'steerFaultTemporary', 'steerFaultPermanent') else values[name])
   cs.gearShifter = int(values['gearShifter'])
-  cs.leftBlinker = bool(values.get('leftBlinker', False))
-  cs.rightBlinker = bool(values.get('rightBlinker', False))
+  sonata_inputs = values.get('sonata_inputs_v1')
+  if sonata_inputs is not None:
+    from openpilot.starpilot.lateral.sonata_replay_inputs import unpack
+    driver, _, _, _, left, right = unpack(sonata_inputs)
+    cs.steeringTorque, cs.leftBlinker, cs.rightBlinker = driver, left, right
+  else:
+    cs.leftBlinker = bool(values.get('leftBlinker', False))
+    cs.rightBlinker = bool(values.get('rightBlinker', False))
   return cs
 
 
@@ -498,6 +510,13 @@ def _run(
     controller.torque_params.friction = tune['friction']
     controller.pid.set_limits(tune['pid_pos_limit'], tune['pid_neg_limit'])
   cs = _replay_car_state(inputs, values, _prepared_car_state)
+  if 'sonata_inputs_v1' in values:
+    from openpilot.starpilot.lateral.sonata_replay_inputs import unpack
+    _, torque, center, turning, _, _ = unpack(values['sonata_inputs_v1'])
+    controller.reported_steering_torque, controller.sonata_lane_center, controller.turn_assist_maneuver = torque, center, turning
+  elif hasattr(controller, 'reported_steering_torque'):
+    controller.reported_steering_torque = controller.sonata_lane_center = None
+    controller.turn_assist_maneuver = False
   for name in _VM_FIELDS:
     setattr(vm, name, values['vm.' + name])
   params = SimpleNamespace(angleOffsetDeg=values['angleOffsetDeg'], roll=values['roll'])

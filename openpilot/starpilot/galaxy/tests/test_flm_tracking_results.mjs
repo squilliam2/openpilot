@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { compile } from '../web/vendor/vue/vue.esm-browser.js'
 import { FlmPage } from '../web/js/flm.js'
 import { GalaxySettingRow } from '../web/js/galaxy-setting-row.js'
-import { SURFACE_NAMES, FRICTION_NAMES, offroadView, offroadCoordinateEvidence, recommendationText, PID_UNSUPPORTED, validTrainingResults, validTrackingResults, trackingView, surfaceRows, measurementText, validTrackingValues, trackingCoordinates, validTrackingPlot, trackingPlotView, sourceSeconds, tunerStatus } from '../web/js/flm-training-results.js'
+import { SURFACE_NAMES, FRICTION_NAMES, SONATA_CALIBRATION_NAMES, routeAppliedValues, offroadView, offroadCoordinateEvidence, recommendationText, PID_UNSUPPORTED, validTrainingResults, validTrackingResults, trackingView, surfaceRows, measurementText, validTrackingValues, trackingCoordinates, validTrackingPlot, trackingPlotView, sourceSeconds, tunerStatus } from '../web/js/flm-training-results.js'
 
 const coordinates = amount => SURFACE_NAMES.map((name, i) => [name, i === 0 ? amount : 0])
 const tracking = () => ({ version: 1, status: 'trial_active', reason: 'scoring_future_tracking', group: 'feedforward',
@@ -446,3 +446,19 @@ assert.equal(nowSavedAdvisory.current.application.applied, false, 'A saved recom
 await import('./test_plots.mjs')
 await import('./test_settings_controls.mjs')
 await import('./test_flm_review.mjs')
+
+
+const sonataReport = report()
+const sonataValues = SONATA_CALIBRATION_NAMES.map(name => [name, .04])
+Object.assign(sonataReport.current.details, {
+  'Completed drive analyzed': 'declared-sonata-drive',
+  'Recorded steering observations': 600,
+  'Analysis decision': 'bounded_trial_configured_for_next_drive',
+  'Saved route configuration state': 'ready_for_next_drive',
+  'Saved Sonata calibration': sonataValues,
+  'Actual Sonata calibration': sonataValues,
+})
+assert(validTrainingResults(sonataReport))
+assert.equal(offroadView(sonataReport).savedValues.sonata_predictor_delay, .04)
+assert.equal(routeAppliedValues(sonataReport).sonata_lane_bias, .04)
+assert.match(offroadCoordinateEvidence(sonataReport, 'sonata_predictor_delay', true, 'ms'), /8 ms/)

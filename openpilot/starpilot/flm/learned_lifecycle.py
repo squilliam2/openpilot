@@ -97,7 +97,7 @@ def decode(raw):
 def encode(doc):
   raw = json.dumps(doc, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
   if len(raw) > MAX_BYTES and doc.get('version') == 3:
-    from openpilot.starpilot.flm.offroad_surface import BASE_ROUTE_NAMES, SONATA_SPEED_NAMES
+    from openpilot.starpilot.flm.offroad_surface import BASE_ROUTE_NAMES, SONATA_SPEED_ROUTE_NAMES, SONATA_SPEED_NAMES, SONATA_CALIBRATION
     from openpilot.starpilot.flm.offroad_store import validate_rows
 
     validate_rows(doc['routeSurfaces'])
@@ -105,8 +105,11 @@ def encode(doc):
     # Legacy-sized rows need not spend history space on implicit neutral speed offsets.
     compact = {}
     for key, row in doc['routeSurfaces'].items():
-      values = {field: {n: v for n, v in row[field].items() if n in BASE_ROUTE_NAMES}
-                for field in ('values', 'previous') if not any(row[field].get(n, 0.0) for n in SONATA_SPEED_NAMES)}
+      values = {}
+      for field in ('values', 'previous'):
+        if not any(row[field].get(n, 0.0) for n in SONATA_CALIBRATION):
+          names = SONATA_SPEED_ROUTE_NAMES if any(row[field].get(n, 0.0) for n in SONATA_SPEED_NAMES) else BASE_ROUTE_NAMES
+          values[field] = {n: v for n, v in row[field].items() if n in names}
       compact[key] = dict(row, **values)
     raw = json.dumps(dict(doc, routeSurfaces=compact), sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
   decode(raw)

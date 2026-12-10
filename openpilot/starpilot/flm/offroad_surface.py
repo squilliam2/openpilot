@@ -14,6 +14,7 @@ from openpilot.starpilot.flm.canonical_surface_adapter import CanonicalSurfaceEf
 LEGACY_REVISION = 'route-reference-relative-v2'
 REVISION = 'route-reference-relative-v3'
 SONATA_REVISION = 'route-sonata-speed-v1'
+SONATA_CALIBRATION_REVISION = 'route-sonata-calibration-v1'
 CURVE_NAMES = ('friction_threshold_crawl', 'friction_threshold_low', 'friction_threshold_mid', 'friction_threshold_fast', 'friction_threshold_highway')
 CURVE_SPEEDS = (0.0, 5.0, 10.0, 15.0, 25.0)
 BASE_ROUTE_NAMES = NAMES + CURVE_NAMES
@@ -24,7 +25,19 @@ SONATA_CENTER_SPEEDS = tuple(speed * 0.44704 for speed in SONATA_CENTER_MPH)
 SONATA_CENTER_NAMES = tuple(f'center_response_{speed}_mph' for speed in SONATA_CENTER_MPH)
 SONATA_SPEED_NAMES = SONATA_FRICTION_NAMES + SONATA_CENTER_NAMES
 THRESHOLD_NAMES = CURVE_NAMES + SONATA_FRICTION_NAMES
-ROUTE_NAMES = BASE_ROUTE_NAMES + SONATA_SPEED_NAMES
+SONATA_SPEED_ROUTE_NAMES = BASE_ROUTE_NAMES + SONATA_SPEED_NAMES
+PREDICTOR_DELAY = 'sonata_predictor_delay'
+LANE_BIAS = 'sonata_lane_bias'
+HIGHWAY_MIDPOINT = 'sonata_highway_midpoint'
+HIGHWAY_WIDTH = 'sonata_highway_width'
+# Physical display units per normalized coordinate. All four have an exact zero baseline.
+SONATA_CALIBRATION = {
+  PREDICTOR_DELAY: (200.0, 'ms'),
+  LANE_BIAS: (40.0, 'cm'),
+  HIGHWAY_MIDPOINT: (32.0, 'mph'),
+  HIGHWAY_WIDTH: (12.0, 'mph'),
+}
+ROUTE_NAMES = SONATA_SPEED_ROUTE_NAMES + tuple(SONATA_CALIBRATION)
 
 
 def interpolate_curve(speed, knots, values):
@@ -51,7 +64,7 @@ def revision_for_manual(manual):
 
 
 def revision_locks(revision):
-  if revision in (REVISION, SONATA_REVISION):
+  if revision in (REVISION, SONATA_REVISION, SONATA_CALIBRATION_REVISION):
     return (), False
   matched = re.fullmatch(r'route-coordinate-locks-v1-([cr])-([0-9a-f]{9})', revision) if type(revision) is str else None
   if matched is None or not 0 < int(matched[2], 16) < 1 << len(BASE_ROUTE_NAMES):
@@ -71,6 +84,8 @@ def current_revision(revision):
 
 
 def route_bounds(name):
+  if name in SONATA_CALIBRATION:
+    return -0.25, 0.25
   if name in CURVE_NAMES:
     return -0.25, 0.25
   if name in SONATA_FRICTION_NAMES:
@@ -83,7 +98,7 @@ def route_bounds(name):
 
 
 def route_values(values, *, legacy_allowed=False):
-  if type(values) is not dict or set(values) not in (set(ROUTE_NAMES), set(BASE_ROUTE_NAMES), set(NAMES)):
+  if type(values) is not dict or set(values) not in (set(ROUTE_NAMES), set(SONATA_SPEED_ROUTE_NAMES), set(BASE_ROUTE_NAMES), set(NAMES)):
     raise ValueError('Complete explicit route profile required')
   if set(values) == set(NAMES) and not legacy_allowed:
     raise ValueError('Explicit route curve fields required')
@@ -129,15 +144,20 @@ class RouteSurfaceEffects(CanonicalSurfaceEffects):
     self.curve_values = tuple(values[name] for name in CURVE_NAMES)
     self.speed_center = tuple(values[name] for name in SONATA_CENTER_NAMES)
     self.speed_friction = (0.0, *(values[name] for name in SONATA_FRICTION_NAMES))
+    self.sonata_calibration = tuple(values[name] * scale for name, (scale, _) in SONATA_CALIBRATION.items())
+    has_calibration = any(self.sonata_calibration)
     self.has_speed_center = any(self.speed_center)
     self.has_speed_friction = any(self.speed_friction)
-    if (self.has_speed_center or self.has_speed_friction) and (controller_mode != 'sonata' or locks):
+    if (self.has_speed_center or self.has_speed_friction or has_calibration) and (controller_mode != 'sonata' or locks):
       raise ValueError('Extended speed settings require the Sonata controller')
     if self.has_speed_center or self.has_speed_friction:
       self.revision = SONATA_REVISION
     self.full_profile_sha256 = hashlib.sha256(repr((ROUTE_MANIFEST_SHA256, self.full_profile_sha256, self.curve_values)).encode()).hexdigest()
     if self.has_speed_center or self.has_speed_friction:
       self.full_profile_sha256 = hashlib.sha256(repr((self.full_profile_sha256, self.speed_center, self.speed_friction)).encode()).hexdigest()
+    if has_calibration:
+      self.revision = SONATA_CALIBRATION_REVISION
+      self.full_profile_sha256 = hashlib.sha256(repr((self.full_profile_sha256, self.sonata_calibration)).encode()).hexdigest()
     self.manual_surface = None
     self.automatic_surface = self.surface
     self.relative_values = self.values
@@ -269,7 +289,9 @@ def stop_marker(scope_key, values, reason):
 
   if reason not in STOP_REASONS:
     raise ValueError('Known route withdrawal reason required')
-  if not any(values.get(name, 0.0) for name in SONATA_SPEED_NAMES) and all(name in values for name in BASE_ROUTE_NAMES):
-    values = {name: values[name] for name in BASE_ROUTE_NAMES}
+  if not any(values.get(name, 0.0) for name in SONATA_CALIBRATION):
+    names = SONATA_SPEED_ROUTE_NAMES if any(values.get(name, 0.0) for name in SONATA_SPEED_NAMES) else BASE_ROUTE_NAMES
+    if all(name in values for name in names):
+      values = {name: values[name] for name in names}
   digest = hashlib.sha256(json.dumps(values, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
   return 'route_quality_stop:' + scope_key + ':' + digest + ':' + reason

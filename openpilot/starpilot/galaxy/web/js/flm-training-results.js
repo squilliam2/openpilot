@@ -212,14 +212,22 @@ export const HIGHWAY_FRICTION_NAMES = Object.freeze(['friction_threshold_65_mph'
 export const SPEED_FRICTION_NAMES = Object.freeze([...FRICTION_NAMES, ...HIGHWAY_FRICTION_NAMES])
 export const SONATA_CENTER_NAMES = Object.freeze([1, 3, 5, 8, 10, 15, 20, 25, 35, 40, 45, 55, 65, 75, 85, 90]
   .map(speed => 'center_response_' + speed + '_mph'))
-export const ROUTE_REVIEW_NAMES = Object.freeze([...SURFACE_NAMES, ...SPEED_FRICTION_NAMES, ...SONATA_CENTER_NAMES])
+export const SONATA_CALIBRATION = Object.freeze({
+  sonata_predictor_delay: [200, 'ms', 'Predictor delay'],
+  sonata_lane_bias: [40, 'cm', 'Lane bias correction'],
+  sonata_highway_midpoint: [32, 'mph', 'Highway transition midpoint'],
+  sonata_highway_width: [12, 'mph', 'Highway transition width'],
+})
+export const SONATA_CALIBRATION_NAMES = Object.freeze(Object.keys(SONATA_CALIBRATION))
+export const ROUTE_REVIEW_NAMES = Object.freeze([...SURFACE_NAMES, ...SPEED_FRICTION_NAMES, ...SONATA_CENTER_NAMES, ...SONATA_CALIBRATION_NAMES])
 const namedCoordinates = (rows, names, limit) => Array.isArray(rows) && rows.length === names.length && rows.every((row, i) =>
   Array.isArray(row) && row.length === 2 && row[0] === names[i] && Number.isFinite(row[1]) && Math.abs(row[1]) <= limit) ? Object.fromEntries(rows) : null
 const frictionCoordinates = rows => namedCoordinates(rows, FRICTION_NAMES, .25)
 
 function sonataSpeedValues(details, prefix) {
   return { ...namedCoordinates(details?.[prefix + ' Sonata center response'], SONATA_CENTER_NAMES, .10),
-    ...namedCoordinates(details?.[prefix + ' Sonata highway friction'], HIGHWAY_FRICTION_NAMES, .12) }
+    ...namedCoordinates(details?.[prefix + ' Sonata highway friction'], HIGHWAY_FRICTION_NAMES, .12),
+    ...namedCoordinates(details?.[prefix + ' Sonata calibration'], SONATA_CALIBRATION_NAMES, .25) }
 }
 
 export function routeAppliedValues(report) {
@@ -247,15 +255,17 @@ export function recommendationText(row, unit = null) {
   if (row.target === null) return 'No consistent suggested value'
   if (row.target === undefined) return `change ${coordinateText(row.delta)}`
   // The setting owner displays every canonical coordinate as percent, including window edges.
-  const suffix = unit ?? '%'
-  const display = value => `${coordinateText(suffix === '%' ? value * 100 : value)}${suffix === 'm/s' ? ' ' : ''}${suffix}`
+  const [factor, calibrationUnit] = SONATA_CALIBRATION[row.parameter] || []
+  const suffix = calibrationUnit ?? unit ?? '%'
+  const display = value => factor ? `${coordinateText(value * factor)} ${suffix}` : `${coordinateText(suffix === '%' ? value * 100 : value)}${suffix === 'm/s' ? ' ' : ''}${suffix}`
   return `suggested ${display(row.target)} (from ${display(row.baseline)}; change ${display(row.delta)})`
 }
 
 export function offroadCoordinateEvidence(report, name, live = false, unit = null) {
   const route = offroadView(report), row = surfaceRows(report, live).find(row => row.name === name)
   const statements = []
-  const display = value => unit === '%' ? `${coordinateText(value * 100)}%` : coordinateText(value) + (unit || '')
+  const [factor, calibrationUnit] = SONATA_CALIBRATION[name] || []
+  const display = value => factor ? `${coordinateText(value * factor)} ${calibrationUnit}` : unit === '%' ? `${coordinateText(value * 100)}%` : coordinateText(value) + (unit || '')
   if (row?.applied !== null && row?.applied !== undefined && row.applied !== 0)
     statements.push(`Auto Learn applied now: ${display(row.applied)}.`)
   const saved = route?.savedValues?.[name]

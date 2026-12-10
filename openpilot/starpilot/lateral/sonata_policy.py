@@ -16,6 +16,7 @@ from opendbc.car.hyundai.values import CAR
 from openpilot.cereal import log
 from openpilot.common.constants import ACCELERATION_DUE_TO_GRAVITY
 from openpilot.starpilot.flm import torque_stages as auto_stages
+from openpilot.starpilot.flm.selected_effects import sonata_calibration
 from openpilot.starpilot.lateral import sonata_shaping as shaping
 from openpilot.starpilot.lateral.hkg_torque_policy import HKGShapedTorquePolicy, supported_torque_cp
 from openpilot.starpilot.lateral.torque_extension import apply_turn_assist
@@ -67,7 +68,7 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     self.yield_sign = 0.0   # direction of the driver's last push
     self._apply_gains()
 
-  def _predicted_correction(self, cs, reset):
+  def _predicted_correction(self, cs, reset, delay_offset_s=0.0):
     """Use the encoder's last reported request. At high angles the request bit can drop independently."""
     torque = getattr(self.parent, 'reported_steering_torque', None)
     if (reset or torque is None or not math.isfinite(torque) or abs(torque) > 1.0 or not math.isfinite(cs.vEgo) or
@@ -79,7 +80,7 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     if not self.predictor_receiving_torque:
       self.predictor_receiving_torque = True
       self.predictor.reset(-torque, cs.vEgo)
-    correction = self.predictor.step(-torque, cs.vEgo)
+    correction = self.predictor.step(-torque, cs.vEgo, delay_offset_s)
     return shaping.predictor_weight(cs.vEgo) * correction
 
   def _apply_gains(self):
@@ -129,6 +130,8 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     parent = self.parent
     pid_log = log.ControlsState.LateralTorqueState.new_message()
     pid_log.version = 2
+    eligible = active and not (cs.steeringPressed or safety_limited or curvature_limited)
+    predictor_ms, lane_cm, midpoint_mph, width_mph = sonata_calibration(parent) if eligible else (0.0,) * 4
     curvature = self._smoothed_curvature(active, curvature, cs.vEgo)
     actual = -vm.calc_curvature(math.radians(cs.steeringAngleDeg - params.angleOffsetDeg), cs.vEgo, params.roll) * cs.vEgo**2
     # Feedback (not the log) sees the measured response plus what is still coming from torque already sent.
@@ -136,7 +139,7 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     self.released_time = 0.0 if cs.steeringPressed else self.released_time + self.dt
     # A short pressed blip (a bump jolting the column) keeps the predictor running; a real takeover resets it.
     takeover = cs.steeringPressed and self.pressed_time > shaping.SONATA_PRESS_RESET_S
-    correction = self._predicted_correction(cs, reset=not active or takeover)
+    correction = self._predicted_correction(cs, reset=not active or takeover, delay_offset_s=predictor_ms / 1000.0)
     measurement = actual + correction
     future = curvature * cs.vEgo**2
     if not active:
@@ -187,10 +190,19 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     self.previous_measurement = measurement
     lsf = (np.interp(cs.vEgo, LOW_SPEED_X, LOW_SPEED_Y) / max(cs.vEgo, MIN_SPEED)) ** 2 * shaping.SONATA_LOW_SPEED_FACTOR_SCALE
     kp = np.interp(cs.vEgo, parent.pid._k_p[0], parent.pid._k_p[1])
-    error = (setpoint - measurement) * (1 + lsf / max(kp, 1e-3))
+    lane_center = getattr(parent, 'sonata_lane_center', None)
+    lane_trim = shaping.lane_bias_accel(lane_cm, lane_center, setpoint, jerk, cs.vEgo)
+    error = (setpoint - measurement + lane_trim) * (1 + lsf / max(kp, 1e-3))
     gravity_adjusted = self._accord_feedforward(future, setpoint, cs, curvature_limited) - roll
     ff = gravity_adjusted - parent.torque_params.latAccelOffset * fade
     ff = self.feedforward_context(ff, setpoint, jerk, measurement, cs.vEgo)
+    # The native near-center taper is shared by FF and output. Curves fade out of it.
+    if midpoint_mph or width_mph:
+      taper = shaping.get_center_taper_scale(setpoint, cs.vEgo, midpoint_mph * 0.44704, width_mph * 0.44704)
+      taper_ratio = taper / shaping.get_center_taper_scale(setpoint, cs.vEgo)
+      ff *= taper_ratio
+    else:
+      taper_ratio = 1.0
     threshold, friction_scale = self.friction_context(setpoint, jerk, measurement, cs.vEgo)
     jerk_deadzone = center_chatter_friction_jerk_deadzone(cs.vEgo, setpoint, self.jerk_deadzone(setpoint, jerk, measurement, cs.vEgo))
     friction_jerk = math.copysign(max(abs(jerk) - jerk_deadzone, 0.0), jerk)
@@ -208,6 +220,8 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     )
     output = apply_turn_assist(parent, cs, vm, params, curvature, output)
     output = self.output_context(output, setpoint, jerk, measurement, cs.vEgo)
+    if taper_ratio != 1.0:
+      output = float(np.clip(output * taper_ratio, -parent.steer_max, parent.steer_max))
     tau = shaping.output_smoothing(cs.vEgo)
     if tau > 0.0 and not takeover and self.output_filter is not None:
       output = self.output_filter + (output - self.output_filter) * self.dt / (tau + self.dt)
