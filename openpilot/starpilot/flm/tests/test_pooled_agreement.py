@@ -39,6 +39,12 @@ def drive(review, number, targets, reason='recorded_candidate_requires_automatic
   value = review.result(number, windows=6, findings=0, drives=1, profile=profile)
   value['recommendations'] = [{'parameter': name, 'baseline': 0, 'target': target, 'whole_windows': 6, 'reason': reason}
                               for name, target in targets.items()]
+  candidates = [{'parameter': name, 'delta': target, 'original_windows': tuple(str(i) * 64 for i in range(1, 7))}
+                for name, target in targets.items() if name in SONATA_CALIBRATION]
+  if candidates:
+    document = review.cache.get(value['assessment_sha256'])
+    document['assessment']['observed_profile_reports'] = [{'drive_calibration_candidates': candidates}]
+    value['assessment_sha256'] = review.cache.put(document)
   return value
 
 
@@ -109,23 +115,33 @@ def test_most_supported_change_is_tried_first(review):
 class TestPooledAgreementWorker(unittest.TestCase):
   """The worker saves a pooled change only after checks pass on the newest drive's windows."""
 
-  def assessment(self, route_id, source, completed, delta):
+  def assessment(self, route_id, source, completed, delta, name):
     from openpilot.starpilot.flm.offroad_processor import CompletedAssessment
     from openpilot.starpilot.flm.offroad_route import RouteReceipt
 
     declared = trial()
     roles = declared['before']
     baseline = declared['gross_baseline']
-    proposed = {'values': values(delta), 'parameter': 'center_taper_max', 'delta': delta}
+    calibration = name in SONATA_CALIBRATION
+    active_scope = replace(scope(), controller_mode='sonata') if calibration else scope()
+    proposed = None if calibration else {'values': values(delta), 'parameter': name, 'delta': delta}
     cohort = dict(roles, cohort='2:both:center', whole_windows=6, proposal=proposed, qualification_roles=roles)
-    metadata = {'route_values': tuple(values().items()), 'route_revision': REVISION, 'controller_mode': 'starpilot', 'route_scope': scope().key()}
+    metadata = {'route_values': tuple(values().items()), 'route_revision': REVISION, 'controller_mode': active_scope.controller_mode,
+                'route_scope': active_scope.key(), 'domain': 'lateral_acceleration'}
+    if calibration:
+      baseline = [dict(row, route=route_id, segment=0, start_ns=i * 3_000_000_000 + 1, end_ns=i * 3_000_000_000 + 2_000_000_001)
+                  for i, row in enumerate(baseline)]
     group = {'original_metadata': metadata, 'original_context_sha256': 'f' * 64, 'cohorts': [cohort],
              'qualification_original_windows': baseline, 'selected_original_windows': baseline, 'tracking_source_grade': 'declared-unit-only'}
+    if calibration:
+      group['observed_original_windows'] = baseline
     cp = SimpleNamespace(carFingerprint='declared-torque-unit')
     receipt = RouteReceipt(route_id, source, (), 'a' * 64, 1, 2, completed, ())
     return CompletedAssessment(receipt, (group,), {}, cp, (), {'routeId': route_id})
 
-  def run_drives(self, deltas, *, checks_pass=True):
+  def run_drives(self, deltas, *, checks_pass=True, name='center_taper_max', matching_windows=True):
+    calibration = name in SONATA_CALIBRATION
+    active_scope = replace(scope(), controller_mode='sonata') if calibration else scope()
     def declared_checks(actual, original, ids, trial_values, root, *, permitted):
       # Declared protocol responses only, not a native qualification claim.
       return [{'window': wid, 'qualified': checks_pass, 'numerical': {'qualified': checks_pass, 'changed_frames': 1},
@@ -139,7 +155,13 @@ class TestPooledAgreementWorker(unittest.TestCase):
       params = Params(directory)
       from openpilot.starpilot.flm.offroad_worker import OffroadWorker
       for index, delta in enumerate(deltas):
-        assessment = self.assessment(f'declared-drive-{index}', '%x' % (index + 10) * 64, 10 + index, delta)
+        assessment = self.assessment(f'declared-drive-{index}', '%x' % (index + 10) * 64, 10 + index, delta, name)
+
+        def observed(ids):
+          witnesses = ids if matching_windows else tuple('abc'[i] * 64 for i in range(3))
+          return {'original_windows': ids, 'coordinate_candidates': [
+            {'parameter': 'stable:' + name, 'delta': delta, 'values': dict(values(), **{name: delta}), 'original_windows': witnesses},
+          ]}
 
         def assessed(params, root, previous, *, permitted, assessment=assessment):
           previous(assessment.cp)
@@ -150,9 +172,11 @@ class TestPooledAgreementWorker(unittest.TestCase):
           patch('openpilot.starpilot.flm.offroad_checks._original_results', new=declared_checks),
           patch('openpilot.starpilot.flm.offroad_checks.fit_training_step', new=refuse_training),
           patch('openpilot.starpilot.flm.runtime_adapter_registry.car_params_digest', return_value='a' * 64),
+          patch('openpilot.starpilot.flm.offroad_stable_bridge.StableRouteSelector',
+                return_value=SimpleNamespace(observe=observed, rows=None)),
         ):
           worker = OffroadWorker(params, directory, Path(directory) / 'cache', permitted=lambda: True,
-                                 assessor=assessed, scope_for=lambda cp, params: scope())
+                                 assessor=assessed, scope_for=lambda cp, params: active_scope)
           results.append(worker.run_once())
       saved = read_saved(params, KEY, MAX_BYTES)
     return results, saved
@@ -175,3 +199,25 @@ class TestPooledAgreementWorker(unittest.TestCase):
         self.assertFalse(any(r['configuration_changed'] for r in results))
         self.assertNotEqual(results[-1]['reason'], 'pooled_agreement_trial_configured_for_next_drive')
         self.assertEqual(saved, (None, True))
+
+
+@pytest.mark.parametrize('name', SONATA_CALIBRATION)
+def test_route_calibration_can_save_without_an_unrelated_proposal(name):
+  results, (raw, readable) = TestPooledAgreementWorker().run_drives([.005, .005], name=name)
+  assert not results[0]['configuration_changed']
+  assert results[1]['reason'] == 'pooled_agreement_trial_configured_for_next_drive'
+  assert results[1]['configuration_changed'] and readable
+  row = decode(raw)[NAMESPACE][replace(scope(), controller_mode='sonata').key()]
+  assert row['state'] == 'ready_for_next_drive'
+  assert {key: value for key, value in row['values'].items() if value} == {name: pytest.approx(.005)}
+
+
+@pytest.mark.parametrize('checks_pass,matching_windows,deltas', [
+  (False, True, [.005, .005]), (True, False, [.005, .005]), (True, True, [.005, -.005]),
+])
+def test_route_calibration_still_requires_agreement_and_relevant_native_checks(checks_pass, matching_windows, deltas):
+  results, saved = TestPooledAgreementWorker().run_drives(
+    deltas, name='sonata_highway_midpoint', checks_pass=checks_pass, matching_windows=matching_windows,
+  )
+  assert not any(result['configuration_changed'] for result in results)
+  assert saved == (None, True)

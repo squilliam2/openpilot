@@ -1114,9 +1114,11 @@ what it shows now, and lists every one that is gone with the reason (`dropped_fi
 Galaxy shows the reason on the setting's own panel, on the speed-curve point, and in a "no longer shown" list on the
 review. Findings held by the 25% limit keep their own card. A malformed section is left out on its own.
 
-The five "new adjustments" in the Dec 9 starting-values file (high-speed centering transition, near-center
-correction by speed, extra turn-entry boost and curve-exit release, steering-response delay compensation,
-lane-bias correction) are not implemented on any branch: Auto Learn does not tune them yet.
+The Dec 9 starting-values file proposed five tuning areas. On chat, Auto Learn can adjust sixteen near-center
+speed points and the four Sonata calibration settings for response delay, lane bias, and the highway midpoint
+and blend width. Turn entry and curve exit use the existing left and right turn-in boost and unwind settings.
+A calibration finding supported by multiple complete drives can start a trial after native replay checks on a
+matching cohort from the current drive, even when that drive has no separate steering proposal.
 
 ## Dec 10: review of Codex's Sonata calibration (chat 8f38ff4af), five fixes
 

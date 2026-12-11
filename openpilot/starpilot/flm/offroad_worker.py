@@ -19,12 +19,12 @@ from openpilot.starpilot.flm.learned_lifecycle import decode
 from openpilot.starpilot.flm.offroad_cache import AssessmentCache, MAX_CHECKPOINTS, trial_origin, trial_document
 from openpilot.starpilot.flm.offroad_checks import qualify
 from openpilot.starpilot.flm.offroad_processor import analyze_latest, CompletedAssessment
-from openpilot.starpilot.flm.offroad_route import latest_route, logger_marker, route_inventory, source_revisions, RouteInputError, LOCAL_ID
+from openpilot.starpilot.flm.offroad_route import latest_route, logger_marker, route_inventory, source_revisions, RouteInputError, RouteReceipt, LOCAL_ID
 from openpilot.starpilot.flm.offroad_runtime import current_configuration as _current_configuration, VehicleIdentityUnavailable
 from openpilot.starpilot.flm.offroad_store import BOUNDED_HIGHWAY, RouteScope, RouteStorage, KEY, MAX_BYTES, MAX_ROUTE_STEP, NAMESPACE, active_route_row
 from openpilot.starpilot.flm.offroad_surface import (
   BASE_ROUTE_NAMES, REVISION, SONATA_REVISION, SONATA_SPEED_ROUTE_NAMES, SONATA_CALIBRATION_REVISION,
-  current_revision, revision_for_manual, route_values,
+  SONATA_CALIBRATION, current_revision, revision_for_manual, route_values,
 )
 from openpilot.starpilot.flm.offroad_tracking import TrackingEstimate, compare_observed
 from openpilot.starpilot.saved_source import read_saved
@@ -424,6 +424,15 @@ def observed_profile_reports(assessment, root, current, scope, params, *, select
     if observed:
       proof = source_selector.observe(tuple(w['identity'] for w in observed))
       selector.rows = source_selector.rows
+      if scope.controller_mode == 'sonata' and baseline == current and type(assessment.receipt) is RouteReceipt:
+        own = tuple(w['identity'] for w in observed if w['route'] == assessment.receipt.route_id)
+        if len(own) >= 3:
+          own_proof = proof if len(own) == len(observed) else source_selector.observe(own)
+          proof['drive_calibration_candidates'] = [
+            {'parameter': name, 'delta': candidate['delta'], 'original_windows': candidate['original_windows']}
+            for candidate in own_proof['coordinate_candidates']
+            if (name := candidate['parameter'].removeprefix('stable:')) in SONATA_CALIBRATION
+          ]
       reports.append(dict(proof, source_baseline=baseline))
   return reports
 
@@ -628,7 +637,18 @@ def newer_original_refusal(cache, receipt, scope, values):
   return None
 
 
-def recent_findings(cache, results, display):
+def drive_calibration_support(report, name, delta):
+  """Return same-drive candidates only when their directions agree."""
+  candidates = [
+    candidate for proof in report.get('observed_profile_reports', ())
+    for candidate in proof.get('drive_calibration_candidates', ()) if candidate['parameter'] == name
+  ]
+  if any(candidate['delta'] * delta <= 0 for candidate in candidates):
+    return []
+  return candidates
+
+
+def recent_findings(cache, results, display, *, automatic_calibration=False):
   """Keep compatible provisional findings; never merge save decisions or evidence counts."""
   from openpilot.starpilot.flm.offroad_surface import route_bounds, route_values
   from openpilot.starpilot.flm.review_settings import same_review_controller
@@ -799,6 +819,16 @@ def recent_findings(cache, results, display):
       ):
         per_source[name] = (None, row, origin, origin_route, origin_partial)
         continue
+      if automatic_calibration and name in SONATA_CALIBRATION:
+        # A pooled observation or a partial recording can appear in review,
+        # but cannot cast an independent positive calibration vote.
+        if origin_partial or type(target) not in (float, int):
+          continue
+        delta = target - current[name]
+        support = drive_calibration_support(cache.get(origin['assessment_sha256'])['assessment'], name, delta)
+        if not support:
+          continue
+        target = current[name] + math.copysign(min(abs(delta), *(abs(candidate['delta']) for candidate in support)), delta)
       low, high = route_bounds(name)
       if (type(target) not in (int, float) or not math.isfinite(target) or not low <= target <= high
           or not 1e-12 < abs(target - current[name]) <= MAX_ROUTE_STEP + 1e-12
@@ -930,7 +960,7 @@ def pooled_agreement_proposals(cache, display, results, current, locked, scope, 
   from openpilot.starpilot.flm.offroad_coordinate_policy import offsets_for
   from openpilot.starpilot.flm.offroad_surface import route_bounds
 
-  pooled = recent_findings(cache, results, display)
+  pooled = recent_findings(cache, results, display, automatic_calibration=True)
   overall = pooled.get('overall_review')
   if type(overall) is not dict or type(overall.get('coordinates')) is not list:
     return []
@@ -964,6 +994,33 @@ def pooled_agreement_proposals(cache, display, results, current, locked, scope, 
       'values': values, 'parameter': 'stable:' + name, 'delta': target - current[name], 'policy': POOLED_POLICY, 'drives': max(up, down),
     }))
   return [proposal for *_, proposal in sorted(found, key=lambda item: item[:2])]
+
+
+def calibration_guard(assessment, witnesses, current, scope, params):
+  """Freeze one matching current-drive cohort before inspecting native checks."""
+  best = None
+  rank = None
+  for group in assessment.groups:
+    metadata = group['original_metadata']
+    if (_recorded_values(metadata) != current or metadata['controller_mode'] != scope.controller_mode
+        or recorded_source_contract(assessment.cp, metadata, scope, params) is None):
+      continue
+    for cohort in group['cohorts']:
+      roles = cohort.get('qualification_roles', cohort)
+      if any(not 3 <= len(data.get(role, {}).get('windows', ())) <= 12
+             for data in (cohort, roles) for role in ('training', 'heldout')):
+        continue
+      support = sum(len(witnesses.intersection(cohort[role]['windows'])) for role in ('training', 'heldout'))
+      if not support:
+        continue
+      ids = tuple(wid for role in ('training', 'heldout') for wid in roles[role]['windows'])
+      spans = _input_spans(group, cohort, ids)
+      if len(spans) != len(ids) or {span[0] for span in spans} != {assessment.receipt.route_id}:
+        continue
+      priority = (-support, cohort['cohort'], group['original_context_sha256'])
+      if rank is None or priority < rank:
+        best, rank = (group, cohort), priority
+  return best
 
 
 def reported_checkpoint(cache, results):
@@ -1767,7 +1824,8 @@ class OffroadWorker:
                      for name, _ in qualification_summary(checked)['refusals']):
                 report['refused_parameters'] = [name for name in NAMES if proposal['values'][name] != current[name]]
             break
-      if not saved and status == 'collecting' and choices:
+      calibration_proofs = any(p.get('drive_calibration_candidates') for p in report.get('observed_profile_reports', ()))
+      if not saved and status == 'collecting' and (choices or calibration_proofs):
         # Overall review: when two or more independent drives (this one included) agree on a change and none
         # disagrees, try it automatically. It still needs the controller/encoder checks on this drive's windows,
         # and the next drive compares the same windows and rolls it back if tracking got worse.
@@ -1782,13 +1840,29 @@ class OffroadWorker:
                    'recommendations': [r for r in recorded['recommendations'] if r['parameter'] not in locked],
                    'assessment_sha256': self.cache.put({'kind': 'completed_assessment', 'assessment': report})}
         history = [r['result'].get('pending_review', r['result']) for r in self.cache.checkpoints()]
-        for proposal in pooled_agreement_proposals(self.cache, display, [display, *history], current, locked, scope, tune_rate().route_step):
+        for proposal in pooled_agreement_proposals(
+          self.cache, display, [display, *history], current, locked, scope, tune_rate().route_step,
+        ):
           if (rejected_trial_change(self.cache, trial_row, proposal)
               or newer_original_refusal(self.cache, assessment.receipt, scope, proposal['values']) is not None):
             continue
-          for group, cohort in guards[:POOLED_MAX_GUARD_COHORTS]:
-            checked = self.checker(assessment, group, cohort, proposal['values'], self.root, permitted=self.permitted)
+          name = proposal['parameter'].removeprefix('stable:')
+          guard_assessment = actual_drive if name in SONATA_CALIBRATION else assessment
+          if name in SONATA_CALIBRATION:
+            support = drive_calibration_support(report, name, proposal['delta'])
+            witnesses = {wid for candidate in support for wid in candidate['original_windows']}
+            guard = calibration_guard(actual_drive, witnesses, current, scope, self.params)
+            qualified_guards = () if guard is None else (guard,)
+          else:
+            qualified_guards = guards[:POOLED_MAX_GUARD_COHORTS]
+          for group, cohort in qualified_guards:
+            checked = self.checker(guard_assessment, group, cohort, proposal['values'], self.root, permitted=self.permitted)
             if not checked['qualified']:
+              if name in SONATA_CALIBRATION:
+                report['all_original_window_checks'] = checked
+                report['refused_parameters'] = [name]
+                offered = {'values': proposal['values'], 'parameter': proposal['parameter'], 'delta': proposal['delta']}
+                reason = 'original_controller_or_registered_encoder_check_refused'
               continue
             report['all_original_window_checks'] = checked
             report['pooled_agreement'] = {'parameter': proposal['parameter'], 'drives': proposal['drives'], 'cohort': cohort['cohort']}
@@ -1796,7 +1870,7 @@ class OffroadWorker:
             status, reason = 'ready_for_next_drive', 'pooled_agreement_trial_configured_for_next_drive'
             offered = {'values': proposal['values'], 'parameter': proposal['parameter'], 'delta': proposal['delta']}
             break
-          if saved:
+          if saved or (qualified_guards and name in SONATA_CALIBRATION):
             break
       parameter = offered['parameter'] if offered is not None else None
       if not saved and offered is not None and isinstance(parameter, str) and parameter.startswith('stable:'):

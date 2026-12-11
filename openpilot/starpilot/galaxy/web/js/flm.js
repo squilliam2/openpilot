@@ -191,7 +191,7 @@ export const FlmPage = {
       }
       if (this.sonataSpeedSettings || this.review?.manual?.some(row => SONATA_CALIBRATION_NAMES.includes(row.parameter))) {
         groups.push({ id: 'sonata-calibration', label: 'Sonata calibration', icon: 'bi-sliders', names: SONATA_CALIBRATION_NAMES,
-          description: 'Offsets from the existing predictor delay and highway transition, plus a small two-line lane bias correction.' })
+          description: 'Auto Learn can adjust steering delay, lane bias, and the highway centering transition after compatible drives agree and pass replay checks. You can also edit these settings while parked.' })
       }
       groups.push({ id: 'friction', label: 'Small corrections by speed', icon: 'bi-bezier2',
         description: this.sonataSpeedSettings ? 'Edit the five original curve points and two highway offsets. The offsets add to the highway point.' :
