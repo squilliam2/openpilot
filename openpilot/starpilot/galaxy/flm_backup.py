@@ -23,7 +23,8 @@ from openpilot.starpilot.saved_document import commit_exact
 from openpilot.starpilot.saved_source import read_saved
 
 FORMAT = 'starpilot-flm-tune'
-MAX_BYTES = 64 * 1024
+# A full saved Auto Learn store (128 KiB since the Sonata turn points) plus the manual tune and recovery fields.
+MAX_BYTES = STORE_MAX + 64 * 1024
 PREFIX = 'torque:surface:'
 TIMESTAMPS = ('source_start_ns', 'source_end_ns', 'completed_wall_ns')
 

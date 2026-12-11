@@ -1846,7 +1846,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
       except ValueError:
         size = -1
       max_size = (256 * 1024 if path == '/api/settings/restore' else 320 * 1024 if path == '/api/navigation/phone-trip' else
-                  66 * 1024 if path == '/api/settings/flm-backup/preview' else 17408 if path in ('/api/ui/layout', '/api/ui/layout/preview') else 4096)
+                  194 * 1024 if path == '/api/settings/flm-backup/preview' else 17408 if path in ('/api/ui/layout', '/api/ui/layout/preview') else 4096)
       if not 0 < size <= max_size:
         self.json(413, {'error': 'Invalid request size'})
         return

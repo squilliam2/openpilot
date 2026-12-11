@@ -86,6 +86,25 @@ class FlmBackupTest(unittest.TestCase):
     self.assertNotIn('applied', result)
     self.assertEqual(self.stored(), self.raw)
 
+  def test_a_full_saved_store_still_exports_and_imports(self):
+    # Review (Dec 10): the store grew to 128 KiB with the Sonata turn points, but backups stayed capped at 64 KiB.
+    from openpilot.starpilot.flm.learned_lifecycle import MAX_BYTES as STORE_MAX
+    from openpilot.starpilot.flm.offroad_store import MAX_SCOPES
+    from openpilot.starpilot.flm.offroad_surface import SONATA_TURN_NAMES
+    raw = None
+    for index in range(MAX_SCOPES):
+      scope = replace(self.scope, controller_mode='sonata', reset_generation=str(index + 1))
+      values = dict(self.row['values'], **{name: (index + 1) * .0003 + i * 1e-17 for i, name in enumerate(SONATA_TURN_NAMES)})
+      raw = remember(raw, dict(self.row, scope=scope.document(), values=values, route_sha256s=[str(index) * 64, 'abcdef89'[index] * 64],
+                               analysis_sha256='%x' % index * 64))
+    self.assertLessEqual(len(raw), STORE_MAX)
+    self.params.put(KEY, raw, block=True)
+    backup = self.owner.export()
+    size = len(json.dumps(backup, allow_nan=False).encode())
+    self.assertGreater(size, 64 * 1024)  # over the old cap
+    self.assertEqual(len(backup['learned']), MAX_SCOPES)
+    self.owner._validate(json.loads(json.dumps(backup)))
+
   def test_browser_transport_preserves_exact_provenance_and_rejects_numeric_substitutions(self):
     backup = self.owner.export()
     transported = json.loads(json.dumps(backup))
@@ -374,7 +393,7 @@ class FlmBackupTest(unittest.TestCase):
     self.assertEqual(status, 200)
     self.assertTrue(result['complete'])
     self.assertEqual(result['restored'], 0)
-    self.assertEqual(request(endpoint, {'backup': 'x' * (67 * 1024), 'mode': 'learned'}, cookie)[0], 413)
+    self.assertEqual(request(endpoint, {'backup': 'x' * (195 * 1024), 'mode': 'learned'}, cookie)[0], 413)
     self.assertEqual(self.stored(), self.raw)
 
 

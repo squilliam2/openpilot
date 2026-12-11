@@ -2,7 +2,7 @@ import { GxDialog } from './dialog.js'
 import { GxNotice } from './notice.js'
 import { requestJson } from './startup.js'
 
-export const MAX_TUNE_BYTES = 64 * 1024
+export const MAX_TUNE_BYTES = 192 * 1024  // matches flm_backup.MAX_BYTES
 export function parseTune(text) {
   if (new TextEncoder().encode(text).length > MAX_TUNE_BYTES) throw new Error('Tune backup is too large.')
   let value

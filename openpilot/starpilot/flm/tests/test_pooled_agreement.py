@@ -300,3 +300,54 @@ def test_carried_completed_review_retains_its_original_type_after_a_truncated_dr
   found = proposals(review, [tail])
   assert len(found) == 1 and found[0]['drives'] == 2
   assert found[0]['delta'] == pytest.approx(.005)
+
+
+def test_a_refused_sonata_point_does_not_block_the_next_agreed_change():
+  # Review (Dec 10): one refused calibration or turn-point trial ended the search, so a lower-ranked agreed
+  # change that passes its own checks was never tried on that drive.
+  calibration, other = 'sonata_highway_midpoint', 'center_taper_max'
+  harness = TestPooledAgreementWorker()
+  assessment = harness.assessment('declared-drive-0', 'a1' * 32, 10, .005, calibration)
+  group = assessment.groups[0]
+  cohort = group['cohorts'][0]
+  cohort['proposal'] = {'values': values(.005), 'parameter': other, 'delta': .005}
+  active_scope = replace(scope(), controller_mode='sonata')
+  pooled = [
+    {'values': dict(ZERO, **{calibration: .005}), 'parameter': 'stable:' + calibration, 'delta': .005, 'policy': 'pooled', 'drives': 3},
+    {'values': dict(ZERO, **{other: .005}), 'parameter': 'stable:' + other, 'delta': .005, 'policy': 'pooled', 'drives': 2},
+  ]
+  tried = []
+
+  def declared_checks(actual, original, ids, trial_values, root, *, permitted):
+    tried.append(next(name for name in (calibration, other) if trial_values[name]))
+    passed = trial_values[calibration] == 0  # declared: the calibration point fails its replay checks
+    return [{'window': wid, 'qualified': passed, 'numerical': {'qualified': passed, 'changed_frames': 1},
+             'registered_encoder': {'qualified': passed, 'candidate_changed_emissions': 1}} for wid in ids]
+
+  def assessed(params, root, previous, *, permitted):
+    previous(assessment.cp)
+    return assessment
+
+  with tempfile.TemporaryDirectory() as directory:
+    params = Params(directory)
+    from openpilot.starpilot.flm.offroad_worker import OffroadWorker
+    with (
+      patch('openpilot.starpilot.flm.offroad_worker.latest_route', return_value={'routeId': assessment.receipt.route_id}),
+      patch('openpilot.starpilot.flm.offroad_checks._original_results', new=declared_checks),
+      patch('openpilot.starpilot.flm.offroad_checks.fit_training_step', new=lambda *args, **kwargs: (None, {'declared_training_refusal': True})),
+      patch('openpilot.starpilot.flm.runtime_adapter_registry.car_params_digest', return_value='a' * 64),
+      patch('openpilot.starpilot.flm.offroad_stable_bridge.StableRouteSelector',
+            return_value=SimpleNamespace(observe=lambda ids: {'original_windows': ids, 'coordinate_candidates': []},
+                                         propose=lambda *args: (None, {}), rows=None)),
+      patch('openpilot.starpilot.flm.offroad_worker.pooled_agreement_proposals', return_value=pooled),
+      patch('openpilot.starpilot.flm.offroad_worker.drive_coordinate_support', return_value=[{'original_windows': ['w' * 64]}]),
+      patch('openpilot.starpilot.flm.offroad_worker.coordinate_guard', return_value=(group, cohort)),
+    ):
+      worker = OffroadWorker(params, directory, Path(directory) / 'cache', permitted=lambda: True,
+                             assessor=assessed, scope_for=lambda cp, params: active_scope)
+      result = worker.run_once()
+    raw, readable = read_saved(params, KEY, MAX_BYTES)
+  assert calibration in tried and tried[-1] == other, tried
+  assert result['reason'] == 'pooled_agreement_trial_configured_for_next_drive', result['reason']
+  row = decode(raw)[NAMESPACE][active_scope.key()]
+  assert {key: value for key, value in row['values'].items() if value} == {other: pytest.approx(.005)}

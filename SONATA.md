@@ -1144,3 +1144,12 @@ returns to its bounded prior. A later automatic save preserves the original hist
 
 Review of that change (Dec 10): Galaxy's diagnostics report read the preserved history strictly, so the very
 document kept above made its saved-history section "unavailable". It now reads history the same way the store does.
+
+## Dec 10: review of Codex's turn-speed and truncated-tail commits (b08e03456, 14377ab28, 382a11010), two fixes
+
+1. A refused Sonata calibration or turn-point trial ended the overall-review search for that drive, so a
+   lower-ranked agreed change that passes its own checks was never tried. The refusal stays in the report and the
+   next agreed change is now tried (test_pooled_agreement).
+2. The saved Auto Learn store grew from 32 KiB to 128 KiB with the 32 turn points, but Galaxy's tune backup stayed
+   capped at 64 KiB in flm_backup.py, the server's upload limit and flm-backup.js. A store with several saved setups
+   could not be backed up or restored. The cap is now the store size plus 64 KiB everywhere (test_flm_backup).

@@ -1921,7 +1921,8 @@ class OffroadWorker:
             status, reason = 'ready_for_next_drive', 'pooled_agreement_trial_configured_for_next_drive'
             offered = {'values': proposal['values'], 'parameter': proposal['parameter'], 'delta': proposal['delta']}
             break
-          if saved or (qualified_guards and name in SONATA_POOLED_NAMES):
+          # A refused Sonata point keeps its refusal in the report, but the next agreed change is still tried.
+          if saved:
             break
       parameter = offered['parameter'] if offered is not None else None
       if not saved and offered is not None and isinstance(parameter, str) and parameter.startswith('stable:'):
