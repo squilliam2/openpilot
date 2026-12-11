@@ -175,20 +175,50 @@ class TestFindingAcceptance(unittest.TestCase):
           self.accept()
         self.assertEqual(self.raw(), before)
 
-  def test_acceptance_does_not_restart_a_used_unreviewed_automatic_trial(self):
-    from openpilot.starpilot.flm.offroad_store import KEY, remember
+  def test_acceptance_replaces_a_pending_trial_and_keeps_its_history(self):
+    from openpilot.starpilot.flm.offroad_store import KEY, NAMESPACE, active_route_row
+    from openpilot.starpilot.flm.learned_lifecycle import encode
+    from openpilot.starpilot.galaxy.flm_acceptance import current_scope
 
-    pending = remember(None, dict(self.fixture.row, state='ready_for_next_drive'))
+    row = dict(self.fixture.row, state='ready_for_next_drive',
+               previous=dict(self.fixture.row['previous'], friction_threshold_mid=.0036))
+    pending = encode({'version': 3, 'profiles': {}, 'fullSurfaces': {}, NAMESPACE: {self.fixture.scope.key(): row}})
     self.params.put(KEY, pending, block=True)
-    for started in (False, True):
-      with self.subTest(started=started):
-        if started:
-          self.assertTrue(self.cache.claim_trial(self.fixture.row['analysis_sha256'], 'a' * 32))
-        before = self.raw()
-        with self.assertRaisesRegex(ValueError, 'next-drive review'):
-          self.accept()
-        self.assertEqual(self.raw(), before)
-        self.assertEqual(self.fixture.stored(), pending)
+    self.assertTrue(self.cache.claim_trial(row['analysis_sha256'], 'a' * 32))
+    self.report['current']['details']['Recorded coordinate recommendations'].append(
+      ['unwind_taper_right', 0., .005, 6, 'recorded_provisional_suggestion'])
+    self.accept()
+    self.accept('unwind_taper_right')
+    manual = selected_manual(self.cp, self.params)
+    values = dict(manual.values)
+    self.assertEqual((values['ff_gain_left'], values['unwind_taper_right']), (.005, .005))
+    self.assertEqual(values['friction_threshold_mid'], .0036)
+    self.assertEqual(values['friction_threshold_highway'], 0.)
+    self.assertEqual(manual.locked, ())
+    self.assertEqual(self.fixture.stored(), pending)
+    self.assertIsNone(active_route_row(pending, current_scope(self.cp, self.params))[0])
+    self.assertFalse(self.cache.claim_trial(row['analysis_sha256'], 'b' * 32))
+
+  def test_accepting_the_already_authored_value_also_replaces_the_trial(self):
+    from openpilot.starpilot.flm.offroad_store import KEY, NAMESPACE, active_route_row
+    from openpilot.starpilot.flm.learned_lifecycle import encode
+    from openpilot.starpilot.galaxy.flm_acceptance import current_scope
+
+    self.accept()
+    previous = selected_manual(self.cp, self.params)
+    scope = current_scope(self.cp, self.params)
+    values = self.fixture.row['previous'] | dict(previous.values)
+    row = dict(self.fixture.row, scope=scope.document(), state='ready_for_next_drive',
+               previous=values, values=dict(values, ff_gain_left=.01))
+    pending = encode({'version': 3, 'profiles': {}, 'fullSurfaces': {}, NAMESPACE: {scope.key(): row}})
+    self.params.put(KEY, pending, block=True)
+    self.report['current']['details']['Recorded coordinate recommendations'][0][1] = .01
+    self.accept()
+    final = selected_manual(self.cp, self.params)
+    self.assertEqual(final.values, previous.values)
+    self.assertNotEqual(final.acceptance_epoch, previous.acceptance_epoch)
+    self.assertEqual(self.fixture.stored(), pending)
+    self.assertIsNone(active_route_row(pending, current_scope(self.cp, self.params))[0])
 
   def test_pending_review_without_torque_tuning_is_unavailable(self):
     from openpilot.starpilot.flm.review_settings import review_settings

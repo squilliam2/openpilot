@@ -307,13 +307,21 @@ class SelfdriveD:
     elif self.CP.passive:
       self.events.add(EventName.dashcamMode, static=True)
 
+  def manager_process_failures(self) -> frozenset[str]:
+    state = self.sm['managerState']
+    cached = getattr(self, '_manager_process_health', None)
+    # SubMaster replaces the reader on every received manager snapshot.
+    if cached is None or cached[0] is not state:
+      cached = self._manager_process_health = (state, frozenset(driving_process_failures(state.processes)))
+    return cached[1]
+
   def update_process_health(self) -> bool:
-    not_running = driving_process_failures(self.sm['managerState'].processes) - {'ui'}
+    not_running = set(self.manager_process_failures() - {'ui'})
     if self.sm.recv_frame['managerState'] and not_running:
       if not_running != self.not_running_prev:
         cloudlog.event("process_not_running", not_running=not_running, error=True)
       self.not_running_prev = not_running
-      self.events.add(EventName.radarFault if set(not_running) == {"radard"} else EventName.processNotRunning)
+      self.events.add(EventName.radarFault if not_running == {"radard"} else EventName.processNotRunning)
       return True
     return False
 
@@ -959,9 +967,11 @@ class SelfdriveD:
   def ford_source_deadline_supported(self):
     from opendbc.car.ford.aol import profile_word, qualified
     from opendbc.car.ford.values import CAR
-    return (qualified(self.CP, marked_only=True) and
-            self.CP.carFingerprint == CAR.FORD_MUSTANG_MACH_E_MK1 and
-            len(self.CP.safetyConfigs) == 1 and profile_word(self.CP.safetyConfigs[0].safetyParam) in (2, 3))
+    cp = self.CP
+    supported = (cp.carFingerprint == CAR.FORD_MUSTANG_MACH_E_MK1 or
+                 cp.carFingerprint == CAR.FORD_F_150_LIGHTNING_MK1 and cp.openpilotLongitudinalControl)
+    return (supported and len(cp.safetyConfigs) == 1 and profile_word(cp.safetyConfigs[0].safetyParam) in (2, 3) and
+            qualified(cp, marked_only=True))
 
   def source_deadline_deferral_supported(self):
     from openpilot.starpilot.car.hyundai.aol import source_deadline_supported
@@ -1066,7 +1076,7 @@ class SelfdriveD:
         self.sm['deviceMotion'].inputsOK is False or self.sm['deviceMotion'].posenetOK is False or
         self.sm.seen['vehicleParameters'] and not self.sm['vehicleParameters'].valid or
         any(self.sm['radarState'].radarErrors.to_dict().values()) or
-        driving_process_failures(self.sm['managerState'].processes)):
+        self.manager_process_failures()):
       return 0
     session, source, published, deadline, producer, epoch, lateral, longitudinal, active_lateral, active_longitudinal = proof
     ordinary = bool(active_longitudinal and self.enabled and self.active)
@@ -1634,7 +1644,8 @@ class SelfdriveD:
           self.state_machine.current_alert_types.remove(ET.ENABLE)
         if self.aol_availability_ordinary_warning and ET.SOFT_DISABLE not in self.state_machine.current_alert_types:
           self.state_machine.current_alert_types.append(ET.SOFT_DISABLE)
-        self.aol_axis_decision = AxisDecision(desired_lateral=True, native_acknowledged=True)
+        granted = healthy.requestedLateral and healthy.lateralAllowed
+        self.aol_axis_decision = AxisDecision(desired_lateral=granted, native_acknowledged=granted)
         if ET.WARNING not in self.state_machine.current_alert_types:
           self.state_machine.current_alert_types.append(ET.WARNING)
         return
@@ -2123,8 +2134,9 @@ class SelfdriveD:
       model_ready=bool(self.sm.all_checks(['modelV2', 'extrinsicsCalibration']) and
                        self.sm['extrinsicsCalibration'].calStatus == log.ExtrinsicsCalibration.Status.calibrated),
       no_entry=aol_no_entry(lateral_events, CS, paddle_only_cancel=self.nostalgia_paddle_cancel,
-                           allow_lateral_cancel=bool(intent is not None and intent.allowedLatch and intent.optionalSetRelease
-                                                     and ev6_aol_qualified(self.CP, marked_only=True)) or
+                           allow_lateral_cancel=EventName.buttonCancel in lateral_events and (
+                             (intent is not None and intent.allowedLatch and intent.optionalSetRelease and
+                              ev6_aol_qualified(self.CP, marked_only=True)) or
                              physical_cancel_lateral_allowed(self.CP, CS, intent, native,
                                source_ns=getattr(self, 'aol_car_state_log_ns', 0), now_ns=now_ns) or
                              hkg_cancel_lateral_allowed(self.CP, CS, intent, native,
@@ -2152,7 +2164,7 @@ class SelfdriveD:
                              chrysler_cancel_lateral_allowed(self.CP, CS, intent, native,
                                settings=self.aol_settings, previous=getattr(self, 'aol_axis_decision', None),
                                source_ns=getattr(self, 'aol_car_state_log_ns', 0), now_ns=now_ns,
-                               axis_session_id=getattr(self, 'aol_session_id', '')),
+                               axis_session_id=getattr(self, 'aol_session_id', ''))),
                            cruise_main_required=getattr(self, 'aol_cruise_main_required', True),
                            allow_below_engage_speed=honda_below_entry_speed or gm_below_entry_speed or bool((is_volt_ascm_longitudinal(self.CP) or
                                                         stock_ascm_independent_lateral(self.CP) or
@@ -2319,7 +2331,9 @@ class SelfdriveD:
     # Ioniq6 also checks the physical brake before its separately published host sample.
     # Retain only its already granted LAT; all proof, health and LONG withdrawal gates remain.
     # The exact vehicle policies and all proof/health checks above remain required.
+    from openpilot.starpilot.car.tesla.aol import native_long_withdrawal_supported as tesla_long_withdrawal_supported
     return bool(ordinary_ford or honda_aol_qualified(self.CP, marked_only=True) or
+                self.CP.brand == 'tesla' and tesla_long_withdrawal_supported(self.CP, CS) or
                 gm_native_accepts_cp(self.CP, native.safetyModel, native.safetyParam) or
                 early_native_long_withdrawal_supported(self.CP) or
                 toyota_longitudinal or
@@ -2619,7 +2633,9 @@ class SelfdriveD:
       if self.aol_ordinary_source_pause:
         self.aol_axis_decision = self.ordinary_source_withdrawal()
       elif availability:
-        self.aol_axis_decision = AxisDecision() if stopped_availability else AxisDecision(desired_lateral=True, native_acknowledged=True)
+        granted = bool(not stopped_availability and healthy_native is not None and
+                       healthy_native.requestedLateral and healthy_native.lateralAllowed)
+        self.aol_axis_decision = AxisDecision(desired_lateral=granted, native_acknowledged=granted)
       elif getattr(self, 'aol_availability_long_inhibit', False):
         decision = self.aol_axis_decision
         self.aol_axis_decision = AxisDecision(desired_lateral=decision.desired_lateral,

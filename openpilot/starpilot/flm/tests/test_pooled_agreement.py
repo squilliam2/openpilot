@@ -169,7 +169,7 @@ class TestPooledAgreementWorker(unittest.TestCase):
         assessment = self.assessment(f'declared-drive-{index}', '%x' % (index + 10) * 64, 10 + index, delta, name,
                                      incomplete=incomplete, copy_prefix=copy_prefix)
 
-        def observed(ids):
+        def observed(ids, delta=delta):
           witnesses = ids if matching_windows else tuple('abc'[i] * 64 for i in range(3))
           return {'original_windows': ids, 'coordinate_candidates': [
             {'parameter': 'stable:' + name, 'delta': delta, 'values': dict(values(), **{name: delta}), 'original_windows': witnesses},
@@ -305,7 +305,7 @@ def test_carried_completed_review_retains_its_original_type_after_a_truncated_dr
 def test_a_refused_sonata_point_does_not_block_the_next_agreed_change():
   # Review (Dec 10): one refused calibration or turn-point trial ended the search, so a lower-ranked agreed
   # change that passes its own checks was never tried on that drive.
-  calibration, other = 'sonata_highway_midpoint', 'center_taper_max'
+  calibration, delay, other = 'sonata_highway_midpoint', 'sonata_predictor_delay', 'center_taper_max'
   harness = TestPooledAgreementWorker()
   assessment = harness.assessment('declared-drive-0', 'a1' * 32, 10, .005, calibration)
   group = assessment.groups[0]
@@ -314,13 +314,14 @@ def test_a_refused_sonata_point_does_not_block_the_next_agreed_change():
   active_scope = replace(scope(), controller_mode='sonata')
   pooled = [
     {'values': dict(ZERO, **{calibration: .005}), 'parameter': 'stable:' + calibration, 'delta': .005, 'policy': 'pooled', 'drives': 3},
+    {'values': dict(ZERO, **{delay: .005}), 'parameter': 'stable:' + delay, 'delta': .005, 'policy': 'pooled', 'drives': 2},
     {'values': dict(ZERO, **{other: .005}), 'parameter': 'stable:' + other, 'delta': .005, 'policy': 'pooled', 'drives': 2},
   ]
   tried = []
 
   def declared_checks(actual, original, ids, trial_values, root, *, permitted):
-    tried.append(next(name for name in (calibration, other) if trial_values[name]))
-    passed = trial_values[calibration] == 0  # declared: the calibration point fails its replay checks
+    tried.append(next(name for name in (calibration, delay, other) if trial_values[name]))
+    passed = trial_values[calibration] == trial_values[delay] == 0
     return [{'window': wid, 'qualified': passed, 'numerical': {'qualified': passed, 'changed_frames': 1},
              'registered_encoder': {'qualified': passed, 'candidate_changed_emissions': 1}} for wid in ids]
 
@@ -346,8 +347,10 @@ def test_a_refused_sonata_point_does_not_block_the_next_agreed_change():
       worker = OffroadWorker(params, directory, Path(directory) / 'cache', permitted=lambda: True,
                              assessor=assessed, scope_for=lambda cp, params: active_scope)
       result = worker.run_once()
+      report = worker.cache.get(result['assessment_sha256'])['assessment']
     raw, readable = read_saved(params, KEY, MAX_BYTES)
-  assert calibration in tried and tried[-1] == other, tried
+  assert tried[-3:] == [calibration, delay, other], tried
+  assert report['refused_parameters'] == [calibration, delay]
   assert result['reason'] == 'pooled_agreement_trial_configured_for_next_drive', result['reason']
   row = decode(raw)[NAMESPACE][active_scope.key()]
   assert {key: value for key, value in row['values'].items() if value} == {other: pytest.approx(.005)}

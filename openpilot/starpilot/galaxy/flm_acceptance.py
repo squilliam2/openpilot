@@ -2,6 +2,7 @@
 from dataclasses import replace
 import math
 import re
+from secrets import token_hex
 
 from openpilot.starpilot.flm.manual_coordinates import ManualCoordinates, context, selected_manual
 from openpilot.starpilot.flm.review_settings import review_settings, same_review_controller
@@ -90,7 +91,7 @@ def accept_finding(settings, reports, payload, *, authorized):
       raise ValueError('Park with the current vehicle connected before accepting a finding.')
     cp = ctx.cp
     dependencies = {key: read_saved(settings.params, key, MAX_BYTES if key == KEY else MAX_DOCUMENT_BYTES)
-                    for key in (CONTROLLER_KEY, LEARNING_KEY, 'ForceAutoTuneOff', KEY)}
+                    for key in (CONTROLLER_KEY, LEARNING_KEY, 'ForceAutoTuneOff', KEY, DOCUMENT_KEY)}
     if not all(value[1] for value in dependencies.values()):
       raise ValueError('The saved learning settings are unreadable.')
     selection = read_selection(settings.params, cp)
@@ -118,11 +119,8 @@ def accept_finding(settings, reports, payload, *, authorized):
     if origin_settings is not None and not settings_match:
       raise ValueError('The steering settings changed since this finding. Review the current findings.')
     active, _ = active_route_row(dependencies[KEY][0], scope)
-    if active is not None and active['state'] == 'ready_for_next_drive':
-      raise ValueError('Complete the saved tune’s next-drive review before accepting another finding. The other findings remain available.')
-    raw, readable = read_saved(settings.params, DOCUMENT_KEY, MAX_DOCUMENT_BYTES)
-    if not readable:
-      raise ValueError('Saved steering settings are unreadable. Nothing was changed.')
+    pending = active is not None and active['state'] == 'ready_for_next_drive'
+    raw = dependencies[DOCUMENT_KEY][0]
     baseline = cp.lateralTuning.torque
     basis = (float(baseline.latAccelFactor), float(baseline.latAccelOffset), float(baseline.friction))
     profiles = {} if raw is None else parse_document(raw)
@@ -136,7 +134,10 @@ def accept_finding(settings, reports, payload, *, authorized):
       from openpilot.starpilot.flm.runtime_adapter_registry import digest
       if previous.compatibility != digest(current_compatibility(cp, settings.params)):
         raise ValueError('Review the recovered tune before accepting this finding.')
-    source_values = dict(active['values']) if active is not None else {} if previous is None else previous.active_values()
+    # A pending automatic change remains an experiment. Use its rollback
+    # map as the base for the user's explicit acceptance.
+    source_values = (active['previous' if pending else 'values'] if active is not None
+                     else {} if previous is None else previous.active_values())
     names = ROUTE_NAMES if str(selection.mode) == 'sonata' else BASE_ROUTE_NAMES
     if parameter not in names:
       raise ValueError('This finding requires the Sonata controller.')
@@ -145,7 +146,8 @@ def accept_finding(settings, reports, payload, *, authorized):
       raise ValueError('The saved automatic tune conflicts with a manual setting. Review the saved tune.')
     if previous is not None and parameter in previous.locked:
       raise ValueError('This setting is manually locked. Select Default before accepting a finding.')
-    if values[parameter] not in (found[2][1], target):
+    if (values[parameter] not in (found[2][1], target)
+        and not (pending and active['values'].get(parameter, 0.) == found[2][1])):
       raise ValueError('This setting changed since the finding. Review the current value.')
     values[parameter] = target
     automatic = set(() if previous is None else previous.automatic or ()) | {parameter}
@@ -153,7 +155,8 @@ def accept_finding(settings, reports, payload, *, authorized):
       automatic.update(name for name, value in source_values.items() if value != 0 and (previous is None or name not in previous.locked))
     try:
       accepted = ManualCoordinates(identity, tuple(values.items()), '' if previous is None else previous.compatibility,
-                                   tuple(name for name in names if name in automatic)).validate()
+                                   tuple(name for name in names if name in automatic),
+                                   '' if previous is None else previous.acceptance_epoch).validate()
     except ValueError as error:
       from openpilot.starpilot.flm.combined_limit import refusal_message
       message = refusal_message(str(error), parameter)
@@ -162,6 +165,12 @@ def accept_finding(settings, reports, payload, *, authorized):
       raise ValueError(message) from error
     profiles[fingerprint] = replace(profile, manual_coordinates=accepted)
     desired = serialize_document(profiles)
+    if pending or desired != raw:
+      # A fresh seed cannot resurrect an older trial with identical slider values.
+      # Identical retries after a successful acceptance keep the existing bytes.
+      profiles[fingerprint] = replace(profile, manual_coordinates=replace(accepted, acceptance_epoch=token_hex(16)))
+      desired = serialize_document(profiles)
+
     def permitted():
       fresh = settings.context.sample()
       return (authorized() and fresh.parked and fresh.cp_raw == ctx.cp_raw and owner.authority('parked_preferences')

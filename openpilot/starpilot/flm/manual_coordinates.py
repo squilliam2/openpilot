@@ -43,6 +43,7 @@ class ManualCoordinates:
   values: tuple[tuple[str, float], ...]
   compatibility: str = ''
   automatic: tuple[str, ...] | None = None
+  acceptance_epoch: str = ''
 
   @property
   def route_format(self):
@@ -90,6 +91,9 @@ class ManualCoordinates:
                   and len(self.values) == len(fields)), BASE_ROUTE_NAMES) if recovered else NAMES
     if type(self.compatibility) is not str or self.compatibility and (len(self.compatibility) != 64 or self.compatibility.strip('0123456789abcdef')):
       raise ValueError('Recovered manual tune needs its selected steering identity')
+    if (type(self.acceptance_epoch) is not str or self.acceptance_epoch and
+        (self.automatic is None or len(self.acceptance_epoch) != 32 or self.acceptance_epoch.strip('0123456789abcdef'))):
+      raise ValueError('Invalid accepted finding revision')
     if self.automatic is not None and (type(self.automatic) is not tuple or
         self.automatic != tuple(name for name in names if name in self.automatic)):
       raise ValueError('Accepted findings need unique ordered route coordinates')
@@ -127,16 +131,19 @@ class ManualCoordinates:
     payload = (self.context, self.values, self.compatibility) if self.compatibility else (self.context, self.values)
     if self.automatic is not None:
       payload = (payload, self.automatic)
+    if self.acceptance_epoch:
+      payload = (payload, self.acceptance_epoch)
     return hashlib.sha256(json.dumps(payload, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
 
   def document(self):
     self.validate(allow_legacy_highway=True)
     return dict(context=list(self.context), values=dict(self.values), **({'compatibility': self.compatibility} if self.compatibility else {}),
-                **({'automatic': list(self.automatic)} if self.automatic is not None else {}))
+                **({'automatic': list(self.automatic)} if self.automatic is not None else {}),
+                **({'acceptanceEpoch': self.acceptance_epoch} if self.acceptance_epoch else {}))
 
   @classmethod
   def from_document(cls, value):
-    if (type(value) is not dict or not {'context', 'values'} <= set(value) <= {'context', 'values', 'compatibility', 'automatic'}
+    if (type(value) is not dict or not {'context', 'values'} <= set(value) <= {'context', 'values', 'compatibility', 'automatic', 'acceptanceEpoch'}
         or type(value['context']) is not list
         or type(value['values']) is not dict):
       raise ValueError('Invalid manual coordinate document')
@@ -150,7 +157,7 @@ class ManualCoordinates:
       raise ValueError('Complete manual coordinates required')
     automatic = tuple(value['automatic']) if 'automatic' in value else None
     return cls(tuple(value['context']), tuple((n, value['values'][n]) for n in names), value.get('compatibility', ''),
-               automatic).validate(allow_legacy_highway=True)
+               automatic, value.get('acceptanceEpoch', '')).validate(allow_legacy_highway=True)
 
 
 class ManualEffects:

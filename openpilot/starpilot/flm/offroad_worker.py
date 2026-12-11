@@ -1911,7 +1911,7 @@ class OffroadWorker:
             if not checked['qualified']:
               if name in SONATA_POOLED_NAMES:
                 report['all_original_window_checks'] = checked
-                report['refused_parameters'] = [name]
+                report.setdefault('refused_parameters', []).append(name)
                 offered = {'values': proposal['values'], 'parameter': proposal['parameter'], 'delta': proposal['delta']}
                 reason = 'original_controller_or_registered_encoder_check_refused'
               continue

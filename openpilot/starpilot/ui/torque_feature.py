@@ -159,7 +159,8 @@ class TorqueFeature:
       automatic = automatic or ()
       current = context(self.owner.vehicle_params(), current[1], recovered=True)
     values[name] = float(request.value) / SONATA_CALIBRATION.get(name, (100, '%'))[0]
-    manual = ManualCoordinates(current, tuple(values.items()), '' if saved is None else saved.compatibility, automatic).validate()
+    manual = ManualCoordinates(current, tuple(values.items()), '' if saved is None else saved.compatibility, automatic,
+                               '' if saved is None else saved.acceptance_epoch).validate()
     return {**profiles, fingerprint: replace(prior, manual_coordinates=manual if any(values.values()) else None)}
 
   def _factor_editable(self, fingerprint: str) -> bool:
