@@ -28,7 +28,7 @@ def policy_for(cp):
 def native_profile_supported(model, param):
   # Scroll speed sync rides on top of an Always On Lateral word; the panda reports the whole word.
   screen = param & ~SPEED_SYNC if param in SYNC_WORDS else param
-  return (model == 39 and param in (0, 1, 2, 3, 6, 7)) or (model == 10 and screen in AOL_WORDS)
+  return (model == 39 and param in (0, 1, 2, 3, 6, 7, 8, 10, 14)) or (model == 10 and screen in AOL_WORDS)
 
 
 def native_accepts_cp(cp, model, param):
@@ -46,16 +46,17 @@ def ordinary_axis_request_allowed(cp, state):
               state.canValid and not state.canTimeout and not state.steerFaultPermanent)
 
 
-def _long_withdrawal_ready(cp, state):
+def _long_withdrawal_ready(cp, state, *, allow_gas=False):
   return bool(modern_aol_qualified(cp, marked_only=True) and cp.openpilotLongitudinalControl and
     state.canValid and not state.canTimeout and not (state.steerFaultTemporary or state.steerFaultPermanent or state.steeringDisengage or
-      state.accFaulted or state.doorOpen or state.seatbeltUnlatched or state.vehicleSensorsInvalid or state.gasPressed or state.regenBraking) and
+      state.accFaulted or state.doorOpen or state.seatbeltUnlatched or state.vehicleSensorsInvalid or state.regenBraking) and
+    (not state.gasPressed or allow_gas and not state.brakePressed) and
     state.gearShifter == structs.CarState.GearShifter.drive and
     not (state.brakePressed and int(cp.safetyConfigs[0].safetyParam) & TeslaSafetyFlags.AOL_SCREEN_DISENGAGE_ON_BRAKE))
 
 
-def native_long_withdrawal_supported(cp, state):
-  return state.cruiseState.available and _long_withdrawal_ready(cp, state)
+def native_long_withdrawal_supported(cp, state, *, allow_gas=False):
+  return state.cruiseState.available and _long_withdrawal_ready(cp, state, allow_gas=allow_gas)
 
 
 def brake_availability_pause(feedback, sm, cp, state, axis, now_ns, *, latched, producer):
@@ -88,8 +89,15 @@ def brake_availability_pause(feedback, sm, cp, state, axis, now_ns, *, latched, 
       (native.pandaSerial, tuple(slot.hardwareSerial for slot in native.pandaInventory)) != feedback.lateral_inventory):
     return False
   if not feedback.tesla_brake_pause_ns:
-    if state.cruiseState.available or not state.brakePressed or not axis.lateralActive:
+    native_first = (not native.lateralAllowed and
+                    0 < feedback.lateral_baseline_ns <= now_ns <= feedback.lateral_baseline_ns + AXIS_MAX_AGE_NS)
+    if not state.brakePressed or not (axis.lateralActive or native_first):
       return False
+    if state.cruiseState.available:
+      # Wait for the Card cruise sample without extending the prior grant's source window.
+      if native_first:
+        feedback.tesla_brake_native_ns = int(native.observedMonoTime)
+      return native_first
   elif state.cruiseState.available and native.lateralAllowed:
     return False
   elif not state.brakePressed and now_ns - feedback.tesla_brake_pause_ns > 500_000_000:

@@ -718,13 +718,25 @@ class TestOnroadAxes(unittest.TestCase):
                patch.object(onroad.rl, "draw_rectangle_rec"), patch.object(onroad.rl, "draw_rectangle_gradient_v"), \
                patch.object(onroad.rl, "draw_rectangle_lines_ex"), patch.object(onroad.rl, "draw_rectangle"), \
                patch.object(onroad.rl, "draw_texture_ex"), patch.object(onroad.StatusEdge, "draw") as border, \
-               patch.object(onroad, "render_corner_hint"), \
+               patch.object(onroad, "render_corner_hint"), patch.object(onroad, "draw_top_scrim") as top_scrim, \
+               patch.object(onroad.horizon, "draw_art") as horizon_art, \
                patch.object(view, "_slc_actions"):
             view.render(state)
             stock_width = 30 if profile == Profile.LARGE else 6
             self.assertEqual(border.call_args.args[2], stock_width)
-            view.render(replace(state, customization={**state.customization, "borderWidth": 50}))
+            view.render(replace(state, customization={**state.customization, "borderWidth": 50},
+                                camera_available=True, horizon_layout=profile == Profile.LARGE))
             self.assertEqual(border.call_args.args[2], 15 if profile == Profile.LARGE else 4)
+            if profile == Profile.LARGE:
+              road = view.camera_layer.call_args.args[0]
+              shade = top_scrim.call_args.args[0]
+              feather = next(call.args[1] for call in horizon_art.call_args_list if call.args[0] == 'bottom-feather.png')
+              self.assertEqual((road.x, road.y), (15, 15))
+              self.assertEqual((shade.x, shade.y, shade.width, shade.height), (road.x, road.y, road.width, road.height))
+              self.assertEqual((feather.x, feather.width), (road.x, road.width))
+              self.assertAlmostEqual(feather.y + feather.height, road.y + road.height, places=3)
+              hud = view.alert.render.call_args.args[0]
+              self.assertEqual((hud.x, hud.y), (30, 30))
           expected = compact_color
           self.assertEqual(rgba(border.call_args.args[3]), expected)
           if alert.size == AlertSize.NONE:
@@ -771,6 +783,42 @@ class TestOnroadAxes(unittest.TestCase):
       for size in (AlertSize.SMALL, AlertSize.MID, AlertSize.FULL):
         view._driving_mode(replace(state, alert=OnroadAlert(size=size)))
         view.fonts.draw.assert_not_called()
+
+  def test_factory_resume_max_after_cancel(self):
+    from openpilot.starpilot.ui.unified_speed_presentation import resolve_unified_speed
+
+    self.ui.CP.openpilotLongitudinalControl = False
+    self.ui.CP.pcmCruise = True
+    car = self.ui.sm["carState"]
+    car.cruiseState = NS(enabled=False, available=True)
+    car.gearShifter = 'drive'
+
+    def shown():
+      return resolve_unified_speed(replace(self.state(False, False), metric=False)).max_text
+
+    car.vCruiseCluster = 255.
+    self.assertEqual(shown(), '–')
+    for mph in (22, 30):
+      car.cruiseState.enabled = True
+      car.vCruiseCluster = mph * 1.609344
+      self.assertEqual(shown(), str(mph))
+    car.cruiseState.enabled = False
+    car.vCruiseCluster = 255.
+    self.assertEqual(shown(), '30')
+    state = self.state(False, False)
+    self.assertFalse(state.cruise_active)
+    self.assertIsNone(state.cruise_kph)
+    self.assertEqual(resolve_unified_speed(replace(state, metric=True)).max_text, '48')
+    self.ui.started_frame += 1
+    self.assertEqual(shown(), '–')
+    car.cruiseState.enabled = True
+    car.vCruiseCluster = 40.
+    self.state(False, False)
+    car.cruiseState.enabled = car.cruiseState.available = False
+    car.vCruiseCluster = 255.
+    self.assertEqual(shown(), '–')
+    car.cruiseState.available = True
+    self.assertEqual(shown(), '–')
 
   def test_stock_cruise_is_distinct_from_system_long_and_lateral(self):
     self.ui.CP.openpilotLongitudinalControl = False

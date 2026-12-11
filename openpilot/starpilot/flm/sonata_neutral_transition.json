@@ -23,7 +23,7 @@
     "openpilot/starpilot/flm/runtime_adapter_registry.py": "b150a70374aaae96692f6399b1a924aa2a9648269d9c1d1e66ae3288b6637358",
     "openpilot/starpilot/flm/selected_effects.py": "0e347abb337c5616b05ec39e1389a70a118324ef362250de375ecc7f43c0ef93",
     "openpilot/starpilot/flm/steering_compatibility.py": "b45d98d4f4fb6137535212f02b2ece1805ad43a9c7685de1f85038844371def5",
-    "openpilot/starpilot/lateral/generic_torque_policy.py": "f2b8dc35d0c1b02671b95daef71ab4934694296e80c9fec70297ebfaf8ac528a",
+    "openpilot/starpilot/lateral/generic_torque_policy.py": "911867be1bf642eeb9c0b1455d902ad06bda35f6c2b058bb9d33ccb71bd0d689",
     "openpilot/starpilot/lateral/palisade_policy.py": "fa068473e35b1534f3793fbdb9130eb7bb4f55d60cf96878b0aec5629d42114b",
     "openpilot/starpilot/lateral/sonata_lane_witness.py": "44b0c383b72e131bdf090bcb4e2dcb2a125cd8a27b652007685de172dfc1016c",
     "openpilot/starpilot/lateral/sonata_policy.py": "9510150e17d63135321152a7dddd62cefcf48cb3738b86bac2638ede8c057c34",
