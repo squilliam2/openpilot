@@ -60,6 +60,15 @@ class TestFindingChecks(unittest.TestCase):
     with self.assertRaisesRegex(ValueError, 'different car parameters'):
       self.accept('friction_threshold_mid', .004)
     self.assertEqual(self.raw(), before)
+    # Only a nonzero baseline the old row holds points to it; the row in use is never called orphaned.
+    from openpilot.starpilot.galaxy.flm_acceptance import _orphaned_learned_value
+    from openpilot.starpilot.flm.offroad_store import KEY
+    from openpilot.starpilot.saved_source import read_saved
+    stored = read_saved(self.params, KEY, 1 << 20)[0]
+    self.assertTrue(_orphaned_learned_value(stored, self.fixture.scope, 'friction_threshold_mid', .0036))
+    self.assertFalse(_orphaned_learned_value(stored, self.fixture.scope, 'ff_gain_left', 0.))
+    self.assertFalse(_orphaned_learned_value(stored, self.fixture.scope, 'friction_threshold_mid', .004))
+    self.assertFalse(_orphaned_learned_value(stored, orphan, 'friction_threshold_mid', .0036), 'the row in use is not orphaned')
 
   def test_unofferable_rows_are_not_checked_and_a_driving_car_refuses_every_finding(self):
     details = self.report['current']['details']

@@ -89,9 +89,11 @@ def _shown(parameter, value):
 
 
 def _orphaned_learned_value(raw, scope, parameter, baseline):
-  """A learned row for this controller and settings under other CarParams holds the finding's baseline."""
+  """A learned row for this controller and settings under other CarParams holds the finding's (nonzero) baseline."""
   from openpilot.starpilot.flm.learned_lifecycle import decode
   from openpilot.starpilot.flm.offroad_store import NAMESPACE
+  if baseline == 0:  # a default value says nothing about which tune the finding was measured against
+    return False
   try:
     rows = decode(raw).get(NAMESPACE, {}) if raw is not None else {}
     for row in rows.values():

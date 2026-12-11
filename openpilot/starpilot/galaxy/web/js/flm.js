@@ -286,7 +286,8 @@ export const FlmPage = {
       return idea.blockedByLimit || this.findingAccepted(idea) ? '' : this.findingChecks[idea.parameter + ':' + idea.target] || ''
     },
     async refreshFindingChecks(force = false) {
-      const manual = (this.manualState.data?.rows || []).map(row => row.coordinate + '=' + row.value).join(',')
+      const manual = (this.manualState.data?.rows || []).filter(row => row.coordinate)
+        .map(row => `${row.coordinate}=${row.value}/${row.learnedValue}`).join(',')  // a manual or learned change re-checks
       const key = [this.current?.details?.['Offroad assessment hash'] || '', this.review.findings.map(row => row.parameter + ':' + row.target).join(','), manual].join('|')
       if (!this.activePage || this.mode !== 'local' || !this.canReviewFindings || !this.review.available || (!force && key === this.findingCheckKey)) return
       this.findingCheckKey = key

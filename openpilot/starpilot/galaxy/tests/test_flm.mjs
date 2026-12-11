@@ -297,11 +297,14 @@ console.log('The drive review has one button to Your tune')
     vm.manualState.data.rows[0].value = 3
     await vm.refreshFindingChecks()
     assert.equal(requests.length, 2, 'A changed saved value re-checks the findings')
+    vm.manualState.data.rows[0].learnedValue = 2.5
+    await vm.refreshFindingChecks()
+    assert.equal(requests.length, 3, 'A value Auto Learn changed re-checks the findings')
     await vm.refreshFindingChecks(true)
-    assert.equal(requests.length, 3, 'Accepting a finding re-checks the others')
+    assert.equal(requests.length, 4, 'Accepting a finding re-checks the others')
     vm.canReviewFindings = false
     await vm.refreshFindingChecks(true)
-    assert.equal(requests.length, 3, 'Nothing is checked while driving or disconnected')
+    assert.equal(requests.length, 4, 'Nothing is checked while driving or disconnected')
     assert.equal(vm.findingBlock({ ...center, blockedByLimit: true }), '', 'A finding held by the 25% limit keeps its own card')
   } finally { globalThis.fetch = checkFetch }
   const template = FlmPage.template
