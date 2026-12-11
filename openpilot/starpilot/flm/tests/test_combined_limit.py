@@ -154,12 +154,14 @@ def test_sonata_rejects_a_profile_that_exceeds_a_phase_bound(values):
 
 def test_sonata_review_can_restore_findings_held_by_the_old_check(review):
   profile = replace(policy_tests.scope(), controller_mode='sonata')
-  drives = [drive(review, number, SONATA_TUNE, SONATA_FINDINGS, profile=profile) for number in (6, 5)]
+  # Turn entry and curve exit belong to the by-speed points on the Sonata (Dec 11): reviews that still carry
+  # the older single-value findings no longer offer them (test_sonata_speed_ownership covers the listed reason).
+  drives = [drive(review, number, SONATA_TUNE, SONATA_FINDINGS | {'ff_gain_left': .044}, profile=profile) for number in (6, 5)]
   for item in drives:
     item['drive_recommendations'] = item.pop('recommendations')
     item['recommendations'] = []
   result = recent_findings(review.cache, drives, drives[0])
-  assert {row['parameter']: row['target'] for row in result['recommendations']} == SONATA_FINDINGS
+  assert {row['parameter']: row['target'] for row in result['recommendations']} == {'ff_gain_left': .044}
   assert result['combined_limit_held'] == []
 
 
@@ -208,25 +210,25 @@ def old_check(monkeypatch):
 def test_sonata_review_restores_a_finding_the_old_check_cut_down_and_a_later_review_carried(review, monkeypatch, first_version):
   profile = replace(policy_tests.scope(), controller_mode='sonata')
   restore = old_check(monkeypatch)
-  # Drive 5 found 6.3% -> 8.7%; the old check cut the pooled finding to what fit under the 25% sum.
-  five = drive(review, 5, SONATA_TUNE, {'turn_in_boost_left': .087}, profile=profile)
+  # Drive 5 found 2% -> 4.4%; the old check cut the pooled finding to what fit under the 25% sum.
+  five = drive(review, 5, SONATA_TUNE, {'ff_gain_left': .044}, profile=profile)
   five = recent_findings(review.cache, [five], five)
   cut = five['recommendations'][0]['target']
-  assert .063 < cut < .087 and five['drive_recommendations'][0]['target'] == .087
+  assert .02 < cut < .044 and five['drive_recommendations'][0]['target'] == .044
   if first_version:  # the first held format had no source drive or windows
     five['combined_limit_held'] = [row[:4] for row in five['combined_limit_held']]
   # Drive 6 had no finding of its own and carried drive 5's cut-down copy forward. The old code saw a copy that fit
   # and recorded nothing, so its stored review has no trace of the cut.
   six = drive(review, 6, SONATA_TUNE, {}, profile=profile)
   six = recent_findings(review.cache, [six, five], six)
-  assert [(row['parameter'], row['target']) for row in six['recommendations']] == [('turn_in_boost_left', cut)]
-  assert six['recommendation_sources'] == [['turn_in_boost_left', five['completed_route']]]
+  assert [(row['parameter'], row['target']) for row in six['recommendations']] == [('ff_gain_left', cut)]
+  assert six['recommendation_sources'] == [['ff_gain_left', five['completed_route']]]
   six['combined_limit_held'] = []
   restore()
   seven = drive(review, 7, SONATA_TUNE, {}, profile=profile)
   result = recent_findings(review.cache, [seven, six, five], seven)
-  assert [(row['parameter'], row['target']) for row in result['recommendations']] == [('turn_in_boost_left', .087)]
-  assert result['recommendation_sources'] == [['turn_in_boost_left', five['completed_route']]]
+  assert [(row['parameter'], row['target']) for row in result['recommendations']] == [('ff_gain_left', .044)]
+  assert result['recommendation_sources'] == [['ff_gain_left', five['completed_route']]]
   assert result['combined_limit_held'] == []
 
 
@@ -249,14 +251,14 @@ def test_a_restored_original_is_cut_again_when_the_current_check_still_has_no_ro
 def test_a_finding_cut_for_one_drive_does_not_change_another_drives_vote(review, monkeypatch):
   profile = replace(policy_tests.scope(), controller_mode='sonata')
   restore = old_check(monkeypatch)
-  five = drive(review, 5, SONATA_TUNE, {'turn_in_boost_left': .087}, profile=profile)
+  five = drive(review, 5, SONATA_TUNE, {'ff_gain_left': .044}, profile=profile)
   five = recent_findings(review.cache, [five], five)
   cut = five['recommendations'][0]['target']
   restore()
   # Drive 6 found exactly the cut-down value on its own: its own vote is not rewritten.
-  six = drive(review, 6, SONATA_TUNE, {'turn_in_boost_left': cut}, profile=profile)
+  six = drive(review, 6, SONATA_TUNE, {'ff_gain_left': cut}, profile=profile)
   result = recent_findings(review.cache, [six, five], six)
-  votes = sorted(entry for entry in [cut, .087])
+  votes = sorted(entry for entry in [cut, .044])
   assert result['recommendations'][0]['target'] == pytest.approx(sum(votes) / 2)  # median of the two drives' own values
 
 
@@ -264,12 +266,12 @@ def test_a_finding_cut_for_one_drive_does_not_change_another_drives_vote(review,
 def test_old_cut_does_not_rewrite_a_new_assessment_of_the_same_drive(review, monkeypatch, same_source):
   profile = replace(policy_tests.scope(), controller_mode='sonata')
   restore = old_check(monkeypatch)
-  old = drive(review, 5, SONATA_TUNE, {'turn_in_boost_left': .087}, profile=profile)
+  old = drive(review, 5, SONATA_TUNE, {'ff_gain_left': .044}, profile=profile)
   old = recent_findings(review.cache, [old], old)
   offered = old['recommendations'][0]['target']
   restore()
 
-  refreshed = drive(review, 5, SONATA_TUNE, {'turn_in_boost_left': offered}, profile=profile)
+  refreshed = drive(review, 5, SONATA_TUNE, {'ff_gain_left': offered}, profile=profile)
   document = review.cache.get(refreshed['assessment_sha256'])
   route = document['assessment']['route']
   route['completed_wall_ns'] += 1
@@ -281,5 +283,5 @@ def test_old_cut_does_not_rewrite_a_new_assessment_of_the_same_drive(review, mon
   carrier = recent_findings(review.cache, [carrier, refreshed], carrier)
   latest = drive(review, 7, SONATA_TUNE, {}, profile=profile)
   result = recent_findings(review.cache, [latest, carrier, old], latest)
-  assert [(row['parameter'], row['target']) for row in result['recommendations']] == [('turn_in_boost_left', offered)]
-  assert result['recommendation_assessments'] == [['turn_in_boost_left', refreshed['assessment_sha256'], refreshed['source_sha256']]]
+  assert [(row['parameter'], row['target']) for row in result['recommendations']] == [('ff_gain_left', offered)]
+  assert result['recommendation_assessments'] == [['ff_gain_left', refreshed['assessment_sha256'], refreshed['source_sha256']]]

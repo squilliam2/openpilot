@@ -91,7 +91,8 @@ export function reviewModel(route, historical = false, updating = false) {
     tone = 'neutral'
     next = 'Wait for a complete saved-state report before treating the change as ready.'
   }
-  if (historical && !updating) {
+  // A stale analysis heartbeat does not make findings old: the device still accepts them when bound to the current setup.
+  if (historical && !updating && !count) {
     if (saved.length || ['ready_for_next_drive', 'accepted', 'accepted_after_drive', 'retained_after_drive'].includes(route.configurationState)) {
       tone = 'neutral'
       title = 'Previously saved tune'
@@ -100,7 +101,7 @@ export function reviewModel(route, historical = false, updating = false) {
     }
   }
 
-  if (route.overall && route.overall.drives > 1 && !historical) {
+  if (route.overall && route.overall.drives > 1 && (!historical || count)) {
     const conflicts = route.overall.coordinates.filter(row => !row.agreed).length
     title = count ? `Overall review of your last ${route.overall.drives} drives` : `Reviewed your last ${route.overall.drives} drives`
     description = count ?
@@ -155,6 +156,8 @@ export function droppedText(row) {
     return `Your drives disagree: ${row.up} pointed up and ${row.down} pointed down. A change needs at least two thirds of the drives that voted on it.`
   if (row.state === 'whole_drive_did_not_confirm')
     return `It came from part of a drive${drive} reviewed before the recording finished. The review of the whole drive did not show the same change, so the whole drive's result is used.`
+  if (row.state === 'replaced_by_speed_setting')
+    return 'On the Sonata, the matching by-speed setting (turn entry, curve exit or center response by speed) now learns this. Your saved value stays in use and Auto Learn no longer changes it, so this older suggestion is not offered.'
   return 'None of the drives kept for review (the newest 16) point to a change for this setting any more.'
 }
 

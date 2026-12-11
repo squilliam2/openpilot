@@ -36,7 +36,27 @@ def recorded_observation(bucket, direction, peak_score, speed_mps):
           'raw_peak_score': peak_score, 'score_scale': scale, 'severity_units': 'classifier_threshold_multiple'}
 
 
+# On the Sonata, the turn-entry and curve-exit points by speed and the center response by speed own these
+# feedforward effects. The older settings below scale the same feedforward in the same phase (turn-in boost is a
+# uniform shift of all eight entry points; unwind taper of the exit points; the curvy trims, crawl boost and the two
+# center tapers are speed-windowed copies), so one drive symptom used to step up to six of them at once and every copy
+# spent the shared 25% feedforward room again (owner, Dec 11). Their saved values stay in use; Auto Learn no longer
+# moves them on the Sonata. Friction thresholds, deadbands and the angle assist act on other terms and stay.
+SONATA_SPEED_OWNED = frozenset((
+  'turn_in_boost_left', 'turn_in_boost_right', 'crawl_turn_in_ff_boost_left', 'crawl_turn_in_ff_boost_right',
+  'curvy_turn_in_trim_left', 'curvy_turn_in_trim_right', 'curvy_turn_in_trim_speed_min', 'curvy_turn_in_trim_speed_max',
+  'unwind_taper_left', 'unwind_taper_right', 'curvy_unwind_floor_relief_left', 'curvy_unwind_floor_relief_right',
+  'curvy_unwind_extra_reduction_left', 'curvy_unwind_extra_reduction_right', 'curvy_speed_min', 'curvy_speed_max',
+  'center_taper_max', 'highway_center_taper_max',
+))
+
+
 def _symptom_steps(summary, previous, *, sonata=False):
+  steps = _all_symptom_steps(summary, previous, sonata=sonata)
+  return {name: step for name, step in steps.items() if name not in SONATA_SPEED_OWNED} if sonata else steps
+
+
+def _all_symptom_steps(summary, previous, *, sonata=False):
   bucket, side = summary['bucket'], summary['direction']
   speed = summary.get('speed_mps')
   severity = summary['severity']

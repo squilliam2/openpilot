@@ -447,7 +447,8 @@ export function validCombinedLimitHeld(rows) {
 
 // Suggestions an earlier review showed that the newest review no longer shows, and why (besttest, Dec 9):
 // [setting, why, drives pointing up, drives pointing down, drive, reason code].
-export const DROPPED_STATES = ['saved', 'setting_changed', 'refused', 'conflicting', 'whole_drive_did_not_confirm', 'no_longer_supported']
+export const DROPPED_STATES = ['saved', 'setting_changed', 'refused', 'conflicting', 'whole_drive_did_not_confirm', 'no_longer_supported',
+  'replaced_by_speed_setting']
 const shortText = (value, limit) => typeof value === 'string' && value.length <= limit
 export function validDroppedFindings(rows) {
   const names = ROUTE_REVIEW_NAMES

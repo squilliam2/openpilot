@@ -196,7 +196,7 @@ try {
       review: { findings: [idea] }, current: { details: { 'Offroad assessment hash': 'a'.repeat(64) } },
       manualFeed: { active: false }, parameterLabel: name => name, unauthorized: () => {},
       load: async () => true, poller: { stop() {}, start() {} } }
-    for (const name of ['reviewFinding', 'acceptFinding', 'checkFinding']) vm[name] = FlmPage.methods[name].bind(vm)
+    for (const name of ['reviewFinding', 'acceptFinding', 'checkFinding', 'refreshFindingChecks']) vm[name] = FlmPage.methods[name].bind(vm)
     vm.reviewFinding(idea)
     return vm
   }
@@ -256,3 +256,57 @@ try {
   assert.equal(pending.findingError, '')
 } finally { globalThis.fetch = acceptanceFetch }
 console.log('Accept finding survives stale polling, refreshes exact authority, refuses changed/driving/offline data and never retries a write')
+
+// Owner (Dec 11): "View earlier saved values" and "View other findings" both opened Your tune. One button now.
+const reviewButton = (count, saved, historical = false) =>
+  FlmPage.computed.reviewButtonLabel.call({ review: { count, saved: Array(saved).fill({}), historical } })
+assert.equal(reviewButton(1, 0), 'View 1 finding')
+assert.equal(reviewButton(24, 25, true), 'View 24 findings and saved tune')
+assert.equal(reviewButton(0, 3), 'View saved tune')
+assert.equal(reviewButton(0, 3, true), 'View last saved values')
+const driveActions = FlmPage.template.match(/<div class="gx-tuner__drive-actions">[\s\S]*?<\/div>/)[0]
+assert.equal(driveActions.match(/<button/g).length, 1)
+assert.match(driveActions, /data-action="view-findings"/)
+assert.doesNotMatch(FlmPage.template, /View other findings|View earlier saved values|View saved change/)
+console.log('The drive review has one button to Your tune')
+
+// Owner (Dec 11): "45 mph center response" offered an Accept button the device always refused. The device now
+// dry-runs every offered finding; a refused one shows the reason instead of the button.
+{
+  const checkFetch = globalThis.fetch
+  const requests = []
+  const refusal = 'This setting changed since the finding: it is now 2.00%, and the finding was measured at 3.00%.'
+  globalThis.fetch = async (url, options) => {
+    requests.push({ url, options })
+    return { ok: true, json: async () => ({ checks: [['center_response_45_mph', .02, refusal], ['ff_gain_left', .005, null]] }) }
+  }
+  try {
+    const center = { parameter: 'center_response_45_mph', target: .02 }, gain = { parameter: 'ff_gain_left', target: .005 }
+    const vm = { ...FlmPage.data(), activePage: true, mode: 'local', canReviewFindings: true, unauthorized: () => {},
+      review: { findings: [center, gain], available: 2 }, current: { details: { 'Offroad assessment hash': 'a'.repeat(64) } },
+      manualState: { data: { rows: [{ coordinate: 'center_response_45_mph', value: 2 }] } }, acceptedFindingNames: [] }
+    for (const name of ['refreshFindingChecks', 'findingBlock', 'findingAccepted']) vm[name] = FlmPage.methods[name].bind(vm)
+    await vm.refreshFindingChecks()
+    assert.equal(requests.length, 1)
+    assert.equal(requests[0].url, './api/settings/flm-finding/check')
+    assert.equal(requests[0].options.method, 'POST')
+    assert.equal(vm.findingBlock(center), refusal)
+    assert.equal(vm.findingBlock(gain), '')
+    await vm.refreshFindingChecks()
+    assert.equal(requests.length, 1, 'Unchanged findings and saved values are not checked again on every poll')
+    vm.manualState.data.rows[0].value = 3
+    await vm.refreshFindingChecks()
+    assert.equal(requests.length, 2, 'A changed saved value re-checks the findings')
+    await vm.refreshFindingChecks(true)
+    assert.equal(requests.length, 3, 'Accepting a finding re-checks the others')
+    vm.canReviewFindings = false
+    await vm.refreshFindingChecks(true)
+    assert.equal(requests.length, 3, 'Nothing is checked while driving or disconnected')
+    assert.equal(vm.findingBlock({ ...center, blockedByLimit: true }), '', 'A finding held by the 25% limit keeps its own card')
+  } finally { globalThis.fetch = checkFetch }
+  const template = FlmPage.template
+  assert.equal(template.match(/<button v-if="!idea\.blockedByLimit && !findingBlock\(idea\)"[^>]*data-action="accept-finding"/g).length, 3)
+  assert.equal(template.match(/<p v-else-if="findingBlock\(idea\)"[^>]*data-role="finding-blocked">/g).length, 3)
+  assert.doesNotMatch(template, /<button v-if="!idea\.blockedByLimit"[^&]/)
+}
+console.log('A finding the device would refuse shows why instead of an Accept button')

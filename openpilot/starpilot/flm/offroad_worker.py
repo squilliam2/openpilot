@@ -720,6 +720,9 @@ def recent_findings(cache, results, display, *, automatic_calibration=False):
     return display
   if current is None:
     return display
+  from openpilot.starpilot.flm.offroad_coordinate_policy import SONATA_SPEED_OWNED
+  # Older reviews may still carry findings for settings the Sonata's by-speed points now own: they no longer vote.
+  owned = SONATA_SPEED_OWNED if current_scope.controller_mode == 'sonata' else frozenset()
 
   def is_compatible(scope, settings, vehicle):
     if current_vehicle is not None and vehicle is not None and vehicle != current_vehicle:
@@ -817,7 +820,7 @@ def recent_findings(cache, results, display, *, automatic_calibration=False):
       if type(row) is not dict:
         continue
       name = row.get('parameter')
-      if (name not in NAMES or name in latest.get('manual_locked_parameters', ())
+      if (name not in NAMES or name in owned or name in latest.get('manual_locked_parameters', ())
           or type(row.get('baseline')) not in (int, float) or row['baseline'] != current[name]
           or type(row.get('reason')) is not str or len(row['reason']) > 240):
         continue
@@ -949,11 +952,14 @@ def recent_findings(cache, results, display, *, automatic_calibration=False):
           if entry[0] is not None and name not in kept:
             superseded.setdefault(name, route)
   state_for = {row[0]: row for row in support}
-  dropped = []
+  dropped, replaced = [], []  # settings now owned by the Sonata's by-speed points are listed last
   for name in NAMES:
     if name in found or name not in shown or state_for.get(name, [None] * 4)[3] == 'combined_limit':
       continue
     baseline, target, route = shown[name]
+    if name in owned:
+      replaced.append([name, 'replaced_by_speed_setting', 0, 0, route, ''])
+      continue
     _, up, down, state = state_for.get(name, (name, 0, 0, None))
     if baseline != current[name]:
       dropped.append([name, 'saved' if abs(current[name] - target) <= 1e-9 else 'setting_changed', up, down, route, ''])
@@ -965,6 +971,7 @@ def recent_findings(cache, results, display, *, automatic_calibration=False):
       dropped.append([name, 'whole_drive_did_not_confirm', up, down, superseded[name], ''])
     else:
       dropped.append([name, 'no_longer_supported', up, down, route, ''])
+  dropped += replaced
   # Drives reviewed: the current drive and every drive behind a pooled finding or refusal, so the summary is the
   # same whichever kept reviews a caller passes (a fresh review or a repeated poll of the same drive).
   voters = {latest['completed_route']} | {entry[3] for entries in votes.values() for entry in entries}

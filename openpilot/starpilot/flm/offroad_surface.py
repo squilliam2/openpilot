@@ -136,6 +136,30 @@ def route_values(values, *, legacy_allowed=False):
   return result
 
 
+SONATA_ENVELOPE_STEP = 0.1  # m/s between the speeds the highway centering factor is sampled at
+SONATA_ENVELOPE_SAMPLES = 451  # 0 to 45 m/s
+
+
+@lru_cache(maxsize=64)
+def _sonata_taper_samples(midpoint_mph, width_mph):
+  """At each sampled speed, the smallest and largest highway centering factor on Sonata FF (1.0 included)."""
+  from openpilot.starpilot.lateral.sonata_shaping import get_center_taper_scale
+  samples = []
+  for i in range(SONATA_ENVELOPE_SAMPLES):
+    speed = i * SONATA_ENVELOPE_STEP
+    low = high = 1.0
+    for j in range(41):  # the taper only acts near center; it is gone well before 0.4 m/s^2
+      accel = j * 0.01
+      ratio = get_center_taper_scale(accel, speed, midpoint_mph * 0.44704, width_mph * 0.44704) / get_center_taper_scale(accel, speed)
+      low, high = min(low, ratio * ratio), max(high, ratio * ratio)
+    samples.append((low, high))
+  return tuple(samples)
+
+
+def _taper_margin(low, high):
+  return low * 0.999 if low < 1.0 else 1.0, high * 1.001 if high > 1.0 else 1.0
+
+
 @lru_cache(maxsize=64)
 def sonata_taper_ff_range(midpoint_mph, width_mph):
   """Smallest and largest factor the highway centering calibration puts on Sonata FF anywhere.
@@ -145,15 +169,48 @@ def sonata_taper_ff_range(midpoint_mph, width_mph):
   """
   if not midpoint_mph and not width_mph:
     return 1.0, 1.0
-  from openpilot.starpilot.lateral.sonata_shaping import get_center_taper_scale
-  low = high = 1.0
-  for i in range(451):  # 0 to 45 m/s
-    speed = i * 0.1
-    for j in range(41):  # the taper only acts near center; it is gone well before 0.4 m/s^2
-      accel = j * 0.01
-      ratio = get_center_taper_scale(accel, speed, midpoint_mph * 0.44704, width_mph * 0.44704) / get_center_taper_scale(accel, speed)
-      low, high = min(low, ratio * ratio), max(high, ratio * ratio)
-  return low * 0.999 if low < 1.0 else 1.0, high * 1.001 if high > 1.0 else 1.0
+  samples = _sonata_taper_samples(midpoint_mph, width_mph)
+  return _taper_margin(min(low for low, _ in samples), max(high for _, high in samples))
+
+
+@lru_cache(maxsize=64)
+def sonata_taper_ff_bands(midpoint_mph, width_mph):
+  """The highway centering factor range in each speed band between two samples (the last band: all faster speeds)."""
+  if not midpoint_mph and not width_mph:
+    return ((1.0, 1.0),) * SONATA_ENVELOPE_SAMPLES
+  samples = _sonata_taper_samples(midpoint_mph, width_mph)
+  pairs = [*zip(samples, samples[1:], strict=False), (samples[-1], samples[-1])]
+  return tuple(_taper_margin(min(a[0], b[0]), max(a[1], b[1])) for a, b in pairs)
+
+
+def _curve_range(knots, values, low, high):
+  """Smallest and largest value of a piecewise-linear speed curve between two speeds."""
+  points = [interpolate_curve(low, knots, values), interpolate_curve(high, knots, values)]
+  points += [value for knot, value in zip(knots, values, strict=True) if low < knot < high]
+  return min(points), max(points)
+
+
+def _within_sonata_ff_envelope_by_speed(values, side, speed_center, taper_bands, *, entry=(), exit_release=()):
+  """The phase envelope checked one speed band at a time.
+
+  Every speed-dependent term (turn points, center response, highway centering, crawl boost) is bounded by its own
+  range inside the band, so a 1 mph turn point is no longer added to the highway centering peak near 52 mph or a
+  90 mph point to the crawl boost below 12 mph. Each band's bound still covers every frame at those speeds.
+  """
+  from openpilot.starpilot.flm.torque_surface import _gm_IONIQ_6_CRAWL_TURN_IN_FF_SPEED, _gm_IONIQ_6_CRAWL_TURN_IN_FF_SPEED_WIDTH
+  crawl_name = 'crawl_turn_in_ff_boost_' + side
+  for index, (taper_low, taper_high) in enumerate(taper_bands):
+    low = index * SONATA_ENVELOPE_STEP
+    high = low + SONATA_ENVELOPE_STEP if index + 1 < len(taper_bands) else math.inf
+    center_low, center_high = _curve_range(SONATA_CENTER_SPEEDS, speed_center, low, high)
+    # The crawl boost's speed weight only falls with speed, so the band's slowest speed bounds it.
+    crawl_weight = 1.0 / (1.0 + math.exp(-(_gm_IONIQ_6_CRAWL_TURN_IN_FF_SPEED - low) / _gm_IONIQ_6_CRAWL_TURN_IN_FF_SPEED_WIDTH))
+    band = dict(values, **{crawl_name: values[crawl_name] * crawl_weight})
+    if not _within_sonata_ff_envelope(band, side, (1 + min(0.0, center_low)) * taper_low, (1 + max(0.0, center_high)) * taper_high,
+                                      entry=_curve_range(SONATA_TURN_SPEEDS, entry, low, high) if entry else (),
+                                      exit_release=_curve_range(SONATA_TURN_SPEEDS, exit_release, low, high) if exit_release else ()):
+      return False
+  return True
 
 
 def _within_sonata_ff_envelope(values, side, center_min=1.0, center_max=1.0, *, entry=(), exit_release=()):
@@ -304,9 +361,12 @@ class RouteSurfaceEffects(CanonicalSurfaceEffects):
         continue
       if controller_mode != 'sonata' or locks:
         raise ValueError('Composed route FF envelope exceeds 25%')
+      # The all-speed bound first (every profile it admits is unchanged), then speed band by speed band.
       if not _within_sonata_ff_envelope(self.values, side, (1 + min(0.0, *self.speed_center)) * taper_low,
                                         (1 + max(0.0, *self.speed_center)) * taper_high,
-                                        entry=entry, exit_release=exit_release):
+                                        entry=entry, exit_release=exit_release) and not _within_sonata_ff_envelope_by_speed(
+                                          self.values, side, self.speed_center, sonata_taper_ff_bands(*self.sonata_calibration[2:]),
+                                          entry=entry, exit_release=exit_release):
         error = SonataHighwayEnvelopeError if taper_low != 1.0 or taper_high != 1.0 else ValueError
         raise error('Sonata route FF phase envelope exceeds 25%')
 

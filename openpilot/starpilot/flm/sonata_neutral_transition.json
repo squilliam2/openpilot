@@ -19,7 +19,7 @@
     "openpilot/starpilot/flm/manual_coordinates.py": "025439930b26b1e9931b3927baa24a81f87d6408325c10a5a0f74b03903dd608",
     "openpilot/starpilot/flm/native_refinement_wire.py": "3913f8a7c7ac63168a362a83ab7ae1116c668e4e30f3910e8456a824a65ab863",
     "openpilot/starpilot/flm/offroad_store.py": "38310c38cf365d39224d3538ad57f0067f9c467b3bacd9c066b8b7f574634084",
-    "openpilot/starpilot/flm/offroad_surface.py": "75f11193af548afa3396252caa10f40ee60e62dad620aa5829e0866f84096d85",
+    "openpilot/starpilot/flm/offroad_surface.py": "76cae98b924085fd1e028e18a8966958fa7d74490d375f6024de93ba2f4b9c94",
     "openpilot/starpilot/flm/runtime_adapter_registry.py": "b150a70374aaae96692f6399b1a924aa2a9648269d9c1d1e66ae3288b6637358",
     "openpilot/starpilot/flm/selected_effects.py": "0e347abb337c5616b05ec39e1389a70a118324ef362250de375ecc7f43c0ef93",
     "openpilot/starpilot/flm/steering_compatibility.py": "b45d98d4f4fb6137535212f02b2ece1805ad43a9c7685de1f85038844371def5",

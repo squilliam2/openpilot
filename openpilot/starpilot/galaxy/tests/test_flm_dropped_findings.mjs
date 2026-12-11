@@ -59,4 +59,15 @@ for (const bad of [[["not_a_setting", "saved", 0, 0, "", ""]], [["ff_gain_left",
   assert.equal(shown.report.current.details["Completed drive analyzed"], route)
   assert.deepEqual(offroadView(shown.report).dropped, [])
 }
+// Owner, Dec 11: on the Sonata the by-speed points own turn entry, curve exit and center response, so an older
+// suggestion for the single-value setting is withdrawn with that reason rather than vanishing.
+{
+  const replaced = ["turn_in_boost_right", "replaced_by_speed_setting", 0, 0, route, ""]
+  assert(validDroppedFindings([replaced]))
+  const shown = trainingReportForDisplay(report([replaced]))
+  assert.deepEqual(shown.omitted, [])
+  const [row] = reviewModel(offroadView(shown.report)).dropped
+  assert.deepEqual([row.parameter, row.state], replaced.slice(0, 2))
+  assert.match(droppedText(row), /by-speed setting.*no longer changes it/)
+}
 console.log("ok")

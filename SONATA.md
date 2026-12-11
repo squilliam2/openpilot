@@ -1153,3 +1153,28 @@ document kept above made its saved-history section "unavailable". It now reads h
 2. The saved Auto Learn store grew from 32 KiB to 128 KiB with the 32 turn points, but Galaxy's tune backup stayed
    capped at 64 KiB in flm_backup.py, the server's upload limit and flm-backup.js. A store with several saved setups
    could not be backed up or restored. The cap is now the store size plus 64 KiB everywhere (test_flm_backup).
+
+## Dec 11: Auto Tune review in Galaxy: findings you can accept, one learner per effect (chat)
+
+1. The drive card had two buttons that both opened Your tune. It now has one, labelled for what is there
+   ("View 3 findings", "View 3 findings and saved tune", "View saved tune"). A stale analysis heartbeat no longer
+   relabels a review that still has acceptable findings as "Previously saved tune".
+2. Turn entry by speed findings were refused with "would exceed the Sonata's 25% feedforward limit". The check tested
+   each turn point against the worst case of every other term at every speed, including highway centering above
+   50 mph that never acts at that point's speed. Each point is now also checked frame by frame at its own speeds with
+   the shaping the controller actually applies there, so a full step fits where it is truly inside 25%; points where
+   the other terms act are still limited (test_sonata_turn_envelope). The 25% is Auto Learn's own learning bound;
+   the panda torque limits and STEER_MAX are unchanged.
+3. "This setting changed since the finding. Review the current value." gave no way forward. Galaxy now asks the
+   device to run every offered finding through the exact Accept checks without saving (POST
+   /api/settings/flm-finding/check) and shows the reason in place of an Accept button that could only fail. The
+   message gives both values in Galaxy's units, and says when the learned tune was saved under different car
+   parameters (a software update can change them) and so is not in use (test_flm_finding_checks, test_flm.mjs).
+4. One learner per effect on the Sonata. The by-speed turn entry, curve exit and center response points move the
+   same feedforward the older single-value settings move at every speed (turn_in_boost, crawl boost, curvy trim and
+   window, unwind_taper, curvy relief/extra and window, center_taper_max, highway_center_taper_max), so one drive's
+   symptom pushed the same correction through both. On the Sonata a symptom now votes only the by-speed point;
+   older reviews' findings for those settings are withdrawn as "replaced by the by-speed setting" in Galaxy, listed
+   after the other reasons. Saved values stay in use unchanged, and other controllers keep every older tuner
+   (test_sonata_speed_ownership). The ff_gain/turn-in pairing is unchanged: it holds turn entry steady when ff_gain
+   changes. The full-surface learner (fullSurfaces) has no runtime reader, so it cannot overlap.

@@ -48,7 +48,13 @@ assert.match(FlmPage.template, /v-if="!bluetooth"[^>]*href="\.\/api\/flm\/logs\/
 assert.equal(reviewModel({ ...route, configurationState: 'ready_for_next_drive' }).tone, 'saved')
 assert.equal(reviewModel({ ...route, configurationState: 'rolled_back' }).title, 'Your previous tune was restored')
 assert.equal(reviewModel({ ...route, saved: true }).title, 'A configuration change was reported')
-const historical = reviewModel({ ...route, configurationState: 'ready_for_next_drive' }, true)
+// With findings still offered, a stale heartbeat keeps the review current: the device accepts findings bound to this setup.
+const staleWithFindings = reviewModel({ ...route, configurationState: 'ready_for_next_drive' }, true)
+assert(staleWithFindings.count > 0)
+assert.notEqual(staleWithFindings.title, 'Previously saved tune')
+assert.doesNotMatch(staleWithFindings.description, /earlier report/)
+const historical = reviewModel({ ...route, suggestions: [], heldBack: [], configurationState: 'ready_for_next_drive',
+  savedValues: { highway_center_taper_max: .005 } }, true)
 assert.equal(historical.tone, 'neutral')
 assert.equal(historical.title, 'Previously saved tune')
 assert.match(historical.description, /earlier report/)

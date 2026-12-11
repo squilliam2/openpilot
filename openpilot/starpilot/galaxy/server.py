@@ -1805,7 +1805,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
                       '/api/settings/preview', '/api/settings/confirm', '/api/settings/mode',
                       '/api/settings/recovery/preview', '/api/settings/recovery/confirm',
                       '/api/settings/flm-backup/preview', '/api/settings/flm-backup/confirm',
-                      '/api/settings/flm-finding/accept',
+                      '/api/settings/flm-finding/accept', '/api/settings/flm-finding/check',
                       '/api/settings/reset-default', '/api/settings/restore', '/api/recordings/action',
                       '/api/replay/start', '/api/replay/control', '/api/replay/stop',
                       '/api/replay/export-start',
@@ -1926,6 +1926,22 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
           self.json(503, {'error': 'Could not queue the segment review'})
         else:
           self.json(202 if authorized() else 401, result if authorized() else {'error': 'Sign in to Galaxy'})
+        return
+      if path == '/api/settings/flm-finding/check':
+        identity = self.settings_session()
+        if identity is None:
+          self.json(401, {'error': 'Sign in to Galaxy'})
+          return
+        from openpilot.starpilot.galaxy.flm_acceptance import finding_checks
+        def check_authorized():
+          return self.settings_session() == identity
+        try:
+          with effect_lock:
+            result = finding_checks(feature_settings(), training_results_source, authorized=check_authorized)
+        except (SettingsChanged, SettingsUnavailable, OSError, RuntimeError, TypeError, KeyError, ValueError):
+          self.json(503, {'error': 'Could not check the findings. Accept still checks each one before saving.'})
+        else:
+          self.json(200 if check_authorized() else 401, result if check_authorized() else {'error': 'Sign in to Galaxy'})
         return
       if path == '/api/settings/flm-finding/accept':
         identity = self.settings_session()
