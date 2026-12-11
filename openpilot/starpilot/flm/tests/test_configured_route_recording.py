@@ -102,3 +102,19 @@ def test_normal_masking_keeps_continuous_setup_but_real_changes_and_gaps_split_i
   assert not continuous_control_window(window, changed, context, expected)
   assert not continuous_control_window(window, timeline[:100] + timeline[110:], context, expected)
   assert not continuous_control_window(window, [(t, replace(row, native_allowed=False)) for t, row in timeline], context, expected)
+
+
+@pytest.mark.parametrize('inhibited', [False, True])
+def test_speed_shaped_turn_recording_preserves_actual_and_configured_values(inhibited):
+  from openpilot.starpilot.flm.offroad_surface import SONATA_TURN_NAMES, SONATA_TURN_REVISION
+
+  original = control(inhibited=inhibited)
+  coordinates = tuple(dict(values(), **dict.fromkeys(SONATA_TURN_NAMES, .01)).items())
+  tuned = replace(original, stage_schema_revision=recording.BASES[0] + '@' + SONATA_TURN_REVISION + '+configured-v1',
+                  route_effect_revision=SONATA_TURN_REVISION, route_configured_coordinates=coordinates,
+                  route_applied_coordinates=original.route_applied_coordinates if inhibited else coordinates)
+  event = wire(tuned)
+  for read in (read_control, read_control_metadata):
+    decoded = read(event)
+    assert decoded.route_configured_coordinates == coordinates
+    assert decoded.route_applied_coordinates == tuned.route_applied_coordinates

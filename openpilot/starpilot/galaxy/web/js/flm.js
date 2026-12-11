@@ -9,7 +9,7 @@ import { requestJson } from "./startup.js"
 import { bluetoothConnection } from "./bluetooth-notice.js"
 import { FlmBackup } from './flm-backup.js'
 import { PlotGraph, PlotsPage, chartGeometry } from "./plots.js"
-import { trainingReportForDisplay, readable, detailText, surfaceRows, coordinateText, trackingView, measurementText, validTrackingValues, trackingPlotView, sourceSeconds, validLearningPreference, SURFACE_GROUPS, tunerStatus, learningReason, sourceCaptureCounts, historyTitle, offroadView, SPEED_FRICTION_NAMES as FRICTION_NAMES, HIGHWAY_FRICTION_NAMES, SONATA_CENTER_NAMES, SONATA_CALIBRATION, SONATA_CALIBRATION_NAMES, routeAppliedValues, sonataFrictionPreview, offroadCoordinateEvidence, recommendationText } from "./flm-training-results.js"
+import { trainingReportForDisplay, readable, detailText, surfaceRows, coordinateText, trackingView, measurementText, validTrackingValues, trackingPlotView, sourceSeconds, validLearningPreference, SURFACE_GROUPS, tunerStatus, learningReason, sourceCaptureCounts, historyTitle, offroadView, SPEED_FRICTION_NAMES as FRICTION_NAMES, HIGHWAY_FRICTION_NAMES, SONATA_CENTER_NAMES, SONATA_CALIBRATION, SONATA_CALIBRATION_NAMES, SONATA_TURN_GROUPS, SONATA_TURN_NAMES, routeAppliedValues, sonataFrictionPreview, offroadCoordinateEvidence, recommendationText } from "./flm-training-results.js"
 
 import { reviewModel, dialPercent, ideaStatus, ideaExplanation, ideaValue, ideaHeading, curvePointLabel, ideaDetails, coordinateStatus, droppedText } from "./flm-review.js"
 import { parkedAnalysisProgress, UNSUPPORTED_TRAINING_REPORT } from './flm-training-results.js'
@@ -193,6 +193,9 @@ export const FlmPage = {
         groups.push({ id: 'sonata-calibration', label: 'Sonata calibration', icon: 'bi-sliders', names: SONATA_CALIBRATION_NAMES,
           description: 'Auto Learn can adjust steering delay, lane bias, and the highway centering transition after compatible drives agree and pass replay checks. You can also edit these settings while parked.' })
       }
+      for (const group of SONATA_TURN_GROUPS) {
+        if (this.sonataSpeedSettings || this.review?.manual?.some(row => group.names.includes(row.parameter))) groups.push(group)
+      }
       groups.push({ id: 'friction', label: 'Small corrections by speed', icon: 'bi-bezier2',
         description: this.sonataSpeedSettings ? 'Edit the five original curve points and two highway offsets. The offsets add to the highway point.' :
           'Five speed settings managed by Auto Learn.', names: this.sonataSpeedSettings ? FRICTION_NAMES : FRICTION_NAMES.filter(name => !HIGHWAY_FRICTION_NAMES.includes(name)) })
@@ -313,6 +316,10 @@ export const FlmPage = {
     parameterLabel(name) {
       if (SONATA_CALIBRATION[name]) return SONATA_CALIBRATION[name][2]
       if (SONATA_CENTER_NAMES.includes(name)) return name.split('_')[2] + ' mph center response'
+      if (SONATA_TURN_NAMES.includes(name)) {
+        const [, phase, side, speed] = name.split('_')
+        return (side === 'left' ? 'Left' : 'Right') + (phase === 'entry' ? ' entry boost at ' : ' exit release at ') + speed + ' mph'
+      }
       if (HIGHWAY_FRICTION_NAMES.includes(name)) return curvePointLabel(name)
       return PARAMETER_LABELS[name] || readable(name)
     },

@@ -83,10 +83,10 @@ class ManualCoordinates:
 
   def validate(self, *, allow_legacy_highway=False):
     from openpilot.starpilot.flm.offroad_surface import (
-      BASE_ROUTE_NAMES, ROUTE_NAMES, SONATA_SPEED_ROUTE_NAMES, SONATA_HIGHWAY_COORDINATES, SonataHighwayEnvelopeError, route_bounds, RouteSurfaceEffects,
+      BASE_ROUTE_NAMES, ROUTE_FIELD_SETS, SONATA_HIGHWAY_COORDINATES, SonataHighwayEnvelopeError, route_bounds, RouteSurfaceEffects,
     )
     recovered = self.route_format
-    names = next((fields for fields in (ROUTE_NAMES, SONATA_SPEED_ROUTE_NAMES) if type(self.values) is tuple
+    names = next((fields for fields in ROUTE_FIELD_SETS if type(self.values) is tuple
                   and len(self.values) == len(fields)), BASE_ROUTE_NAMES) if recovered else NAMES
     if type(self.compatibility) is not str or self.compatibility and (len(self.compatibility) != 64 or self.compatibility.strip('0123456789abcdef')):
       raise ValueError('Recovered manual tune needs its selected steering identity')
@@ -140,11 +140,11 @@ class ManualCoordinates:
         or type(value['context']) is not list
         or type(value['values']) is not dict):
       raise ValueError('Invalid manual coordinate document')
-    from openpilot.starpilot.flm.offroad_surface import BASE_ROUTE_NAMES, ROUTE_NAMES, SONATA_SPEED_ROUTE_NAMES
+    from openpilot.starpilot.flm.offroad_surface import BASE_ROUTE_NAMES, ROUTE_FIELD_SETS
     if 'automatic' in value and type(value['automatic']) is not list:
       raise ValueError('Accepted finding coordinates must be a list')
     recovered = value.get('compatibility') or 'automatic' in value
-    names = next((fields for fields in (ROUTE_NAMES, SONATA_SPEED_ROUTE_NAMES) if set(value['values']) == set(fields)),
+    names = next((fields for fields in ROUTE_FIELD_SETS if set(value['values']) == set(fields)),
                  BASE_ROUTE_NAMES) if recovered else NAMES
     if set(value['values']) != set(names):
       raise ValueError('Complete manual coordinates required')

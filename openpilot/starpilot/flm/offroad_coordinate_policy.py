@@ -7,7 +7,8 @@ from openpilot.starpilot.flm.canonical_surface_adapter import NAMES, DEADBANDS, 
 from openpilot.starpilot.flm.fast_tune import rate as tune_rate
 from openpilot.starpilot.flm.offroad_surface import (
   HIGHWAY_MIDPOINT, HIGHWAY_WIDTH, LANE_BIAS, PREDICTOR_DELAY, SONATA_CALIBRATION,
-  SONATA_CENTER_NAMES, SONATA_CENTER_SPEEDS, SONATA_FRICTION_NAMES, SONATA_FRICTION_SPEEDS, route_bounds, route_values,
+  SONATA_CENTER_NAMES, SONATA_CENTER_SPEEDS, SONATA_FRICTION_NAMES, SONATA_FRICTION_SPEEDS,
+  SONATA_TURN_CURVES, SONATA_TURN_NAMES, SONATA_TURN_PHASES, SONATA_TURN_SPEEDS, route_bounds, route_values,
 )
 
 
@@ -90,6 +91,9 @@ def _symptom_steps(summary, previous, *, sonata=False):
     increase = 1 if bucket != 'early_turn_in' else -1
     steps['turn_in_threshold_reduction_' + side] = strength * increase
     steps['turn_in_boost_' + side] = strength * increase
+    if sonata:
+      index = min(range(len(SONATA_TURN_SPEEDS)), key=lambda i: abs(SONATA_TURN_SPEEDS[i] - speed))
+      steps[SONATA_TURN_CURVES['entry', side][index]] = strength * increase
     if speed < 6:
       steps['crawl_turn_in_ff_boost_' + side] = strength * increase
       if bucket == 'low_speed_unwillingness':
@@ -99,6 +103,9 @@ def _symptom_steps(summary, previous, *, sonata=False):
       _window_steps(steps, previous, 'curvy_turn_in_trim_speed', speed, -increase * strength)
   if bucket in ('unwind_too_slow', 'unwind_too_fast'):
     increase = 1 if bucket == 'unwind_too_slow' else -1
+    if sonata:
+      index = min(range(len(SONATA_TURN_SPEEDS)), key=lambda i: abs(SONATA_TURN_SPEEDS[i] - speed))
+      steps[SONATA_TURN_CURVES['exit', side][index]] = strength * increase
     if speed >= 23.2:
       steps['unwind_threshold_increase_' + side] = strength * increase
     for prefix in ('unwind_taper', 'curvy_unwind_floor_relief', 'curvy_unwind_extra_reduction'):
@@ -157,7 +164,7 @@ def coordinate_candidates(observations, previous, *, offsets=None, sonata=False)
         midpoint = SONATA_CENTER_TAPER_SPEED + previous[HIGHWAY_MIDPOINT] * SONATA_CALIBRATION[HIGHWAY_MIDPOINT][0] * .44704
         transition_sides.setdefault(name, {}).setdefault(window, set()).add(summary['speed_mps'] > midpoint)
   candidates = []
-  for name in (*SONATA_CALIBRATION, *SONATA_CENTER_NAMES, *SONATA_FRICTION_NAMES, *NAMES) if sonata else NAMES:
+  for name in (*SONATA_CALIBRATION, *SONATA_TURN_NAMES, *SONATA_CENTER_NAMES, *SONATA_FRICTION_NAMES, *NAMES) if sonata else NAMES:
     windows = votes.get(name, {})
     all_steps = [step for steps in windows.values() for step in steps]
     if len(windows) < min_windows or not all_steps or min(all_steps) * max(all_steps) <= 0:
@@ -184,7 +191,7 @@ def coordinate_candidates(observations, previous, *, offsets=None, sonata=False)
       if other_target != previous[other]:
         changed[other] = other_target
         applied_offsets[other] = other_target - previous[other]
-    speed_coordinate = name in SONATA_CENTER_NAMES or name in SONATA_FRICTION_NAMES or name in SONATA_CALIBRATION
+    speed_coordinate = name in SONATA_CENTER_NAMES or name in SONATA_FRICTION_NAMES or name in SONATA_CALIBRATION or name in SONATA_TURN_PHASES
     candidates.append({
       **({'offsets': applied_offsets} if applied_offsets else {}),
       'values': changed,

@@ -16,6 +16,7 @@ from openpilot.starpilot.flm.canonical_surface_adapter import (
   NAMES as CANONICAL_NAMES,
   coordinate_bounds as canonical_bounds,
 )
+from openpilot.starpilot.flm.learned_lifecycle import MAX_BYTES
 from openpilot.starpilot.flm.offroad_surface import (
   ROUTE_MANIFEST_SHA256,
   LEGACY_MANIFEST_SHA256,
@@ -25,7 +26,6 @@ from openpilot.starpilot.flm.offroad_surface import (
   saved_route_surface,
   ROUTE_NAMES as NAMES,
   THRESHOLD_NAMES,
-  BASE_ROUTE_NAMES, SONATA_SPEED_ROUTE_NAMES,
   route_values,
   route_bounds as coordinate_bounds,
 )
@@ -39,7 +39,6 @@ MAX_SCOPES = 8
 # up to this bound; the original conservative policy steps 0.01 per drive.
 from openpilot.starpilot.flm.fast_tune import MAX_ROUTE_STEP_ANY as MAX_ROUTE_STEP
 KEY = 'AutomaticSteeringProfiles'
-MAX_BYTES = 32768
 
 
 def _hash(value):
@@ -94,7 +93,7 @@ class RouteScope:
 
 def _coordinates(value, scope, *, allow_legacy_highway=False):
   names = CANONICAL_NAMES if scope.manifest_sha256 == LEGACY_MANIFEST_SHA256 else NAMES
-  if type(value) is not dict or set(value) != set(names) and (names != NAMES or set(value) not in (set(BASE_ROUTE_NAMES), set(SONATA_SPEED_ROUTE_NAMES))):
+  if type(value) is not dict or names == CANONICAL_NAMES and set(value) != set(names):
     raise ValueError('Complete route coordinates for this exact manifest required')
   if names == NAMES:
     value = route_values(value)

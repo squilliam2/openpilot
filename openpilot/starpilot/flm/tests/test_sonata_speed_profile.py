@@ -9,7 +9,7 @@ from openpilot.starpilot.flm.offroad_coordinate_policy import coordinate_candida
 from openpilot.starpilot.flm.offroad_surface import (
   BASE_ROUTE_NAMES, ROUTE_NAMES, ROUTE_MANIFEST_SHA256, REVISION, SONATA_CENTER_MPH,
   SONATA_CENTER_NAMES, SONATA_REVISION, SONATA_SPEED_ROUTE_NAMES, SONATA_CALIBRATION_REVISION,
-  PREDICTOR_DELAY, RouteSurfaceEffects, route_values,
+  PREDICTOR_DELAY, SONATA_CALIBRATION_ROUTE_NAMES, SONATA_TURN_REVISION, SONATA_TURN_NAMES, RouteSurfaceEffects, route_values,
 )
 from openpilot.starpilot.flm.route_recording import BASES, decode_configuration, encode
 from openpilot.starpilot.flm.tests.test_combined_limit import OWNER_TUNE
@@ -57,7 +57,7 @@ def test_sonata_speed_offsets_blend_only_at_their_speeds_and_respect_stage_limit
   assert stage(5, 105, .08) == stage(6, 90, .08)
 
 
-@pytest.mark.parametrize('revision', [REVISION, SONATA_REVISION, SONATA_CALIBRATION_REVISION])
+@pytest.mark.parametrize('revision', [REVISION, SONATA_REVISION, SONATA_CALIBRATION_REVISION, SONATA_TURN_REVISION])
 def test_named_recording_preserves_old_and_new_speed_coordinates(revision):
   values = dict.fromkeys(ROUTE_NAMES, 0.0)
   if revision == SONATA_REVISION:
@@ -65,12 +65,14 @@ def test_named_recording_preserves_old_and_new_speed_coordinates(revision):
     values['friction_threshold_90_mph'] = -.03
   elif revision == SONATA_CALIBRATION_REVISION:
     values[PREDICTOR_DELAY] = .04
+  elif revision == SONATA_TURN_REVISION:
+    values[SONATA_TURN_NAMES[-1]] = -.035
   coordinates = tuple(values.items())
   evidence = SimpleNamespace(route_effect_revision=revision, stage_schema_revision=BASES[0] + '@' + revision + '+configured-v1',
                              route_applied_coordinates=coordinates, route_configuration_scope='a' * 64, stage_values=(),
                              live_applied_coordinates=(), effect_trace=None, route_configured_coordinates=coordinates, replay_inputs=())
   wire = encode(evidence)
-  names = {REVISION: BASE_ROUTE_NAMES, SONATA_REVISION: SONATA_SPEED_ROUTE_NAMES, SONATA_CALIBRATION_REVISION: ROUTE_NAMES}[revision]
+  names = {REVISION: BASE_ROUTE_NAMES, SONATA_REVISION: SONATA_SPEED_ROUTE_NAMES, SONATA_CALIBRATION_REVISION: SONATA_CALIBRATION_ROUTE_NAMES, SONATA_TURN_REVISION: ROUTE_NAMES}[revision]
   assert len(wire) == 8 + 2 * len(names)
   assert decode_configuration(evidence.stage_schema_revision, wire) == ((), coordinates, revision, 'a' * 64, coordinates)
 

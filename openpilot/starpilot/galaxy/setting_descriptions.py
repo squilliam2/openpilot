@@ -3,7 +3,7 @@
 Rows and their availability still come from the canonical feature owners.
 This presentation catalog supplies the purpose before any genuine prerequisite.
 """
-from openpilot.starpilot.flm.offroad_surface import SONATA_CENTER_MPH, SONATA_CENTER_NAMES, SONATA_FRICTION_NAMES
+from openpilot.starpilot.flm.offroad_surface import SONATA_CENTER_MPH, SONATA_CENTER_NAMES, SONATA_FRICTION_NAMES, SONATA_TURN_CURVES, SONATA_TURN_MPH
 from openpilot.starpilot.ui.long_profile_feature import CATEGORY_HELP, VALUE_HELP
 from openpilot.starpilot.ui.feature_settings_state import SLC_OFFSET_KEYS
 
@@ -397,6 +397,15 @@ FLM_DESCRIPTIONS.update({
   name: (f'Adds an offset to the highway friction-curve point around {speed} mph. ' +
          'Higher builds compensation more gradually and lower makes it respond sooner.')
   for name, speed in zip(SONATA_FRICTION_NAMES, (65, 90), strict=True)
+})
+
+
+FLM_DESCRIPTIONS.update({
+  name: (f'Adjusts {side} turn entry around {speed} mph. Higher adds feedforward as the turn develops.'
+         if phase == 'entry' else
+         f'Adjusts release on a {side} curve exit around {speed} mph. Higher eases steering sooner as the curve opens.')
+  for (phase, side), names in SONATA_TURN_CURVES.items()
+  for name, speed in zip(names, SONATA_TURN_MPH, strict=True)
 })
 
 

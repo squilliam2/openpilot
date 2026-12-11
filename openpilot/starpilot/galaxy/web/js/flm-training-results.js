@@ -41,6 +41,7 @@ const detailValid = (key, item) => text(key, 80) &&
     key === 'Applied correction coordinates' && Array.isArray(item) && item.length === 30 ?
       item.every(number => typeof number === 'number' && Number.isFinite(number) && Math.abs(number) <= .25) :
     key === 'GLOBAL source observation refusals' ? validSourceRefusals(item) :
+    ['Saved Sonata turn response', 'Actual Sonata turn response'].includes(key) ? namedCoordinates(item, SONATA_TURN_NAMES, .06) !== null :
     key === 'Recorded steering response' ? item === null || recordedSteeringView(item) !== null :
     key === 'Recorded coordinate recommendations' ? validCoordinateRecommendations(item) :
     key === 'Recorded suggestion sources' ? validSuggestionSources(item) :
@@ -219,7 +220,18 @@ export const SONATA_CALIBRATION = Object.freeze({
   sonata_highway_width: [12, 'mph', 'Highway transition width'],
 })
 export const SONATA_CALIBRATION_NAMES = Object.freeze(Object.keys(SONATA_CALIBRATION))
-export const ROUTE_REVIEW_NAMES = Object.freeze([...SURFACE_NAMES, ...SPEED_FRICTION_NAMES, ...SONATA_CENTER_NAMES, ...SONATA_CALIBRATION_NAMES])
+const SONATA_TURN_MPH = [1, 5, 10, 20, 35, 50, 65, 90]
+export const SONATA_TURN_GROUPS = Object.freeze(['entry', 'exit'].flatMap(phase => ['left', 'right'].map(side => ({
+  id: 'sonata-' + phase + '-' + side,
+  label: (side === 'left' ? 'Left' : 'Right') + (phase === 'entry' ? ' turn entry by speed' : ' curve exit by speed'),
+  icon: 'bi-sliders',
+  names: SONATA_TURN_MPH.map(speed => 'sonata_' + phase + '_' + side + '_' + speed + '_mph'),
+  description: (phase === 'entry' ? 'Positive values add steering as the turn develops.' : 'Positive values ease steering sooner as the curve opens.') +
+    ' The adjustment blends between speeds. Auto Learn can refine each point from your drives.',
+}))))
+export const SONATA_TURN_NAMES = Object.freeze(SONATA_TURN_GROUPS.flatMap(group => group.names))
+export const ROUTE_REVIEW_NAMES = Object.freeze([...SURFACE_NAMES, ...SPEED_FRICTION_NAMES, ...SONATA_CENTER_NAMES,
+  ...SONATA_CALIBRATION_NAMES, ...SONATA_TURN_NAMES])
 const namedCoordinates = (rows, names, limit) => Array.isArray(rows) && rows.length === names.length && rows.every((row, i) =>
   Array.isArray(row) && row.length === 2 && row[0] === names[i] && Number.isFinite(row[1]) && Math.abs(row[1]) <= limit) ? Object.fromEntries(rows) : null
 const frictionCoordinates = rows => namedCoordinates(rows, FRICTION_NAMES, .25)
@@ -227,7 +239,8 @@ const frictionCoordinates = rows => namedCoordinates(rows, FRICTION_NAMES, .25)
 function sonataSpeedValues(details, prefix) {
   return { ...namedCoordinates(details?.[prefix + ' Sonata center response'], SONATA_CENTER_NAMES, .10),
     ...namedCoordinates(details?.[prefix + ' Sonata highway friction'], HIGHWAY_FRICTION_NAMES, .12),
-    ...namedCoordinates(details?.[prefix + ' Sonata calibration'], SONATA_CALIBRATION_NAMES, .25) }
+    ...namedCoordinates(details?.[prefix + ' Sonata calibration'], SONATA_CALIBRATION_NAMES, .25),
+    ...namedCoordinates(details?.[prefix + ' Sonata turn response'], SONATA_TURN_NAMES, .06) }
 }
 
 export function routeAppliedValues(report) {

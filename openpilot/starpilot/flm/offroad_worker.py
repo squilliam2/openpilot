@@ -23,8 +23,8 @@ from openpilot.starpilot.flm.offroad_route import latest_route, logger_marker, r
 from openpilot.starpilot.flm.offroad_runtime import current_configuration as _current_configuration, VehicleIdentityUnavailable
 from openpilot.starpilot.flm.offroad_store import BOUNDED_HIGHWAY, RouteScope, RouteStorage, KEY, MAX_BYTES, MAX_ROUTE_STEP, NAMESPACE, active_route_row
 from openpilot.starpilot.flm.offroad_surface import (
-  BASE_ROUTE_NAMES, REVISION, SONATA_REVISION, SONATA_SPEED_ROUTE_NAMES, SONATA_CALIBRATION_REVISION,
-  SONATA_CALIBRATION, current_revision, revision_for_manual, route_values,
+  REVISION, SONATA_REVISION, SONATA_CALIBRATION_REVISION, SONATA_TURN_REVISION, ROUTE_FIELD_SETS,
+  SONATA_CALIBRATION, SONATA_TURN_PHASES, current_revision, revision_for_manual, route_values,
 )
 from openpilot.starpilot.flm.offroad_tracking import TrackingEstimate, compare_observed
 from openpilot.starpilot.saved_source import read_saved
@@ -36,6 +36,7 @@ RECORDED_ASSESSOR = analyze_latest
 MAX_TRIAL_SEGMENTS = 4096
 MAX_REFRESH_POINTS = 150_000
 ZERO = dict.fromkeys(NAMES, 0.0)
+SONATA_POOLED_NAMES = frozenset((*SONATA_CALIBRATION, *SONATA_TURN_PHASES))
 from openpilot.starpilot.lateral.torque_settings import DOCUMENT_KEY, LEGACY_KEYS
 
 SETTINGS = tuple(
@@ -95,7 +96,7 @@ def recorded_source_contract(cp, metadata, scope, params):
   from openpilot.starpilot.flm.manual_coordinates import selected_manual
   expected_revision = revision_for_manual(selected_manual(cp, params))
   recorded_revision = metadata.get('route_revision', '')
-  if recorded_revision in (SONATA_REVISION, SONATA_CALIBRATION_REVISION) and scope.controller_mode == 'sonata':
+  if recorded_revision in (SONATA_REVISION, SONATA_CALIBRATION_REVISION, SONATA_TURN_REVISION) and scope.controller_mode == 'sonata':
     recorded_revision = REVISION  # Extended coordinate transport carries the same unlocked route math.
   if (recorded_revision and recorded_revision != expected_revision) or (not recorded_revision and expected_revision != REVISION):
     return None
@@ -136,7 +137,7 @@ def _recorded_values(metadata):
   pairs = metadata['route_values']
   if not pairs:
     return dict(ZERO) if not metadata['route_revision'] else None
-  if not current_revision(metadata['route_revision']) or tuple(n for n, _ in pairs) not in (NAMES, BASE_ROUTE_NAMES, SONATA_SPEED_ROUTE_NAMES):
+  if not current_revision(metadata['route_revision']) or tuple(n for n, _ in pairs) not in ROUTE_FIELD_SETS:
     return None
   return route_values(dict(pairs))
 
@@ -431,7 +432,7 @@ def observed_profile_reports(assessment, root, current, scope, params, *, select
           proof['drive_calibration_candidates'] = [
             {'parameter': name, 'delta': candidate['delta'], 'original_windows': candidate['original_windows']}
             for candidate in own_proof['coordinate_candidates']
-            if (name := candidate['parameter'].removeprefix('stable:')) in SONATA_CALIBRATION
+            if (name := candidate['parameter'].removeprefix('stable:')) in SONATA_POOLED_NAMES
           ]
       reports.append(dict(proof, source_baseline=baseline))
   return reports
@@ -552,7 +553,8 @@ def _candidate_order(choice):
   group, cohort, proposal = choice
   # Prefer a direct correction when independent sections both show notchy
   # curves. Use original coverage to order the remaining choices.
-  return (proposal.get('notchy_curve_quieting') is not True, -input_coverage(cohort), -cohort['whole_windows'],
+  return (proposal.get('notchy_curve_quieting') is not True,
+          proposal.get('parameter', '').removeprefix('stable:') not in SONATA_TURN_PHASES, -input_coverage(cohort), -cohort['whole_windows'],
           cohort['cohort'], group['original_context_sha256'])
 
 
@@ -637,7 +639,7 @@ def newer_original_refusal(cache, receipt, scope, values):
   return None
 
 
-def drive_calibration_support(report, name, delta):
+def drive_coordinate_support(report, name, delta):
   """Return same-drive candidates only when their directions agree."""
   candidates = [
     candidate for proof in report.get('observed_profile_reports', ())
@@ -819,13 +821,13 @@ def recent_findings(cache, results, display, *, automatic_calibration=False):
       ):
         per_source[name] = (None, row, origin, origin_route, origin_partial)
         continue
-      if automatic_calibration and name in SONATA_CALIBRATION:
+      if automatic_calibration and name in SONATA_POOLED_NAMES:
         # A pooled observation or a partial recording can appear in review,
         # but cannot cast an independent positive calibration vote.
         if origin_partial or type(target) not in (float, int):
           continue
         delta = target - current[name]
-        support = drive_calibration_support(cache.get(origin['assessment_sha256'])['assessment'], name, delta)
+        support = drive_coordinate_support(cache.get(origin['assessment_sha256'])['assessment'], name, delta)
         if not support:
           continue
         target = current[name] + math.copysign(min(abs(delta), *(abs(candidate['delta']) for candidate in support)), delta)
@@ -996,7 +998,7 @@ def pooled_agreement_proposals(cache, display, results, current, locked, scope, 
   return [proposal for *_, proposal in sorted(found, key=lambda item: item[:2])]
 
 
-def calibration_guard(assessment, witnesses, current, scope, params):
+def coordinate_guard(assessment, name, witnesses, current, scope, params):
   """Freeze one matching current-drive cohort before inspecting native checks."""
   best = None
   rank = None
@@ -1006,6 +1008,11 @@ def calibration_guard(assessment, witnesses, current, scope, params):
         or recorded_source_contract(assessment.cp, metadata, scope, params) is None):
       continue
     for cohort in group['cohorts']:
+      phase_side = SONATA_TURN_PHASES.get(name)
+      if phase_side is not None:
+        phase, side = phase_side
+        if not cohort['cohort'].endswith(':' + side + (':turn_in' if phase == 'entry' else ':unwind')):
+          continue
       roles = cohort.get('qualification_roles', cohort)
       if any(not 3 <= len(data.get(role, {}).get('windows', ())) <= 12
              for data in (cohort, roles) for role in ('training', 'heldout')):
@@ -1847,18 +1854,18 @@ class OffroadWorker:
               or newer_original_refusal(self.cache, assessment.receipt, scope, proposal['values']) is not None):
             continue
           name = proposal['parameter'].removeprefix('stable:')
-          guard_assessment = actual_drive if name in SONATA_CALIBRATION else assessment
-          if name in SONATA_CALIBRATION:
-            support = drive_calibration_support(report, name, proposal['delta'])
+          guard_assessment = actual_drive if name in SONATA_POOLED_NAMES else assessment
+          if name in SONATA_POOLED_NAMES:
+            support = drive_coordinate_support(report, name, proposal['delta'])
             witnesses = {wid for candidate in support for wid in candidate['original_windows']}
-            guard = calibration_guard(actual_drive, witnesses, current, scope, self.params)
+            guard = coordinate_guard(actual_drive, name, witnesses, current, scope, self.params)
             qualified_guards = () if guard is None else (guard,)
           else:
             qualified_guards = guards[:POOLED_MAX_GUARD_COHORTS]
           for group, cohort in qualified_guards:
             checked = self.checker(guard_assessment, group, cohort, proposal['values'], self.root, permitted=self.permitted)
             if not checked['qualified']:
-              if name in SONATA_CALIBRATION:
+              if name in SONATA_POOLED_NAMES:
                 report['all_original_window_checks'] = checked
                 report['refused_parameters'] = [name]
                 offered = {'values': proposal['values'], 'parameter': proposal['parameter'], 'delta': proposal['delta']}
@@ -1870,7 +1877,7 @@ class OffroadWorker:
             status, reason = 'ready_for_next_drive', 'pooled_agreement_trial_configured_for_next_drive'
             offered = {'values': proposal['values'], 'parameter': proposal['parameter'], 'delta': proposal['delta']}
             break
-          if saved or (qualified_guards and name in SONATA_CALIBRATION):
+          if saved or (qualified_guards and name in SONATA_POOLED_NAMES):
             break
       parameter = offered['parameter'] if offered is not None else None
       if not saved and offered is not None and isinstance(parameter, str) and parameter.startswith('stable:'):

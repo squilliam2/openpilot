@@ -16,6 +16,7 @@ LEGACY_REVISION = 'route-reference-relative-v2'
 REVISION = 'route-reference-relative-v3'
 SONATA_REVISION = 'route-sonata-speed-v1'
 SONATA_CALIBRATION_REVISION = 'route-sonata-calibration-v1'
+SONATA_TURN_REVISION = 'route-sonata-turn-speed-v1'
 CURVE_NAMES = ('friction_threshold_crawl', 'friction_threshold_low', 'friction_threshold_mid', 'friction_threshold_fast', 'friction_threshold_highway')
 CURVE_SPEEDS = (0.0, 5.0, 10.0, 15.0, 25.0)
 BASE_ROUTE_NAMES = NAMES + CURVE_NAMES
@@ -38,7 +39,26 @@ SONATA_CALIBRATION = {
   HIGHWAY_MIDPOINT: (32.0, 'mph'),
   HIGHWAY_WIDTH: (12.0, 'mph'),
 }
-ROUTE_NAMES = SONATA_SPEED_ROUTE_NAMES + tuple(SONATA_CALIBRATION)
+SONATA_CALIBRATION_ROUTE_NAMES = SONATA_SPEED_ROUTE_NAMES + tuple(SONATA_CALIBRATION)
+SONATA_TURN_MPH = (1, 5, 10, 20, 35, 50, 65, 90)
+SONATA_TURN_SPEEDS = tuple(speed * 0.44704 for speed in SONATA_TURN_MPH)
+SONATA_TURN_CURVES = {
+  (phase, side): tuple(f'sonata_{phase}_{side}_{speed}_mph' for speed in SONATA_TURN_MPH)
+  for phase in ('entry', 'exit') for side in ('left', 'right')
+}
+SONATA_TURN_PHASES = {name: (phase, side) for (phase, side), curve in SONATA_TURN_CURVES.items() for name in curve}
+SONATA_TURN_NAMES = tuple(SONATA_TURN_PHASES)
+SONATA_TURN_LIMIT = 0.06
+ROUTE_NAMES = SONATA_CALIBRATION_ROUTE_NAMES + SONATA_TURN_NAMES
+ROUTE_FIELD_SETS = (BASE_ROUTE_NAMES, SONATA_SPEED_ROUTE_NAMES, SONATA_CALIBRATION_ROUTE_NAMES, ROUTE_NAMES)
+
+
+def compact_route_values(values):
+  """Omit neutral fields added by newer route profiles without dropping saved settings."""
+  for fields in ROUTE_FIELD_SETS:
+    if not any(values.get(name, 0.0) for name in ROUTE_NAMES[len(fields):]):
+      return {name: values[name] for name in fields}
+  raise ValueError('Unknown saved route coordinates')
 
 
 def interpolate_curve(speed, knots, values):
@@ -65,7 +85,7 @@ def revision_for_manual(manual):
 
 
 def revision_locks(revision):
-  if revision in (REVISION, SONATA_REVISION, SONATA_CALIBRATION_REVISION):
+  if revision in (REVISION, SONATA_REVISION, SONATA_CALIBRATION_REVISION, SONATA_TURN_REVISION):
     return (), False
   matched = re.fullmatch(r'route-coordinate-locks-v1-([cr])-([0-9a-f]{9})', revision) if type(revision) is str else None
   if matched is None or not 0 < int(matched[2], 16) < 1 << len(BASE_ROUTE_NAMES):
@@ -85,6 +105,8 @@ def current_revision(revision):
 
 
 def route_bounds(name):
+  if name in SONATA_TURN_PHASES:
+    return -SONATA_TURN_LIMIT, SONATA_TURN_LIMIT
   if name in SONATA_CALIBRATION:
     return -0.25, 0.25
   if name in CURVE_NAMES:
@@ -98,8 +120,11 @@ def route_bounds(name):
   return coordinate_bounds(name)
 
 
+_ROUTE_INPUT_SETS = tuple(frozenset(names) for names in (*ROUTE_FIELD_SETS, NAMES))
+
+
 def route_values(values, *, legacy_allowed=False):
-  if type(values) is not dict or set(values) not in (set(ROUTE_NAMES), set(SONATA_SPEED_ROUTE_NAMES), set(BASE_ROUTE_NAMES), set(NAMES)):
+  if type(values) is not dict or set(values) not in _ROUTE_INPUT_SETS:
     raise ValueError('Complete explicit route profile required')
   if set(values) == set(NAMES) and not legacy_allowed:
     raise ValueError('Explicit route curve fields required')
@@ -131,7 +156,7 @@ def sonata_taper_ff_range(midpoint_mph, width_mph):
   return low * 0.999 if low < 1.0 else 1.0, high * 1.001 if high > 1.0 else 1.0
 
 
-def _within_sonata_ff_envelope(values, side, center_min=1.0, center_max=1.0):
+def _within_sonata_ff_envelope(values, side, center_min=1.0, center_max=1.0, *, entry=(), exit_release=()):
   # Entry and exit use disjoint signed phase weights in _scale. Bound each
   # phase with weights in [0, 1], including the multiplicative composition.
   gain = values['ff_gain_' + side]
@@ -143,14 +168,23 @@ def _within_sonata_ff_envelope(values, side, center_min=1.0, center_max=1.0):
   center = 1.0 - min(0.20, values['center_taper_max'] + values['highway_center_taper_max'])
   turn_in_trim = max(0.55, 1.0 - trim)
   boost_up = max(0.0, boost)
-  entry_min = (1.0 + gain + min(0.0, boost)) * turn_in_trim * center
-  entry_max = (1.0 + gain + boost_up) * (1.0 + crawl)
-  exit_min = (1.0 + gain - taper) * max(0.55, 1.0 - relief) * center
+  # Linear interpolation cannot exceed the bounds at the speed knots.
+  boost_min = boost + min((0.0, *entry))
+  boost_max = boost + max((0.0, *entry))
+  release_min = taper + min((0.0, *exit_release))
+  release_max = taper + max((0.0, *exit_release))
+  entry_min = (1.0 + gain + min(0.0, boost_min)) * turn_in_trim * center
+  entry_max = (1.0 + gain + max(0.0, boost_max)) * (1.0 + crawl)
+  exit_min = (1.0 + gain - release_max) * max(0.55, 1.0 - relief) * center
+  exit_max = (1.0 + gain - min(0.0, release_min)) * (1.0 + crawl)
   # selected_stage also runs the canonical stage guard before composing route FF.
   # Its FF gain and entry boost are multiplied, and both are speed/accel weighted.
   canonical_min = (1.0 + min(0.0, gain) * (1.0 + boost_up)) * turn_in_trim * center
   canonical_max = 1.0 + max(0.0, gain) * (1.0 + boost_up) + crawl
-  return min(entry_min * center_min, exit_min * center_min, canonical_min) >= 0.75 and max(entry_max * center_max, canonical_max) <= 1.25
+  high = max(entry_max * center_max, canonical_max)
+  if exit_release:
+    high = max(high, exit_max * center_max)
+  return min(entry_min * center_min, exit_min * center_min, canonical_min) >= 0.75 and high <= 1.25
 
 
 class SonataHighwayEnvelopeError(ValueError):
@@ -200,10 +234,14 @@ class RouteSurfaceEffects(CanonicalSurfaceEffects):
     self.speed_center = tuple(values[name] for name in SONATA_CENTER_NAMES)
     self.speed_friction = (0.0, *(values[name] for name in SONATA_FRICTION_NAMES))
     self.sonata_calibration = tuple(values[name] * scale for name, (scale, _) in SONATA_CALIBRATION.items())
+    self.turn_curves = {
+      key: curve for key, names in SONATA_TURN_CURVES.items()
+      if any(curve := tuple(values[name] for name in names))
+    }
     has_calibration = any(self.sonata_calibration)
     self.has_speed_center = any(self.speed_center)
     self.has_speed_friction = any(self.speed_friction)
-    if (self.has_speed_center or self.has_speed_friction or has_calibration) and (controller_mode != 'sonata' or locks):
+    if (self.has_speed_center or self.has_speed_friction or has_calibration or self.turn_curves) and (controller_mode != 'sonata' or locks):
       raise ValueError('Extended speed settings require the Sonata controller')
     if self.has_speed_center or self.has_speed_friction:
       self.revision = SONATA_REVISION
@@ -213,6 +251,9 @@ class RouteSurfaceEffects(CanonicalSurfaceEffects):
     if has_calibration:
       self.revision = SONATA_CALIBRATION_REVISION
       self.full_profile_sha256 = hashlib.sha256(repr((self.full_profile_sha256, self.sonata_calibration)).encode()).hexdigest()
+    if self.turn_curves:
+      self.revision = SONATA_TURN_REVISION
+      self.full_profile_sha256 = hashlib.sha256(repr((self.full_profile_sha256, tuple(self.turn_curves.items()))).encode()).hexdigest()
     self.manual_surface = None
     self.automatic_surface = self.surface
     self.relative_values = self.values
@@ -257,12 +298,15 @@ class RouteSurfaceEffects(CanonicalSurfaceEffects):
         + self.values['crawl_turn_in_ff_boost_' + side]
       )
       # The highway centering calibration scales FF outside the route effects, so it counts here too.
-      if bound <= 0.25 and not self.has_speed_center and taper_low == taper_high == 1.0:
+      entry = self.turn_curves.get(('entry', side), ())
+      exit_release = self.turn_curves.get(('exit', side), ())
+      if bound <= 0.25 and not (self.has_speed_center or entry or exit_release) and taper_low == taper_high == 1.0:
         continue
       if controller_mode != 'sonata' or locks:
         raise ValueError('Composed route FF envelope exceeds 25%')
       if not _within_sonata_ff_envelope(self.values, side, (1 + min(0.0, *self.speed_center)) * taper_low,
-                                        (1 + max(0.0, *self.speed_center)) * taper_high):
+                                        (1 + max(0.0, *self.speed_center)) * taper_high,
+                                        entry=entry, exit_release=exit_release):
         error = SonataHighwayEnvelopeError if taper_low != 1.0 or taper_high != 1.0 else ValueError
         raise error('Sonata route FF phase envelope exceeds 25%')
 
@@ -280,6 +324,10 @@ class RouteSurfaceEffects(CanonicalSurfaceEffects):
       1.0 + self.relative_values['ff_gain_' + side] + self.relative_values['turn_in_boost_' + side] * max(phase, 0.0)
       - self.relative_values['unwind_taper_' + side] * max(-phase, 0.0)
     )
+    if self.turn_curves and phase:
+      curve = self.turn_curves.get(('entry' if phase > 0 else 'exit', side))
+      if curve is not None:
+        relative += phase * interpolate_curve(frame.speed, SONATA_TURN_SPEEDS, curve)
     automatic = self.automatic_surface
     remaining = m._gm_get_flm_full_surface_ff_scale(automatic, automatic.profile, frame.setpoint, frame.jerk, frame.speed, False)
     if self.manual_surface is not None:
@@ -348,9 +396,7 @@ def stop_marker(scope_key, values, reason):
 
   if reason not in STOP_REASONS:
     raise ValueError('Known route withdrawal reason required')
-  if not any(values.get(name, 0.0) for name in SONATA_CALIBRATION):
-    names = SONATA_SPEED_ROUTE_NAMES if any(values.get(name, 0.0) for name in SONATA_SPEED_NAMES) else BASE_ROUTE_NAMES
-    if all(name in values for name in names):
-      values = {name: values[name] for name in names}
+  if all(name in values for name in BASE_ROUTE_NAMES):
+    values = compact_route_values(values)
   digest = hashlib.sha256(json.dumps(values, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
   return 'route_quality_stop:' + scope_key + ':' + digest + ':' + reason

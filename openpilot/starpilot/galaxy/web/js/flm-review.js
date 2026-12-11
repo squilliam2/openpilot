@@ -1,4 +1,4 @@
-import { SPEED_FRICTION_NAMES as FRICTION_NAMES, SURFACE_GROUPS, SONATA_CENTER_NAMES, SONATA_CALIBRATION, SONATA_CALIBRATION_NAMES, ROUTE_REVIEW_NAMES, isConsistentSuggestion } from './flm-training-results.js'
+import { SPEED_FRICTION_NAMES as FRICTION_NAMES, SURFACE_GROUPS, SONATA_CENTER_NAMES, SONATA_CALIBRATION, SONATA_CALIBRATION_NAMES, SONATA_TURN_GROUPS, ROUTE_REVIEW_NAMES, isConsistentSuggestion } from './flm-training-results.js'
 
 export function dialPercent(value, name) {
   if (!Number.isFinite(value)) return 'Not reported'
@@ -54,7 +54,7 @@ export function reviewModel(route, historical = false, updating = false) {
   const curve = findings.filter(row => row.kind === 'curve')
   const other = findings.filter(row => row.kind === 'earlier')
   const manualGroups = [...SURFACE_GROUPS, { id: 'sonata-center', label: 'Center response by speed', names: SONATA_CENTER_NAMES },
-    { id: 'sonata-calibration', label: 'Sonata calibration', names: SONATA_CALIBRATION_NAMES }].map(group => ({ ...group, findings: manual.filter(row => group.names.includes(row.parameter)) })).filter(group => group.findings.length)
+    { id: 'sonata-calibration', label: 'Sonata calibration', names: SONATA_CALIBRATION_NAMES }, ...SONATA_TURN_GROUPS].map(group => ({ ...group, findings: manual.filter(row => group.names.includes(row.parameter)) })).filter(group => group.findings.length)
   const saved = Object.entries(route.savedValues || {}).filter(([, value]) => value !== 0).map(([parameter, value]) => ({ parameter, value }))
   const areas = manualGroups.map(group => group.label)
   if (curve.length) areas.push('Small corrections by speed')

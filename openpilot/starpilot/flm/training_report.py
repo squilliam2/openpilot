@@ -12,7 +12,8 @@ from collections import Counter, deque
 from openpilot.starpilot.flm.application_wire import read_application
 from openpilot.starpilot.flm.live_tracking_report import tracking_objects
 
-READ_MAX_BYTES = 32_768
+# A parked review can contain every Sonata point and its source receipt.
+READ_MAX_BYTES = 65_536
 READ_MAX_AGE_NS = 2_000_000_000
 
 
