@@ -21,8 +21,6 @@ from openpilot.starpilot.saved_source import read_saved
 def _finding(report, parameter, target, assessment):
   current = report.get('current') or {}
   details = current.get('details') or {}
-  if current.get('fresh') is not True:
-    raise ValueError('Refresh the drive findings before accepting this change.')
   rows = details.get('Recorded coordinate recommendations', ())
   matches = [row for row in rows if type(row) is list and len(row) == 5 and row[0] == parameter and row[2] == target
              and type(row[3]) is int and row[3] > 0 and row[4] not in (
@@ -101,7 +99,8 @@ def accept_finding(settings, reports, payload, *, authorized):
     preference = read_preference(settings.params, cp, preference_snapshot=dependencies[LEARNING_KEY], legacy_snapshot=dependencies['ForceAutoTuneOff'])
     if not preference.valid or not preference.enabled:
       raise ValueError('Enable Auto Learn before accepting a finding for continued learning.')
-    found = _finding(reports.snapshot(), parameter, target, assessment)
+    snapshot = reports.snapshot()
+    found = _finding(snapshot, parameter, target, assessment)
     if found[0] not in (None, str(cp.carFingerprint)):
       raise ValueError('This finding belongs to a different vehicle.')
     directory = directory_for_params(settings.params)
@@ -114,6 +113,11 @@ def accept_finding(settings, reports, payload, *, authorized):
     origin_scope = document['assessment'].get('current_scope')
     origin_settings = document['assessment'].get('review_settings_sha256')
     settings_match = origin_settings is not None and origin_settings == review_settings(cp, settings.params)
+    # A saved drive review can outlive the analyzer heartbeat. For an older
+    # snapshot require the persisted controller and settings bindings.
+    saved_review_bound = origin_scope is not None and settings_match
+    if (snapshot.get('current') or {}).get('fresh') is not True and not saved_review_bound:
+      raise ValueError('This saved finding needs to be reviewed again with the current steering settings.')
     if origin_scope is not None and not same_review_controller(RouteScope(**origin_scope).validate(), scope, same_fingerprint=settings_match):
       raise ValueError('This finding belongs to a different controller setup. Review its current findings.')
     if origin_settings is not None and not settings_match:
@@ -173,8 +177,11 @@ def accept_finding(settings, reports, payload, *, authorized):
 
     def permitted():
       fresh = settings.context.sample()
-      return (authorized() and fresh.parked and fresh.cp_raw == ctx.cp_raw and owner.authority('parked_preferences')
-              and owner.authority('torque') and _finding(reports.snapshot(), parameter, target, assessment) == found
+      if not (authorized() and fresh.parked and fresh.cp_raw == ctx.cp_raw and owner.authority('parked_preferences') and owner.authority('torque')):
+        return False
+      current = reports.snapshot()
+      return ((saved_review_bound or (current.get('current') or {}).get('fresh') is True)
+              and _finding(current, parameter, target, assessment) == found
               and all(read_saved(settings.params, key, MAX_BYTES if key == KEY else MAX_DOCUMENT_BYTES) == value for key, value in dependencies.items()))
 
     if not permitted():

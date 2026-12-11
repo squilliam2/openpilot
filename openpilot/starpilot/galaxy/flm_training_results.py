@@ -18,10 +18,45 @@ class FlmTrainingResults:
       "version": 1, "current": None, "history": []}
     if self.params is not None:
       result['preference'] = self.preference()
+      current = result['current']
+      if (result['preference']['valid'] and result['preference']['parked'] and
+          (current is None or 'Completed drive analyzed' not in current['details'])):
+        saved = self._saved_review(result['preference']['vehicle'])
+        if saved is not None:
+          if current is not None and current['fresh']:
+            saved['details']['Earlier analysis shown while updating'] = current['status'] == 'fitting'
+            result['current'] = {**current, 'details': {**saved['details'], **current['details']}}
+          else:
+            result['current'] = saved
       from openpilot.starpilot.galaxy.flm_saved_settings import snapshot
 
       result['savedHistory'] = snapshot(self.params, result['preference'])
     return result
+
+  def _saved_review(self, vehicle):
+    """Project the last checkpoint when the parked report hasn't published a drive yet."""
+    from openpilot.starpilot.flm.offroad_cache import AssessmentCache, directory_for_params
+    from openpilot.starpilot.flm.offroad_daemon import StatusReport
+    from openpilot.starpilot.flm.training_report import READ_MAX_AGE_NS, _report_bounded, _report_current
+
+    try:
+      directory = directory_for_params(self.params)
+      if not directory.is_dir():
+        return None
+      cache = AssessmentCache(directory)
+      for checkpoint in reversed(cache.checkpoints()):
+        result = checkpoint['result']
+        review = result.get('pending_review', result)
+        if not (review.get('vehicle') == vehicle and review.get('completed_route') and review.get('assessment_sha256')):
+          continue
+        report = StatusReport(path=self.path, clock_ns=self.clock)
+        report.set(review)
+        saved = report.document(self.clock())['current']
+        if _report_bounded(saved):
+          return _report_current(saved, READ_MAX_AGE_NS + 1)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+      pass
+    return None
 
   def preference(self):
     from capnp.lib.capnp import KjException

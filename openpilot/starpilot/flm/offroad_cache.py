@@ -11,6 +11,9 @@ MAX_DOCUMENT = 4 * 1024 * 1024
 MAX_FILES = 128
 MAX_TOTAL = 64 * 1024 * 1024
 MAX_CHECKPOINTS = 8
+# A pooled review can store both the full Sonata finding list and each
+# finding's original assessment and recording receipts.
+MAX_CHECKPOINT_BYTES = 128 * 1024
 
 
 def _pairs(rows):
@@ -233,13 +236,13 @@ class AssessmentCache:
 
   def latest(self):
     try:
-      return self._checkpoint(json.loads(self._read('latest.json', 32768), object_pairs_hook=_pairs))
+      return self._checkpoint(json.loads(self._read('latest.json', MAX_CHECKPOINT_BYTES), object_pairs_hook=_pairs))
     except FileNotFoundError:
       return None
 
   def checkpoints(self):
     try:
-      rows = json.loads(self._read('inputs.json', MAX_CHECKPOINTS * 32768 + 32), object_pairs_hook=_pairs)
+      rows = json.loads(self._read('inputs.json', MAX_CHECKPOINTS * MAX_CHECKPOINT_BYTES + 32), object_pairs_hook=_pairs)
     except FileNotFoundError:
       rows = []
     if type(rows) is not list or len(rows) > MAX_CHECKPOINTS:
@@ -255,11 +258,13 @@ class AssessmentCache:
   def checkpoint(self, value):
     self._checkpoint(value)
     raw = json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
-    if len(raw) > 32768:
+    if len(raw) > MAX_CHECKPOINT_BYTES:
       raise ValueError('Assessment checkpoint bound')
     rows = [row for row in self.checkpoints() if row['input_fingerprint'] != value['input_fingerprint']] + [value]
-    self._write('inputs.json', json.dumps(rows[-MAX_CHECKPOINTS:], sort_keys=True, separators=(',', ':'), allow_nan=False).encode())
-    self._write('latest.json', raw)
+    history_limit = MAX_CHECKPOINTS * MAX_CHECKPOINT_BYTES + 32
+    self._write('inputs.json', json.dumps(rows[-MAX_CHECKPOINTS:], sort_keys=True, separators=(',', ':'), allow_nan=False).encode(),
+                maximum=history_limit)
+    self._write('latest.json', raw, maximum=MAX_CHECKPOINT_BYTES)
 
   def reviewed_inputs(self):
     from openpilot.starpilot.flm.offroad_route import LOCAL_ID

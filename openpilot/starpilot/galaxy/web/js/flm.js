@@ -91,8 +91,8 @@ export const FlmPage = {
     canReviewFindings() { return this.current?.reason !== 'vehicle_identity_unavailable' && this.mode === 'local' &&
       this.preference?.valid === true && this.preference.enabled === true &&
       this.preference.parked === true && this.preference.controller === 'torque' && !this.manualBusy },
-    canAcceptFindings() { return this.canReviewFindings && this.reportFresh && this.choiceLive && !this.error },
-    analysisProgress() { return parkedAnalysisProgress(this.report) },
+    canAcceptFindings() { return this.canReviewFindings && this.choiceLive },
+    analysisProgress() { return this.reportFresh ? parkedAnalysisProgress(this.report) : null },
     manualRows() { return (this.manualState.data?.rows || []).map((row, index) => ({ row, index })).filter(({ row }) => this.selectedGroup.names.includes(row.coordinate)) },
     savedSettings() {
       const own = (this.manualState.data?.rows || []).flatMap(row => {
@@ -154,7 +154,8 @@ export const FlmPage = {
     trackingPlot() { return trackingPlotView(this.report, this.now - this.receivedAt) },
     offroad() { return offroadView(this.report) },
     review() {
-      const result = reviewModel(this.offroad, this.offroad?.retained, this.offroad?.retained)
+      const historical = this.current?.fresh === false || this.offroad?.retained
+      const result = reviewModel(this.offroad, historical, this.current?.fresh === true && this.offroad?.retained)
       if (!this.offroad && typeof this.current?.details?.['Completed drive analyzed'] === 'string') {
         const otherVehicle = this.preference?.vehicle && this.report?.vehicle && this.preference.vehicle !== this.report.vehicle
         return { ...result, title: otherVehicle ? 'This report is for another vehicle' : 'The drive report is incomplete',
@@ -240,7 +241,7 @@ export const FlmPage = {
       this.findingBusy = true;this.findingPhase = 'checking';this.findingError = '';this.findingNotice = ''
       this.poller?.stop()
       try {
-        await this.freshFinding(draft)
+        await this.checkFinding(draft)
         this.findingPhase = 'saving'
         const result = await requestJson('./api/settings/flm-finding/accept', { request: { method: 'POST',
           headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draft) } })
@@ -260,24 +261,15 @@ export const FlmPage = {
         if (this.activePage && this.mode === 'local') this.poller?.start()
       }
     },
-    async freshFinding(draft) {
-      for (let attempt = 0; attempt < 3; attempt++) {
-        if (!this.activePage || this.mode !== 'local') throw new Error('Connect to the parked device before accepting a finding.')
-        const read = await this.load()
-        if (!read) throw new Error('Could not refresh the device report. No change was sent. Reconnect and try again.')
-        if (!this.activePage || this.mode !== 'local') throw new Error('Connect to the parked device before accepting a finding.')
-        if (read) {
-          const finding = this.review.findings.find(row => !row.blockedByLimit && row.parameter === draft.parameter && row.target === draft.target)
-          if (!finding || (finding.assessment || this.current?.details?.['Offroad assessment hash']) !== draft.assessment)
-            throw new Error('The drive findings changed. Review the latest finding before accepting it.')
-          if (!this.canReviewFindings) throw new Error('The vehicle or settings changed. Review this finding again while parked.')
-          if (this.canAcceptFindings) return
-        }
-        if (attempt < 2) await this.waitFindingRefresh()
-      }
-      throw new Error('A fresh device report is not available yet. Your tune has not changed. Try again when the connection is ready.')
+    async checkFinding(draft) {
+      if (!this.activePage || this.mode !== 'local') throw new Error('Connect to the parked device before accepting a finding.')
+      if (!await this.load()) throw new Error('Could not refresh the device connection. No change was sent. Reconnect and try again.')
+      if (!this.activePage || this.mode !== 'local') throw new Error('Connect to the parked device before accepting a finding.')
+      if (!this.canAcceptFindings) throw new Error('The vehicle or settings changed. Review this finding again while parked.')
+      const finding = this.review.findings.find(row => !row.blockedByLimit && row.parameter === draft.parameter && row.target === draft.target)
+      if (!finding || (finding.assessment || this.current?.details?.['Offroad assessment hash']) !== draft.assessment)
+        throw new Error('The drive findings changed. Review the latest finding before accepting it.')
     },
-    waitFindingRefresh() { return new Promise(resolve => setTimeout(resolve, 1000)) },
     backupRestored() { this.manualWrite = null;this.manualResetRequested = false;this.manualFeed?.load('tuning');return this.load() },
     dialPercent, ideaStatus, ideaValue, ideaHeading, curvePointLabel, ideaDetails, droppedText, readable, detailText, coordinateText, measurementText, sourceSeconds, learningReason, historyTitle, recommendationText,
     findingAccepted(idea) {
@@ -446,7 +438,7 @@ export const FlmPage = {
       <p v-if="nonTorqueController" class="gx-tuner__caption" data-autotune-scope="torque-only">Autotune is available for torque steering only. Live plots remain available.</p>
       <GxDialog v-if="findingDraft" labelledby="accept-finding-title" @close="!findingBusy && (findingDraft = null)"><h3 id="accept-finding-title">Accept this finding?</h3>
         <p>{{ parameterLabel(findingDraft.parameter) }}: {{ dialPercent(findingDraft.target, findingDraft.parameter) }}</p><p>Use this value for your next drive. Auto Learn can keep improving this setting.</p>
-        <p v-if="offroad?.configurationState === 'ready_for_next_drive'">Accepting this finding replaces the pending automatic trial. Your prior tune is the starting point.</p>
+        <p v-if="offroad?.configurationState === 'ready_for_next_drive'">If an automatic trial is pending, this replaces it and keeps your confirmed tune and already accepted findings.</p>
         <div class="gx-dialog__actions"><button type="button" class="gx-btn gx-btn--tonal" :disabled="findingBusy" @click="findingDraft = null">Cancel</button>
         <button type="button" class="gx-btn" :disabled="findingBusy || !canReviewFindings" @click="acceptFinding">{{ findingPhase === 'checking' ? 'Checking…' : findingBusy ? 'Saving…' : 'Accept finding' }}</button></div></GxDialog>
       <div v-if="view !== 'plots'" class="gx-tuner__connection" role="status"><span class="gx-tuner__status-dot" :data-tone="connectionTone" aria-hidden="true"></span><span>{{ connectionLabel }}</span><span class="gx-tuner__connection-state">{{ connectionState }}</span></div>

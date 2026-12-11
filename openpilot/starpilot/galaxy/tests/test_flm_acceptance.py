@@ -178,15 +178,33 @@ class TestFindingAcceptance(unittest.TestCase):
   def test_acceptance_replaces_a_pending_trial_and_keeps_its_history(self):
     from openpilot.starpilot.flm.offroad_store import KEY, NAMESPACE, active_route_row
     from openpilot.starpilot.flm.learned_lifecycle import encode
+    from openpilot.starpilot.flm.review_settings import review_settings
     from openpilot.starpilot.galaxy.flm_acceptance import current_scope
+    from openpilot.starpilot.galaxy.flm_training_results import FlmTrainingResults
+    from openpilot.starpilot.schema_cache import put_cache
 
     row = dict(self.fixture.row, state='ready_for_next_drive',
                previous=dict(self.fixture.row['previous'], friction_threshold_mid=.0036))
     pending = encode({'version': 3, 'profiles': {}, 'fullSurfaces': {}, NAMESPACE: {self.fixture.scope.key(): row}})
     self.params.put(KEY, pending, block=True)
     self.assertTrue(self.cache.claim_trial(row['analysis_sha256'], 'a' * 32))
-    self.report['current']['details']['Recorded coordinate recommendations'].append(
-      ['unwind_taper_right', 0., .005, 6, 'recorded_provisional_suggestion'])
+    route = '00000017--c41d1a3206'
+    assessment = self.cache.get(self.assessment)
+    assessment['assessment']['route']['route_id'] = route
+    assessment['assessment'].update(current_scope=self.fixture.scope.document(), review_settings_sha256=review_settings(self.cp, self.params))
+    self.assessment = self.cache.put(assessment)
+    result = {
+      'status': 'collecting', 'reason': 'recorded_tracking_suggestion_not_yet_qualified_for_automatic_application',
+      'completed_route': route, 'source_sha256': self.source, 'assessment_sha256': self.assessment,
+      'vehicle': str(self.cp.carFingerprint), 'recommendations': [
+        {'parameter': name, 'baseline': 0., 'target': .005, 'whole_windows': 6, 'reason': 'recorded_provisional_suggestion'}
+        for name in ('ff_gain_left', 'unwind_taper_right')
+      ],
+    }
+    self.cache.checkpoint({'input_fingerprint': '1' * 64, 'result': result})
+    put_cache(self.params, 'CarParamsPersistent', self.cp, block=True)
+    self.reports = FlmTrainingResults(path=self.cache.directory / 'no-ram-report', params=self.params)
+    self.assertFalse(self.reports.snapshot()['current']['fresh'])
     self.accept()
     self.accept('unwind_taper_right')
     manual = selected_manual(self.cp, self.params)

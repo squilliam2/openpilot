@@ -19,7 +19,7 @@ const running = child => child.exitCode === null && child.signalCode === null
 assert.equal(running({ exitCode: null, signalCode: 'SIGTERM' }), false, 'A signal-reaped child must not be awaited for a second exit')
 let scenario = 'ideas', parked = true, saveError = false, reportError = false, pending = null
 let steeringController = 'torque'
-let freshReports = [], freshOverride = null, lastReportFresh = true
+let freshOverride = null
 let backupReject = false, backupRecovery = false, manualRecovered = false
 const tuneBackup = { format: 'starpilot-flm-tune', version: 1, vehicle: 'DECLARED_UI_CAR', metric: false,
   controllerMode: 'starpilot', cpSha256: 'a'.repeat(64), createdAt: '2026-11-16T03:00:00Z', checksum: 'declared-ui-checksum',
@@ -122,10 +122,8 @@ function report() {
     value.current.details['Recorded steering response'] = { version: 2 }
   }
   if (value.current) {
-    if (freshReports.length) freshOverride = freshReports.shift()
     if (freshOverride !== null) { value.current.fresh = freshOverride;value.current.ageSeconds = freshOverride ? 0 : 5 }
   }
-  lastReportFresh = value.current?.fresh === true
   assert.equal(validTrainingResults(value), scenario !== 'analysis-reading-optional-detail',
     'Only the optional-detail fixture should fail strict report validation')
   return value
@@ -176,7 +174,7 @@ const server = createServer(async (req, res) => {
       if (pathname === '/api/settings/flm-finding/accept') {
         const available = scenario === 'capped-finding' ? [['turn_in_boost_left', .08]] : hints
         const hint = available.find(([name, target]) => body.parameter === name && body.target === target)
-        if (!lastReportFresh || !hint || body.assessment !== 'a'.repeat(64)) return json({ error: 'Finding changed' }, 409)
+        if (!hint || body.assessment !== 'a'.repeat(64)) return json({ error: 'Finding changed' }, 409)
         manualLocks.delete(body.parameter)
         acceptedFindings.add(body.parameter);manual[body.parameter] = body.target * 100
         return json({ status: 'saved', parameter: body.parameter, value: body.target, learning: 'automatic', for_next_drive: true })
@@ -262,7 +260,7 @@ async function clickVisible(selector) {
 }
 async function change(name, options = {}) {
   await until(() => execute('return !window.flm.request'))
-  scenario = name;parked = options.parked ?? true;saveError = false;reportError = false;freshReports = [];freshOverride = null
+  scenario = name;parked = options.parked ?? true;saveError = false;reportError = false;freshOverride = null
   await execute('window.flm.manualFeed?.stop();window.flm.view="overview";window.flm.syncManualControls();window.scrollTo(0,0);return window.flm.load()')
   await until(() => execute('return window.flm.report && !window.flm.request'))
 }
@@ -424,7 +422,7 @@ try {
       assert.equal(await execute('return window.flm.review.title'),'A configuration change was reported')
       assert(await execute('return document.querySelector(".gx-tuner__summary").textContent.includes("Saved state not confirmed")&&!document.querySelector(".gx-tuner__summary").textContent.includes("0 saved")'))
     }
-    if (name === 'stale') assert(await execute('return !/Refresh|Reconnect/.test(window.flm.review.description)&&window.flm.savedSummary==="0 saved"'))
+    if (name === 'stale') assert(await execute('return window.flm.review.historical&&!/Refresh|Reconnect/.test(window.flm.review.description)&&window.flm.savedSummary==="0 saved"'))
     if (name === 'saved') assert.equal(await execute('return window.flm.currentApplied'), false)
     if (name === 'history-unavailable') {
       await click('#tuner-tab-tune')
@@ -709,31 +707,28 @@ try {
   const beforeRefresh = requests.length
   for (const fresh of [false, true, false, true, false]) {
     freshOverride = fresh;await execute('return window.flm.load()')
-    assert.equal(await execute('return window.flm.canAcceptFindings'), fresh, 'Write gate follows genuine freshness')
-    assert.equal(await execute('return document.querySelector(arguments[0]).disabled', flickerButton), false, 'Read-only review stays usable across polling')
+    assert.equal(await execute('return window.flm.canAcceptFindings'), true, 'Connection stays current while the review heartbeat changes')
+    assert.equal(await execute('return document.querySelector(arguments[0]).disabled', flickerButton), false, 'Review stays usable across polling')
   }
   await click(flickerButton)
   assert.equal(requests.length, beforeRefresh)
-  freshReports = [false, true]
   await click('dialog[aria-labelledby=accept-finding-title] .gx-dialog__actions button:last-child')
-  await until(() => execute('return window.flm.findingPhase === "checking"'))
-  assert.equal(requests.length, beforeRefresh, 'No save before fresh authority arrives')
-  await capture('finding-refresh-checking')
   await until(() => execute('return !window.flm.findingBusy'))
-  assert.equal(requests.length, beforeRefresh + 1, 'One explicit confirmation sends exactly one save after refresh')
+  assert.equal(requests.length, beforeRefresh + 1, 'One explicit confirmation saves once with an expired analysis heartbeat')
   assert.equal(requests.at(-1).body.parameter, 'friction_threshold_fast')
   assert(acceptedFindings.has('friction_threshold_fast'))
   await execute('window.flm.poller.stop()')
   const lowButton = '[data-coordinate=friction_threshold_low] [data-action=accept-finding]'
   freshOverride = false;await execute('return window.flm.load()')
   await click(lowButton)
-  const beforeStale = requests.length
+  const beforeDisconnect = requests.length
+  reportError = true
   await click('dialog[aria-labelledby=accept-finding-title] .gx-dialog__actions button:last-child')
   await until(() => execute('return !window.flm.findingBusy && !!window.flm.findingError'))
-  assert.equal(requests.length, beforeStale, 'Persistent stale reports never reach a write')
+  assert.equal(requests.length, beforeDisconnect, 'A failed device read never reaches a write')
   assert(!acceptedFindings.has('friction_threshold_low'))
   await show('[data-role=finding-error]');await capture('finding-refresh-unavailable')
-  checks.push('finding/polling-stale-fresh/no-flicker/fresh-confirmation/one-write/stale-no-write')
+  checks.push('finding/polling-stale-fresh/no-flicker/saved-review/one-write/disconnected-no-write')
   for (const [width, height, phase] of [[320, 844, 'reading'], [416, 844, 'checking'], [720, 480, 'preparing'], [1280, 900, 'verifying']]) {
     await viewport(width, height);await change('analysis-' + phase)
     const progress = await execute('const e=document.querySelector("[data-role=analysis-progress]"),p=e.querySelector("[role=progressbar]");return {text:e.textContent,now:p.getAttribute("aria-valuenow"),indeterminate:p.classList.contains("is-indeterminate"),animation:getComputedStyle(p.firstElementChild).animationName}')

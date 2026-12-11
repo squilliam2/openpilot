@@ -175,7 +175,7 @@ assert.match(FlmPage.template, /<h2>Your steering<\/h2>/)
 assert.match(FlmPage.template, /<PlotsPage[^>]+:active="view === 'plots'"[^>]+embedded/)
 assert.doesNotMatch(FlmPage.template, /gx-tuner__plots-link/)
 
-// Reviewing survives heartbeat gaps; writing still requires fresh matching authority.
+// A completed review outlives the analysis heartbeat; the parked connection must be current.
 const acceptanceContext = { mode: 'local', preference: { valid: true, enabled: true, parked: true, controller: 'torque' },
   current: { fresh: true }, error: '', manualBusy: false }
 assert.equal(FlmPage.computed.canReviewFindings.call(acceptanceContext), true)
@@ -184,9 +184,9 @@ for (const change of [{ current: { reason: 'vehicle_identity_unavailable' } }, {
   ...['parked', 'enabled', 'valid'].map(key => ({ preference: { ...acceptanceContext.preference, [key]: false } })),
   { preference: { ...acceptanceContext.preference, controller: 'pid' } }])
   assert.equal(FlmPage.computed.canReviewFindings.call({ ...acceptanceContext, ...change }), false)
-const authority = { canReviewFindings: true, reportFresh: true, choiceLive: true, error: '' }
+const authority = { canReviewFindings: true, reportFresh: false, choiceLive: true }
 assert.equal(FlmPage.computed.canAcceptFindings.call(authority), true)
-for (const change of [{ canReviewFindings: false }, { reportFresh: false }, { choiceLive: false }, { error: 'offline' }])
+for (const change of [{ canReviewFindings: false }, { choiceLive: false }])
   assert.equal(FlmPage.computed.canAcceptFindings.call({ ...authority, ...change }), false)
 const acceptanceFetch = globalThis.fetch
 try {
@@ -195,8 +195,8 @@ try {
     const vm = { ...FlmPage.data(), activePage: true, mode: 'local', canReviewFindings: true, canAcceptFindings: true,
       review: { findings: [idea] }, current: { details: { 'Offroad assessment hash': 'a'.repeat(64) } },
       manualFeed: { active: false }, parameterLabel: name => name, unauthorized: () => {},
-      load: async () => true, waitFindingRefresh: async () => {}, poller: { stop() {}, start() {} } }
-    for (const name of ['reviewFinding', 'acceptFinding', 'freshFinding']) vm[name] = FlmPage.methods[name].bind(vm)
+      load: async () => true, poller: { stop() {}, start() {} } }
+    for (const name of ['reviewFinding', 'acceptFinding', 'checkFinding']) vm[name] = FlmPage.methods[name].bind(vm)
     vm.reviewFinding(idea)
     return vm
   }
@@ -208,30 +208,30 @@ try {
   const vm = accepting()
   assert.equal(calls.length, 0, 'Reviewing acceptance never writes')
   let reads = 0
-  vm.canAcceptFindings = false
-  vm.load = async () => { vm.canAcceptFindings = ++reads === 2;return true }
+  vm.current.fresh = false
+  vm.load = async () => { reads++;return true }
   await vm.acceptFinding()
-  assert.equal(reads, 2, 'Confirmation waits for a fresh report rather than a fast click')
+  assert.equal(reads, 1, 'One new device read is enough for a saved finding with no analysis heartbeat')
   assert.equal(calls.length, 1)
   assert.equal(calls[0].url, './api/settings/flm-finding/accept')
   assert.deepEqual(JSON.parse(calls[0].options.body), { parameter: idea.parameter, target: idea.target, assessment: 'a'.repeat(64) })
   assert.equal(vm.findingDraft, null)
   assert.match(vm.findingNotice, /Auto Learn stays on/)
-  for (const fail of ['stale', 'changed-assessment', 'changed-target', 'driving', 'read-error', 'closed']) {
+  for (const fail of ['stale-connection', 'changed-assessment', 'changed-target', 'driving', 'read-error', 'closed']) {
     const item = accepting();let attempts = 0
     item.load = async () => {
       attempts++
-      if (fail === 'stale') item.canAcceptFindings = false
+      if (fail === 'stale-connection') item.canAcceptFindings = false
       if (fail === 'changed-assessment') item.current.details['Offroad assessment hash'] = 'b'.repeat(64)
       if (fail === 'changed-target') item.review.findings = [{ ...idea, target: .01 }]
-      if (fail === 'driving') item.canReviewFindings = false
+      if (fail === 'driving') item.canAcceptFindings = false
       return fail !== 'read-error'
     }
     if (fail === 'closed') item.activePage = false
     await item.acceptFinding()
     assert.equal(calls.length, 1, fail + ': no write without matching fresh authority')
     assert(item.findingError)
-    assert.equal(attempts, fail === 'stale' ? 3 : fail === 'closed' ? 0 : 1)
+    assert.equal(attempts, fail === 'closed' ? 0 : 1)
   }
   const unknown = accepting()
   globalThis.fetch = async () => { calls.push('failed');throw new TypeError('offline') }

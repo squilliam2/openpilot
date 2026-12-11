@@ -355,6 +355,7 @@ def test_live_trial_history_does_not_use_legacy_fitter_state(tmp_path):
 
 
 def test_full_sonata_tune_review_survives_report_transport(tmp_path):
+  from openpilot.starpilot.flm.offroad_cache import AssessmentCache
   from openpilot.starpilot.flm.offroad_daemon import StatusReport
   from openpilot.starpilot.flm.offroad_surface import ROUTE_NAMES, SONATA_TURN_NAMES
 
@@ -362,10 +363,10 @@ def test_full_sonata_tune_review_survives_report_transport(tmp_path):
   status = StatusReport(path=path, clock_ns=lambda: NOW)
   route = '00000017--c41d1a3206'
   values = dict.fromkeys(ROUTE_NAMES, .003)
-  status.set({
+  result = {
     'status': 'collecting', 'reason': 'more_independent_eligible_tracking_required',
     'completed_route': route, 'recommendations': [
-      dict(parameter=name, baseline=.003, target=.014, whole_windows=118, reason='independent_support_for_frozen_training_profile')
+      {'parameter': name, 'baseline': .003, 'target': .014, 'whole_windows': 118, 'reason': 'independent_support_for_frozen_training_profile'}
       for name in ROUTE_NAMES
     ],
     'recommendation_sources': [[name, route] for name in ROUTE_NAMES],
@@ -373,10 +374,52 @@ def test_full_sonata_tune_review_survives_report_transport(tmp_path):
     'combined_limit_held': [[name, .003, .014, .008, route, 118] for name in SONATA_TURN_NAMES],
     'configured_values': values, 'configuration_state': 'retained_after_drive',
     'actual_coordinates': list(values.items()), 'actual_control_ns': NOW,
-  })
+  }
+  status.set(result)
   status.publish()
   assert 32_768 < path.stat().st_size <= READ_MAX_BYTES
   details = FlmTrainingResults(path, clock=lambda: NOW).snapshot()['current']['details']
   assert len(details['Recorded coordinate recommendations']) == len(ROUTE_NAMES)
   assert details['Saved Sonata turn response'] == details['Actual Sonata turn response']
   assert dict(details['Actual Sonata turn response']) == dict.fromkeys(SONATA_TURN_NAMES, .003)
+  checkpoint = {'input_fingerprint': 'd' * 64, 'result': {
+    **result, 'drive_recommendations': result['recommendations'], 'review_values': values,
+    'overall_review': {'coordinates': [[name, 2, 0, 'agreed'] for name in ROUTE_NAMES]},
+  }}
+  cache = AssessmentCache(tmp_path / 'cache')
+  cache.checkpoint(checkpoint)
+  assert (cache.directory / 'latest.json').stat().st_size > 32_768
+  assert cache.latest()['result']['recommendation_assessments'] == result['recommendation_assessments']
+  assert cache.checkpoints() == [cache.latest()]
+
+
+def test_completed_review_survives_a_missing_worker_and_preserves_live_progress(tmp_path):
+  from openpilot.starpilot.flm.offroad_cache import AssessmentCache, directory_for_params
+
+  namespace = tmp_path / 'params'
+  namespace.mkdir()
+  params, _ = choice_fixture(namespace)
+  cache = AssessmentCache(directory_for_params(params))
+  path = tmp_path / 'training.json'
+  route = '00000017--c41d1a3206'
+  cache.checkpoint({'input_fingerprint': 'd' * 64, 'result': {
+    'status': 'collecting', 'reason': 'more_independent_eligible_tracking_required', 'completed_route': route,
+    'vehicle': 'HYUNDAI_IONIQ_6',
+    'assessment_sha256': 'a' * 64, 'source_sha256': 'b' * 64,
+  }})
+  service = FlmTrainingResults(path, clock=lambda: NOW, params=params)
+  restored = service.snapshot()['current']
+  assert restored['fresh'] is False
+  assert restored['details']['Completed drive analyzed'] == route
+  assert restored['application']['applied'] is False
+  assert not path.exists()
+
+  progress = report()
+  progress['current'].update(status='fitting', reason='analyzing_last_completed_drive',
+                             details={'Parked analysis progress': ['reading', 1, 3]})
+  write(path, progress)
+  current = service.snapshot()['current']
+  assert current['fresh'] and current['status'] == 'fitting'
+  assert current['details']['Parked analysis progress'] == ['reading', 1, 3]
+  assert current['details']['Completed drive analyzed'] == route
+  assert current['details']['Earlier analysis shown while updating']

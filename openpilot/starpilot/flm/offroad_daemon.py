@@ -121,11 +121,7 @@ class StatusReport:
     except (OSError, KeyError, ValueError, TypeError, AttributeError):
       pass  # The normal worker reports unreadable inputs; historical display is optional.
 
-  def publish(self):
-    now = self.clock_ns()
-    if now < self.next_ns:
-      return
-    self.next_ns = now + 1_000_000_000
+  def document(self, now):
     value = self.current
     counts = value.get('analysis_counts', {})
     if type(counts) is not dict:
@@ -306,7 +302,14 @@ class StatusReport:
       'application': {'applied': applied, 'reason': 'actual_route_stage_observed' if applied else 'saved_configuration_is_not_current_application'},
       'details': details,
     }
-    report = {'version': 1, 'observedMonoTime': now, 'vehicle': value.get('vehicle', ''), 'session': 'parked-route-v1', 'current': current, 'history': []}
+    return {'version': 1, 'observedMonoTime': now, 'vehicle': value.get('vehicle', ''), 'session': 'parked-route-v1', 'current': current, 'history': []}
+
+  def publish(self):
+    now = self.clock_ns()
+    if now < self.next_ns:
+      return
+    self.next_ns = now + 1_000_000_000
+    report = self.document(now)
     raw = json.dumps(report, allow_nan=False, separators=(',', ':')).encode()
     if not _report_bounded(report) or len(raw) > READ_MAX_BYTES:
       return
@@ -534,11 +537,14 @@ def _run():
     def last_blocker():
       return interrupted
 
+    def show_analysis(value):
+      report.analyzing(value)
+      report.publish()
+
     def on_progress(progress):
       reason = {'verifying': 'verifying_recorded_drive', 'checking': 'checking_recorded_steering_recommendations'}.get(
         progress['phase'], 'analyzing_last_completed_drive')
-      report.analyzing({'status': 'fitting', 'reason': reason, 'analysis_progress': progress})
-      report.publish()
+      show_analysis({'status': 'fitting', 'reason': reason, 'analysis_progress': progress})
 
     cache = directory_for_params(params)
     worker = None
@@ -573,8 +579,7 @@ def _run():
             report.set({'status': 'collecting', 'reason': reason})
       elif time.monotonic() >= next_analysis:
         if worker is None:
-          report.analyzing({'status': 'fitting', 'reason': 'loading_parked_analysis'})
-          report.publish()
+          show_analysis({'status': 'fitting', 'reason': 'loading_parked_analysis'})
           from openpilot.starpilot.flm.offroad_worker import OffroadWorker
           from openpilot.starpilot.flm.segment_review import run_pending
 
@@ -583,7 +588,7 @@ def _run():
             Paths.log_root(),
             cache,
             permitted=permitted,
-            on_analysis=lambda: report.analyzing({'status': 'fitting', 'reason': 'analyzing_last_completed_drive'}),
+            on_analysis=lambda: show_analysis({'status': 'fitting', 'reason': 'analyzing_last_completed_drive'}),
             on_progress=on_progress,
             on_assessment=lambda a: report.analyzing(
               {
@@ -595,7 +600,7 @@ def _run():
                 'recorded_tracking': a.recorded_tracking,
               }
             ),
-            on_recommendations=lambda value: report.analyzing({**value, 'reason': 'checking_recorded_steering_recommendations'}),
+            on_recommendations=lambda value: show_analysis({**value, 'reason': 'checking_recorded_steering_recommendations'}),
           )
           report.restore(worker.cache)
         next_analysis = time.monotonic() + 10.0
