@@ -117,9 +117,9 @@ def test_most_supported_change_is_tried_first(review):
 class TestPooledAgreementWorker(unittest.TestCase):
   """The worker saves a pooled change only after checks pass on the newest drive's windows."""
 
-  def assessment(self, route_id, source, completed, delta, name):
+  def assessment(self, route_id, source, completed, delta, name, *, incomplete=None, copy_prefix=False):
     from openpilot.starpilot.flm.offroad_processor import CompletedAssessment
-    from openpilot.starpilot.flm.offroad_route import RouteReceipt
+    from openpilot.starpilot.flm.offroad_route import PartialRouteReceipt, RouteReceipt
 
     declared = trial()
     roles = declared['before']
@@ -140,10 +140,16 @@ class TestPooledAgreementWorker(unittest.TestCase):
     if calibration:
       group['observed_original_windows'] = baseline
     cp = SimpleNamespace(carFingerprint='declared-torque-unit')
-    receipt = RouteReceipt(route_id, source, (), 'a' * 64, 1, 2, completed, ())
+    if incomplete is None:
+      receipt = RouteReceipt(route_id, source, (), 'a' * 64, 1, 2, completed, ())
+    else:
+      intact = ('e' if copy_prefix else source[0]) * 64
+      receipt = PartialRouteReceipt(route_id, source, ((route_id + '--0', intact, 42), (route_id + '--1', 'f' * 64, 19)),
+                                    'a' * 64, 1, 2, 0, (), (0,), ((1, 'truncated'),), completed, incomplete)
     return CompletedAssessment(receipt, (group,), {}, cp, (), {'routeId': route_id})
 
-  def run_drives(self, deltas, *, checks_pass=True, name='center_taper_max', matching_windows=True):
+  def run_drives(self, deltas, *, checks_pass=True, name='center_taper_max', matching_windows=True,
+                 incompletes=None, copy_prefix=False, on_save=None):
     calibration = name in SPECIAL
     active_scope = replace(scope(), controller_mode='sonata') if calibration else scope()
     def declared_checks(actual, original, ids, trial_values, root, *, permitted):
@@ -159,7 +165,9 @@ class TestPooledAgreementWorker(unittest.TestCase):
       params = Params(directory)
       from openpilot.starpilot.flm.offroad_worker import OffroadWorker
       for index, delta in enumerate(deltas):
-        assessment = self.assessment(f'declared-drive-{index}', '%x' % (index + 10) * 64, 10 + index, delta, name)
+        incomplete = None if incompletes is None else incompletes[index]
+        assessment = self.assessment(f'declared-drive-{index}', '%x' % (index + 10) * 64, 10 + index, delta, name,
+                                     incomplete=incomplete, copy_prefix=copy_prefix)
 
         def observed(ids):
           witnesses = ids if matching_windows else tuple('abc'[i] * 64 for i in range(3))
@@ -173,6 +181,7 @@ class TestPooledAgreementWorker(unittest.TestCase):
 
         with (
           patch('openpilot.starpilot.flm.offroad_worker.latest_route', return_value={'routeId': assessment.receipt.route_id}),
+          patch('openpilot.starpilot.flm.offroad_partial.partial_inventory', return_value=assessment.source_inventory),
           patch('openpilot.starpilot.flm.offroad_checks._original_results', new=declared_checks),
           patch('openpilot.starpilot.flm.offroad_checks.fit_training_step', new=refuse_training),
           patch('openpilot.starpilot.flm.runtime_adapter_registry.car_params_digest', return_value='a' * 64),
@@ -182,6 +191,8 @@ class TestPooledAgreementWorker(unittest.TestCase):
           worker = OffroadWorker(params, directory, Path(directory) / 'cache', permitted=lambda: True,
                                  assessor=assessed, scope_for=lambda cp, params: active_scope)
           results.append(worker.run_once())
+          if on_save is not None:
+            on_save(worker, assessment, results[-1])
       saved = read_saved(params, KEY, MAX_BYTES)
     return results, saved
 
@@ -225,3 +236,67 @@ def test_route_calibration_still_requires_agreement_and_relevant_native_checks(c
   )
   assert not any(result['configuration_changed'] for result in results)
   assert saved == (None, True)
+
+
+def test_two_agreeing_truncated_drives_can_save_a_bounded_trial():
+  from openpilot.starpilot.flm.offroad_store import startup_row
+  from openpilot.starpilot.flm.offroad_worker import previously_assessed
+
+  name = 'sonata_entry_left_10_mph'
+  active_scope = replace(scope(), controller_mode='sonata')
+
+  def check_repair(worker, assessment, result):
+    if not result['configuration_changed']:
+      return
+    row, _ = startup_row(worker.params, active_scope)
+    source = assessment.receipt
+    from openpilot.starpilot.flm.offroad_route import RouteReceipt
+
+    # Missing segment placeholders and identical damaged bytes are outside the vote.
+    other = replace(source, route_id='00000003--cccccccccc', source_sha256='7' * 64,
+                    segments=(('', '', 0), ('00000003--cccccccccc--1', '6' * 64, 42), source.segments[-1]),
+                    decoded_segments=(1,))
+    assert not previously_assessed(worker.cache, row, other)
+    repaired = RouteReceipt(source.route_id, '9' * 64, (source.segments[0], (source.segments[1][0], '8' * 64, 80)),
+                            source.cp_sha256, source.original_start_ns, source.original_end_ns + 1, 99, ())
+    assert previously_assessed(worker.cache, row, repaired)
+    assert worker.cache.get(result['assessment_sha256'])['kind'] == 'partial_assessment'
+    assert row['completed_wall_ns'] == source.last_intact_wall_ns
+
+  results, (raw, readable) = TestPooledAgreementWorker().run_drives(
+    [.005, .005], name=name, incompletes=[True, True], on_save=check_repair,
+  )
+  assert not results[0]['configuration_changed']
+  assert results[1]['partial_drive'] and results[1]['truncated_tail']
+  assert results[1]['reason'] == 'pooled_agreement_trial_configured_for_next_drive'
+  assert results[1]['configuration_changed'] and readable
+  assert decode(raw)[NAMESPACE][active_scope.key()]['values'][name] == pytest.approx(.005)
+
+
+@pytest.mark.parametrize('incompletes,copy_prefix,checks_pass', [
+  ([False, True], False, True), ([True, True], True, True), ([True, True], False, False),
+])
+def test_truncated_drive_still_needs_original_disjoint_votes_and_native_acceptance(incompletes, copy_prefix, checks_pass):
+  results, saved = TestPooledAgreementWorker().run_drives(
+    [.005, .005], name='sonata_entry_left_10_mph', incompletes=incompletes, copy_prefix=copy_prefix, checks_pass=checks_pass,
+  )
+  assert not any(result['configuration_changed'] for result in results)
+  assert saved == (None, True)
+
+
+def test_carried_completed_review_retains_its_original_type_after_a_truncated_drive(review):
+  name = 'friction_threshold_low'
+  completed = drive(review, 5, {name: .004})
+  tail = drive(review, 6, {name: .006})
+  document = review.cache.get(tail['assessment_sha256'])
+  document['kind'] = 'partial_assessment'
+  receipt = document['assessment']['route']
+  receipt.update(truncated_tail=True, completed_wall_ns=0, last_intact_wall_ns=6_000_000_000,
+                 segments=[[tail['completed_route'] + '--0', '1' * 64, 42]], decoded_segments=[0])
+  tail = dict(tail, partial_drive=True, truncated_tail=True, assessment_sha256=review.cache.put(document),
+              drive_recommendations=tail['recommendations'], recommendations=completed['recommendations'],
+              recommendation_assessments=[[name, completed['assessment_sha256'], completed['source_sha256']]],
+              recommendation_sources=[[name, completed['completed_route']]])
+  found = proposals(review, [tail])
+  assert len(found) == 1 and found[0]['drives'] == 2
+  assert found[0]['delta'] == pytest.approx(.005)

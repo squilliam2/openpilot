@@ -19,7 +19,10 @@ from openpilot.starpilot.flm.learned_lifecycle import decode
 from openpilot.starpilot.flm.offroad_cache import AssessmentCache, MAX_CHECKPOINTS, trial_origin, trial_document
 from openpilot.starpilot.flm.offroad_checks import qualify
 from openpilot.starpilot.flm.offroad_processor import analyze_latest, CompletedAssessment
-from openpilot.starpilot.flm.offroad_route import latest_route, logger_marker, route_inventory, source_revisions, RouteInputError, RouteReceipt, LOCAL_ID
+from openpilot.starpilot.flm.offroad_route import (
+  latest_route, logger_marker, original_segment_hashes, route_inventory, source_revisions, trial_evidence_wall_ns,
+  PartialRouteReceipt, RouteInputError, RouteReceipt, LOCAL_ID,
+)
 from openpilot.starpilot.flm.offroad_runtime import current_configuration as _current_configuration, VehicleIdentityUnavailable
 from openpilot.starpilot.flm.offroad_store import BOUNDED_HIGHWAY, RouteScope, RouteStorage, KEY, MAX_BYTES, MAX_ROUTE_STEP, NAMESPACE, active_route_row
 from openpilot.starpilot.flm.offroad_surface import (
@@ -186,9 +189,12 @@ def rejected_trial_change(cache, row, proposal):
   return trial['parameter'] == proposal['parameter'] and trial['delta'] == proposal['delta']
 
 
-def trial_source_history(cache, digest):
-  from openpilot.starpilot.flm.offroad_route import original_segment_hashes
+def assessment_segment_hashes(receipt):
+  return original_segment_hashes(receipt.get('segments', ()),
+                                 intact=receipt.get('decoded_segments') if receipt.get('truncated_tail') is True else None)
 
+
+def trial_source_history(cache, digest):
   segments = set()
   complete = True
   for _ in range(8):
@@ -203,7 +209,7 @@ def trial_source_history(cache, digest):
       complete &= document['trial_source_history_complete']
     assessment = document.get('assessment', {})
     for receipt in (assessment.get('route', {}), *assessment.get('evidence_sources', ())):
-      segments.update(original_segment_hashes(receipt.get('segments', ())))
+      segments.update(assessment_segment_hashes(receipt))
     if document.get('kind') == 'next_drive_trial':
       return segments, complete
     if document.get('kind') != 'next_drive_outcome':
@@ -214,6 +220,27 @@ def trial_source_history(cache, digest):
 
 def trial_segment_history(cache, digest):
   return trial_source_history(cache, digest)[0]
+
+
+def previously_assessed(cache, row, receipt):
+  if row is None:
+    return False
+  if receipt.source_sha256 in row['route_sha256s']:
+    return True
+  # Repairing or re-uploading a tail changes the route hash, not its existing samples.
+  if not receipt.segments:
+    return False
+  try:
+    document = cache.get(row['analysis_sha256'])
+    previous = document.get('assessment', {}).get('route', {})
+    if not (getattr(receipt, 'truncated_tail', False) or previous.get('truncated_tail') is True):
+      origin = trial_document(cache, row['analysis_sha256'])
+      if origin.get('assessment', {}).get('route', {}).get('truncated_tail') is not True:
+        return False
+    intact = receipt.decoded_segments if getattr(receipt, 'truncated_tail', False) else None
+    return bool(original_segment_hashes(receipt.segments, intact=intact) & trial_segment_history(cache, row['analysis_sha256']))
+  except (KeyError, OSError, ValueError, TypeError):
+    return False  # Other provenance checks still apply before a saved trial can advance.
 
 
 def quality_withdrawn(assessment, scope, values):
@@ -263,9 +290,8 @@ def pending_routes(root, latest, *, on_skip=None):
 
 def assess_next_drive(trial, assessment, scope, *, trial_started=True, recorded_backlog=False, previous_segments=()):
   """Compare independently held-out actual observations; no raw-RMS reward."""
-  from openpilot.starpilot.flm.offroad_route import PartialRouteReceipt
-
-  if type(getattr(assessment, 'receipt', None)) is PartialRouteReceipt:
+  partial = type(getattr(assessment, 'receipt', None)) is PartialRouteReceipt
+  if partial and not assessment.receipt.truncated_tail:
     return {'outcome': 'pending', 'reason': 'partial_drive_provisional_only', 'counts_as_new_drive': False,
             'observed_only': True, 'causal_road_benefit_proven': False, 'comparisons': []}
   if trial.get('policy') != POLICY or trial.get('kind') != 'next_drive_trial':
@@ -294,9 +320,8 @@ def assess_next_drive(trial, assessment, scope, *, trial_started=True, recorded_
         'outcome': 'pending', 'reason': 'recorded_drive_precedes_trial_configuration',
         'counts_as_new_drive': False, 'observed_only': True, 'causal_road_benefit_proven': False, 'comparisons': [],
       }
-  from openpilot.starpilot.flm.offroad_route import original_segment_hashes
-
-  if previous_segments and set(previous_segments).intersection(original_segment_hashes(assessment.receipt.segments)):
+  intact = assessment.receipt.decoded_segments if partial else None
+  if previous_segments and set(previous_segments).intersection(original_segment_hashes(assessment.receipt.segments, intact=intact)):
     return {
       'outcome': 'pending', 'reason': 'recording_repeats_previous_trial_evidence',
       'counts_as_new_drive': False, 'observed_only': True, 'causal_road_benefit_proven': False, 'comparisons': [],
@@ -364,6 +389,7 @@ def assess_next_drive(trial, assessment, scope, *, trial_started=True, recorded_
   return {
     'outcome': outcome,
     'reason': reason,
+    **({'counts_as_new_drive': bool(comparisons)} if partial else {}),
     'observed_only': True,
     'causal_road_benefit_proven': False,
     'comparisons': comparisons,
@@ -425,7 +451,9 @@ def observed_profile_reports(assessment, root, current, scope, params, *, select
     if observed:
       proof = source_selector.observe(tuple(w['identity'] for w in observed))
       selector.rows = source_selector.rows
-      if scope.controller_mode == 'sonata' and baseline == current and type(assessment.receipt) is RouteReceipt:
+      receipt = assessment.receipt
+      evidence_eligible = type(receipt) is RouteReceipt or type(receipt) is PartialRouteReceipt and receipt.truncated_tail
+      if scope.controller_mode == 'sonata' and baseline == current and evidence_eligible:
         own = tuple(w['identity'] for w in observed if w['route'] == assessment.receipt.route_id)
         if len(own) >= 3:
           own_proof = proof if len(own) == len(observed) else source_selector.observe(own)
@@ -629,12 +657,13 @@ def newer_original_refusal(cache, receipt, scope, values):
     document = cache.get(result['assessment_sha256'])
     assessment = document['assessment']
     source = assessment['route']
-    if (document['kind'] != 'completed_assessment' or source['route_id'] != result['completed_route']
+    tail = document['kind'] == 'partial_assessment' and source.get('truncated_tail') is True
+    if ((document['kind'] != 'completed_assessment' and not tail) or source['route_id'] != result['completed_route']
         or source['source_sha256'] != result['source_sha256']):
       raise ValueError('Original refused assessment source changed')
     if (RouteScope(**assessment['current_scope']).validate() == scope
         and assessment.get('all_original_window_checks', {}).get('qualified') is False
-        and source['completed_wall_ns'] >= receipt.completed_wall_ns):
+        and source['last_intact_wall_ns' if tail else 'completed_wall_ns'] >= trial_evidence_wall_ns(receipt)):
       return {'completed_route': source['route_id'], 'assessment_sha256': result['assessment_sha256']}
   return None
 
@@ -677,10 +706,10 @@ def recent_findings(cache, results, display, *, automatic_calibration=False):
     vehicle = assessment.get('vehicle', value.get('vehicle'))
     if vehicle is not None and value.get('vehicle') != vehicle:
       raise ValueError('Recent finding vehicle fingerprint changed')
-    return scope, partial, stamp, assessment.get('review_settings_sha256'), vehicle
+    return scope, partial, stamp, assessment.get('review_settings_sha256'), vehicle, partial and receipt.get('truncated_tail') is True
 
   try:
-    current_scope, _, latest_stamp, current_settings, current_vehicle = source(latest)
+    current_scope, _, latest_stamp, current_settings, current_vehicle, _ = source(latest)
     if 'configured_values' in latest:
       current = route_values(latest['configured_values'])
     elif 'review_values' in latest:
@@ -701,7 +730,7 @@ def recent_findings(cache, results, display, *, automatic_calibration=False):
   compatible = []
   for index, value in enumerate(results[:MAX_CHECKPOINTS + 1]):
     try:
-      scope, partial, stamp, settings, vehicle = source(value)
+      scope, partial, stamp, settings, vehicle, _ = source(value)
     except (KeyError, OSError, TypeError, ValueError):
       continue
     if is_compatible(scope, settings, vehicle):
@@ -801,9 +830,12 @@ def recent_findings(cache, results, display, *, automatic_calibration=False):
         origin = dict(value, assessment_sha256=links[0][1], source_sha256=links[0][2], completed_route=routes[name]) if links else value
         if links:
           origin['partial_drive'] = cache.get(links[0][1])['kind'] == 'partial_assessment'
-        origin_scope, origin_partial, origin_stamp, origin_settings, origin_vehicle = source(origin)
+        origin_scope, origin_partial, origin_stamp, origin_settings, origin_vehicle, origin_tail = source(origin)
         if not is_compatible(origin_scope, origin_settings, origin_vehicle):
           continue
+        if automatic_calibration and origin_partial and (not origin_tail or origin_scope != current_scope):
+          continue
+        origin = dict(origin, truncated_tail=origin_tail)
       except (KeyError, OSError, TypeError, ValueError):
         continue
       origin_route, origin_source = origin['completed_route'], origin['source_sha256']
@@ -822,9 +854,8 @@ def recent_findings(cache, results, display, *, automatic_calibration=False):
         per_source[name] = (None, row, origin, origin_route, origin_partial)
         continue
       if automatic_calibration and name in SONATA_POOLED_NAMES:
-        # A pooled observation or a partial recording can appear in review,
-        # but cannot cast an independent positive calibration vote.
-        if origin_partial or type(target) not in (float, int):
+        # Each calibration vote needs evidence from its own eligible recording.
+        if type(target) not in (float, int):
           continue
         delta = target - current[name]
         support = drive_coordinate_support(cache.get(origin['assessment_sha256'])['assessment'], name, delta)
@@ -848,11 +879,19 @@ def recent_findings(cache, results, display, *, automatic_calibration=False):
   # Every drive in the pool, newest first: the pooled reviews' routes and the routes their carried findings came
   # from (no age limit, as StarPilot; the owner saw 16 drives this way).
   pooled = sorted(reviewed, key=lambda route: (-reviewed[route], route))
-  votes, contributing = {}, set()
+  votes, contributing, counted_segments = {}, set(), set()
   for route in pooled:  # newest route first, so a name's first vote is the newest route's
     if route not in best:
       continue
-    for name, entry in candidates.get(route, {}).get(best[route][1], {}).items():
+    entries = candidates.get(route, {}).get(best[route][1], {})
+    if automatic_calibration and entries:
+      origin = next(iter(entries.values()))[2]
+      receipt = cache.get(origin['assessment_sha256'])['assessment']['route']
+      digests = assessment_segment_hashes(receipt)
+      if counted_segments & digests:
+        continue
+      counted_segments.update(digests)
+    for name, entry in entries.items():
       votes.setdefault(name, []).append(entry)
       if entry[0] is not None:
         contributing.add(route)
@@ -890,7 +929,7 @@ def recent_findings(cache, results, display, *, automatic_calibration=False):
     target = limited
     # Evidence is the newest agreeing drive's own windows: drives are never summed into stronger evidence.
     row = dict(newest[1], target=target)
-    if all(entry[4] for entry in major):
+    if all(entry[4] and not entry[2].get('truncated_tail') for entry in major):
       row['reason'] = 'partial_drive_provisional_only'
     found[name] = row
     origins[name] = newest[2]['completed_route']
@@ -1341,10 +1380,13 @@ class OffroadWorker:
         assessment = analyze_partial(self.root, route['routeId'], prior, permitted=self.permitted, on_progress=options.get('on_progress'))
       except RouteInputError:
         raise error from None
-      self._skip_route(route['routeId'], error)
-    from openpilot.starpilot.flm.offroad_route import PartialRouteReceipt
+      if not assessment.receipt.truncated_tail:
+        self._skip_route(route['routeId'], error)
 
     partial = type(assessment.receipt) is PartialRouteReceipt
+    truncated_tail = partial and assessment.receipt.truncated_tail
+    provisional_only = partial and not truncated_tail
+    assessment_kind = 'partial_assessment' if partial else 'completed_assessment'
     partial_revisions = source_revisions(self.root, assessment.source_inventory) if partial else None
     if self.on_assessment is not None and not partial:
       self.on_assessment(assessment)
@@ -1394,6 +1436,8 @@ class OffroadWorker:
       recorded.update(partial_drive=True,
                       partial_segments=[len(assessment.receipt.decoded_segments), len(assessment.receipt.segments)],
                       omitted_segments=[list(row) for row in assessment.receipt.omitted_segments[:MAX_LISTED_OMISSIONS]])
+      if truncated_tail:
+        recorded['truncated_tail'] = True
     report = assessment.report()
     report.update(policy=POLICY, road_improvement_confirmed=False, vehicle=recorded['vehicle'])
     if scope is not None:
@@ -1525,7 +1569,7 @@ class OffroadWorker:
     def recommendations_ready():
       recorded['recommendations'] = [r for r in recorded_recommendations(assessment, current, report) if r['parameter'] not in locked]
       recorded['manual_locked_parameters'] = list(locked)
-      if partial:
+      if provisional_only:
         for recommendation in recorded['recommendations']:
           if recommendation['target'] is not None:
             recommendation['reason'] = 'partial_drive_provisional_only'
@@ -1535,7 +1579,7 @@ class OffroadWorker:
     recommendations_ready()
     choices = [(group, cohort, proposal) for group, cohort, proposal in choices
                if all(proposal['values'][name] == value for name, value in locked.items())]
-    if partial:
+    if provisional_only:
       recommendations = recorded['recommendations']
       result = {**recorded, 'status': 'collecting', 'reason': 'partial_drive_provisional_only',
                 'partial_drive': True, 'partial_segments': [len(assessment.receipt.decoded_segments), len(assessment.receipt.segments)],
@@ -1619,7 +1663,7 @@ class OffroadWorker:
         'source_start_ns': assessment.receipt.original_start_ns,
         'source_end_ns': assessment.receipt.original_end_ns,
         'completed_wall_ns': max(
-          [assessment.receipt.completed_wall_ns] + [source.receipt.completed_wall_ns for source in assessment.evidence_sources.values()]
+          [trial_evidence_wall_ns(assessment.receipt)] + [source.receipt.completed_wall_ns for source in assessment.evidence_sources.values()]
         ),
         'analysis_sha256': digest,
         'sequence': 1 if row is None else row['sequence'] + 1,
@@ -1638,7 +1682,7 @@ class OffroadWorker:
         raise ValueError('Next-drive tune compare-and-swap refused')
       return True
 
-    if row is not None and assessment.receipt.source_sha256 in row['route_sha256s']:
+    if previously_assessed(self.cache, row, assessment.receipt):
       reason = 'this_completed_drive_already_assessed'
     elif trial_row is not None and (trial_row['state'] == 'ready_for_next_drive' or quality_withdrawn(actual_drive, scope, trial_row['values'])
                              or retained_comparison is not None and retained_comparison['outcome'] == 'rolled_back'):
@@ -1650,7 +1694,9 @@ class OffroadWorker:
           if group['original_metadata']['route_scope'] != scope.key() or _recorded_values(group['original_metadata']) != current:
             continue
           for cohort in group['cohorts']:
-            if cohort['cohort'] == trial['cohort'] and 'training' in cohort and 'heldout' in cohort:
+            roles = cohort.get('qualification_roles', cohort)
+            if (cohort['cohort'] == trial['cohort'] and 'training' in cohort and 'heldout' in cohort
+                and (not truncated_tail or all(3 <= len(roles[role]['windows']) <= 12 for role in ('training', 'heldout')))):
               actual = self.checker(actual_drive, group, cohort, row['values'], self.root, permitted=self.permitted, require_change=False)
               contribution = self.checker(actual_drive, group, cohort, row['previous'], self.root, permitted=self.permitted, require_change=True)
               observed_checks.append(
@@ -1696,10 +1742,8 @@ class OffroadWorker:
           'causal_road_benefit_proven': False,
           'comparisons': outcome['comparisons'],
         }
-      from openpilot.starpilot.flm.offroad_route import original_segment_hashes
-
       for receipt in (report['route'], *report.get('evidence_sources', ())):
-        segments.update(original_segment_hashes(receipt.get('segments', ())))
+        segments.update(assessment_segment_hashes(receipt))
       history_complete &= len(segments) <= MAX_TRIAL_SEGMENTS
       if (started and counts_as_new_drive and history_complete and len(actual_drive.evidence_sources) <= 1
           and actual_drive.receipt.route_id not in neutral_routes and original_segment_hashes(actual_drive.receipt.segments)
@@ -1737,7 +1781,7 @@ class OffroadWorker:
           expected=expected,
           outcome=outcome['outcome'],
           route_sha256=assessment.receipt.source_sha256,
-          completed_wall_ns=assessment.receipt.completed_wall_ns,
+          completed_wall_ns=trial_evidence_wall_ns(assessment.receipt),
           analysis_sha256=digest,
           authorized=authorized,
         )
@@ -1767,7 +1811,7 @@ class OffroadWorker:
             independent = None
             stable = proposal.get('policy') == 'original_stable_recommended_bounded_route_v1'
             provider = self.stable_prior_provider if stable else self.prior_provider
-            independent = None if provider is None else provider(assessment, group, cohort, self.root, permitted=self.permitted)
+            independent = None if provider is None or truncated_tail else provider(assessment, group, cohort, self.root, permitted=self.permitted)
             if independent is not None and row is not None and independent.receipt.source_sha256 in row['route_sha256s']:
               independent = None
             roles = cohort.get('qualification_roles', cohort)
@@ -1845,7 +1889,7 @@ class OffroadWorker:
             guards.append((group, cohort))
         display = {**recorded, 'status': 'collecting', 'manual_locked_parameters': list(locked),
                    'recommendations': [r for r in recorded['recommendations'] if r['parameter'] not in locked],
-                   'assessment_sha256': self.cache.put({'kind': 'completed_assessment', 'assessment': report})}
+                   'assessment_sha256': self.cache.put({'kind': assessment_kind, 'assessment': report})}
         history = [r['result'].get('pending_review', r['result']) for r in self.cache.checkpoints()]
         for proposal in pooled_agreement_proposals(
           self.cache, display, [display, *history], current, locked, scope, tune_rate().route_step,
@@ -1908,6 +1952,7 @@ class OffroadWorker:
       elif proofs:
         reason = 'no_consistent_adjustment_in_completed_drive'
     result = {
+      **{key: recorded[key] for key in ('partial_drive', 'partial_segments', 'omitted_segments', 'truncated_tail') if key in recorded},
       'status': status,
       'reason': reason,
       'configuration_changed': saved and status != 'retained_after_drive',
@@ -1917,7 +1962,7 @@ class OffroadWorker:
       'analysis_counts': dict(assessment.counts),
       'actual_application_proven': False,
       'road_improvement_confirmed': False,
-      'assessment_sha256': self.cache.put({'kind': 'completed_assessment', 'assessment': report}),
+      'assessment_sha256': self.cache.put({'kind': assessment_kind, 'assessment': report}),
       'source_sha256': assessment.receipt.source_sha256,
       'vehicle': str(assessment.cp.carFingerprint),
       'recorded_tracking': report.get('recorded_tracking'),

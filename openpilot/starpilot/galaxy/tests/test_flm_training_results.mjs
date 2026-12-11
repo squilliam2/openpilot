@@ -238,6 +238,15 @@ for (const sections of [[32, 205], [204, 205], [26, 26], [16384, 16384]]) {
 }
 
 assert.equal(tunerStatus(partial, true, true).key, 'partial')
+const truncated = structuredClone(partial)
+Object.assign(truncated.current.details, {
+  'Final log segment truncated': true, 'Analysis decision': 'more_independent_eligible_tracking_required',
+})
+assert(validTrainingResults(truncated))
+assert.equal(offroadView(truncated).truncatedTail, true)
+assert.equal(tunerStatus(truncated, true, true).title, 'Intact drive sections analyzed')
+truncated.current.details['Saved route configuration state'] = 'ready_for_next_drive'
+assert.equal(tunerStatus(truncated, true, true).key, 'next-drive')
 for (const coverage of [[0, 10], [11, 10], [9, 16385], [9.5, 10], [true, 10]]) {
   const bad = structuredClone(partial); bad.current.details['Partial drive segments'] = coverage
   assert.equal(offroadView(bad), null, 'Partial coverage cannot imply a complete drive or invent section counts')

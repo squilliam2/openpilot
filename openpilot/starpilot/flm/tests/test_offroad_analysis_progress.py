@@ -61,6 +61,7 @@ class TestAnalysisProgress(unittest.TestCase):
       self.assertEqual(partial.decoded_segments, (0,))
       self.assertEqual(partial.omitted_segments, ((1, 'incomplete or trailing zstd frame'),))
       self.assertEqual(partial.completed_wall_ns, 0)
+      self.assertTrue(partial.truncated_tail)
       self.assertEqual(consumed, [0])
 
       tail.write_bytes(healthy)
@@ -88,6 +89,7 @@ class TestAnalysisProgress(unittest.TestCase):
       self.assertEqual(receipt.decoded_segments, (0, 1))
       self.assertEqual(receipt.omitted_segments, ())
       self.assertEqual(receipt.completed_wall_ns, 0)
+      self.assertFalse(receipt.truncated_tail)
 
       closing = log.Event.new_message(logMonoTime=1_500_000_001, valid=True)
       closing.init('sentinel').type = 'endOfRoute'

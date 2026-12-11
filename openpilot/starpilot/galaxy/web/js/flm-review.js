@@ -109,7 +109,17 @@ export function reviewModel(route, historical = false, updating = false) {
       'No change was supported across the reviewed drives. Your current tune stays in place.'
     if (tone === 'neutral' && count) tone = 'review'
   }
-  if (route.partial) {
+  if (route.truncatedTail) {
+    const coverage = 'The final log was truncated. Auto Learn reviewed ' + route.partialSegments[0] + ' of ' + route.partialSegments[1] + ' sections.'
+    if (route.saved || route.configurationState === 'ready_for_next_drive') {
+      description = coverage + ' ' + description
+    } else {
+      title = 'Intact drive sections analyzed'
+      description = coverage
+      next = 'An automatic trial requires matching steering data and controller replay checks.'
+      tone = count ? 'review' : 'neutral'
+    }
+  } else if (route.partial) {
     title = 'Part of your drive could be reviewed'
     description = `${route.partialSegments[0]} of ${route.partialSegments[1]} recorded sections were usable. Your saved tune stayed the same.`
     next = count ? 'These are provisional suggestions from those sections. This partial review will not change your tune automatically.' :

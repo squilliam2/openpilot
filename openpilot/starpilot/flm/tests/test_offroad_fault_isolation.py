@@ -611,7 +611,7 @@ class TestPartialDriveReview(unittest.TestCase):
     with tempfile.TemporaryDirectory() as directory:
       root = Path(directory) / 'logs'
       name, _, _ = self.segment(root, 18, 0)
-      self.segment(root, 18, 1, ending='endOfRoute', fault='truncated')
+      self.segment(root, 18, 1, ending='endOfRoute', fault='cereal')
       params, worker = TestRouteFaultIsolation().setup_worker(directory, name)
       saved = fixtures.TestSavedSetupCapacity.row(1)
       self.assertTrue(RouteStorage(params).save(saved, expected=None, authorized=lambda: True))

@@ -49,6 +49,8 @@ class CompletedAssessment:
       'evidence_sources': [asdict(source.receipt) for _, source in sorted(self.evidence_sources.items())],
       'skipped_routes': [list(row) for row in self.route_skips],
       'source_role': (
+        'Intact sections before a truncated tail can qualify independently. Omitted sections provide no evidence.'
+        if type(self.receipt) is PartialRouteReceipt and self.receipt.truncated_tail else
         'Partial-drive suggestions only: excluded segments provide no evidence and completion-dependent decisions are disabled.'
         if type(self.receipt) is PartialRouteReceipt else
         'Input-selected original drive sections; not a whole-drive assessment or live permission.'

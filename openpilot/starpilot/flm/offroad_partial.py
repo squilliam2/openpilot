@@ -1,4 +1,4 @@
-"""Provisional review of intact segments; no repair, completion or auto-save."""
+"""Read intact segments and identify when a closed log has a truncated tail."""
 
 from pathlib import Path
 import hashlib
@@ -6,7 +6,7 @@ import json
 import os
 import time
 
-from openpilot.starpilot.flm.log_decode import decode_full_rlog_segment, LogDecodeError, LogDecodeCancelled
+from openpilot.starpilot.flm.log_decode import decode_full_rlog_segment, LogDecodeError, LogDecodeCancelled, TruncatedLogFrame
 from openpilot.starpilot.flm.offroad_route import (
   LOCAL_ID, MAX_TOTAL_BYTES, MAX_ANALYSIS_SECONDS, RETAIN, PartialRouteReceipt,
   RouteInputError, RouteInputCancelled, route_reader, source_revisions, _reading_progress,
@@ -77,6 +77,7 @@ def walk_partial_route(root, route, *, permitted, consume, on_progress=None, on_
   selected = set(available)  # every available segment of a long drive is reviewed; no sub-sampling
   byte_bound = False
   route_ended = False
+  truncated_tail = False
 
   def allowed():
     return permitted() and time.monotonic() - started <= MAX_ANALYSIS_SECONDS
@@ -151,6 +152,10 @@ def walk_partial_route(root, route, *, permitted, consume, on_progress=None, on_
         last, wall = max(last, end), max(wall, clock[1])
     except (LogDecodeCancelled, RouteInputCancelled, RouteInputError):
       raise
+    except TruncatedLogFrame as error:
+      # A selected segment, open file, or missing ending alone cannot establish this case.
+      truncated_tail = selected_segment is None and number == len(route['segments']) - 1 and number - 1 in decoded
+      omitted.append((number, str(error)[:160]))
     except (LogDecodeError, _Incomplete, OSError) as error:
       omitted.append((number, str(error)[:160]))
   if not decoded or cp_hash is None or first is None or (selected_segment is None and route_ended and not omitted):
@@ -161,7 +166,7 @@ def walk_partial_route(root, route, *, permitted, consume, on_progress=None, on_
       or partial_inventory(root, route_id, permitted=allowed, selected_segment=selected_segment) != route or not allowed()):
     raise RouteInputCancelled('Partial recording changed before review completed')
   digest = hashlib.sha256(json.dumps((route_id, receipts, omitted), separators=(',', ':')).encode()).hexdigest()
-  return PartialRouteReceipt(route_id, digest, tuple(receipts), cp_hash, first, last, 0, tuple(sorted(contexts)), tuple(decoded), tuple(omitted), wall)
+  return PartialRouteReceipt(route_id, digest, tuple(receipts), cp_hash, first, last, 0, tuple(sorted(contexts)), tuple(decoded), tuple(omitted), wall, truncated_tail)
 
 
 def analyze_partial(root, route_id, previous, *, permitted, on_progress=None, selected_segment=None, on_segment=None):

@@ -494,6 +494,7 @@ export function offroadView(report) {
   const savedCount = details['Saved route adjustment count']
   const partial = details['Drive analysis is partial'] === true
   const partialSegments = details['Partial drive segments']
+  const truncatedTail = partial && details['Final log segment truncated'] === true
   if (partial && (!Array.isArray(partialSegments) || partialSegments.length !== 2 || !partialSegments.every(stamp) ||
       partialSegments[0] < 1 || partialSegments[0] > partialSegments[1] || partialSegments[1] > 16384)) return null
   const latestRecording = details['Latest completed recording reviewed'], earlierSource = details['Findings retained from earlier drive']
@@ -523,7 +524,7 @@ export function offroadView(report) {
       overallRoutes.every(row => Array.isArray(row) && row.length === 2 && text(row[0], 64) && typeof row[1] === 'boolean') ?
       overallRoutes.map(([route, found]) => ({ route, found })) : [] } : null
   return { route: details['Completed drive analyzed'], samples: details['Recorded steering observations'], overall,
-    partial, partialSegments: partial ? partialSegments : null,
+    partial, truncatedTail, partialSegments: partial ? partialSegments : null,
     evidenceDrives: stamp(details['Drives in steering evidence history']) && details['Drives in steering evidence history'] <= 8 ?
       details['Drives in steering evidence history'] : null,
     reason: details['Analysis decision'], saved: details['Automatic configuration changed'] === true,
@@ -599,7 +600,7 @@ export function tunerStatus(report, live = false, choiceLive = false, error = ""
     return { key: 'waiting-parked', tone: 'muted', title: 'Waiting to analyze your drive', description: learningReason(current.reason) }
   const route = reportFresh && (!preference || preference.parked) ? offroadView(report) : null
   if (route) {
-    if (route.partial) {
+    if (route.partial && !route.truncatedTail) {
       const allSections = route.partialSegments[0] === route.partialSegments[1]
       const title = allSections ? 'Drive reviewed, ending missing' : 'Part of your drive reviewed'
       return { key: 'partial', tone: 'warning', title, description: learningReason(route.reason) }
@@ -608,7 +609,8 @@ export function tunerStatus(report, live = false, choiceLive = false, error = ""
       return { key: 'next-drive', tone: 'ready', title: 'Tune saved for the next drive', description: learningReason(
         ['trial_started_waiting_for_comparable_drive', 'trial_measurement_inconclusive'].includes(route.reason)
           ? route.reason : 'bounded_trial_configured_for_next_drive') }
-    return { key: 'analyzed', tone: route.suggestions.length ? 'warning' : 'ready', title: 'Completed drive analyzed', description: learningReason(route.reason) }
+    return { key: 'analyzed', tone: route.suggestions.length ? 'warning' : 'ready',
+      title: route.truncatedTail ? 'Intact drive sections analyzed' : 'Completed drive analyzed', description: learningReason(route.reason) }
   }
   if (preference?.valid && preference.enabled && preference.parked)
     return { key: "parked", tone: "ready", title: "Auto Learn is on", description: "Collection starts while driving. No new correction is being applied while parked." }

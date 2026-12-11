@@ -245,7 +245,7 @@ def _release_unused_analysis_heap():
 def _original_results(assessment, original, ids, values, root, *, permitted, source_batch=False):
   from openpilot.starpilot.flm.offroad_route import PartialRouteReceipt
 
-  if type(getattr(assessment, 'receipt', None)) is PartialRouteReceipt:
+  if type(getattr(assessment, 'receipt', None)) is PartialRouteReceipt and not assessment.receipt.truncated_tail:
     raise ValueError('Partial reviews cannot qualify a tune or resolve a trial')
   permitted = route_permission(permitted)
   try:
@@ -279,6 +279,7 @@ def _read_original_results(assessment, original, ids, values, root, *, permitted
     return results
   _release_unused_analysis_heap()
   from openpilot.starpilot.flm.learning_wire import read_control, read_applied
+  from openpilot.starpilot.flm.offroad_route import PartialRouteReceipt
   import hashlib
 
   needed = {w['segment'] for w in spans.values()}
@@ -288,6 +289,13 @@ def _read_original_results(assessment, original, ids, values, root, *, permitted
   missing = []
   results = []
   receipt = assessment.receipt
+  if type(receipt) is PartialRouteReceipt:
+    intact = set(receipt.decoded_segments)
+    if not needed <= intact or any(w['route'] != receipt.route_id for w in spans.values()):
+      raise ValueError('Original windows must belong to intact sections of this recording')
+    # If a preceding section was omitted, require checkpoint preroll inside
+    # the window's own section. The native checkpoint check below still applies.
+    segments &= intact
   inventory = assessment.source_inventory
   ranges = tuple((w['start_ns'], w['end_ns']) for w in spans.values())
   for number in sorted(segments):
@@ -321,42 +329,42 @@ def _read_original_results(assessment, original, ids, values, root, *, permitted
         raise RouteInputCancelled('Parked checks cancelled')
       if not current():
         raise RouteInputError(receipt.route_id, 'Original input changed during checks')
-    # Parsed evidence owns primitives; release segment readers before replay.
-    del events, raw
-    for wid, w in sorted(spans.items()):
-      if w['segment'] != number:
-        continue
-      start, end = w['start_ns'], w['end_ns']
-      if any(start - 30_000_000 <= stamp <= end + 30_000_000 for stamp in missing):
-        results.append({'window': wid, 'qualified': False, 'reason': 'original_control_or_delivery_metadata_omitted'})
-        continue
-      checkpoint = original_checkpoint(controls, outputs, start)
-      if checkpoint is None:
-        results.append({'window': wid, 'qualified': False, 'reason': 'original_checkpoint_preroll_missing'})
-        continue
-      block = tuple(c for c in controls if checkpoint <= c.control_ns <= end + 30_000_000)
-      original_outputs = tuple(outputs)
-      numerical = check_candidate(assessment.cp, block, values, score_start_ns=start, score_end_ns=end, require_change=False, original_outputs=original_outputs)
-      commands = numerical.pop('commands', ())
-      unchanged_inhibited = numerical.pop('unchanged_inhibited_commands', ())
-      native = None
-      if numerical['qualified']:
-        stamps = {r[0] for r in commands}
-        scored = tuple(c for c in block if c.control_ns in stamps)
-        emissions = tuple(o for o in outputs if o.control_ns in stamps)
-        native = check_original_native(assessment.cp, scored, emissions, commands, require_change=False, unchanged_inhibited=unchanged_inhibited)
-      okay = bool(numerical['qualified'] and native is not None and native['qualified'])
-      results.append({'window': wid, 'qualified': okay, 'numerical': numerical, 'registered_encoder': native})
-    # Retain only one original segment of pre-roll for the following segment.
-    if number + 1 in segments:
-      tail = min((w['start_ns'] for w in spans.values() if w['segment'] == number + 1), default=2**64) - 1_000_000_000
-      controls = [c for c in controls if c.control_ns >= tail]
-      outputs = [o for o in outputs if o.control_ns >= tail]
-      missing = [v for v in missing if v >= tail]
-    else:
-      controls = []
-      outputs = []
-      missing = []
+      # Parsed evidence owns primitives; release segment readers before replay.
+      del events, raw
+      for wid, w in sorted(spans.items()):
+        if w['segment'] != number:
+          continue
+        start, end = w['start_ns'], w['end_ns']
+        if any(start - 30_000_000 <= stamp <= end + 30_000_000 for stamp in missing):
+          results.append({'window': wid, 'qualified': False, 'reason': 'original_control_or_delivery_metadata_omitted'})
+          continue
+        checkpoint = original_checkpoint(controls, outputs, start)
+        if checkpoint is None:
+          results.append({'window': wid, 'qualified': False, 'reason': 'original_checkpoint_preroll_missing'})
+          continue
+        block = tuple(c for c in controls if checkpoint <= c.control_ns <= end + 30_000_000)
+        original_outputs = tuple(outputs)
+        numerical = check_candidate(assessment.cp, block, values, score_start_ns=start, score_end_ns=end, require_change=False, original_outputs=original_outputs)
+        commands = numerical.pop('commands', ())
+        unchanged_inhibited = numerical.pop('unchanged_inhibited_commands', ())
+        native = None
+        if numerical['qualified']:
+          stamps = {r[0] for r in commands}
+          scored = tuple(c for c in block if c.control_ns in stamps)
+          emissions = tuple(o for o in outputs if o.control_ns in stamps)
+          native = check_original_native(assessment.cp, scored, emissions, commands, require_change=False, unchanged_inhibited=unchanged_inhibited)
+        okay = bool(numerical['qualified'] and native is not None and native['qualified'])
+        results.append({'window': wid, 'qualified': okay, 'numerical': numerical, 'registered_encoder': native})
+      # Retain only one original segment of pre-roll for the following segment.
+      if number + 1 in segments:
+        tail = min((w['start_ns'] for w in spans.values() if w['segment'] == number + 1), default=2**64) - 1_000_000_000
+        controls = [c for c in controls if c.control_ns >= tail]
+        outputs = [o for o in outputs if o.control_ns >= tail]
+        missing = [v for v in missing if v >= tail]
+      else:
+        controls = []
+        outputs = []
+        missing = []
   return results
 
 

@@ -220,9 +220,10 @@ class RouteReceipt:
   original_controller_contexts: tuple
 
 
-def original_segment_hashes(segments):
+def original_segment_hashes(segments, *, intact=None):
   """Recording bytes identify evidence even when a route directory is renamed."""
-  return {digest for _, digest, _ in segments}
+  numbers = None if intact is None else set(intact)
+  return {digest for number, (_, digest, size) in enumerate(segments) if digest and size > 0 and (numbers is None or number in numbers)}
 
 
 @dataclass(frozen=True)
@@ -240,6 +241,14 @@ class PartialRouteReceipt(RouteReceipt):
   decoded_segments: tuple = ()
   omitted_segments: tuple = ()
   last_intact_wall_ns: int = 0
+  truncated_tail: bool = False
+
+
+def trial_evidence_wall_ns(receipt):
+  """Chronology of the last intact evidence, never proof of a recorded ending."""
+  if type(receipt) is PartialRouteReceipt:
+    return receipt.last_intact_wall_ns if receipt.truncated_tail else 0
+  return receipt.completed_wall_ns
 
 
 def _reading_progress(callback, phase, completed, total):
