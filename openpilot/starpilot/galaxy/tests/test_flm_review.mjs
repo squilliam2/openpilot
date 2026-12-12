@@ -39,6 +39,13 @@ assert.match(ideaExplanation({ target: null }), /did not support the same change
 assert.match(ideaExplanation(route.suggestions[1]), /more evidence/)
 assert.equal(reviewModel({ ...route, suggestions: [] }).count, 0)
 assert.equal(reviewModel(null).count, 0)
+// A drive with a truncated final log and no findings says why, not only how much of it was read (owner, Dec 12).
+const truncatedEmpty = reviewModel({ ...route, suggestions: [], truncatedTail: true, partial: true, partialSegments: [12, 13],
+  reason: 'more_independent_eligible_tracking_required' })
+assert.equal(truncatedEmpty.title, 'Intact drive sections analyzed')
+assert.match(truncatedEmpty.description, /^The final log was truncated\. Auto Learn reviewed 12 of 13 sections\. The drive was analyzed\. More complete independent steering windows/)
+const truncatedFound = reviewModel({ ...route, truncatedTail: true, partial: true, partialSegments: [12, 13], reason: 'more_independent_eligible_tracking_required' })
+assert.equal(truncatedFound.description, 'The final log was truncated. Auto Learn reviewed 12 of 13 sections.')
 const failedReview = FlmPage.computed.review.call({ offroad: route, current: { status: 'unavailable', reason: 'Assessment cache full' } })
 assert.equal(failedReview.title, 'Drive review could not finish')
 assert.match(failedReview.description, /latest analysis could not be saved/)

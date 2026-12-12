@@ -1,4 +1,4 @@
-import { SPEED_FRICTION_NAMES as FRICTION_NAMES, SURFACE_GROUPS, SONATA_CENTER_NAMES, SONATA_UNITS, SONATA_CALIBRATION_NAMES, SONATA_SPEED_GROUPS, ROUTE_REVIEW_NAMES, isConsistentSuggestion } from './flm-training-results.js'
+import { SPEED_FRICTION_NAMES as FRICTION_NAMES, SURFACE_GROUPS, SONATA_CENTER_NAMES, SONATA_UNITS, SONATA_CALIBRATION_NAMES, SONATA_SPEED_GROUPS, ROUTE_REVIEW_NAMES, isConsistentSuggestion, learningReason } from './flm-training-results.js'
 
 export function dialPercent(value, name) {
   if (!Number.isFinite(value)) return 'Not reported'
@@ -116,7 +116,8 @@ export function reviewModel(route, historical = false, updating = false) {
       description = coverage + ' ' + description
     } else {
       title = 'Intact drive sections analyzed'
-      description = coverage
+      // With no findings, say why: the device's own decision for this drive, not just the coverage (owner, Dec 12).
+      description = count ? coverage : coverage + ' ' + learningReason(route.reason)
       next = 'An automatic trial requires matching steering data and controller replay checks.'
       tone = count ? 'review' : 'neutral'
     }
