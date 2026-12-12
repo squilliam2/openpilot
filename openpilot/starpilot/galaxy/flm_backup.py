@@ -15,6 +15,7 @@ from openpilot.starpilot.flm.learned_lifecycle import decode, encode
 from openpilot.starpilot.flm.offroad_cache import AssessmentCache, directory_for_params
 from openpilot.starpilot.flm.offroad_runtime import current_scope, current_compatibility
 from openpilot.starpilot.flm.offroad_saved_history import SavedHistory
+from openpilot.starpilot.flm.sonata_archive import INACTIVE, archived_names, route_count
 from openpilot.starpilot.flm.offroad_store import RouteScope, KEY, MAX_BYTES as STORE_MAX, MAX_SCOPES, NAMESPACE, validate_rows
 from openpilot.starpilot.flm.runtime_adapter_registry import car_params_digest
 from openpilot.starpilot.galaxy.settings import SettingsChanged
@@ -48,6 +49,60 @@ def _portable(backup):
     return False
   retained = ManualCoordinates.from_document(json.loads(recovery['manualProfile']))
   return retained.automatic is not None and retained.compatibility == ''
+
+
+def _prior_profiles(raw, backup):
+  """Only an explicit portable restore may replace this vehicle's expanded manual profile."""
+  from openpilot.starpilot.flm.manual_coordinates import ManualCoordinates
+  from openpilot.starpilot.flm.offroad_cache import _pairs
+  from openpilot.starpilot.flm.offroad_surface import ROUTE_NAMES, ROUTE_MANIFEST_SHA256
+  from openpilot.starpilot.lateral.torque_settings import parse_document
+
+  try:
+    return ({} if raw is None else parse_document(raw)), False
+  except ValueError:
+    if backup['vehicle'] != 'HYUNDAI_SONATA_HYBRID' or backup['controllerMode'] != 'sonata' or not _portable(backup):
+      raise BackupRefused('The existing manual profile is incompatible. Nothing was overwritten.') from None
+  try:
+    doc = json.loads(raw, object_pairs_hook=_pairs)
+    saved = doc['vehicles'][backup['vehicle']]['manualCoordinates']
+    if doc['schemaVersion'] != 6 or saved['context'][1:] != ['sonata', ROUTE_MANIFEST_SHA256]:
+      raise ValueError
+    epoch = saved.get('acceptanceEpoch')
+    if 'acceptanceEpoch' in saved and (type(epoch) is not str or len(epoch) != 32 or epoch.strip('0123456789abcdef')):
+      raise ValueError
+    saved.pop('acceptanceEpoch', None)
+    values, accepted = saved['values'], saved['automatic']
+    if type(values) is not dict or type(accepted) is not list or type(saved['context']) is not list:
+      raise ValueError
+    names = ROUTE_NAMES if epoch and set(values) == set(ROUTE_NAMES) else archived_names(values)
+    if accepted != [n for n in names if n in accepted]:
+      raise ValueError
+    # Only compare common settings for the preview. No projected value becomes a restore target.
+    saved.update(values={n: values[n] for n in ROUTE_NAMES}, automatic=[n for n in accepted if n in ROUTE_NAMES])
+    ManualCoordinates.from_document(saved)
+    return parse_document(json.dumps(doc, separators=(',', ':'), allow_nan=False).encode()), True
+  except (KeyError, TypeError, ValueError, AttributeError, OverflowError, RecursionError) as error:
+    raise BackupRefused('The existing Sonata profile has an unknown format. Nothing was overwritten.') from error
+
+
+def _prior_compatibility(cp, params, profiles):
+  """Read the selected baseline, including custom gains, without staging changes in Params."""
+  import tempfile
+  from openpilot.starpilot.lateral.torque_settings import DOCUMENT_KEY, serialize_document
+
+  with tempfile.NamedTemporaryFile() as temp:
+    temp.write(serialize_document(profiles))
+    temp.flush()
+
+    class PreviewParams:
+      def get_param_path(self, key):
+        return temp.name if key == DOCUMENT_KEY else params.get_param_path(key)
+
+      def __getattr__(self, name):
+        return getattr(params, name)
+
+    return current_compatibility(cp, PreviewParams())
 
 
 class FlmBackup:
@@ -206,7 +261,10 @@ class FlmBackup:
     raw, readable = read_saved(self.settings.params, KEY, STORE_MAX)
     if not readable:
       raise BackupRefused('The existing saved tune is unreadable. It will not be overwritten.')
-    doc = decode(raw)
+    try:
+      doc = decode(raw)
+    except (ValueError, TypeError, OverflowError) as error:
+      raise BackupRefused('The saved Auto Learn history has an unsupported format. Nothing was overwritten.') from error
     changes = []
     if mode == 'recovery':
       return self._manual_recovery(backup, learned, ctx, raw, doc, authorized)
@@ -249,7 +307,7 @@ class FlmBackup:
           os.path.lexists(directory_for_params(self.settings.params) / ('trial-' + selected['analysis_sha256'] + '.json'))):
         raise BackupRefused('This trial has already started. Restoring a backup cannot start it again.')
       rows = doc.setdefault(NAMESPACE, {})
-      if scope.key() not in rows and len(rows) >= MAX_SCOPES:
+      if scope.key() not in rows and route_count(doc) >= MAX_SCOPES:
         raise BackupRefused('The saved setup history is full. No existing setup was removed.')
       before = rows.get(scope.key())
       rows[scope.key()] = selected
@@ -268,7 +326,7 @@ class FlmBackup:
     from dataclasses import replace
     from openpilot.starpilot.flm.manual_coordinates import ManualCoordinates, context
     from openpilot.starpilot.flm.offroad_surface import ROUTE_NAMES
-    from openpilot.starpilot.lateral.torque_settings import DOCUMENT_KEY, MAX_DOCUMENT_BYTES, parse_document, serialize_document, PlatformProfile, FieldChoice
+    from openpilot.starpilot.lateral.torque_settings import DOCUMENT_KEY, MAX_DOCUMENT_BYTES, serialize_document, PlatformProfile, FieldChoice
     if backup['version'] != 2:
       raise BackupRefused('This older backup has no compatible manual recovery record. Its manual sliders can still be reviewed.')
     recovery = backup['recovery']
@@ -276,7 +334,12 @@ class FlmBackup:
     from openpilot.starpilot.flm.native_primitives import native_identity
     implementation_revision.cache_clear()
     native_identity.cache_clear()
-    compatible = current_compatibility(ctx.cp, self.settings.params)
+    expected, readable = read_saved(self.settings.params, DOCUMENT_KEY, MAX_DOCUMENT_BYTES)
+    if not readable:
+      raise BackupRefused('Existing manual settings are unreadable. Nothing was changed.')
+    profiles, expanded = _prior_profiles(expected, backup)
+    compatible = (_prior_compatibility(ctx.cp, self.settings.params, profiles) if expanded
+                  else current_compatibility(ctx.cp, self.settings.params))
     # Every software update changes controller_revision. A portable tune needs no more than the device needs to
     # load it (see _portable); its context is checked below.
     portable = _portable(backup)
@@ -284,14 +347,19 @@ class FlmBackup:
       raise BackupRefused('No saved setup matches the current steering implementation and baseline. Nothing was changed.')
     token = digest(compatible)
     if recovery['manualProfile'] is not None:
-      known = [doc, *(decode(text.encode()) for text in SavedHistory(self.settings.params).read().values())]
-      # A portable tune is checked against the setup it was exported from, which may predate an update.
-      reference = recovery['compatibility'] if portable else compatible
-      local = [row for saved in known for row in saved.get(NAMESPACE, {}).values()
-               if all(row['scope'].get(name) == value for name, value in reference.items() if name != 'settings_sha256')]
-      newest = max(local, key=lambda row: (row['completed_wall_ns'], row['sequence'], row['state'] == 'rolled_back'), default=None)
-      if newest is not None and newest['state'] == 'rolled_back':
-        raise BackupRefused('The latest compatible local setup was rolled back. Review that outcome before manual recovery.')
+      try:
+        known = [doc, *(decode(text.encode()) for text in SavedHistory(self.settings.params).read().values())]
+      except (ValueError, TypeError, OverflowError) as error:
+        raise BackupRefused('Saved Auto Learn snapshots could not be verified. Nothing was overwritten.') from error
+      # Check both builds independently. A successful older drive cannot supersede a current rollback.
+      for reference in (compatible, recovery['compatibility']):
+        if reference is None:
+          continue
+        local = [row for saved in known for group in (NAMESPACE, INACTIVE) for row in saved.get(group, {}).values()
+                 if all(row['scope'].get(name) == value for name, value in reference.items() if name != 'settings_sha256')]
+        newest = max(local, key=lambda row: (row['completed_wall_ns'], row['sequence'], row['state'] == 'rolled_back'), default=None)
+        if newest is not None and newest['state'] == 'rolled_back':
+          raise BackupRefused('The latest compatible local setup was rolled back. Review that outcome before manual recovery.')
       manual = ManualCoordinates.from_document(json.loads(recovery['manualProfile']))
     else:
       selected = learned.get(recovery['setup'])
@@ -313,10 +381,6 @@ class FlmBackup:
     if (manual.compatibility != token and not (manual.automatic is not None and manual.compatibility == '')
         or manual.context != current):
       raise BackupRefused('The recovered manual tune needs a different controller or vehicle. Nothing was changed.')
-    expected, readable = read_saved(self.settings.params, DOCUMENT_KEY, MAX_DOCUMENT_BYTES)
-    if not readable:
-      raise BackupRefused('Existing manual settings are unreadable. Nothing was changed.')
-    profiles = {} if expected is None else parse_document(expected)
     tune = ctx.cp.lateralTuning.torque
     basis = (float(tune.latAccelFactor), float(tune.latAccelOffset), float(tune.friction))
     previous = profiles.get(str(ctx.cp.carFingerprint), PlatformProfile(basis, FieldChoice(), FieldChoice()))
@@ -324,13 +388,16 @@ class FlmBackup:
       raise BackupRefused('The existing manual baseline differs. Review it before recovering a tune.')
     prior = {} if previous.manual_coordinates is None else dict(previous.manual_coordinates.values)
     changes = [[name, prior.get(name, 0), value] for name, value in manual.values if value != prior.get(name, 0)]
+    if expanded:
+      changes.append(['Expanded Sonata profile', 'saved on the previous branch', 'archived on this device'])
     if not changes and previous.manual_coordinates != manual and any(value for _, value in manual.values):
       changes = [['Manual tune configuration', 'existing manual settings', 'reviewed backup settings']]
     profiles[str(ctx.cp.carFingerprint)] = replace(previous, manual_coordinates=manual)
     if not authorized() or not self.settings.context.sample().parked:
       raise SettingsChanged('Park before recovering a tune.')
     return {'mode': 'recovery', 'cp': hashlib.sha256(ctx.cp_raw).hexdigest(), 'expected': expected,
-            'desired': serialize_document(profiles), 'changes': changes, 'automatic_expected': raw}
+            'desired': serialize_document(profiles), 'changes': changes, 'automatic_expected': raw, 'expanded': expanded,
+            'sonata': manual.seeds_auto_tune}
 
   def preview(self, backup, mode, identity, *, authorized):
     plan = self._plan(backup, mode, identity, authorized)
@@ -341,7 +408,9 @@ class FlmBackup:
       intent = secrets.token_urlsafe(24)
       self.pending[intent] = {'backup': backup, 'mode': mode, 'identity': identity, 'expires': self.clock() + 90, 'plan': plan}
     return {'intent': intent, 'mode': mode, 'changes': plan['changes'], 'count': len(plan['changes']),
-            'question': 'Recover these values as your manual tune? Auto Learn pauses until you reset the manual tune.' if mode == 'recovery' else
+            'question': ('Replace the expanded Sonata profile with this backup? The original is archived locally. Auto Learn can adjust the restored values.'
+                         if plan.get('expanded') else 'Restore this Sonata tune? Auto Learn can adjust the restored values.') if plan.get('sonata') else
+                        'Recover these values as your manual tune? Auto Learn pauses until you reset the manual tune.' if mode == 'recovery' else
                         'Restore these manual slider values? Changed values stay locked; other settings can learn.' if mode == 'manual' else
                         'Restore this locally verified Auto Learn setup? Current use is still confirmed by the controller while driving.'}
 
@@ -364,9 +433,20 @@ class FlmBackup:
     automatic_raw, readable = read_saved(self.settings.params, KEY, STORE_MAX)
     if not readable:
       raise SettingsChanged('Existing automatic tuning could not be backed up. Nothing was restored.')
-    AssessmentCache(directory.with_name(directory.name + '-backups')).put({'kind': 'before_user_restore', 'backup': self.export(),
+    if plan['mode'] == 'recovery' and (manual_raw != plan['expected'] or automatic_raw != plan['automatic_expected']):
+      raise SettingsChanged('Saved settings changed after the preview. Nothing was restored.')
+    cache = AssessmentCache(directory.with_name(directory.name + '-backups'))
+    # Expanded settings cannot be exported by this build. Keep and verify the exact original documents.
+    original = {'kind': 'before_user_restore', 'backup': None if plan.get('expanded') else self.export(),
       'manualDocument': None if manual_raw is None else manual_raw.decode(),
-      'automaticDocument': None if automatic_raw is None else automatic_raw.decode()})
+      'automaticDocument': None if automatic_raw is None else automatic_raw.decode()}
+    try:
+      if cache.get(cache.put(original)) != original:
+        raise ValueError('Archive readback mismatch')
+      if plan['mode'] == 'recovery':
+        cache.put({'kind': 'user_reviewed_manual_recovery', 'backup': pending['backup']})
+    except (ValueError, OSError) as error:
+      raise SettingsChanged('Could not save and verify the local restore backup. Check device storage. Nothing was restored.') from error
     if plan['mode'] == 'manual':
       backup = pending['backup']
 
@@ -383,15 +463,14 @@ class FlmBackup:
         'createdAt': backup['createdAt'], 'metric': backup['metric'], 'vehicle': backup['vehicle'],
         'settings': backup['manual'], 'layout': None}, identity, authorized=permitted_manual)
     if plan['mode'] == 'recovery':
-      cache = AssessmentCache(directory.with_name(directory.name + '-backups'))
-      cache.put({'kind': 'user_reviewed_manual_recovery', 'backup': pending['backup']})
       def permitted_recovery():
         return authorized() and self._plan(pending['backup'], 'recovery', identity, authorized) == plan
       result = commit_exact(self.settings.params, key=DOCUMENT_KEY, max_bytes=MAX_DOCUMENT_BYTES,
                             raw=plan['desired'], expected=plan['expected'], authorized=permitted_recovery, temp_prefix='.flm-recovery-')
       if not result.committed or not result.verified:
         raise SettingsChanged('Manual recovery was not confirmed. Existing automatic history was left unchanged.')
-      return {'complete': True, 'restored': len(plan['changes']), 'manual': True, 'unchanged': 0, 'skipped': []}
+      return {'complete': True, 'restored': len(plan['changes']), 'manual': True, 'unchanged': 0, 'skipped': [],
+              **({'sonata': True} if plan['sonata'] else {})}
     SavedHistory(self.settings.params).preserve(plan['expected'] or encode(decode(None)))
 
     def permitted():

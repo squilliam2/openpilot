@@ -64,7 +64,7 @@ export const FlmBackup = {
       try {
         const result = await this.request('./api/settings/flm-backup/confirm', { intent, confirmed: true })
         if (result.complete !== true) throw new Error(result.error || 'Restore stopped. Refresh your tune before retrying.')
-        this.pending = this.draft = null;this.notice = result.manual ? 'Tune recovered. Manual values stay locked; other settings can keep learning.' : result.restored ? `${result.restored} ${result.restored === 1 ? 'setting' : 'settings'} restored. Current application is shown separately.` : 'Your saved settings already match this backup.'
+        this.pending = this.draft = null;this.notice = result.sonata ? 'Sonata tune restored. Auto Learn can adjust these values when enabled.' : result.manual ? 'Tune recovered. Manual values stay locked; other settings can keep learning.' : result.restored ? `${result.restored} ${result.restored === 1 ? 'setting' : 'settings'} restored. Current application is shown separately.` : 'Your saved settings already match this backup.'
         this.$emit('restored')
       } catch (error) { this.pending = null;this.error = error.message || 'Could not confirm the restore. Refresh your tune before retrying.';this.$emit('restored') }
       finally { this.busy = false }

@@ -270,7 +270,7 @@ def diagnostics(report, params):
     snapshots = SavedHistory(params).read()
     previous, seen = [], set()
     for text in reversed(list(snapshots.values())[-8:]):
-      for key, row in json.loads(text).get(NAMESPACE, {}).items():
+      for key, row in decode(text.encode()).get(NAMESPACE, {}).items():
         if key in seen:
           continue
         seen.add(key)

@@ -9,7 +9,7 @@ import hashlib
 import math
 
 KEY = 'AutomaticSteeringProfiles'
-MAX_BYTES = 32768
+MAX_BYTES = 131_072  # up to eight expanded Sonata rows, including their rollback maps
 MAX_PROFILES = 32
 
 
@@ -88,13 +88,20 @@ def decode(raw):
 
     validate_rows(doc['fullSurfaces'])
   if doc['version'] == 3:
-    from openpilot.starpilot.flm.offroad_store import validate_rows as validate_routes
+    from openpilot.starpilot.flm.sonata_archive import split_rows
 
-    validate_routes(doc['routeSurfaces'])
+    split_rows(doc)
   return doc
 
 
 def encode(doc):
+  if '_inactiveSonataRows' in doc:
+    from openpilot.starpilot.flm.sonata_archive import INACTIVE
+    doc = dict(doc)
+    inactive = doc.pop(INACTIVE)
+    if doc.get('version') != 3 or inactive.keys() & doc['routeSurfaces'].keys():
+      raise ValueError('Archived route scope collision')
+    doc['routeSurfaces'] = dict(doc['routeSurfaces']) | inactive
   raw = json.dumps(doc, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
   decode(raw)
   return raw

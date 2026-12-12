@@ -33,7 +33,8 @@ MAX_SCOPES = 8
 # up to this bound; the original conservative policy steps 0.01 per drive.
 from openpilot.starpilot.flm.fast_tune import MAX_ROUTE_STEP_ANY as MAX_ROUTE_STEP
 KEY = 'AutomaticSteeringProfiles'
-MAX_BYTES = 32768
+from openpilot.starpilot.flm.learned_lifecycle import MAX_BYTES
+from openpilot.starpilot.flm.sonata_archive import retire_oldest, route_count
 
 
 def _hash(value):
@@ -154,7 +155,7 @@ def remember(raw, row):
   rows = doc[NAMESPACE]
   previous = rows.get(scope.key())
   if previous is None:
-    if len(rows) >= MAX_SCOPES or row['sequence'] != 1 or any(row['previous'].values()):
+    if route_count(doc) >= MAX_SCOPES or row['sequence'] != 1 or any(row['previous'].values()):
       raise ValueError('Route store full or missing exact initial baseline')
   else:
     if (
@@ -196,9 +197,8 @@ class RouteStorage:
     document = decode(expected)
     rows = document.get(NAMESPACE, {})
     retired = False
-    if validate_row(row).key() not in rows and len(rows) >= MAX_SCOPES:
-      oldest = min(rows, key=lambda key: (rows[key]['completed_wall_ns'], key))
-      del rows[oldest]
+    if validate_row(row).key() not in rows and route_count(document) >= MAX_SCOPES:
+      retire_oldest(document)
       retired = True
     desired = remember(encode(document), row)
     if retired:

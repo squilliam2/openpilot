@@ -22,6 +22,7 @@ from openpilot.starpilot.flm.offroad_processor import analyze_latest, CompletedA
 from openpilot.starpilot.flm.offroad_route import latest_route, logger_marker, route_inventory, source_revisions, RouteInputError, LOCAL_ID
 from openpilot.starpilot.flm.offroad_runtime import current_configuration as _current_configuration, VehicleIdentityUnavailable
 from openpilot.starpilot.flm.offroad_store import RouteScope, RouteStorage, KEY, MAX_BYTES, MAX_ROUTE_STEP, NAMESPACE
+from openpilot.starpilot.flm.sonata_archive import INACTIVE, retire_oldest, route_count
 from openpilot.starpilot.flm.offroad_surface import REVISION, current_revision, revision_for_manual
 from openpilot.starpilot.flm.offroad_tracking import TrackingEstimate, compare_observed
 from openpilot.starpilot.saved_source import read_saved
@@ -580,11 +581,11 @@ def _save_route_trial(params, cp, trial, *, expected, authorized):
 
   if not permitted() or read_saved(params, KEY, MAX_BYTES) != (expected, True):
     return False
-  if len(rows) >= MAX_SCOPES:
+  if route_count(document) >= MAX_SCOPES:
     from openpilot.starpilot.flm.offroad_saved_history import SavedHistory
 
     SavedHistory(params).preserve(expected)
-    del rows[min(rows, key=lambda key: (rows[key]['completed_wall_ns'], key))]
+    retire_oldest(document)
   rows[scope.key()] = trial
   desired = encode(dict(document, version=3, fullSurfaces=document.get('fullSurfaces', {}), routeSurfaces=rows))
   result = commit_exact(params, key=KEY, max_bytes=MAX_BYTES, raw=desired, expected=expected,
@@ -1114,7 +1115,8 @@ class OffroadWorker:
     saved, readable = read_saved(self.params, KEY, MAX_BYTES)
     if not readable:
       raise ValueError('Unreadable automatic tuning history')
-    protected = [row['analysis_sha256'] for row in decode(saved).get(NAMESPACE, {}).values()]
+    document = decode(saved)
+    protected = [row['analysis_sha256'] for group in (NAMESPACE, INACTIVE) for row in document.get(group, {}).values()]
     self.cache.retire(protected, authorized=lambda: self.permitted() and read_saved(self.params, KEY, MAX_BYTES) == (saved, True))
     self.pending_logger = logger_marker(self.params)
     latest = latest_route(self.params, self.root, permitted=self.permitted, inventory_only=True, on_skip=self._skip_route)

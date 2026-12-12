@@ -111,6 +111,93 @@ class TestBackupAcrossUpdate(unittest.TestCase):
     with self.assertRaisesRegex(BackupRefused, 'No saved setup matches the current steering implementation'):
       self.fixture.owner.preview(backup, 'recovery', self.fixture.identity, authorized=lambda: True)
 
+  def branch_switch(self, *, epoch_only=False):
+    from openpilot.starpilot.flm.sonata_archive import _GROUPS
+    self.limit.build_left_side()
+    backup = self.fixture.owner.export()
+    self.build(NEW)
+    path = Path(self.params.get_param_path(DOCUMENT_KEY))
+    doc = json.loads(path.read_bytes())
+    manual = doc['vehicles'][backup['vehicle']]['manualCoordinates']
+    manual['acceptanceEpoch'] = 'e' * 32
+    manual['values']['ff_gain_left'] = .11
+    if not epoch_only:
+      for group in _GROUPS:
+        manual['values'].update(dict.fromkeys(group, 0.))
+      self.assertEqual(len(manual['values']), 126)
+      manual['values']['center_response_45_mph'] = .02
+      manual['automatic'].append('center_response_45_mph')
+    path.write_bytes(json.dumps(doc).encode())
+    return backup, path
+
+  def test_branch_switch_archives_exact_settings_and_preserves_full_history(self):
+    from openpilot.starpilot.flm.learned_lifecycle import decode, encode
+    from openpilot.starpilot.flm.offroad_cache import AssessmentCache, directory_for_params
+    from openpilot.starpilot.flm.offroad_saved_history import SavedHistory
+    from openpilot.starpilot.flm.offroad_store import KEY, NAMESPACE, startup_row, validate_rows, RouteStorage
+    backup, path = self.branch_switch()
+    original = path.read_bytes()
+    values = dict.fromkeys(json.loads(original)['vehicles'][backup['vehicle']]['manualCoordinates']['values'], 0.)
+    scopes = [replace(self.fixture.scope, controller_revision=OLD, reset_generation=str(i)) for i in range(8)]
+    rows = {s.key(): dict(self.fixture.row, scope=s.document(), previous=values, values=dict(values, center_response_45_mph=.02))
+            for s in scopes}
+    with self.assertRaises(ValueError):
+      validate_rows(rows)  # cannot be submitted as a qualified setup on this build
+    raw = json.dumps({'version': 3, 'profiles': {}, 'fullSurfaces': {}, 'routeSurfaces': rows}).encode()
+    self.assertGreater(len(raw), 32768)
+    self.params.put(KEY, raw, block=True)
+    self.assertFalse(decode(raw)[NAMESPACE])
+    self.assertEqual(json.loads(encode(decode(raw))), json.loads(raw))
+    self.assertIsNone(startup_row(self.params, scopes[0])[0])
+    history = SavedHistory(self.params)
+    history.preserve(raw)
+    snapshots = history.read()
+    preview = self.fixture.preview(backup, 'manual')
+    self.assertIn('archived', preview['question'])
+    self.assertEqual(path.read_bytes(), original)
+    self.fixture.confirm(preview)
+    self.assertEqual(selected_manual(self.cp, self.params).document(), json.loads(backup['recovery']['manualProfile']))
+    self.assertEqual(self.fixture.stored(), raw)
+    self.assertEqual(history.read(), snapshots)
+    directory = directory_for_params(self.params)
+    cache = AssessmentCache(directory.with_name(directory.name + '-backups'))
+    records = [cache.get(p.stem) for p in cache.directory.glob('*.json')]
+    self.assertTrue(any(r.get('manualDocument') == original.decode() and r.get('automaticDocument') == raw.decode() for r in records))
+    self.assertEqual(self.fixture.owner.export()['learned'], {})
+    trial = dict(self.fixture.row, scope=self.fixture.scope.document(), state='ready_for_next_drive')
+    self.assertTrue(RouteStorage(self.params).save(trial, expected=raw, authorized=lambda: True))
+    self.assertEqual(startup_row(self.params, self.fixture.scope)[0], trial)
+    self.assertEqual(len(json.loads(self.fixture.stored())[NAMESPACE]), 8)
+    self.assertIn(raw.decode(), history.read().values())
+
+  def test_epoch_only_and_unchanged_shared_coordinates_still_allow_recovery(self):
+    backup, path = self.branch_switch(epoch_only=True)
+    doc = json.loads(path.read_bytes())
+    doc['vehicles'][backup['vehicle']]['manualCoordinates']['values']['ff_gain_left'] = .17
+    path.write_bytes(json.dumps(doc).encode())
+    self.restore(backup, 'recovery')
+    self.assertEqual(selected_manual(self.cp, self.params).document(), json.loads(backup['recovery']['manualProfile']))
+
+  def test_branch_switch_never_overwrites_a_changed_or_unarchived_tune(self):
+    from openpilot.starpilot.galaxy.settings import SettingsChanged
+    backup, path = self.branch_switch()
+    raw = path.read_bytes()
+    preview = self.fixture.preview(backup, 'manual')
+    path.write_bytes(raw + b' ')
+    with self.assertRaises(SettingsChanged):
+      self.fixture.confirm(preview)
+    self.assertEqual(path.read_bytes(), raw + b' ')
+    with patch('openpilot.starpilot.galaxy.flm_backup.AssessmentCache.get', return_value={}):
+      with self.assertRaises(SettingsChanged):
+        self.restore(backup, 'manual')
+    self.assertEqual(path.read_bytes(), raw + b' ')
+    doc = json.loads(raw)
+    doc['vehicles'][backup['vehicle']]['manualCoordinates']['values']['unknown'] = .03
+    path.write_bytes(json.dumps(doc).encode())
+    with self.assertRaisesRegex(BackupRefused, 'unknown format'):
+      self.restore(backup, 'manual')
+    self.assertEqual(json.loads(path.read_bytes()), doc)
+
 
 if __name__ == '__main__':
   unittest.main()
