@@ -260,7 +260,14 @@ class FlmBackup:
     implementation_revision.cache_clear()
     native_identity.cache_clear()
     compatible = current_compatibility(ctx.cp, self.settings.params)
-    if recovery['compatibility'] != compatible:
+    # A tune built from accepted findings is saved on the device without a compatibility token, so it keeps loading
+    # after a software update (only its context must match: vehicle, controller and effect definition). Its backup
+    # needs no more than that either; the context is checked below. Every software update changes controller_revision.
+    portable = False
+    if recovery['manualProfile'] is not None:
+      retained = ManualCoordinates.from_document(json.loads(recovery['manualProfile']))
+      portable = retained.automatic is not None and retained.compatibility == ''
+    if not portable and recovery['compatibility'] != compatible:
       raise BackupRefused('No saved setup matches the current steering implementation and baseline. Nothing was changed.')
     token = digest(compatible)
     if recovery['manualProfile'] is not None:
