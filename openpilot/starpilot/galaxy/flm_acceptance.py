@@ -9,7 +9,7 @@ from openpilot.starpilot.flm.review_settings import review_settings, same_review
 from openpilot.starpilot.flm.offroad_cache import AssessmentCache, directory_for_params
 from openpilot.starpilot.flm.offroad_store import KEY, MAX_BYTES, RouteScope, active_route_row
 from openpilot.starpilot.flm.offroad_runtime import current_scope
-from openpilot.starpilot.flm.offroad_surface import BASE_ROUTE_NAMES, ROUTE_NAMES
+from openpilot.starpilot.flm.offroad_surface import BASE_ROUTE_NAMES, ROUTE_NAMES, SONATA_CENTER_NAMES, SONATA_TURN_PHASES, route_bounds
 from openpilot.starpilot.flm.runtime_adapter_registry import car_params_digest
 from openpilot.starpilot.lateral.controller_selection import read_selection, DOCUMENT_KEY as CONTROLLER_KEY
 from openpilot.starpilot.lateral.learning_preferences import read_preference, KEY as LEARNING_KEY
@@ -76,7 +76,7 @@ def review_binding_issue(cache, assessment, cp, source_digest):
   return document, 'vehicle_mismatch' if fingerprint is not None and fingerprint != str(cp.carFingerprint) else None
 
 
-ORPHANED_TUNE = ('Your learned tune was saved with different car parameters (a software update can change them), so it '
+ORPHANED_TUNE = ('Your learned tune was saved with different car parameters (a software update can change them), so it ' +
                  'is not in use right now, and this finding was measured against it. Nothing was changed.')
 UNAVAILABLE_REASONS = ('conflicting_recorded_candidates', 'heldout_profile_does_not_support_training_step',
                        'controller_checks_did_not_support_change')
@@ -112,28 +112,35 @@ def finding_checks(settings, reports, *, authorized):
   rows = details.get('Recorded coordinate recommendations', ())
   links = {row[0]: row[1] for row in details.get('Recorded suggestion assessments', ()) if type(row) in (list, tuple) and len(row) == 3}
   checks = []
+  alternatives = []
   for row in rows if type(rows) in (list, tuple) else ():
     if (type(row) is not list or len(row) != 5 or row[0] not in ROUTE_NAMES or type(row[2]) not in (int, float)
         or not math.isfinite(row[2]) or row[4] in UNAVAILABLE_REASONS or len(checks) >= 128):
       continue
     assessment = links.get(row[0], details.get('Offroad assessment hash'))
     try:
-      accept_finding(settings, reports, {'parameter': row[0], 'target': row[2], 'assessment': assessment},
-                     authorized=authorized, dry_run=True)
-      checks.append([row[0], row[2], None])
+      check = accept_finding(settings, reports, {'parameter': row[0], 'target': row[2], 'assessment': assessment},
+                             authorized=authorized, dry_run=True)
+      checks.append([row[0], row[2], check.get('refusal')])
+      if check['status'] == 'limited':
+        alternatives.append([row[0], row[2], assessment, check['value']])
     except ValueError as error:
       checks.append([row[0], row[2], str(error)])
     except (OSError, KeyError, TypeError):
       checks.append([row[0], row[2], 'The original drive review for this finding is no longer stored on the device.'])
-  return {'checks': checks}
+  return {'checks': checks, **({'alternatives': alternatives} if alternatives else {})}
 
 
 def accept_finding(settings, reports, payload, *, authorized, dry_run=False):
-  if (type(payload) is not dict or set(payload) != {'parameter', 'target', 'assessment'} or payload['parameter'] not in ROUTE_NAMES
+  fields = {'parameter', 'target', 'assessment'}
+  if (type(payload) is not dict or set(payload) not in (fields, fields | {'originalTarget'}) or payload['parameter'] not in ROUTE_NAMES
       or type(payload['target']) not in (int, float) or not math.isfinite(payload['target']) or
       type(payload['assessment']) is not str or re.fullmatch('[0-9a-f]{64}', payload['assessment']) is None):
     raise ValueError('Select a current finding to accept.')
   parameter, target, assessment = payload['parameter'], payload['target'], payload['assessment']
+  original = payload.get('originalTarget', target)
+  if type(original) not in (int, float) or not math.isfinite(original):
+    raise ValueError('Select a current finding to accept.')
   with settings.lock:
     ctx = settings.context.sample()
     owner = settings._owner(ctx, live=True, session_valid=authorized)
@@ -152,7 +159,7 @@ def accept_finding(settings, reports, payload, *, authorized, dry_run=False):
     if not preference.valid or not preference.enabled:
       raise ValueError('Enable Auto Learn before accepting a finding for continued learning.')
     snapshot = reports.snapshot()
-    found = _finding(snapshot, parameter, target, assessment)
+    found = _finding(snapshot, parameter, original, assessment)
     if found[0] not in (None, str(cp.carFingerprint)):
       raise ValueError('This finding belongs to a different vehicle.')
     directory = directory_for_params(settings.params)
@@ -212,8 +219,20 @@ def accept_finding(settings, reports, payload, *, authorized, dry_run=False):
     if values[parameter] not in (reviewed, target) and not matches_trial:
       if active is None and _orphaned_learned_value(dependencies[KEY][0], scope, parameter, found[2][1]):
         raise ValueError(ORPHANED_TUNE)
-      raise ValueError(f'This setting changed since the finding: it is now {_shown(parameter, values[parameter])}, and the '
+      raise ValueError(f'This setting changed since the finding: it is now {_shown(parameter, values[parameter])}, and the ' +
                        f'finding was measured at {_shown(parameter, found[2][1])}. A newer drive will review it from the current value.')
+    refusal = None
+    if (str(selection.mode) == 'sonata' and (parameter in SONATA_TURN_PHASES or parameter in SONATA_CENTER_NAMES)
+        and (dry_run or original != target) and values[parameter] == reviewed):
+      from openpilot.starpilot.flm.combined_limit import within_combined_limit
+      low, high = route_bounds(parameter)
+      if low <= original <= high:
+        limited = within_combined_limit(values, parameter, original, controller_mode='sonata')
+        if limited is not None and limited != original:
+          target = limited
+          refusal = 'The full suggestion exceeds the combined limit. Review the smaller step that fits your saved tune.'
+    if not dry_run and (target != payload['target'] or (original != target and refusal is None)):
+      raise ValueError('The available step changed. Review this finding again.')
     values[parameter] = target
     automatic = set(() if previous is None else previous.automatic or ()) | {parameter}
     if active is not None:
@@ -242,12 +261,14 @@ def accept_finding(settings, reports, payload, *, authorized, dry_run=False):
         return False
       current = reports.snapshot()
       return ((saved_review_bound or (current.get('current') or {}).get('fresh') is True)
-              and _finding(current, parameter, target, assessment) == found
+              and _finding(current, parameter, original, assessment) == found
               and all(read_saved(settings.params, key, MAX_BYTES if key == KEY else MAX_DOCUMENT_BYTES) == value for key, value in dependencies.items()))
 
     if not permitted():
       raise ValueError('The vehicle or finding changed. Review it again.')
     if dry_run:
+      if refusal:
+        return {'status': 'limited', 'parameter': parameter, 'value': target, 'refusal': refusal}
       return {'status': 'acceptable', 'parameter': parameter, 'value': target}
     saved = commit_exact(settings.params, key=DOCUMENT_KEY, max_bytes=MAX_DOCUMENT_BYTES, raw=desired,
                          expected=raw, authorized=permitted, temp_prefix='.accepted-steering-')

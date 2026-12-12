@@ -172,13 +172,18 @@ const server = createServer(async (req, res) => {
       const body = JSON.parse(raw)
       if (pathname === '/api/settings/flm-finding/check') {
         assert.deepEqual(body, {})
+        if (scenario === 'sonata-speeds') return json({
+          checks: [['center_response_85_mph', -.01, 'Combined limit']],
+          alternatives: [['center_response_85_mph', -.01, 'a'.repeat(64), -.006]],
+        })
         return json({ checks: hints.map(([name, target]) => [name, target, null]) })
       }
       requests.push({ path: pathname, body })
       if (!parked || saveError) return json({ error: 'Declared save refusal' }, 503)
       if (pathname === '/api/settings/flm-finding/accept') {
         const available = scenario === 'capped-finding' ? [['turn_in_boost_left', .08]] : hints
-        const hint = available.find(([name, target]) => body.parameter === name && body.target === target)
+        const hint = available.find(([name, target]) => body.parameter === name && body.target === target) ||
+          (scenario === 'sonata-speeds' && body.parameter === 'center_response_85_mph' && body.target === -.006 && body.originalTarget === -.01)
         if (!hint || body.assessment !== 'a'.repeat(64)) return json({ error: 'Finding changed' }, 409)
         manualLocks.delete(body.parameter)
         acceptedFindings.add(body.parameter);manual[body.parameter] = body.target * 100
@@ -667,7 +672,7 @@ try {
   assert.equal(await execute('return window.flm.offroad.saved'), false, 'User acceptance does not fabricate an automatic save')
   assert(await execute('return document.querySelector("[data-action=accept-finding]").disabled'))
   assert(await execute('return document.querySelector("[data-coordinate=highway_center_taper_max]").textContent.includes("Accepted for next drive")'))
-  await execute('window.flm.acceptedFindingNames=[]')
+  await execute('window.flm.acceptedFindings={}')
   assert(await execute('return window.flm.findingAccepted(window.flm.review.manual[0])'), 'Saved acceptance survives clearing local UI state')
   assert(await execute(`const row=document.querySelector('[data-saved-coordinate=highway_center_taper_max]');
     return row.textContent.includes('Change confirmed')&&row.textContent.includes('Eligible for Auto Learn')&&row.textContent.includes('Default 0%')`))
@@ -776,6 +781,19 @@ try {
   await execute('return window.flm.reviewSetting("center_response_85_mph")')
   assert(await execute('return !!document.querySelector("#tuner-dial-center_response_85_mph input")'))
   assert(await execute('return window.flm.dialIdeas("center_response_85_mph")[0].target === -.01'))
+  const centerDial = '#tuner-dial-center_response_85_mph'
+  await until(() => execute('return document.querySelector(arguments[0]).textContent.includes("smaller step to -0.6%")', centerDial))
+  const writesBeforeStep = requests.length
+  await click('[data-coordinate=center_response_85_mph] [data-action=accept-finding]')
+  const dialog = 'dialog[aria-labelledby=accept-finding-title]'
+  const confirmation = await execute('return document.querySelector(arguments[0]).textContent', dialog)
+  assert(confirmation.includes('-1%') && confirmation.includes('-0.6%'))
+  assert.equal(requests.length, writesBeforeStep)
+  await click(dialog + ' .gx-dialog__actions button:last-child')
+  await until(() => execute('return window.flm.findingNotice.includes("-0.6%") && !window.flm.findingBusy'))
+  assert.equal(requests.length, writesBeforeStep + 1)
+  assert.equal(requests.at(-1).body.target, -.006)
+  checks.push('sonata-speed/explicit-smaller-step')
   await execute('return window.flm.reviewSetting("sonata_exit_right_65_mph")')
   await until(() => execute('return !!document.querySelector("#tuner-dial-sonata_exit_right_65_mph input")'))
   assert.equal(await execute('return window.flm.selectedGroup.id'), 'sonata-exit-right')

@@ -1445,7 +1445,7 @@ def lane_change_mask(samples: list[FLMSample]) -> list[bool]:
 
 
 def _current_stable_build_event_summaries(samples: list[FLMSample], *, sonata=False) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-  eligibility = _current_stable_analysis_eligibility_mask(samples)
+  override_eligibility = eligibility = _current_stable_analysis_eligibility_mask(samples)
   if sonata:
     eligibility = [allowed and not changing for allowed, changing in zip(eligibility, lane_change_mask(samples), strict=True)]
   active_samples = [sample for sample, allowed in zip(samples, eligibility, strict=True) if allowed]
@@ -1463,6 +1463,9 @@ def _current_stable_build_event_summaries(samples: list[FLMSample], *, sonata=Fa
     bool(allowed and sample.saturated and (abs(sample.desired_la) > 0.3) and (abs(sample.desired_jerk) > 0.16 or abs(sample.actual_la) > 0.45))
     for sample, allowed in zip(samples, eligibility, strict=True)
   ]
+  driver_eligible = eligibility
+  if sonata:
+    eligibility = [allowed and not sample.saturated for sample, allowed in zip(samples, eligibility, strict=True)]
   base_masks = {
     'understeer': [allowed and phase and (ov < -CURVE_ERROR) for allowed, phase, ov in zip(eligibility, steady_curve_phase, over_error, strict=True)],
     'oversteer': [allowed and phase and (ov > CURVE_ERROR) for allowed, phase, ov in zip(eligibility, steady_curve_phase, over_error, strict=True)],
@@ -1504,7 +1507,8 @@ def _current_stable_build_event_summaries(samples: list[FLMSample], *, sonata=Fa
     if not all(eligibility[start_idx : start_idx + len(window)]):
       continue
     mean_speed = float(np.mean([sample.v_ego for sample in window]))
-    if mean_speed < 2.0:
+    crawl = mean_speed < 2.0
+    if crawl and (not sonata or any(sample.v_ego < 0.44704 or abs(sample.steering_angle_deg) > 10.0 for sample in window)):
       continue
     speed_band = _current_stable_speed_band_label(mean_speed)
     desired_series = np.array([sample.desired_la for sample in window])
@@ -1528,6 +1532,8 @@ def _current_stable_build_event_summaries(samples: list[FLMSample], *, sonata=Fa
     angle_evidence = angle_p2p >= angle_thresholds[speed_band] and angle_reversals >= 3
     error_evidence = error_p2p >= error_thresholds[speed_band] and error_reversals >= 3
     output_evidence = output_p2p >= output_thresholds[speed_band] and output_reversals >= 3
+    if crawl and (not output_evidence or desired_reversals > 1 or any(abs(sample.desired_la) > .14 for sample in window)):
+      continue
     if angle_evidence and (error_evidence or output_evidence):
       chatter_score = min(
         1.5,
@@ -1596,7 +1602,7 @@ def _current_stable_build_event_summaries(samples: list[FLMSample], *, sonata=Fa
   for bucket, mask in base_masks.items():
     events = _current_stable_group_masked_events(samples, mask, score_map[bucket])
     if events:
-      summaries.extend(_current_stable_summaries_from_events(bucket, samples, events, eligibility))
+      summaries.extend(_current_stable_summaries_from_events(bucket, samples, events, driver_eligible))
   if straight_windows:
     summaries.extend(_current_stable_summaries_from_events('center_chatter', samples, straight_windows, eligibility))
   if curve_windows:
@@ -1608,7 +1614,7 @@ def _current_stable_build_event_summaries(samples: list[FLMSample], *, sonata=Fa
   right_errors = [abs(sample.actual_la) - abs(sample.desired_la) for sample in active_samples if sample.desired_la < -0.25]
   summary_stats = {
     'sampleCount': len(active_samples),
-    'excludedDriverOverrideSamples': sum((1 for sample, allowed in zip(samples, eligibility, strict=True) if sample.lat_active and (not allowed))),
+    'excludedDriverOverrideSamples': sum((1 for sample, allowed in zip(samples, override_eligibility, strict=True) if sample.lat_active and (not allowed))),
     'qlogFallback': False,
     'meanDesiredAbs': round(float(np.mean(np.abs([sample.desired_la for sample in active_samples]))), 4),
     'meanErrorAbs': round(float(np.mean(np.abs([sample.actual_la - sample.desired_la for sample in active_samples]))), 4),

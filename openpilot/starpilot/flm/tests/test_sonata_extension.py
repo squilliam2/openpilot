@@ -165,6 +165,8 @@ def test_lane_changes_leave_the_sonata_learning_data_only():
   _, sonata_stats = classify_current_stable(samples, sonata=True)
   _, other_stats = classify_current_stable(samples, sonata=False)
   assert other_stats['sampleCount'] - sonata_stats['sampleCount'] >= 290
+  # Lane changes are not driver overrides.
+  assert sonata_stats['excludedDriverOverrideSamples'] == other_stats['excludedDriverOverrideSamples']
 
 
 def straight_roll(missing):

@@ -37,6 +37,24 @@ def test_admitted_turn_points_keep_every_frame_inside_25_percent():
         assert .75 <= ff * ratio * ratio <= 1.25
 
 
+@pytest.mark.parametrize(('side', 'demand'), [('left', 1.), ('right', -1.)])
+def test_crawl_boost_only_consumes_room_during_entry(side, demand):
+  entry = SONATA_TURN_CURVES['entry', side][1]
+  release = SONATA_TURN_CURVES['exit', side][1]
+  values = ZERO | {'ff_gain_' + side: .14, 'crawl_turn_in_ff_boost_' + side: .08, release: -.06}
+  assert limit_issue(values, controller_mode='sonata') is None
+  assert limit_issue(values | {entry: .06}, controller_mode='sonata') == PHASE_ERROR
+  source = RouteSurfaceEffects({'ff_gain_left': values['ff_gain_left']}, 'a' * 64, accumulated=values, controller_mode='sonata')
+  for tick, jerk in enumerate((demand, -demand), 1):
+    source.begin_frame(tick)
+    frame = StageFrame(5 * .44704, demand, jerk, 1., .2, True, False, False)
+    ff, _ = source.selected_stage(frame, original_anchor=source.original_effect_anchor)
+    if tick == 2:
+      assert ff == pytest.approx(1.20, abs=1e-6)
+    else:
+      assert 1.20 < ff <= 1.25
+
+
 def test_a_point_is_still_limited_where_the_other_terms_act():
   # Crawl boost acts below about 12 mph: the 1 mph point has no room, the 90 mph point keeps its own.
   values = ZERO | {'ff_gain_right': .12, 'turn_in_boost_right': .05, 'crawl_turn_in_ff_boost_right': .06}
