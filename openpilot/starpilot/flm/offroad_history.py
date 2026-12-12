@@ -16,7 +16,9 @@ from openpilot.starpilot.flm.log_decode import LogDecodeCancelled
 from openpilot.starpilot.flm.offroad_analysis import cohort, _spread
 from openpilot.starpilot.flm.offroad_cache import AssessmentCache, _pairs
 from openpilot.starpilot.flm.offroad_evidence import RoutePoint, RouteWindow
-from openpilot.starpilot.flm.offroad_route import RouteInputCancelled, RouteReceipt, SelectedSourceReceipt, route_permission, original_segment_hashes
+from openpilot.starpilot.flm.offroad_route import (
+  PartialRouteReceipt, RouteInputCancelled, RouteReceipt, SelectedSourceReceipt, route_permission, original_segment_hashes, evidence_wall_ns,
+)
 
 MAX_DRIVES = 8
 MAX_WINDOWS_PER_DRIVE = 64
@@ -118,6 +120,13 @@ def _receipt(row):
   values = dict(row['receipt'])
   values['segments'] = _tuples(values['segments'])
   values['original_controller_contexts'] = _tuples(values['original_controller_contexts'])
+  if row.get('partial_tail') is True:
+    values['decoded_segments'] = _tuples(values['decoded_segments'])
+    values['omitted_segments'] = _tuples(values['omitted_segments'])
+    receipt = PartialRouteReceipt(**values)
+    if not receipt.truncated_tail or not receipt.decoded_segments or row['selected_sections']:
+      raise ValueError('Only a drive cut off at its end can supply partial evidence')
+    return receipt
   if row['selected_sections']:
     values['decoded_segments'] = _tuples(values['decoded_segments'])
     return SelectedSourceReceipt(**values)
@@ -181,9 +190,10 @@ class EvidenceBank:
 
   def retain(self, collected, inventory, identity, *, permitted):
     """Selection uses speed, side, phase and source order, never fit outcomes."""
-    from openpilot.starpilot.flm.offroad_route import PartialRouteReceipt
-
-    if type(collected.receipt) is PartialRouteReceipt:
+    receipt = collected.receipt
+    # A drive whose final log was cut off supplies its intact sections (owner, Dec 12); other partial reviews stay out.
+    partial_tail = type(receipt) is PartialRouteReceipt
+    if partial_tail and not (receipt.truncated_tail and receipt.decoded_segments):
       raise ValueError('Partial reviews cannot supply independent-drive evidence')
     permitted = route_permission(permitted)
     buckets = []
@@ -191,6 +201,8 @@ class EvidenceBank:
       groups = {}
       for context, windows in getattr(collected, kind).items():
         for window in windows:
+          if partial_tail and window.points[0].segment not in receipt.decoded_segments:
+            raise ValueError('Partial evidence must come from intact sections')
           condition = cohort(window) or 'mixed:observed'
           groups.setdefault((context, condition), []).append(window)
       for (context, condition), windows in sorted(groups.items()):
@@ -210,20 +222,21 @@ class EvidenceBank:
       return self.read(identity)  # Parked restarts and withdrawn evidence must not evict actual steering history.
     row = {
       'receipt': asdict(collected.receipt), 'selected_sections': type(collected.receipt) is SelectedSourceReceipt,
+      **({'partial_tail': True} if partial_tail else {}),
       'inventory': inventory, 'windows': retained,
       'metadata': {key: list(value.items()) for key, value in collected.context_metadata.items() if key in {w['context'] for w in retained}},
       'quality_stops': collected.quality_stops,
     }
     history = self.read(identity)
     previous = next((r for r in history if r['receipt']['route_id'] == collected.receipt.route_id), None)
-    if previous is not None and previous['receipt']['source_sha256'] != collected.receipt.source_sha256:
+    if previous is not None and previous['receipt']['source_sha256'] != collected.receipt.source_sha256 and not _same_sections(previous, receipt):
       raise ValueError('A retained original drive changed')
     history = [r for r in history if r['receipt']['route_id'] != collected.receipt.route_id] + [row]
-    history.sort(key=lambda r: (r['receipt']['completed_wall_ns'], r['receipt']['route_id']))
+    history.sort(key=lambda r: (_wall_ns(r), r['receipt']['route_id']))
     history = history[-MAX_DRIVES:]
     profiles = self._profiles()
     if identity not in profiles and len(profiles) >= 8:
-      oldest = min(profiles, key=lambda key: max((r['receipt']['completed_wall_ns'] for r in profiles[key]), default=0))
+      oldest = min(profiles, key=lambda key: max((_wall_ns(r) for r in profiles[key]), default=0))
       del profiles[oldest]  # Derived evidence only; original recordings and saved tune history remain untouched.
     profiles[identity] = history
     while True:
@@ -237,7 +250,7 @@ class EvidenceBank:
       # by source age, never by fit error, before refusing a new drive.
       others = [key for key in profiles if key != identity]
       if others:
-        oldest = min(others, key=lambda key: (max((r['receipt']['completed_wall_ns'] for r in profiles[key]), default=0), key))
+        oldest = min(others, key=lambda key: (max((_wall_ns(r) for r in profiles[key]), default=0), key))
         del profiles[oldest]
       elif len(profiles[identity]) > 1:
         profiles[identity] = profiles[identity][1:]
@@ -271,6 +284,53 @@ class EvidenceBank:
     if len(raw) > MAX_UNPACKED or not permitted():
       raise RouteInputCancelled('Parked historical input exclusion unavailable')
     self.cache._write('history.z', zlib.compress(raw, 6), maximum=MAX_PACKED)
+
+
+def _same_sections(previous, receipt):
+  """A stored cut-off drive read again (now whole, or with its tail read up to the break) with every complete section unchanged."""
+  if previous.get('partial_tail') is not True:
+    return False
+  saved = _tuples(previous['receipt']['segments'])
+  final = len(saved) - 1
+  complete = original_segment_hashes(saved, intact=[n for n in previous['receipt']['decoded_segments'] if n != final])
+  return bool(complete) and complete <= original_segment_hashes(receipt.segments)
+
+
+def _wall_ns(row):
+  """Drive chronology: completion time, or the last intact data of a drive cut off at its end."""
+  return row['receipt']['completed_wall_ns'] or row['receipt'].get('last_intact_wall_ns', 0)
+
+
+def _verify_partial_history_source(root, row, receipt, permitted, needed):
+  """A drive cut off at its end: every intact section must still be the exact original recording."""
+  from openpilot.starpilot.flm.offroad_partial import partial_inventory
+  from openpilot.starpilot.flm.offroad_route import MAX_TOTAL_BYTES, RETAIN, decode_receipt_segment, route_reader, source_revisions
+  from openpilot.starpilot.galaxy.drive_analysis import _closed_source
+
+  @route_reader
+  def verify(root, route, *, permitted):
+    intact = set(receipt.decoded_segments)
+    if (partial_inventory(root, receipt.route_id, permitted=permitted) != route
+        or len(route['segments']) != len(receipt.segments) or not needed <= intact):
+      raise ValueError('Historical route inventory changed')
+    before = source_revisions(root, route)
+    total = 0
+    for number in sorted(intact):
+      name, digest, size = receipt.segments[number]
+      segment = route['segments'][number]
+      if segment['unavailable'] or segment['segmentName'] != name:
+        raise ValueError('Historical route inventory changed')
+      with _closed_source(Path(root), name, segment['files'], permitted, prefer_rlog=True) as (raw, codec, current, _):
+        total += len(raw)
+        if total > MAX_TOTAL_BYTES or len(raw) != size or hashlib.sha256(raw).hexdigest() != digest or not current():
+          raise ValueError('Historical original recording changed')
+        if number in needed or number + 1 in needed:
+          decode_receipt_segment(receipt, number, raw, codec, cancelled=lambda: not permitted(), retain=RETAIN)
+    if (source_revisions(root, route) != before or partial_inventory(root, receipt.route_id, permitted=permitted) != route
+        or not permitted()):
+      raise ValueError('Historical source changed during validation')
+
+  verify(root, row['inventory'], permitted=permitted)
 
 
 def _verify_history_source(root, row, permitted, needed):
@@ -312,7 +372,7 @@ def combine(collected, inventory, history, *, root=None, permitted=lambda: True,
   pooled.context_metadata = dict(collected.context_metadata)
   pooled.bookends = dict(collected.bookends)
   sources = {collected.receipt.route_id: CompletedAssessment(collected.receipt, (), {}, collected.state['cp'], (), inventory)}
-  order = {collected.receipt.route_id: collected.receipt.completed_wall_ns}
+  order = {collected.receipt.route_id: evidence_wall_ns(collected.receipt)}
   source_bytes = original_segment_hashes(collected.receipt.segments)
   for row in history:
     saved = row.get('receipt') if type(row) is dict else None
@@ -348,7 +408,11 @@ def combine(collected, inventory, history, *, root=None, permitted=lambda: True,
         seen.add(binding)
         checked.append((record, window))
       if root is not None:
-        _verify_history_source(root, row, permitted, {window.points[0].segment for _, window in checked})
+        needed = {window.points[0].segment for _, window in checked}
+        if type(receipt) is PartialRouteReceipt:
+          _verify_partial_history_source(root, row, receipt, permitted, needed)
+        else:
+          _verify_history_source(root, row, permitted, needed)
     except (RouteInputCancelled, LogDecodeCancelled):
       raise
     except (ValueError, KeyError, TypeError, IndexError, OSError) as error:
@@ -363,7 +427,7 @@ def combine(collected, inventory, history, *, root=None, permitted=lambda: True,
     pooled.context_metadata.update(metadata)
     sources[receipt.route_id] = CompletedAssessment(receipt, (), {}, collected.state['cp'], (), row['inventory'])
     source_bytes.update(original_segment_hashes(receipt.segments))
-    order[receipt.route_id] = receipt.completed_wall_ns
+    order[receipt.route_id] = evidence_wall_ns(receipt)
     for record, window in checked:
       getattr(pooled, record['kind']).setdefault(record['context'], []).append(window)
       pooled.bookends[window.identity] = tuple(record['bookends'])
@@ -382,6 +446,7 @@ def permitted_window(row, metadata, receipt):
     actual['cp_sha256'] == receipt.cp_sha256
     and window.points[0].route == receipt.route_id
     and 0 <= window.points[0].segment < len(receipt.segments)
+    and (type(receipt) is not PartialRouteReceipt or window.points[0].segment in receipt.decoded_segments)
     and window.points[0].context_key == hashlib.sha256(repr(comparison).encode()).hexdigest()
     and (cohort(window) or 'mixed:observed') == row['condition']
   )

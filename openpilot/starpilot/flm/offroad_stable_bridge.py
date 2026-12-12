@@ -21,10 +21,9 @@ from openpilot.starpilot.flm.offroad_stable_policy import (
   classify_current_stable,
   CURRENT_CLASSIFIER_SOURCE,
 )
-from openpilot.starpilot.flm.offroad_route import RETAIN
+from openpilot.starpilot.flm.offroad_route import RETAIN, decode_receipt_segment
 from openpilot.starpilot.flm.offroad_evidence import read_point, MAX_GAP_NS, RouteWindow
 from openpilot.starpilot.flm.offroad_processor import CompletedAssessment
-from openpilot.starpilot.flm.log_decode import decode_full_rlog_segment
 from openpilot.starpilot.galaxy.drive_analysis import _closed_source
 
 
@@ -217,7 +216,7 @@ class StableRouteSelector:
       with _closed_source(self.root, name, inventory['segments'][index]['files'], self.permitted, prefer_rlog=True) as (raw, codec, current, _):
         if len(raw) != size or hashlib.sha256(raw).hexdigest() != digest:
           raise ValueError('Original Stable input changed')
-        events = decode_full_rlog_segment(raw, codec, cancelled=lambda: not self.permitted(), retain=RETAIN)
+        events = decode_receipt_segment(receipt, index, raw, codec, cancelled=lambda: not self.permitted(), retain=RETAIN)
         sonata_inputs = {}
         if self.scope.controller_mode == 'sonata':
           from openpilot.starpilot.lateral.sonata_replay_inputs import align_original_inputs

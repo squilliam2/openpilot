@@ -55,14 +55,16 @@ class TestAnalysisProgress(unittest.TestCase):
       progress = []
       partial = walk_partial_route(root, partial_inventory(root, name, permitted=lambda: True), permitted=lambda: True,
                                    consume=lambda number, _: consumed.append(number), on_progress=progress.append)
+      # The cut-off final log is read up to its break (owner, Dec 12); the drive stays a partial, truncated-tail review.
       self.assertEqual(progress, [{'phase': 'reading', 'completed': 0, 'total': 2},
                                   {'phase': 'reading', 'completed': 1, 'total': 2},
-                                  {'phase': 'verifying', 'completed': 1, 'total': 2}])
-      self.assertEqual(partial.decoded_segments, (0,))
-      self.assertEqual(partial.omitted_segments, ((1, 'incomplete or trailing zstd frame'),))
+                                  {'phase': 'reading', 'completed': 2, 'total': 2},
+                                  {'phase': 'verifying', 'completed': 2, 'total': 2}])
+      self.assertEqual(partial.decoded_segments, (0, 1))
+      self.assertEqual(partial.omitted_segments, ((1, 'Final log cut off. Complete records before the break were read.'),))
       self.assertEqual(partial.completed_wall_ns, 0)
       self.assertTrue(partial.truncated_tail)
-      self.assertEqual(consumed, [0])
+      self.assertEqual(consumed, [0, 1])
 
       tail.write_bytes(healthy)
       consumed.clear()

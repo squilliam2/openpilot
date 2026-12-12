@@ -111,7 +111,11 @@ export function reviewModel(route, historical = false, updating = false) {
     if (tone === 'neutral' && count) tone = 'review'
   }
   if (route.truncatedTail) {
-    const coverage = 'The final log was truncated. Auto Learn reviewed ' + route.partialSegments[0] + ' of ' + route.partialSegments[1] + ' sections.'
+    // Every section read means the cut-off last one was read up to its break (owner, Dec 12).
+    const [read, total] = route.partialSegments
+    const coverage = read === total
+      ? 'The final log was truncated. Auto Learn reviewed all ' + total + ' sections, the last one up to where it was cut off.'
+      : 'The final log was truncated. Auto Learn reviewed ' + read + ' of ' + total + ' sections.'
     if (route.saved || route.configurationState === 'ready_for_next_drive') {
       description = coverage + ' ' + description
     } else {

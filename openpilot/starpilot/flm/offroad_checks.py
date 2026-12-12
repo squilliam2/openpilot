@@ -3,8 +3,8 @@
 from pathlib import Path
 from typing import Any
 from openpilot.starpilot.flm.offroad_controller_checks import check_candidate, check_original_native
-from openpilot.starpilot.flm.offroad_route import RETAIN
-from openpilot.starpilot.flm.log_decode import LogDecodeCancelled, LogDecodeError, decode_full_rlog_segment
+from openpilot.starpilot.flm.offroad_route import RETAIN, decode_receipt_segment
+from openpilot.starpilot.flm.log_decode import LogDecodeCancelled, LogDecodeError
 from openpilot.starpilot.flm.offroad_route import RouteInputCancelled, RouteInputError, route_permission
 from openpilot.starpilot.galaxy.drive_analysis import _Incomplete, _closed_source
 
@@ -305,7 +305,7 @@ def _read_original_results(assessment, original, ids, values, root, *, permitted
     with _closed_source(Path(root), name, inventory['segments'][number]['files'], permitted, prefer_rlog=True) as (raw, codec, current, _):
       if len(raw) != size or hashlib.sha256(raw).hexdigest() != digest:
         raise RouteInputError(receipt.route_id, 'Original numerical input changed')
-      events = decode_full_rlog_segment(raw, codec, cancelled=lambda: not permitted(), retain=RETAIN)
+      events = decode_receipt_segment(receipt, number, raw, codec, cancelled=lambda: not permitted(), retain=RETAIN)
       for event in events:
         if event.which() == 'starpilotLateralState':
           stamp = int(event.logMonoTime)

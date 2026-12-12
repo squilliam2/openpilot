@@ -244,6 +244,26 @@ class PartialRouteReceipt(RouteReceipt):
   truncated_tail: bool = False
 
 
+def salvaged_tail(receipt, number):
+  """True for the final section of a drive whose log was cut off and whose complete records were read (owner, Dec 12)."""
+  return (type(receipt) is PartialRouteReceipt and receipt.truncated_tail and number == len(receipt.segments) - 1
+          and number in receipt.decoded_segments)
+
+
+def decode_receipt_segment(receipt, number, raw, codec, *, cancelled, retain):
+  """Re-read one section exactly as the receipt's first read did: a salvaged cut-off tail keeps its readable prefix."""
+  from openpilot.starpilot.flm.log_decode import decode_truncated_rlog_tail
+
+  if salvaged_tail(receipt, number):
+    return decode_truncated_rlog_tail(raw, codec, cancelled=cancelled, retain=retain)
+  return decode_full_rlog_segment(raw, codec, cancelled=cancelled, retain=retain)
+
+
+def evidence_wall_ns(receipt):
+  """Chronology for a drive's evidence: when it completed, or its last intact data for a cut-off drive."""
+  return receipt.completed_wall_ns or getattr(receipt, 'last_intact_wall_ns', 0)
+
+
 def trial_evidence_wall_ns(receipt):
   """Chronology of the last intact evidence, never proof of a recorded ending."""
   if type(receipt) is PartialRouteReceipt:

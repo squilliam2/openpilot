@@ -1338,7 +1338,8 @@ class OffroadWorker:
       # Finish discovering the backlog before refreshing the newest review with the pooled evidence.
       fingerprint = fingerprints[0]
       completed = checkpoints[fingerprint]
-      if (self.evidence_bank is not None and not completed.get('route_skipped') and not completed.get('partial_drive')
+      if (self.evidence_bank is not None and not completed.get('route_skipped')
+          and (not completed.get('partial_drive') or completed.get('truncated_tail') is True)
           and completed.get('analysis_counts', {}).get('active_lateral_request_rows') != 0
           and completed.get('evidence_revision') != self.evidence_bank.revision()):
         route, position = latest, 0
@@ -1408,7 +1409,10 @@ class OffroadWorker:
       from openpilot.starpilot.flm.offroad_partial import analyze_partial
 
       try:
-        assessment = analyze_partial(self.root, route['routeId'], prior, permitted=self.permitted, on_progress=options.get('on_progress'))
+        # A drive cut off at its end also shares the steering evidence history (owner, Dec 12).
+        history = {name: options[name] for name in ('evidence_bank', 'history_identity') if name in options}
+        assessment = analyze_partial(self.root, route['routeId'], prior, permitted=self.permitted, on_progress=options.get('on_progress'),
+                                     **history)
       except RouteInputError:
         raise error from None
       if not assessment.receipt.truncated_tail:

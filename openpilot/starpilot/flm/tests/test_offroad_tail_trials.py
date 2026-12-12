@@ -30,7 +30,8 @@ def read_tail(root, *, fault='truncated', earlier_gap=True):
 
 def test_native_checks_score_each_intact_segment_and_skip_missing_preroll_segment(tmp_path, monkeypatch):
   receipt, inventory = read_tail(tmp_path)
-  assert receipt.truncated_tail and receipt.decoded_segments == (0, 2)
+  # The cut-off final log (3) is read up to its break; the missing section (1) stays out.
+  assert receipt.truncated_tail and receipt.decoded_segments == (0, 2, 3)
   assert [number for number, _ in receipt.omitted_segments] == [1, 3]
   assessment = SimpleNamespace(receipt=receipt, source_inventory=inventory, cp=object())
   windows = [
@@ -46,7 +47,7 @@ def test_native_checks_score_each_intact_segment_and_skip_missing_preroll_segmen
   assert checked['qualified']
   assert [row['window'] for row in checked['windows']] == [row['identity'] for row in windows]
 
-  windows[0]['segment'] = 3
+  windows[0]['segment'] = 1
   with pytest.raises(ValueError, match='intact sections'):
     offroad_checks.qualify(assessment, {'selected_original_windows': windows}, roles, values(), Path(tmp_path), permitted=lambda: True)
 

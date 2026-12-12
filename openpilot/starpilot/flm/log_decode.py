@@ -93,7 +93,10 @@ def _decode_segment(data: bytes, codec: str, *, cancelled: Callable[[], bool], r
   if type(data) is not bytes or len(data) > MAX_COMPRESSED_BYTES or type(codec) is not str or codec not in ("zst", "bz2"):
     raise LogDecodeError("unsupported or oversized compressed segment")
   _not_cancelled(cancelled)
-  expanded = _expand(data, codec, cancelled, expanded_limit)
+  return _read_events(_expand(data, codec, cancelled, expanded_limit), cancelled=cancelled, retain=retain)
+
+
+def _read_events(expanded: bytes, *, cancelled: Callable[[], bool], retain: frozenset[str] | None) -> tuple[Any, ...]:
   events: list[Any] = []
   try:
     for count, event in enumerate(log.Event.read_multiple_bytes(expanded, traversal_limit_in_words=EVENT_TRAVERSAL_WORDS)):
@@ -121,6 +124,64 @@ def _decode_segment(data: bytes, codec: str, *, cancelled: Callable[[], bool], r
 def decode_segment(data: bytes, codec: str, *, cancelled: Callable[[], bool] = lambda: False, retain: frozenset[str] | None = None) -> tuple[Any, ...]:
   """Existing interactive analysis retains its original 64 MiB bound."""
   return _decode_segment(data, codec, cancelled=cancelled, retain=retain, expanded_limit=MAX_EXPANDED_BYTES)
+
+
+MAX_RECORD_SEGMENTS = 512  # Cap'n Proto's own reader limit
+
+
+def _complete_records(expanded: bytes) -> bytes:
+  """The leading bytes that hold only whole Cereal records (standard unpacked Cap'n Proto stream framing)."""
+  offset, size = 0, len(expanded)
+  while offset + 4 <= size:
+    count = int.from_bytes(expanded[offset:offset + 4], 'little') + 1
+    if count > MAX_RECORD_SEGMENTS:
+      break
+    header = 4 + 4 * count
+    header += header % 8  # the segment table is padded to a whole word
+    if offset + header > size:
+      break
+    words = sum(int.from_bytes(expanded[offset + 4 + 4 * i:offset + 8 + 4 * i], 'little') for i in range(count))
+    end = offset + header + 8 * words
+    if end > size:
+      break
+    offset = end
+  return expanded[:offset]
+
+
+def decode_truncated_rlog_tail(data: bytes, codec: str, *, cancelled: Callable[[], bool], retain: frozenset[str]) -> tuple[Any, ...]:
+  """The complete records of a final full rlog whose zstd frame ended before its footer (power lost while logging).
+
+  Only the data the frame produced is used, cut to the last whole record; the broken end is dropped. Every kept
+  record is decoded and checked exactly as in a complete segment, and any malformed record rejects the whole
+  prefix. A complete frame, a frame with trailing data, or any other damage is not a truncated tail.
+  """
+  if type(retain) is not frozenset or not retain or any(type(name) is not str for name in retain):
+    raise LogDecodeError("explicit retained offroad services required")
+  if type(data) is not bytes or len(data) > MAX_COMPRESSED_BYTES or codec != "zst":
+    raise LogDecodeError("only a zstd full rlog can have a readable truncated tail")
+  _not_cancelled(cancelled)
+  try:
+    with zstd.ZstdDecompressor(max_window_size=MAX_FULL_RLOG_BYTES).stream_reader(io.BytesIO(data)) as reader:
+      expanded = _bounded_read(reader, cancelled, MAX_FULL_RLOG_BYTES)
+    decoder = zstd.ZstdDecompressor(max_window_size=MAX_FULL_RLOG_BYTES).decompressobj()
+    verified = decoder.decompress(data)
+  except LogDecodeError:
+    raise
+  except (OSError, EOFError, ValueError, zstd.ZstdError) as error:
+    raise LogDecodeError("corrupt or incomplete compressed segment") from error
+  if decoder.eof or not verified:
+    raise LogDecodeError("final log frame is not truncated")
+  # Both decoders must agree on the produced bytes; use the shorter one.
+  if verified.startswith(expanded):
+    produced = expanded
+  elif expanded.startswith(verified):
+    produced = verified
+  else:
+    raise LogDecodeError("truncated frame decoded inconsistently")
+  records = _complete_records(produced)
+  if not records:
+    raise LogDecodeError("no complete record before the truncated end")
+  return _read_events(records, cancelled=cancelled, retain=retain)
 
 
 def decode_full_rlog_segment(data: bytes, codec: str, *, cancelled: Callable[[], bool], retain: frozenset[str]) -> tuple[Any, ...]:

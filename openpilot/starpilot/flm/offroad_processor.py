@@ -583,6 +583,12 @@ def analyze_latest(params, root, previous, *, permitted, selected_route=None, ev
   single = _assess_inputs(route, collected, previous, permitted=permitted)
   if evidence_bank is None:
     return single
+  return pool_history(route, collected, single, previous, evidence_bank, history_identity, root=root, permitted=permitted)
+
+
+def pool_history(route, collected, single, previous, evidence_bank, history_identity, *, root, permitted):
+  """Add this drive to the steering evidence history, then review it with up to eight recent compatible drives."""
+  permitted = route_permission(permitted)
   if not callable(history_identity):
     raise ValueError('Current source/settings history identity required')
   from openpilot.starpilot.flm.offroad_history import combine

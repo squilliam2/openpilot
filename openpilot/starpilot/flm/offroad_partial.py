@@ -6,7 +6,7 @@ import json
 import os
 import time
 
-from openpilot.starpilot.flm.log_decode import decode_full_rlog_segment, LogDecodeError, LogDecodeCancelled, TruncatedLogFrame
+from openpilot.starpilot.flm.log_decode import decode_full_rlog_segment, decode_truncated_rlog_tail, LogDecodeError, LogDecodeCancelled, TruncatedLogFrame
 from openpilot.starpilot.flm.offroad_route import (
   LOCAL_ID, MAX_TOTAL_BYTES, MAX_ANALYSIS_SECONDS, RETAIN, PartialRouteReceipt,
   RouteInputError, RouteInputCancelled, route_reader, source_revisions, _reading_progress,
@@ -105,14 +105,32 @@ def walk_partial_route(root, route, *, permitted, consume, on_progress=None, on_
         if receipts[-1][1] in seen:
           omitted.append((number, 'Original segment bytes already reviewed'))
           continue
-        events = decode_full_rlog_segment(raw, codec, cancelled=lambda: not allowed(), retain=RETAIN)
+        # The final log of a drive is often cut off when power is lost. Read its complete records up to the break
+        # (owner, Dec 12); if they do not pass every check below, the section is left out as before.
+        tail_candidate = selected_segment is None and number == len(route['segments']) - 1 and number - 1 in decoded
+        salvaged = False
+        try:
+          events = decode_full_rlog_segment(raw, codec, cancelled=lambda: not allowed(), retain=RETAIN)
+        except TruncatedLogFrame as truncated:
+          if not tail_candidate:
+            raise
+          try:
+            events = decode_truncated_rlog_tail(raw, codec, cancelled=lambda: not allowed(), retain=RETAIN)
+          except LogDecodeCancelled:
+            raise
+          except LogDecodeError:
+            raise truncated from None
+          salvaged = True
+          truncated_error = truncated
         cp, start, end, clock, endings = None, None, 0, None, []
         for event in events:
           kind, stamp = event.which(), int(event.logMonoTime)
           if kind == 'carParams':
+            actual = car_params_digest(event.carParams)
+            if salvaged and (cp is not None and cp != actual or cp_hash != actual):
+              raise truncated_error  # a salvaged tail never decides the vehicle: leave it out instead
             if not torque_vehicle(event.carParams):
               raise RouteInputError(route_id, 'Non-torque partial vehicle')
-            actual = car_params_digest(event.carParams)
             if cp is not None and cp != actual or cp_hash is not None and cp_hash != actual:
               raise RouteInputError(route_id, 'Original partial vehicle changed')
             cp = actual
@@ -123,6 +141,9 @@ def walk_partial_route(root, route, *, permitted, consume, on_progress=None, on_
           if kind not in ('initData', 'carParams', 'sentinel') and stamp > 0:
             start = stamp if start is None else min(start, stamp)
             end = max(end, stamp)
+        if salvaged and (cp is None or start is None or start >= end or len(endings) > 1
+                         or clock is None or not 0 <= end - clock[0] <= 10_000_000_000):
+          raise truncated_error  # too little survived before the break: leave the section out as before
         if selected_segment is None and 'endOfRoute' in endings and number != len(route['segments']) - 1:
           raise RouteInputError(route_id, 'Route ended before its final original segment')
         # A parked final log can be fully decodable even if power was lost
@@ -144,7 +165,10 @@ def walk_partial_route(root, route, *, permitted, consume, on_progress=None, on_
             evidence = event.starpilotLateralState.learningEvidence
             contexts.add((str(evidence.controllerMode), str(evidence.controllerRevision), str(evidence.baselineRevision)))
         decoded.append(number)
-        if terminal_without_sentinel:
+        if salvaged:
+          truncated_tail = True
+          omitted.append((number, 'Final log cut off. Complete records before the break were read.'))
+        elif terminal_without_sentinel:
           omitted.append((number, 'Closing marker missing. Complete windows reviewed provisionally.'))
         _reading_progress(on_progress, 'reading', len(decoded), len(route['segments']))
         seen.add(receipts[-1][1])
@@ -169,7 +193,8 @@ def walk_partial_route(root, route, *, permitted, consume, on_progress=None, on_
   return PartialRouteReceipt(route_id, digest, tuple(receipts), cp_hash, first, last, 0, tuple(sorted(contexts)), tuple(decoded), tuple(omitted), wall, truncated_tail)
 
 
-def analyze_partial(root, route_id, previous, *, permitted, on_progress=None, selected_segment=None, on_segment=None):
+def analyze_partial(root, route_id, previous, *, permitted, on_progress=None, selected_segment=None, on_segment=None,
+                    evidence_bank=None, history_identity=None):
   from functools import partial
 
   from openpilot.starpilot.flm.offroad_processor import collect_route_inputs, _assess_inputs
@@ -183,4 +208,10 @@ def analyze_partial(root, route_id, previous, *, permitted, on_progress=None, se
   assessment = _assess_inputs(route, inputs, previous, permitted=permitted)
   if before is not None and (source_revisions(root, route) != before or not permitted()):
     raise RouteInputCancelled('Selected segment changed before review completed')
+  if evidence_bank is not None and inputs.receipt.truncated_tail and selected_segment is None:
+    # A drive cut off only at its end shares the steering evidence history like a complete drive (owner, Dec 12):
+    # its intact sections are added, and windows from up to eight recent drives are pooled for its review.
+    from openpilot.starpilot.flm.offroad_processor import pool_history
+
+    assessment = pool_history(route, inputs, assessment, previous, evidence_bank, history_identity, root=root, permitted=permitted)
   return assessment
