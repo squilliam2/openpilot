@@ -21,6 +21,7 @@ from opendbc.car.hyundai.values import CAR as HYUNDAI_CAR
 from opendbc.car.toyota import radar_filter
 from opendbc.car.toyota.values import CAR as TOYOTA_CAR, ToyotaFlags
 from opendbc.car.subaru.values import CAR as SUBARU_CAR, FROGGER_ANGLE_SIBLINGS
+from opendbc.car.tesla.values import TeslaSafetyFlags
 from opendbc.car.vehicle_model import VehicleModel
 from openpilot.selfdrive.controls.lib.drive_helpers import clip_curvature
 from openpilot.selfdrive.controls.lib.highway_correction_gain import HighwayCorrectionGain, read_gain
@@ -101,6 +102,31 @@ def _update_subaru_line_visibility(prev_vis: bool | None, timer: float, prob: fl
   return False, 0.0
 
 
+TESLA_PEDAL_HANDOFF_NS = 30_000_000
+
+
+def tesla_pedal_long_active(pedal_commands: bool, enabled: bool, long_active: bool, gas_pressed: bool, brake_pressed: bool,
+                            selfdrive_enabled: bool, events, was_active: bool = False) -> bool:
+  """Only a gas override may carry a longitudinal request under the pedal."""
+  if not (pedal_commands and enabled and not long_active and (gas_pressed or was_active) and not brake_pressed and
+          selfdrive_enabled):
+    return False
+  overrides = []
+  for event in events:
+    if event.userDisable or event.softDisable or event.immediateDisable:
+      return False
+    if event.overrideLongitudinal:
+      overrides.append(event.name)
+  return bool(overrides) and all(name == 'gasPressedOverride' for name in overrides)
+
+
+def tesla_pedal_sources_current(sm, now_ns: int) -> bool:
+  limits = (('carState', TESLA_PEDAL_HANDOFF_NS), ('selfdriveState', 150_000_000),
+            ('longitudinalPlan', 150_000_000), ('onroadEvents', 1_500_000_000))
+  return all(sm.seen[name] and sm.valid[name] and sm.alive[name] and
+             0 < sm.logMonoTime[name] <= now_ns <= sm.logMonoTime[name] + age for name, age in limits)
+
+
 class Controls:
   def __init__(self, *, predict_lane_clearance: bool = False) -> None:
     if type(predict_lane_clearance) is not bool:
@@ -127,6 +153,12 @@ class Controls:
     self.aol_replay = feature_enabled(self.params, self.CP, 'aol', os.environ)
     self.aol_transition_diagnostic = TransitionDiagnostic() if self.aol_replay and self.CP.brand == 'gm' else None
     self.ordinary_axis_ack_required = axis_policy_for(self.CP).ordinary_axis_ack_required
+    # Model 3, Y and X keep the longitudinal request going under the accelerator (see state_control). Pre-AP has its
+    # own panda mode, and HW1 uses the Tesla mode's HW1 hooks, which still block it, so both are left out.
+    self.tesla_pedal_commands = bool(self.CP.brand == 'tesla' and self.CP.openpilotLongitudinalControl and
+                                     any(c.safetyModel == car.CarParams.SafetyModel.tesla and
+                                         not c.safetyParam & TeslaSafetyFlags.HW1 for c in self.CP.safetyConfigs))
+    self.tesla_pedal_last_gas_ns = 0
     self.longitudinal_inputs = LongitudinalInputs(self.CP, self.params, lambda: self.sm)
     from opendbc.car.hyundai.software_cruise import selected as software_cruise_selected
     self.hyundai_software_cruise = software_cruise_selected(self.CP)
@@ -190,10 +222,11 @@ class Controls:
     self.highway_smoothing_supported = lateral_supported(self.CP)
     self.sonata_controller = self.lateral_controller_selection.mode == ControllerMode.SONATA
     self.live_steering_preferences = (
-      LiveSteeringPreferences(self.params) if self.highway_smoothing_supported and os.getenv("REPLAY") != "1" else None)
+      LiveSteeringPreferences(self.params, self.CP) if self.highway_smoothing_supported and os.getenv("REPLAY") != "1" else None)
     preferences = self.live_steering_preferences
-    self.highway_gain = (1.0 if self.sonata_controller else
-                         (preferences.current.highway_gain if preferences is not None else read_gain(self.params))) if self.highway_smoothing_supported else 1.0
+    self.highway_gain = 1.0
+    if self.highway_smoothing_supported and not self.sonata_controller:
+      self.highway_gain = preferences.current.highway_gain if preferences is not None else read_gain(self.params, self.CP)
     self.lateral_pause = LateralPause(read_lateral_pause(self.params), self.params)
     self.lane_change_preferences = LiveLaneChangePolicy(
       self.params, now_ns=0 if os.getenv('REPLAY') == '1' else time.monotonic_ns(),
@@ -574,7 +607,20 @@ class Controls:
                                 current(self.sm, "longitudinalPlan", now_ns) and
                                 math.isfinite(long_plan.aTarget) and
                                 not any(e.overrideLongitudinal for e in self.sm["onroadEvents"]))
-    if not (CC.longActive or software_cruise_active):
+    tesla_pedal_long = False
+    if getattr(self, 'tesla_pedal_commands', False):
+      pedal_now = int(self.sm.logMonoTime['carState']) if os.getenv('REPLAY') == '1' else time.monotonic_ns()
+      last_gas = self.tesla_pedal_last_gas_ns
+      tesla_pedal_long = bool(tesla_pedal_sources_current(self.sm, pedal_now) and CS.canValid and not CS.canTimeout and
+        CS.cruiseState.enabled and not CS.accFaulted and CS.gearShifter == car.CarState.GearShifter.drive and
+        math.isfinite(long_plan.aTarget) and tesla_pedal_long_active(
+          True, CC.enabled, CC.longActive, CS.gasPressed, CS.brakePressed, self.sm['selfdriveState'].enabled,
+          self.sm['onroadEvents'], was_active=0 < last_gas <= pedal_now <= last_gas + TESLA_PEDAL_HANDOFF_NS))
+      if not tesla_pedal_long:
+        self.tesla_pedal_last_gas_ns = 0
+      elif CS.gasPressed:
+        self.tesla_pedal_last_gas_ns = int(self.sm.logMonoTime['carState'])
+    if not (CC.longActive or software_cruise_active or tesla_pedal_long):
       self.LoC.reset()
 
     # accel PID loop
@@ -586,7 +632,8 @@ class Controls:
 
     pid_accel_limits = preap_pedal_limits(self.CP, CS.vEgo, getattr(self.sm['selfdriveState'].personality, 'raw', 1), pid_accel_limits)
     longitudinal_output = self.LoC.update(
-      CC.longActive or software_cruise_active, CS, long_plan.aTarget, long_plan.shouldStop, pid_accel_limits, context=longitudinal_context
+      CC.longActive or software_cruise_active or tesla_pedal_long, CS, long_plan.aTarget, long_plan.shouldStop, pid_accel_limits,
+      context=longitudinal_context, freeze_integrator=tesla_pedal_long
     )
     actuators.accel = final_output(longitudinal_output)
     if self.longitudinal_inputs.publish_state or publish_takeoff_state:
@@ -669,7 +716,7 @@ class Controls:
       elif preferences is not None:
         self.highway_gain = preferences.current.highway_gain
       elif self.sm.frame % 100 == 0:
-        self.highway_gain = read_gain(self.params)
+        self.highway_gain = read_gain(self.params, self.CP)
       predicted = None
       if self.sm.all_checks(['modelV2']):
         predicted = self.highway_correction_gain.predict(model_v2)

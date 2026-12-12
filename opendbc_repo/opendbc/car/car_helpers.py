@@ -24,6 +24,7 @@ from opendbc.car.honda.discovery import (eps_needs_obd as honda_eps_needs_obd, n
 from opendbc.car.honda.values import CAR as HONDA, HondaFlags
 from opendbc.car.mazda.discovery import normal_bus0_topology as mazda_normal_bus0_topology
 from opendbc.car.chrysler.discovery import normal_bus_topology as chrysler_normal_bus_topology
+from opendbc.car.rivian.discovery import normal_bus0_topology as rivian_normal_bus0_topology
 from opendbc.car.subaru.discovery import normal_bus_topology as subaru_normal_bus_topology
 from opendbc.car.tesla.discovery import normal_bus0_topology as tesla_normal_bus0_topology
 from opendbc.car.volkswagen.discovery import golf_normal_bus_topology
@@ -121,10 +122,17 @@ def _tesla_fw_uses_normal_bus0() -> bool:
   return bool(configured) and bool(effective) and all(request.bus == 0 for request in (*configured, *effective))
 
 
+def _volvo_fw_uses_normal_bus0() -> bool:
+  configured = fw_versions.FW_QUERY_CONFIGS['volvo'].requests
+  effective = [request for brand, _, request in fw_versions.REQUESTS if brand == 'volvo']
+  return bool(configured) and bool(effective) and all(request.bus == 0 for request in (*configured, *effective))
+
+
 # **** for use live only ****
 def fingerprint(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_multiplexing: ObdCallback,
                 cached_params: CarParamsT | None, *, known_gm_bus0: bool = False, known_ford_bus0: bool = False,
-                known_tesla_bus0: bool = False, known_honda_accord: bool = False, known_vw_golf: bool = False
+                known_tesla_bus0: bool = False, known_honda_accord: bool = False, known_vw_golf: bool = False,
+                known_volvo_bus0: bool = False,
                 ) -> tuple[str | None, dict, str, list[CarParams.CarFw], CarParams.FingerprintSource, bool]:
   if known_ford_bus0 and (known_gm_bus0 or not ford_normal_bus0_queries()):
     raise ValueError('Ford discovery topology no longer uses normal bus 0')
@@ -132,6 +140,8 @@ def fingerprint(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_mu
     raise ValueError('GM discovery topology no longer uses normal bus 0')
   if known_tesla_bus0 and (known_gm_bus0 or known_ford_bus0 or not _tesla_fw_uses_normal_bus0()):
     raise ValueError('Tesla discovery topology no longer uses normal bus 0')
+  if known_volvo_bus0 and (known_gm_bus0 or known_ford_bus0 or known_tesla_bus0 or not _volvo_fw_uses_normal_bus0()):
+    raise ValueError('Volvo discovery topology no longer uses normal bus 0')
   fixed_fingerprint = os.environ.get('FINGERPRINT', "")
   skip_fw_query = os.environ.get('SKIP_FW_QUERY')
   disable_fw_cache = os.environ.get('DISABLE_FW_CACHE')
@@ -167,7 +177,7 @@ def fingerprint(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_mu
         # Current GM requests use normal bus 0. Keep live VIN/FW collection and
         # the subsequent live CAN layout; scope queries to its declared normal bus.
         set_obd_multiplexing(False)
-        # Preserve the sendcan subscriber connection warmup of the normal OBD path.
+        # Preserve the sendcan subscriber connection warm-up of the normal OBD path.
         warmup_remaining = 0.1 - (time.monotonic() - start_time)
         if warmup_remaining > 0:
           time.sleep(warmup_remaining)
@@ -195,6 +205,16 @@ def fingerprint(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_mu
         vin_rx_addr, vin_rx_bus, vin = get_vin(can_recv, can_send, (0,))
         car_fw = get_fw_versions(can_recv, can_send, set_obd_multiplexing, query_brand='tesla')
         ecu_rx_addrs = {(fw.responseAddress, fw.subAddress or None, fw.bus) for fw in car_fw if fw.responseAddress > 0}
+      elif known_volvo_bus0:
+        # A selected Volvo needs only its declared bus0 queries. The all-brand OBD mux scan may fault the car
+        # or latch the panda in to a bus-off state (interruptRateCan2).
+        set_obd_multiplexing(False)
+        warmup_remaining = 0.1 - (time.monotonic() - start_time)
+        if warmup_remaining > 0:
+          time.sleep(warmup_remaining)
+        vin_rx_addr, vin_rx_bus, vin = get_vin(can_recv, can_send, (0,))
+        car_fw = get_fw_versions(can_recv, can_send, set_obd_multiplexing, query_brand='volvo')
+        ecu_rx_addrs = {(fw.responseAddress, fw.subAddress or None, fw.bus) for fw in car_fw if fw.responseAddress > 0}
       elif (normal_brand := normal_bus_query_brand(
           observe_normal_bus, normal_bus_topology,
           gm_probe=gm_normal_bus0_topology if _gm_fw_uses_normal_bus0() else None,
@@ -204,6 +224,7 @@ def fingerprint(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_mu
           ('honda_bus0' if nidec_bus0_topology(normal_bus_packets) or radarless_bus0_topology(normal_bus_packets) else None) or
           ('chrysler' if chrysler_normal_bus_topology(normal_bus_packets) else None) or
           ('mazda' if mazda_normal_bus0_topology(normal_bus_packets) else None) or
+          ('rivian' if rivian_normal_bus0_topology(normal_bus_packets) else None) or
           ('subaru' if subaru_normal_bus_topology(normal_bus_packets) else None) or
           ('volkswagen' if known_vw_golf and golf_normal_bus_topology(normal_bus_packets) else None)) is not None:
 
@@ -211,8 +232,11 @@ def fingerprint(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_mu
         warmup_remaining = 0.1 - (time.monotonic() - start_time)
         if warmup_remaining > 0:
           time.sleep(warmup_remaining)
-        vin_buses = (0,) if normal_brand in ('ford', 'gm', 'volvo', 'tesla', 'chrysler', 'honda_bus0', 'mazda') else (0, 1)
-        vin_rx_addr, vin_rx_bus, vin = get_vin(can_recv, can_send, vin_buses)
+        vin_buses = (0,) if normal_brand in ('ford', 'gm', 'volvo', 'tesla', 'chrysler', 'honda_bus0', 'mazda', 'rivian') else (0, 1)
+        if normal_brand == 'rivian':
+          vin_rx_addr, vin_rx_bus, vin = get_vin(can_recv, can_send, vin_buses, physical_address=0x733)
+        else:
+          vin_rx_addr, vin_rx_bus, vin = get_vin(can_recv, can_send, vin_buses)
         if normal_brand == 'honda_bus0':
           car_fw = get_fw_versions(can_recv, can_send, set_obd_multiplexing, query_brand='honda', query_bus=0)
           exact, matches = match_fw_to_car(car_fw, vin)
@@ -284,7 +308,7 @@ def fingerprint(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_mu
     source = CarParams.FingerprintSource.fw
     exact_match = exact_fw_match
 
-  # Firmware catalogues can use the same broad Bolt aliases as legacy CAN.
+  # Firmware catalogs can use the same broad Bolt aliases as legacy CAN.
   # Refine after both automatic sources, before the explicit override below.
   if not fixed_fingerprint:
     car_fingerprint = automatic_bolt_candidate(car_fingerprint, finger, camera_cruise_messages, vin)
@@ -318,6 +342,7 @@ def get_car(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_multip
   known_gm_bus0 = (explicit_candidate in interface_names['gm'] and _gm_fw_uses_normal_bus0())
   known_ford_bus0 = ford_normal_bus0_selection(explicit_candidate)
   known_tesla_bus0 = explicit_candidate in interface_names['tesla'] and _tesla_fw_uses_normal_bus0()
+  known_volvo_bus0 = explicit_candidate in interface_names['volvo'] and _volvo_fw_uses_normal_bus0()
   known_vw_golf = explicit_candidate == VOLKSWAGEN.VOLKSWAGEN_GOLF_MK7
   if known_gm_bus0 and cached_params is not None and (
       cached_params.brand != 'gm' or cached_params.carFingerprint != explicit_candidate):
@@ -328,6 +353,9 @@ def get_car(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_multip
   if known_tesla_bus0 and cached_params is not None and (
       cached_params.brand != 'tesla' or cached_params.carFingerprint != explicit_candidate):
     cached_params = None
+  if known_volvo_bus0 and cached_params is not None and (
+      cached_params.brand != 'volvo' or cached_params.carFingerprint != explicit_candidate):
+    cached_params = None
   if known_gm_bus0:
     candidate, fingerprints, vin, car_fw, source, exact_match = fingerprint(
       can_recv, can_send, set_obd_multiplexing, cached_params, known_gm_bus0=True)
@@ -337,6 +365,9 @@ def get_car(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_multip
   elif known_tesla_bus0:
     candidate, fingerprints, vin, car_fw, source, exact_match = fingerprint(
       can_recv, can_send, set_obd_multiplexing, cached_params, known_tesla_bus0=True)
+  elif known_volvo_bus0:
+    candidate, fingerprints, vin, car_fw, source, exact_match = fingerprint(
+      can_recv, can_send, set_obd_multiplexing, cached_params, known_volvo_bus0=True)
   elif known_vw_golf:
     if cached_params is not None and (cached_params.brand != 'volkswagen' or cached_params.carFingerprint != explicit_candidate):
       cached_params = None
@@ -348,7 +379,11 @@ def get_car(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_multip
   else:
     candidate, fingerprints, vin, car_fw, source, exact_match = fingerprint(can_recv, can_send, set_obd_multiplexing, cached_params)
 
-  if forced_candidate is not None:
+  confirmed_preap = (forced_candidate == candidate == 'TESLA_MODEL_S_PREAP' and source == CarParams.FingerprintSource.can and
+                     exact_match and all(fingerprints[0].get(address) == length for address, length in
+                       ((0x45, 8), (0x108, 8), (0x118, 6), (0x155, 8), (0x201, 5),
+                        (0x20A, 8), (0x318, 8), (0x368, 8), (0x370, 8))))
+  if forced_candidate is not None and not confirmed_preap:
     candidate = forced_candidate
     source = CarParams.FingerprintSource.fixed
     exact_match = True

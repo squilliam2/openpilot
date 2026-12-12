@@ -20,7 +20,7 @@ from openpilot.starpilot.ui.raylib import rl
 from openpilot.starpilot.ui.onroad_rear_fog import render_rear_fog
 from openpilot.starpilot.ui import clip
 from openpilot.system.ui.lib.application import gui_app
-from openpilot.starpilot.ui.onroad_customization import (CLOCK_WIDGET, MODE_WIDGET, RAIL_WIDGETS, STOPPED_TIMER_WIDGET, placement, rgba,
+from openpilot.starpilot.ui.onroad_customization import (CLOCK_WIDGET, MODE_WIDGET, NAV_CHIP_WIDGET, RAIL_WIDGETS, STOPPED_TIMER_WIDGET, placement, rgba,
                                                          widget_order, widget_size)
 from openpilot.starpilot.ui.appearance_preferences import CameraViewChoice
 
@@ -379,6 +379,7 @@ class OnroadView:
           submit(STOPPED_TIMER_WIDGET, lambda: self._stopped_timer(state, state.stopped_duration_s))
     else:
       submit("nav_card", lambda: self.navigation.render(state))
+      submit(NAV_CHIP_WIDGET, lambda: self.navigation.render_chip(state))
       if state.alert.size == AlertSize.NONE and not driver_camera:
         submit("speed_limit", lambda: self.compact_hud._speed_limit_sign(state))
         submit("max_speed", lambda: self.compact_hud.render_max_speed(state))
@@ -433,10 +434,10 @@ class OnroadView:
         self.camera_layer(road, state)
       elif self.background_layer is not None:
         self.background_layer(road, state)
-      draw_top_scrim(content)
+      draw_top_scrim(road)
       if state.horizon_layout:
-        height = content.height * .46
-        horizon.draw_art('bottom-feather.png', rl.Rectangle(content.x, content.y + content.height - height, content.width, height))
+        feather_height = road.height * .46
+        horizon.draw_art('bottom-feather.png', rl.Rectangle(road.x, road.y + road.height - feather_height, road.width, feather_height))
       ordered = bool(state.customization.get("widgetOrder", {}).get("large"))
       if ordered:
         self._ordered_widgets(content, state)
@@ -545,7 +546,8 @@ class OnroadView:
     stock_layer = getattr(self, "stock_confidence_layer", None)
     source_ns = state.stock_confidence_source_stamp_ns if state.stock_confidence_source_fresh else None
     use_stock = (not driver_camera and state.appearance.camera_view != CameraViewChoice.NONE and
-                 state.appearance.show_stock_confidence_ball and source_ns is not None and stock_layer is not None)
+                 state.e2e_preview_slowdown != 'Curve' and state.appearance.show_stock_confidence_ball and
+                 source_ns is not None and stock_layer is not None)
     if use_stock:
       last_source_ns = getattr(self, "_stock_confidence_last_source_ns", None)
       last_drive_frame = getattr(self, "_stock_confidence_last_drive_frame", None)
@@ -594,6 +596,7 @@ class OnroadView:
           monitor_layer(frame, state)
       if not ordered:
         self.navigation.render(state)
+        self.navigation.render_chip(state)
         self._driving_mode(state)
         self._clock(state)
         self._weather(state)

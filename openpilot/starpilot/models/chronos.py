@@ -18,7 +18,7 @@ from tinygrad.uop.ops import UOp
 from openpilot.common.transformations.camera import get_view_frame_from_calib_frame, view_frame_from_device_frame
 from openpilot.common.transformations.orientation import rot_from_euler
 from openpilot.starpilot.models.chronos_plan import (
-  CHRONOS_SHA256, CHRONOS_SIZE, PART_SIZES, ChronosPlan, _MetadataUnpickler, frame_part, host_shapes, pack_layout, read_part,
+  ChronosPlan, ChronosRelease, _MetadataUnpickler, frame_part, host_shapes, pack_layout, read_part,
 )
 from openpilot.starpilot.models.parser import Parser
 from openpilot.starpilot.models.runner import CatalogModelState, REQUIRED_OUTPUTS
@@ -44,11 +44,11 @@ class ChronosModelState(CatalogModelState):
   queue_device = warp_device = "QCOM"
   camera_warp_descriptor = last_warp = None
 
-  def __init__(self, cam_w: int, cam_h: int, path: Path):
+  def __init__(self, cam_w: int, cam_h: int, path: Path, release: ChronosRelease):
     part_index = WARP_PART[(cam_w, cam_h)]
-    offsets = np.cumsum((0, *PART_SIZES))
+    offsets = np.cumsum((0, *release.part_sizes))
     with path.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as payload:
-      if len(payload) != CHRONOS_SIZE or hashlib.sha256(payload).hexdigest() != CHRONOS_SHA256:
+      if len(payload) != release.size or hashlib.sha256(payload).hexdigest() != release.sha256:
         raise ValueError("Chronos package does not match the qualified release")
       model, extras = read_part(payload[:offsets[1]])
       road, _ = read_part(payload[offsets[part_index]:offsets[part_index+1]])
@@ -82,7 +82,7 @@ class ChronosModelState(CatalogModelState):
     self.frame_buf_size = stride * (y_height + uv_height)
     if any(spec["numel"] != self.frame_buf_size for spec in road[0]["inputs"] if spec["name"] in ("frame", "big_frame")):
       raise ValueError("Chronos camera buffer does not match its compiled warp")
-    self._blob_cache: dict[int, Tensor] = {}
+    self._camera_blob_cache: dict[int, Tensor] = {}
     self.prev_desire = np.zeros_like(self.npy["desire"])
     self.turn_frames = 0
     self.turn_repulse = self.state["state_desire_q"].shape[0] - 2
@@ -93,9 +93,9 @@ class ChronosModelState(CatalogModelState):
 
   def _camera(self, frame):
     ptr = np.frombuffer(frame.data, dtype=np.uint8).ctypes.data
-    if ptr not in self._blob_cache:
-      self._blob_cache[ptr] = Tensor.from_blob(ptr, (self.frame_buf_size,), dtype="uint8", device="QCOM")
-    return self._blob_cache[ptr]
+    if ptr not in self._camera_blob_cache:
+      self._camera_blob_cache[ptr] = Tensor.from_blob(ptr, (self.frame_buf_size,), dtype="uint8", device="QCOM")
+    return self._camera_blob_cache[ptr]
 
   def _infer(self, road, wide):
     self.plan.run({"host": self.host, "frame": road, "big_frame": wide, **self.state}, self.outputs)
@@ -117,7 +117,7 @@ class ChronosModelState(CatalogModelState):
       zeros = cast("LegacyBufferFactory", Buffer)("NPY", buffer.nbytes // tensor.dtype.itemsize, tensor.dtype, initial_value=bytes(buffer.nbytes))
       buffer.copy_from(zeros)
 
-  def run(self, bufs, transforms, inputs, after_enqueue=None, *, shared_warp=None):
+  def run(self, bufs, transforms, inputs, after_enqueue=None, *, shared_warp=None, timing=None):
     if shared_warp is not None:
       raise ValueError("Chronos uses its own fused road, wide and light warps")
     desire = inputs["desire_pulse"].copy()

@@ -52,24 +52,6 @@ def draw_stop_light_icon(rect: rl.Rectangle) -> None:
   rl.draw_circle(int(cx - 2), int(cy - 20), 2, rl.Color(255, 182, 185, 255))
 
 
-def draw_lead_icon(rect: rl.Rectangle) -> None:
-  cx, cy = rect.x + rect.width / 2, rect.y + rect.height / 2
-  accent = rl.Color(112, 192, 216, 255)
-  for side in (-1, 1):
-    for edge in (-1, 1):
-      x, y = cx + side * 24, cy + edge * 22
-      _line(x, y, x - side * 7, y, accent, 3)
-      _line(x, y, x, y - edge * 7, accent, 3)
-  roof = ((cx - 15, cy - 1), (cx - 10, cy - 13), (cx + 10, cy - 13), (cx + 15, cy - 1))
-  for start, end in zip(roof, roof[1:], strict=False):
-    _line(*start, *end, rl.WHITE, 3)
-  rl.draw_rectangle_rounded(rl.Rectangle(cx - 16, cy - 3, 32, 18), 0.4, 8, rl.WHITE)
-  for side in (-1, 1):
-    rl.draw_rectangle(int(cx + side * 12 - 2), int(cy + 13), 4, 6, rl.WHITE)
-    _line(cx + side * 7, cy + 3, cx + side * 12, cy + 3, rl.Color(200, 32, 48, 255), 3)
-  _line(cx - 4, cy + 9, cx + 4, cy + 9, rl.Color(20, 24, 27, 255), 2)
-
-
 def compact_wheel_warning(state: OnroadState) -> bool:
   alert = state.alert
   if not state.lateral_active or alert.size in (AlertSize.NONE, AlertSize.FULL) or alert.critical:
@@ -231,7 +213,7 @@ class MiciSidebarWidgets:
     self.personality = PersonalityWidget(fonts)
     from openpilot.system.ui.lib.application import gui_app
     self._confidence_filter = FirstOrderFilter(-0.5, 0.5, 1 / gui_app.target_fps)
-    self._cue = self._cue_start = self._moon = self._curve_texture = None
+    self._cue = self._cue_start = self._moon = self._curve_texture = self._lead_texture = None
     self._ball_key = self._ball_start = self._ball_bottom = None
     self._confidence_drive_frame: int | None = None
     self._confidence_stamp_ns: int | None = None
@@ -327,7 +309,9 @@ class MiciSidebarWidgets:
       if name in ('turn', 'speed'):
         draw(center, state)
       elif name == 'active':
-        draw(center, conditional_status(state)[2])
+        conditional = conditional_status(state)
+        if conditional is not None:
+          draw(center, conditional[2])
       else:
         draw(center)
     finally:
@@ -353,6 +337,9 @@ class MiciSidebarWidgets:
     if self._curve_texture is not None and rl.is_window_ready():
       rl.unload_texture(self._curve_texture)
     self._curve_texture = None
+    if self._lead_texture is not None and rl.is_window_ready():
+      rl.unload_texture(self._lead_texture)
+    self._lead_texture = None
 
   def _confidence_ball(self, rect: rl.Rectangle, state: OnroadState) -> None:
     radius = 18
@@ -400,7 +387,11 @@ class MiciSidebarWidgets:
     rl.draw_texture_ex(self._curve_texture, origin, 0., 1., rl.WHITE)
 
   def _lead_icon(self, rect: rl.Rectangle) -> None:
-    draw_lead_icon(rect)
+    if self._lead_texture is None:
+      self._lead_texture = rl.load_texture(str(Path(__file__).with_name('assets') / 'slower_lead.png'))
+      rl.set_texture_filter(self._lead_texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
+    origin = rl.Vector2(int(rect.x + (rect.width - 60) / 2), int(rect.y + (rect.height - 80) / 2))
+    rl.draw_texture_ex(self._lead_texture, origin, 0., 1., rl.WHITE)
 
   def _slowdown_icon(self, rect: rl.Rectangle) -> None:
     cx, cy = rect.x + rect.width / 2, rect.y + rect.height / 2
@@ -408,6 +399,9 @@ class MiciSidebarWidgets:
     _line(cx, cy - 13, cx, cy + 13, amber, 4)
     _line(cx - 11, cy + 2, cx, cy + 13, amber, 4)
     _line(cx, cy + 13, cx + 11, cy + 2, amber, 4)
+    # Join the square stroke caps at the outer point.
+    rl.draw_triangle(rl.Vector2(cx - 3.53, cy + 12.3), rl.Vector2(cx, cy + 15.83),
+                     rl.Vector2(cx + 3.53, cy + 12.3), amber)
 
   def _stop_icon(self, rect: rl.Rectangle) -> None:
     draw_stop_light_icon(rect)

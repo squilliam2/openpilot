@@ -75,10 +75,11 @@ class CarInterface(CarInterfaceBase):
     from opendbc.car.hyundai.adas_drv_interceptor import qualified as interceptor_qualified
     if interceptor_qualified(cp):
       return None
-    from opendbc.car.hyundai.ioniq5pe_startup import PEPendingStartup
+    from opendbc.car.hyundai.ioniq5pe_startup import PEPendingStartup, WindPendingStartup
     pe_cp = pe_long_candidate(cp, enabled=requested, is_release=False)
     if pe_cp is not None:
-      return PEPendingStartup(pe_cp, callbacks, stock_cp=cp)
+      owner = WindPendingStartup if pe_cp.carFingerprint == CAR.KIA_EV6_2025 else PEPendingStartup
+      return owner(pe_cp, callbacks, stock_cp=cp)
     from opendbc.car.hyundai.legacy_long_aol import candidate as legacy_candidate
     from opendbc.car.hyundai.legacy_long_startup import LegacyLongStartup
     legacy_cp = legacy_candidate(cp, requested=requested)
@@ -480,6 +481,11 @@ class CarInterface(CarInterfaceBase):
       ret.safetyConfigs = [get_safety_config(structs.CarParams.SafetyModel.hyundai, 0x6200)]
 
     return ret
+
+  def finalize_aol_configuration(self):
+    if self.CP.carFingerprint == CAR.KIA_SPORTAGE_5TH_GEN and self.CS.stock_lfa_status is not None:
+      from opendbc.car.hyundai.canfd_lfa_status import sportage_hybrid_handoff_profile
+      self.CS.stock_lfa_status.sportage_hybrid_handoff = sportage_hybrid_handoff_profile(self.CP)
 
   def update(self, can_packets):
     if self.CS.daw.enabled:

@@ -18,15 +18,29 @@ import struct
 from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
-  from openpilot.starpilot.models.runtime_bridge.legacy_types import LegacyBufferFactory, LegacyUOpFactory
+  from openpilot.starpilot.models.runtime_bridge.legacy_types import LegacyBufferFactory, LegacyJitModule, LegacyUOpFactory
 
 MAGIC = b"SPTGPLN1"
 METADATA_TYPES = ("slice", "tuple", "list", "dict", "set", "frozenset", "complex")
-CHRONOS_ID = "chronos"
 CHRONOS_FORMAT = "sunny_chronos_qcom_v1"
-CHRONOS_SHA256 = "5d8d09419fe0aaffbf145243b76eab866fecb37718c37ce42894112629a668f0"
-CHRONOS_SIZE = 132877253
-PART_SIZES = (115437815, 3699072, 1851239, 7924864, 3964263)
+WARP_PART_SIZES = (3699072, 1851239, 7924864, 3964263)
+
+
+@dataclasses.dataclass(frozen=True)
+class ChronosRelease:
+  sha256: str
+  size: int
+  part_sizes: tuple[int, ...]
+  chunk_count: int = 3
+
+
+# A release package is sunnypilot's compiled model plan, byte for byte, followed by the shared road and light warp parts.
+CHRONOS_RELEASES = {
+  "chronos": ChronosRelease("5d8d09419fe0aaffbf145243b76eab866fecb37718c37ce42894112629a668f0", 132877253,
+                            (115437815, *WARP_PART_SIZES)),
+  "chronos-1-1": ChronosRelease("654c5ee06fada6b972224b0a5a834dc9200686f1f71f90853417f2a89066a4d9", 132888517,
+                                (115449079, *WARP_PART_SIZES)),
+}
 
 
 class _MetadataUnpickler(pickle.Unpickler):
@@ -124,9 +138,10 @@ class ChronosPlan:
     stand_ins = {slot: factory.from_buffer(allocate(spec["device"], spec["numel"], _dtype(spec["dtype"])).ensure_allocated())
                  for slot, spec in inputs.items()}
     input_uops = [stand_ins[slot] for slot in range(len(stand_ins))]
-    linear = jit.compile_linear(UOp(Ops.LINEAR, src=tuple(calls)), beam=0, cache=False, input_uops=input_uops)
+    legacy_jit = cast("LegacyJitModule", jit)
+    linear = legacy_jit.compile_linear(UOp(Ops.LINEAR, src=tuple(calls)), beam=0, cache=False, input_uops=input_uops)
 
-    captured = jit.CapturedJit(None, linear, header["input_names"], [])
+    captured = legacy_jit.CapturedJit(None, linear, header["input_names"], [])
     self.captured = captured
     self.buffers = buffers
     from openpilot.starpilot.models.runtime_bridge import runtime

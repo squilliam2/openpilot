@@ -14,6 +14,8 @@ import { signalColor } from "./uniden-preview.js"
 import { GalaxySettingRow, switchRow } from "./galaxy-setting-row.js"
 import { showDraftChange } from "./save-feedback.js"
 import { snapTargets, snapMove, snapResize, snapThreshold } from "./layout-snap.js"
+import { downloadText } from "./download.js"
+import { LAYOUT_SCREENS, MAX_LAYOUT_BACKUP_BYTES, decodeLayoutBackup, encodeLayoutBackup, exportLayout, importLayout, importWarning, layoutFileName } from "./layout-backup.js"
 
 import { PROFILES, ROAD_COLORS, PATH_MODES, HEX, PROJECTION_DISPLAY_SWITCHES, layoutDocument, previewDocument, withDisplay, orderedWidgetIds, widgetPalette, withAlpha, widgetSize, placementLimits, clampBox, clampPlacement, overlapsReserved, previewPoint, validDocument, validSnapshot, wheelRotationAvailable } from "./onroad-layout-document.js"
 export { layoutDocument, previewDocument, withDisplay, orderedWidgetIds, widgetPalette, withAlpha, widgetSize, placementLimits, clampBox, clampPlacement, overlapsReserved, previewPoint, validDocument, validSnapshot } from "./onroad-layout-document.js"
@@ -418,6 +420,10 @@ export const LayoutWidgetPreview = {
           <path d="M38 48 H78 M67 37 L78 48 L67 59" />
         </g>
       </g>
+      <g v-else-if="widget.kind === 'nav_chip'">
+        <circle :cx="widget.width / 2" :cy="widget.height / 2" :r="widget.width / 2 - 1" fill="#0c0a16c8" stroke="#c4aaff6e" stroke-width="1.5" />
+        <path d="M36 52 V22 M24 33 L36 21 L48 33" fill="none" stroke="white" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" />
+      </g>
       <g v-else-if="widget.kind === 'nav_card' && profile === 'compact'">
         <rect x="1" y="1" :width="widget.width - 2" :height="widget.height - 2" rx="20" fill="#0f0d17" stroke="#a07edcbe" stroke-width="2" />
         <path d="M42 78 V42 Q42 32 52 32 H78 M64 18 L78 32 L64 46" fill="none" stroke="white" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" />
@@ -504,7 +510,7 @@ export const OnroadLayoutPage = {
   setup(props) {
     const state = reactive({
       status: "idle", data: null, draft: null, needsReload: false, error: "", notice: "",
-      profile: "large", scene: "general", selected: null, layerDrag: null, drag: null, discard: null, leavePresentation: null, removeConfirm: null, pipUnlocked: {}, pipUnlockConfirm: null, colorError: "", placementError: "",
+      profile: "large", scene: "general", selected: null, layerDrag: null, drag: null, discard: null, leavePresentation: null, removeConfirm: null, pipUnlocked: {}, pipUnlockConfirm: null, colorError: "", placementError: "", fileError: "", fileWarning: "",
       inspectorPanel: ["widgets", "edit", "road", "display"].includes(props.initialPanel) && !props.projection ? props.initialPanel : "widgets", showFavoriteZones: false, showEditingAids: loadAidsPreference(),
       aboutOpen: false, tipsOpen: false, moreOpen: false, widgetsHelpOpen: false, stuck: { leaveBar: false, pinned: false, sections: false }, shrunk: false, touchArmed: null, openColor: null, art: { status: "idle", error: "", denied: false, url: null, sprites: null }, backdrop: { status: "idle", error: "", denied: false, url: null },
       hiddenPreviewWidgets: loadPreviewVisibility(props.projection), sceneHiddenPreviewWidgets: {}, snapEnabled: loadSnapPreference(), snapGuides: [], history: { undo: [], redo: [], group: null }
@@ -543,6 +549,7 @@ export const OnroadLayoutPage = {
           state.selected = Object.keys(update.data.metadata.profiles[state.profile].widgets)[0] || null
         state.colorError = ""
         state.placementError = ""
+        state.fileError = state.fileWarning = ""
       }
       const draftChanged = Object.hasOwn(update, "draft") && JSON.stringify(state.draft) !== JSON.stringify(update.draft)
       for (const [key, value] of Object.entries(update)) {
@@ -790,6 +797,7 @@ export const OnroadLayoutPage = {
     },
     inactiveWidgets() { return this.widgets.filter(({ id, available }) => available !== false &&
       (!this.layout[id].enabled || (this.state.drag?.fromTray && this.state.drag.id === id))) },
+    layoutScreen() { return this.projection ? "projection" : this.state.profile },
     availableProfiles() { return this.state.data?.supportedProfiles || (this.state.data?.activeProfile ? [this.state.data.activeProfile] : []) },
     selectedWidget() { return this.profile?.widgets[this.state.selected] },
     canRotateWheel() {
@@ -1225,7 +1233,7 @@ export const OnroadLayoutPage = {
       const history = this.state.history
       history.redo.push(clone(this.state.draft))
       this.state.draft = history.undo.pop()
-      this.state.colorError = this.state.placementError = this.state.notice = ""
+      this.state.colorError = this.state.placementError = this.state.notice = this.state.fileWarning = ""
     },
     redo() {
       if (!this.editable || this.state.drag || !this.canRedo) return
@@ -1233,7 +1241,7 @@ export const OnroadLayoutPage = {
       const history = this.state.history
       history.undo.push(clone(this.state.draft))
       this.state.draft = history.redo.pop()
-      this.state.colorError = this.state.placementError = this.state.notice = ""
+      this.state.colorError = this.state.placementError = this.state.notice = this.state.fileWarning = ""
     },
     resetToStock() {
       if (!this.editable || this.state.drag || !this.stockChanged) return
@@ -1243,11 +1251,39 @@ export const OnroadLayoutPage = {
       this.state.colorError = this.state.placementError = ""
       this.state.notice = "Stock StarPilot colors and both layouts are restored in your draft. Save to apply them."
     },
+    async exportLayoutFile() {
+      if (!this.state.draft || this.state.drag || this.state.layerDrag) return
+      this.state.fileError = this.state.fileWarning = ""
+      try {
+        const screen = this.layoutScreen
+        downloadText(layoutFileName(screen), await encodeLayoutBackup(screen, exportLayout(this.state.draft, screen, this.state.data.metadata)))
+        this.state.notice = LAYOUT_SCREENS[screen] + " layout exported."
+      } catch (error) { this.state.fileError = error.message || "Could not export the layout." }
+    },
+    async importLayoutFile(event) {
+      const file = event.target.files?.[0]
+      event.target.value = ""
+      if (!file || !this.editable || this.state.drag || this.state.layerDrag) return
+      this.state.fileError = this.state.fileWarning = ""
+      try {
+        if (file.size > MAX_LAYOUT_BACKUP_BYTES) throw new Error("Layout file is too large.")
+        const screen = this.layoutScreen, imported = await decodeLayoutBackup(await file.text())
+        const result = importLayout(this.state.draft, this.state.data.defaults, screen, this.state.data.metadata, imported)
+        if (!this.editable || this.layoutScreen !== screen) return
+        const before = clone(this.state.draft)
+        this.state.draft = result.document
+        this.recordChange(before)
+        this.state.fileWarning = importWarning(result)
+        this.state.colorError = this.state.placementError = ""
+        this.state.notice = LAYOUT_SCREENS[screen] + " layout imported into your draft. Save to apply it."
+      } catch (error) { this.state.fileError = error.message || "Could not import the layout." }
+    },
     selectProfile(profile) {
       if (!this.availableProfiles.includes(profile) || this.state.drag) return
       this.state.snapGuides = []
       this.finishColorEdit()
       this.state.profile = profile
+      this.state.fileError = this.state.fileWarning = ""
       this.state.pipUnlocked = {}
       this.state.touchArmed = null
       this.state.selected = Object.keys(this.profile.widgets)[0] || null
@@ -1314,6 +1350,34 @@ export const OnroadLayoutPage = {
       this.state.notice = ""
       showDraftChange()
     },
+    setNavAutoHide(enabled) {
+      if (this.state.profile !== 'compact' || !this.editable || this.projection || this.state.drag || this.state.layerDrag) return
+      const before = clone(this.state.draft)
+      if (enabled) this.state.draft.navAutoHide = true
+      else delete this.state.draft.navAutoHide
+      this.recordChange(before)
+      this.state.notice = ''
+      showDraftChange()
+    },
+    setNavPopout(value) {
+      if (this.state.profile !== 'compact' || !this.editable || this.projection || this.state.drag || this.state.layerDrag || !['card', 'pill'].includes(value)) return
+      const before = clone(this.state.draft)
+      if (value === 'pill') this.state.draft.navPopout = 'pill'
+      else delete this.state.draft.navPopout
+      this.recordChange(before)
+      this.state.notice = ''
+      showDraftChange()
+    },
+    setMapNorthUp(enabled) {
+      if (this.projection) return this.setProjectionDisplay('mapNorthUp', enabled ? 'On' : 'Off')
+      if (!this.editable || this.state.drag || this.state.layerDrag) return
+      const before = clone(this.state.draft)
+      if (enabled) this.state.draft.mapNorthUp = true
+      else delete this.state.draft.mapNorthUp
+      this.recordChange(before)
+      this.state.notice = ''
+      showDraftChange()
+    },
     setBlindSpotLaneShading(enabled) {
       if (!this.editable || this.projection || this.state.drag || this.state.layerDrag) return
       const before = clone(this.state.draft)
@@ -1324,7 +1388,7 @@ export const OnroadLayoutPage = {
       showDraftChange()
     },
     setBigDisplayPreference(key, value) {
-      if (!['reduceMotion', 'centerSpeedDisplay'].includes(key)) return
+      if (!['reduceMotion', 'centerSpeedDisplay', 'hideCurrentSpeed'].includes(key)) return
       if (this.state.profile !== 'large' || !this.editable || this.projection || this.state.drag || this.state.layerDrag || typeof value !== 'boolean') return
       const before = clone(this.state.draft)
       this.state.draft[key] = value

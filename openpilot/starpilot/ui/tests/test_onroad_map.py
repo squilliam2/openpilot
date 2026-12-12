@@ -670,7 +670,8 @@ def guidance_overlay(tmp_path, monkeypatch, clock):
                "draw_rectangle", "draw_texture_pro", "rl_push_matrix", "rl_pop_matrix", "rl_translatef", "rl_rotatef",
                "rl_scalef", "draw_triangle_strip", "draw_circle_v", "draw_triangle"):
     monkeypatch.setattr(onroad_map.rl, name, lambda *args: None)
-  overlay._canvas = object()
+  overlay._canvas = onroad_map.rl.RenderTexture()
+  overlay._guidance = onroad_map.rl.RenderTexture()
   return overlay, route, builds
 
 
@@ -826,6 +827,18 @@ def test_map_rotation_ignores_heading_wobble_and_turns_gently(tmp_path):
     for _ in range(80):
       step(180.)
     assert abs(overlay._bearing - 180.) < HEADING_DEADBAND_DEG + 1e-9
+  finally:
+    overlay.close()
+
+
+def test_north_up_keeps_the_map_still_and_centers_the_car(tmp_path):
+  overlay = MapOverlay(tmp_path)
+  try:
+    overlay._advance(MapInput(MapFix(*CENTER, 120., 15., 100.)), 100.)
+    assert (overlay._rotation, overlay._anchor) == (120., CAR_ANCHOR)
+    overlay.north_up = True
+    assert (overlay._rotation, overlay._anchor) == (0., .5)
+    assert overlay._bearing == 120., "the car marker keeps its real heading"
   finally:
     overlay.close()
 

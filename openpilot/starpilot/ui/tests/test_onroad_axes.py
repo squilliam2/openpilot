@@ -480,6 +480,64 @@ class TestOnroadAxes(unittest.TestCase):
     sm['selfdriveState'].experimentalMode = False
     self.assertIsNone(self.state(True, False).e2e_preview_slowdown)
 
+  def test_end_to_end_sidebar_previews_curve_candidate_in_aol(self):
+    self.ui.params.put('ConditionalModeConfig', json.loads(encode_preferences(SavedPreferences(mode=ModeChoice.STOCK))), block=True)
+    sm = self.ui.sm
+    sm['selfdriveState'].experimentalMode = True
+    sm['selfdriveState'].enabled = False
+    sm['carState'].vEgoCluster = 28.0
+    sm['carState'].vCruiseCluster = 90.0
+    action = NS(shouldStop=False, desiredAcceleration=0.0)
+    sm.put('modelV2', NS(action=action))
+    curve = NS(version=1, sessionId="preview", sequence=1, observedMonoTime=NOW,
+               validUntilMonoTime=NOW + 100_000_000, modelMonoTime=NOW, configured=True,
+               documentValid=True, hasCandidate=True, candidateMps=18.0, hasCeiling=False,
+               applied=False, controlling=False, training=False, calibrationProgress=0.0,
+               comfortAccel=2.0, bindingDistance=30.0, reason="not_eligible",
+               plannerStatus="not_selected", persistenceStatus="saved", glow=False, curveOnly=True,
+               hasRoadCurvature=True, roadCurvature=0.01)
+    sm['slcState'].curve = curve
+    sidebar = MiciSidebarWidgets(Mock())
+    state = self.state(True, False)
+    self.assertEqual(state.e2e_preview_slowdown, 'Curve')
+    self.assertEqual(sidebar._cue_name(state), 'curve')
+    self.assertIsNone(state.e2e_slowdown)
+    self.assertFalse(state.longitudinal_active)
+    self.assertEqual(rgba(axis_status_color(state)), (10, 186, 181, 255))
+    self.assertIsNone(onroad.active_curve_curvature(state))
+
+    action.shouldStop = True
+    self.assertEqual(self.state(True, False).e2e_preview_slowdown, 'Stopping')
+    action.shouldStop = False
+    curve.candidateMps = 25.0
+    self.assertIsNone(self.state(True, False).e2e_preview_slowdown)
+    curve.candidateMps = 18.0
+    curve.validUntilMonoTime = NOW - 1
+    self.assertIsNone(self.state(True, False).e2e_preview_slowdown)
+
+  def test_manual_curve_before_first_engagement(self):
+    sm = self.ui.sm
+    sm['selfdriveState'].enabled = sm['selfdriveState'].experimentalMode = False
+    sm['carState'].vCruiseCluster = 255
+    model = NS(action=NS(shouldStop=False, desiredAcceleration=0.0),
+               orientationRate=NS(z=[0.12] * 33, t=[i / 5 for i in range(33)]),
+               velocity=NS(x=[15.0] * 33))
+    sm.put('modelV2', model)
+    state = self.state(False, False)
+    self.assertFalse(state.engaged or state.longitudinal_active or state.lateral_active)
+    self.assertEqual(MiciSidebarWidgets(Mock())._cue_name(state), 'curve')
+    self.assertEqual(rgba(axis_status_color(state)), (18, 40, 57, 255))
+    self.assertIsNone(onroad.active_curve_curvature(state))
+    sm['carState'].leftBlinker = True
+    self.assertIsNone(self.state(False, False).e2e_preview_slowdown)
+    sm['carState'].leftBlinker = False
+    sm.valid['modelV2'] = False
+    self.assertIsNone(self.state(False, False).e2e_preview_slowdown)
+    sm.valid['modelV2'] = True
+    sm.logMonoTime['modelV2'] = NOW - 1
+    model.orientationRate.z = [0.0] * 33
+    self.assertIsNone(self.state(False, False).e2e_preview_slowdown)
+
   def test_generic_slowdown_requires_continuous_deceleration(self):
     show = self.adapter._show_generic_slowdown
     for ms in range(0, 1000, 50):
@@ -513,7 +571,9 @@ class TestOnroadAxes(unittest.TestCase):
     self.assertTrue(state.extra_boost_active)
     self.assertEqual(rgba(axis_status_color(state)), rgba(axis_status_color(replace(state, extra_boost_active=False))))
     self.assertEqual(driving_mode_description(state), "E2E · Boost")
-    self.assertEqual(gauge_data(state).text, 'BOOST')
+    gauge = gauge_data(state)
+    assert gauge is not None
+    self.assertEqual(gauge.text, 'BOOST')
     sidebar = MiciSidebarWidgets(Mock())
     self.assertEqual(sidebar._cue_name(state), 'boost')
     self.assertNotEqual(sidebar._cue_name(replace(state, alert=OnroadAlert(size=AlertSize.FULL))), 'boost')
@@ -658,13 +718,25 @@ class TestOnroadAxes(unittest.TestCase):
                patch.object(onroad.rl, "draw_rectangle_rec"), patch.object(onroad.rl, "draw_rectangle_gradient_v"), \
                patch.object(onroad.rl, "draw_rectangle_lines_ex"), patch.object(onroad.rl, "draw_rectangle"), \
                patch.object(onroad.rl, "draw_texture_ex"), patch.object(onroad.StatusEdge, "draw") as border, \
-               patch.object(onroad, "render_corner_hint"), \
+               patch.object(onroad, "render_corner_hint"), patch.object(onroad, "draw_top_scrim") as top_scrim, \
+               patch.object(onroad.horizon, "draw_art") as horizon_art, \
                patch.object(view, "_slc_actions"):
             view.render(state)
             stock_width = 30 if profile == Profile.LARGE else 6
             self.assertEqual(border.call_args.args[2], stock_width)
-            view.render(replace(state, customization={**state.customization, "borderWidth": 50}))
+            view.render(replace(state, customization={**state.customization, "borderWidth": 50},
+                                camera_available=True, horizon_layout=profile == Profile.LARGE))
             self.assertEqual(border.call_args.args[2], 15 if profile == Profile.LARGE else 4)
+            if profile == Profile.LARGE:
+              road = view.camera_layer.call_args.args[0]
+              shade = top_scrim.call_args.args[0]
+              feather = next(call.args[1] for call in horizon_art.call_args_list if call.args[0] == 'bottom-feather.png')
+              self.assertEqual((road.x, road.y), (15, 15))
+              self.assertEqual((shade.x, shade.y, shade.width, shade.height), (road.x, road.y, road.width, road.height))
+              self.assertEqual((feather.x, feather.width), (road.x, road.width))
+              self.assertAlmostEqual(feather.y + feather.height, road.y + road.height, places=3)
+              hud = view.alert.render.call_args.args[0]
+              self.assertEqual((hud.x, hud.y), (30, 30))
           expected = compact_color
           self.assertEqual(rgba(border.call_args.args[3]), expected)
           if alert.size == AlertSize.NONE:
@@ -711,6 +783,42 @@ class TestOnroadAxes(unittest.TestCase):
       for size in (AlertSize.SMALL, AlertSize.MID, AlertSize.FULL):
         view._driving_mode(replace(state, alert=OnroadAlert(size=size)))
         view.fonts.draw.assert_not_called()
+
+  def test_factory_resume_max_after_cancel(self):
+    from openpilot.starpilot.ui.unified_speed_presentation import resolve_unified_speed
+
+    self.ui.CP.openpilotLongitudinalControl = False
+    self.ui.CP.pcmCruise = True
+    car = self.ui.sm["carState"]
+    car.cruiseState = NS(enabled=False, available=True)
+    car.gearShifter = 'drive'
+
+    def shown():
+      return resolve_unified_speed(replace(self.state(False, False), metric=False)).max_text
+
+    car.vCruiseCluster = 255.
+    self.assertEqual(shown(), '–')
+    for mph in (22, 30):
+      car.cruiseState.enabled = True
+      car.vCruiseCluster = mph * 1.609344
+      self.assertEqual(shown(), str(mph))
+    car.cruiseState.enabled = False
+    car.vCruiseCluster = 255.
+    self.assertEqual(shown(), '30')
+    state = self.state(False, False)
+    self.assertFalse(state.cruise_active)
+    self.assertIsNone(state.cruise_kph)
+    self.assertEqual(resolve_unified_speed(replace(state, metric=True)).max_text, '48')
+    self.ui.started_frame += 1
+    self.assertEqual(shown(), '–')
+    car.cruiseState.enabled = True
+    car.vCruiseCluster = 40.
+    self.state(False, False)
+    car.cruiseState.enabled = car.cruiseState.available = False
+    car.vCruiseCluster = 255.
+    self.assertEqual(shown(), '–')
+    car.cruiseState.available = True
+    self.assertEqual(shown(), '–')
 
   def test_stock_cruise_is_distinct_from_system_long_and_lateral(self):
     self.ui.CP.openpilotLongitudinalControl = False
