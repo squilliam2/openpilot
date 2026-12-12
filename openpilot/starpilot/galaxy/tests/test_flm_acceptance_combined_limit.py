@@ -89,6 +89,35 @@ class TestCombinedLimitAcceptance(unittest.TestCase):
     self.assertEqual(self.base.raw(), before)
 
 
+  def test_smaller_step_requires_explicit_confirmation_against_the_current_tune(self):
+    from openpilot.starpilot.galaxy.flm_acceptance import accept_finding, finding_checks
+
+    self.select_sonata()
+    self.build_left_side()
+    name = 'sonata_entry_left_35_mph'
+    self.base.report['current']['details']['Recorded coordinate recommendations'] = [
+      [name, 0., .04, 4, 'recorded_provisional_suggestion']]
+    before = self.base.raw()
+    result = finding_checks(self.base.settings, self.base.reports, authorized=lambda: True)
+    [[parameter, original, assessment, step]] = result['alternatives']
+    self.assertEqual((parameter, original, assessment), (name, .04, self.base.assessment))
+    self.assertAlmostEqual(step, .017)
+    self.assertEqual(before, self.base.raw())
+
+    def confirm(value):
+      payload = {'parameter': name, 'originalTarget': original, 'target': value, 'assessment': assessment}
+      return accept_finding(self.base.settings, self.base.reports, payload, authorized=lambda: True)
+
+    with self.assertRaises(ValueError):
+      self.base.accept(name, original)
+    with self.assertRaises(ValueError):
+      confirm(.012)
+    self.assertEqual(before, self.base.raw())
+    self.assertEqual(confirm(step)['value'], step)
+    self.assertEqual(self.values()[name], step)
+    self.assertEqual(self.values()['turn_in_boost_left'], .063)
+    self.assertEqual(self.values()['ff_gain_left'], .17)
+
   def test_sonata_can_edit_the_speed_curve_through_the_galaxy_settings_gateway(self):
     self.select_sonata()
     self.accept('ff_gain_left', .02)

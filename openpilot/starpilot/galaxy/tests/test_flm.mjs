@@ -254,6 +254,22 @@ try {
   assert.equal(calls.length, 3, 'A newly analyzed route must not invalidate an unchanged original finding')
   assert.equal(JSON.parse(calls[2].options.body).assessment, 'c'.repeat(64))
   assert.equal(pending.findingError, '')
+  const smaller = accepting()
+  const turn = { parameter: 'sonata_entry_left_35_mph', baseline: 0, target: .04, assessment: 'c'.repeat(64) }
+  smaller.review = { findings: [turn], available: 1 }
+  smaller.manualState = {}
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({
+    checks: [[turn.parameter, turn.target, 'Combined limit']],
+    alternatives: [[turn.parameter, turn.target, turn.assessment, .017]],
+  }) })
+  await smaller.refreshFindingChecks()
+  smaller.reviewFinding(turn)
+  assert.deepEqual(smaller.findingDraft, { parameter: turn.parameter, originalTarget: .04, target: .017, assessment: turn.assessment })
+  const changed = { ...turn, assessment: 'b'.repeat(64) }
+  smaller.review.findings = [changed]
+  await assert.rejects(smaller.checkFinding(smaller.findingDraft), /findings changed/)
+  smaller.reviewFinding(changed)
+  assert.equal(smaller.findingDraft.target, .04)
 } finally { globalThis.fetch = acceptanceFetch }
 console.log('Accept finding survives stale polling, refreshes exact authority, refuses changed/driving/offline data and never retries a write')
 
@@ -284,7 +300,7 @@ console.log('The drive review has one button to Your tune')
     const center = { parameter: 'center_response_45_mph', target: .02 }, gain = { parameter: 'ff_gain_left', target: .005 }
     const vm = { ...FlmPage.data(), activePage: true, mode: 'local', canReviewFindings: true, unauthorized: () => {},
       review: { findings: [center, gain], available: 2 }, current: { details: { 'Offroad assessment hash': 'a'.repeat(64) } },
-      manualState: { data: { rows: [{ coordinate: 'center_response_45_mph', value: 2 }] } }, acceptedFindingNames: [] }
+      manualState: { data: { rows: [{ coordinate: 'center_response_45_mph', value: 2 }] } } }
     for (const name of ['refreshFindingChecks', 'findingBlock', 'findingAccepted']) vm[name] = FlmPage.methods[name].bind(vm)
     await vm.refreshFindingChecks()
     assert.equal(requests.length, 1)

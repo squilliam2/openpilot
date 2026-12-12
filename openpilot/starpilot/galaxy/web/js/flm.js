@@ -14,6 +14,11 @@ import { trainingReportForDisplay, readable, detailText, surfaceRows, coordinate
 import { reviewModel, dialPercent, ideaStatus, ideaExplanation, ideaValue, ideaHeading, curvePointLabel, ideaDetails, coordinateStatus, droppedText } from "./flm-review.js"
 import { parkedAnalysisProgress, UNSUPPORTED_TRAINING_REPORT } from './flm-training-results.js'
 
+function findingKey(page, idea) {
+  const assessment = idea.assessment || page.current?.details?.['Offroad assessment hash']
+  return [idea.parameter, idea.target, assessment].join(':')
+}
+
 const VIEWS = ["overview", "tune", "activity", "plots"]
 const GROUP_DESCRIPTIONS = {
   balance: 'How steering response differs between left and right curves.',
@@ -51,8 +56,8 @@ export const FlmPage = {
     go: { type: Function, default: path => { window.location.hash = path } } },
   data: () => ({ report: null, reportDetailsOmitted: false, reportOmitted: [], error: "", loading: false, request: null, receivedAt: 0, now: 0, bluetooth: bluetoothConnection(),
     manualState: { status: "idle", data: null, pending: null, error: "" }, manualResetRequested: false, manualWrite: null,
-    findingDraft: null, findingBusy: false, findingPhase: '', findingError: '', findingNotice: '', acceptedFindingNames: [], reportRead: null,
-    findingChecks: {}, findingCheckKey: '',
+    findingDraft: null, findingBusy: false, findingPhase: '', findingError: '', findingNotice: '', acceptedFindings: {}, reportRead: null,
+    findingChecks: {}, findingSteps: {}, findingCheckKey: '',
     headerOffset: 88, view: "overview", group: "balance", showAllHistory: false, groups: SURFACE_GROUPS }),
   watch: {
     initialView(view) { this.selectView(view) }, mode() { this.syncManualControls() },
@@ -241,6 +246,8 @@ export const FlmPage = {
       const assessment = idea.assessment || this.current?.details?.['Offroad assessment hash']
       if (!/^[0-9a-f]{64}$/.test(assessment || '')) { this.findingError = 'Refresh the drive review before accepting a finding.'; return }
       this.findingError = '';this.findingDraft = { parameter: idea.parameter, target: idea.target, assessment }
+      const step = this.findingSteps[findingKey(this, idea)]
+      if (Number.isFinite(step)) this.findingDraft = { ...this.findingDraft, originalTarget: idea.target, target: step }
     },
     async acceptFinding() {
       if (!this.findingDraft || this.findingBusy || !this.canReviewFindings) return
@@ -254,8 +261,8 @@ export const FlmPage = {
           headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draft) } })
         if (result.status !== 'saved' || result.parameter !== draft.parameter || result.value !== draft.target || result.learning !== 'automatic')
           throw new Error('Could not confirm this finding was saved. Refresh the saved settings.')
-        this.acceptedFindingNames = [...this.acceptedFindingNames, draft.parameter]
-        this.findingNotice = `${this.parameterLabel(draft.parameter)} accepted for your next drive. Auto Learn stays on for this setting.`
+        this.acceptedFindings[findingKey(this, { ...draft, target: draft.originalTarget ?? draft.target })] = result.value
+        this.findingNotice = `${this.parameterLabel(draft.parameter)} accepted at ${dialPercent(result.value, draft.parameter)} for your next drive. Auto Learn stays on for this setting.`
         this.findingDraft = null
         if (this.manualFeed?.active) await this.manualFeed.load('tuning')
         this.refreshFindingChecks(true)
@@ -274,7 +281,7 @@ export const FlmPage = {
       if (!await this.load()) throw new Error('Could not refresh the device connection. No change was sent. Reconnect and try again.')
       if (!this.activePage || this.mode !== 'local') throw new Error('Connect to the parked device before accepting a finding.')
       if (!this.canAcceptFindings) throw new Error('The vehicle or settings changed. Review this finding again while parked.')
-      const finding = this.review.findings.find(row => !row.blockedByLimit && row.parameter === draft.parameter && row.target === draft.target)
+      const finding = this.review.findings.find(row => !row.blockedByLimit && row.parameter === draft.parameter && row.target === (draft.originalTarget ?? draft.target))
       if (!finding || (finding.assessment || this.current?.details?.['Offroad assessment hash']) !== draft.assessment)
         throw new Error('The drive findings changed. Review the latest finding before accepting it.')
     },
@@ -283,39 +290,59 @@ export const FlmPage = {
     // The device runs each offered finding through the exact Accept checks without saving (owner, Dec 11: an
     // Accept button that always failed). A finding that would be refused shows why instead of the button.
     findingBlock(idea) {
-      return idea.blockedByLimit || this.findingAccepted(idea) ? '' : this.findingChecks[idea.parameter + ':' + idea.target] || ''
+      if (idea.blockedByLimit || this.findingAccepted(idea) || Number.isFinite(this.findingSteps[findingKey(this, idea)])) return ''
+      return this.findingChecks[idea.parameter + ':' + idea.target] || ''
     },
     async refreshFindingChecks(force = false) {
       const manual = (this.manualState.data?.rows || []).filter(row => row.coordinate)
         .map(row => `${row.coordinate}=${row.value}/${row.learnedValue}`).join(',')  // a manual or learned change re-checks
-      const key = [this.current?.details?.['Offroad assessment hash'] || '', this.review.findings.map(row => row.parameter + ':' + row.target).join(','), manual].join('|')
+      const key = [this.current?.details?.['Offroad assessment hash'] || '', this.review.findings.map(row => findingKey(this, row)).join(','), manual].join('|')
       if (!this.activePage || this.mode !== 'local' || !this.canReviewFindings || !this.review.available || (!force && key === this.findingCheckKey)) return
       this.findingCheckKey = key
+      this.findingSteps = {}
       try {
         const result = await requestJson('./api/settings/flm-finding/check', { request: { method: 'POST',
           headers: { 'Content-Type': 'application/json' }, body: '{}' } })
         if (key !== this.findingCheckKey) return
         if (!Array.isArray(result?.checks)) throw new Error('Missing finding checks')
+        for (const row of result.alternatives || []) {
+          if (!Array.isArray(row) || row.length !== 4 || !Number.isFinite(row[3])) continue
+          const [parameter, original, assessment, step] = row
+          const id = [parameter, original, assessment].join(':')
+          const idea = this.review.findings.find(item => findingKey(this, item) === id)
+          if (idea && Number.isFinite(idea.baseline) && (step - idea.baseline) * (step - original) < 0) this.findingSteps[id] = step
+        }
         this.findingChecks = Object.fromEntries(result.checks.filter(row => Array.isArray(row) && row.length === 3 && typeof row[0] === 'string' &&
           Number.isFinite(row[1]) && (row[2] === null || typeof row[2] === 'string')).map(([name, target, refusal]) => [name + ':' + target, refusal ? refusal.slice(0, 400) : '']))
       } catch (error) {
         if (key === this.findingCheckKey) {
           this.findingCheckKey = ''
           this.findingChecks = {}
+          this.findingSteps = {}
         }
         if (error.status === 401) this.unauthorized()  // otherwise Accept still checks the finding before saving
       }
     },
     findingAccepted(idea) {
-      return !idea.blockedByLimit && (this.acceptedFindingNames.includes(idea.parameter) ||
+      return !idea.blockedByLimit && (Number.isFinite(this.acceptedFindings[findingKey(this, idea)]) ||
         this.manualState.data?.rows?.some(row => row.coordinate === idea.parameter && row.acceptedFindingValue === idea.target))
     },
-    ideaExplanation(idea) { return this.findingAccepted(idea) ? 'This value is saved for your next drive. Auto Learn can keep refining it.' :
-      idea.reason?.startsWith('observed_') ? learningReason(idea.reason) : ideaExplanation(idea) },
+    ideaExplanation(idea) {
+      if (this.findingAccepted(idea)) {
+        const saved = this.acceptedFindings[findingKey(this, idea)] ?? idea.target
+        return `Saved at ${dialPercent(saved, idea.parameter)} for your next drive. Auto Learn can keep refining this setting.`
+      }
+      const step = this.findingSteps[findingKey(this, idea)]
+      const explanation = idea.reason?.startsWith('observed_') ? learningReason(idea.reason) : ideaExplanation(idea)
+      if (!Number.isFinite(step)) return explanation
+      return `Your drive suggested ${dialPercent(idea.target, idea.parameter)}. Your saved tune allows a smaller step to ${dialPercent(step, idea.parameter)}. ${explanation}`
+    },
     manualEvidence(name, unit) { return offroadCoordinateEvidence(this.report, name, this.live, unit) },
     beginManualWrite(requests) {
       const valid = requests.filter(([name, value]) => typeof name === 'string' && Number.isFinite(value))
-      this.acceptedFindingNames = this.acceptedFindingNames.filter(name => !valid.some(([coordinate]) => coordinate === name))
+      for (const key of Object.keys(this.acceptedFindings)) {
+        if (valid.some(([coordinate]) => key.startsWith(coordinate + ':'))) delete this.acceptedFindings[key]
+      }
       this.manualWrite = valid.length ? { requests: valid, status: 'saving', values: null } : null
     },
     publishManual(update) {
@@ -449,7 +476,7 @@ export const FlmPage = {
         const display = trainingReportForDisplay(result)
         if (!display) throw new Error(UNSUPPORTED_TRAINING_REPORT)
         const value = display.report
-        if (this.report?.current?.details?.['Offroad assessment hash'] !== value.current?.details?.['Offroad assessment hash']) this.acceptedFindingNames = []
+        if (this.report?.current?.details?.['Offroad assessment hash'] !== value.current?.details?.['Offroad assessment hash']) this.acceptedFindings = {}
         this.reportDetailsOmitted = display.omittedDetails; this.reportOmitted = display.omitted
         this.report = value; this.error = ""; this.receivedAt = this.now = Date.now()
         clearTimeout(this.freshnessTimer)
@@ -473,6 +500,7 @@ export const FlmPage = {
     <template v-else>
       <p v-if="nonTorqueController" class="gx-tuner__caption" data-autotune-scope="torque-only">Autotune is available for torque steering only. Live plots remain available.</p>
       <GxDialog v-if="findingDraft" labelledby="accept-finding-title" @close="!findingBusy && (findingDraft = null)"><h3 id="accept-finding-title">Accept this finding?</h3>
+        <p v-if="findingDraft.originalTarget !== undefined">The original suggestion of {{ dialPercent(findingDraft.originalTarget, findingDraft.parameter) }} exceeds the combined limit. Confirm the smaller adjustment below.</p>
         <p>{{ parameterLabel(findingDraft.parameter) }}: {{ dialPercent(findingDraft.target, findingDraft.parameter) }}</p><p>Use this value for your next drive. Auto Learn can keep improving this setting.</p>
         <p v-if="offroad?.configurationState === 'ready_for_next_drive'">If an automatic trial is pending, this replaces it and keeps your confirmed tune and already accepted findings.</p>
         <div class="gx-dialog__actions"><button type="button" class="gx-btn gx-btn--tonal" :disabled="findingBusy" @click="findingDraft = null">Cancel</button>

@@ -233,7 +233,7 @@ def _within_sonata_ff_envelope(values, side, center_min=1.0, center_max=1.0, *, 
   entry_min = (1.0 + gain + min(0.0, boost_min)) * turn_in_trim * center
   entry_max = (1.0 + gain + max(0.0, boost_max)) * (1.0 + crawl)
   exit_min = (1.0 + gain - release_max) * max(0.55, 1.0 - relief) * center
-  exit_max = (1.0 + gain - min(0.0, release_min)) * (1.0 + crawl)
+  exit_max = 1.0 + gain - min(0.0, release_min)
   # selected_stage also runs the canonical stage guard before composing route FF.
   # Its FF gain and entry boost are multiplied, and both are speed/accel weighted.
   canonical_min = (1.0 + min(0.0, gain) * (1.0 + boost_up)) * turn_in_trim * center

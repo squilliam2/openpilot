@@ -142,6 +142,36 @@ def test_sonata_slow_turn_entry_votes_stop_at_unwind(direction):
   assert 'low_speed_unwillingness' in events(samples[10:], False)
 
 
+@pytest.mark.parametrize('mph', [1, 3])
+def test_sonata_crawl_chatter_requires_wheel_and_output_reversals(mph):
+  from openpilot.starpilot.flm.offroad_stable_policy import classify_current_stable
+
+  def chatter(samples, sonata=True):
+    summaries, _ = classify_current_stable(samples, sonata=sonata)
+    return any(row['bucket'] == 'center_chatter' for row in summaries)
+
+  rows = [FLMSample('crawl', 0, tick / 10, mph * .44704, True, False, False, 0., 0., 0., 0., 0., 0., 0., 0., 0.,
+                    .06 * sin(tick), sin(tick), 0., 0., 0., 0.) for tick in range(70)]
+  assert chatter(rows)
+  assert not chatter(rows, sonata=False)
+  for change in ({'output': 0.}, {'steering_angle_deg': 0.}, {'v_ego': .4}, {'saturated': True}, {'steering_pressed': True}):
+    assert not chatter([replace(row, **change) for row in rows])
+  assert not chatter([replace(row, desired_la=.04 * sin(row.t * 10)) for row in rows])
+  assert not chatter([replace(row, steering_angle_deg=20 + row.steering_angle_deg) for row in rows])
+
+
+def test_saturated_sonata_turn_is_not_evidence_to_raise_gain():
+  from openpilot.starpilot.flm.offroad_stable_policy import classify_current_stable
+
+  rows = [FLMSample('limited', 0, tick / 10, 12., True, False, True, .6, 1., 0., -.4,
+                    0., 0., 0., 0., 0., 1., 6., 0., 0., 0., 0.) for tick in range(30)]
+  summaries, stats = classify_current_stable(rows, sonata=True)
+  assert {row['bucket'] for row in summaries} == {'saturation_limited'}
+  free, free_stats = classify_current_stable([replace(row, saturated=False) for row in rows], sonata=True)
+  assert {row['bucket'] for row in free} == {'understeer'}
+  assert stats['excludedDriverOverrideSamples'] == free_stats['excludedDriverOverrideSamples']
+
+
 def test_original_symptoms_pool_across_batches_but_not_automatic_roles():
   from openpilot.starpilot.flm.offroad_worker import recorded_recommendations
 
