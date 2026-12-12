@@ -43,6 +43,8 @@ const detailValid = (key, item) => text(key, 80) &&
     key === 'GLOBAL source observation refusals' ? validSourceRefusals(item) :
     ['Saved Sonata turn response', 'Actual Sonata turn response'].includes(key) ? namedCoordinates(item, SONATA_TURN_NAMES, .06) !== null :
     ['Saved Sonata extension', 'Actual Sonata extension'].includes(key) ? namedCoordinates(item, SONATA_EXTENSION_NAMES, .25) !== null :
+    key === 'Sonata speed response' ? record(item) && Object.entries(item).every(([label, rows]) =>
+      ['Saved', 'Actual'].includes(label) && responseCoordinates(rows) !== null) :
     key === 'Recorded steering response' ? item === null || recordedSteeringView(item) !== null :
     key === 'Recorded coordinate recommendations' ? validCoordinateRecommendations(item) :
     key === 'Recorded suggestion sources' ? validSuggestionSources(item) :
@@ -251,7 +253,6 @@ export const SONATA_EXTENSION = Object.freeze(Object.fromEntries([
   ...speedPoints('integral', [10, 25, 45, 65, 80], 200, '%', 'Integral gain'),
 ]))
 export const SONATA_EXTENSION_NAMES = Object.freeze(Object.keys(SONATA_EXTENSION))
-export const SONATA_UNITS = Object.freeze({ ...SONATA_CALIBRATION, ...SONATA_EXTENSION })
 const extensionNames = prefix => SONATA_EXTENSION_NAMES.filter(name => name.startsWith('sonata_' + prefix + '_'))
 export const SONATA_EXTENSION_GROUPS = Object.freeze([
   { id: 'sonata-response', label: 'Road tilt, lane changes, exits and braking', icon: 'bi-sliders',
@@ -265,18 +266,43 @@ export const SONATA_EXTENSION_GROUPS = Object.freeze([
   { id: 'sonata-integral', label: 'Integral gain by speed', icon: 'bi-sliders', names: extensionNames('integral'),
     description: 'Positive values close a lingering steering error faster in long curves; negative values reduce overshoot. The adjustment blends between speeds.' },
 ])
+const STEADY_GROUPS = ['left', 'right'].map(side => ({
+  id: 'sonata-steady-' + side,
+  label: (side === 'left' ? 'Left' : 'Right') + ' steady curves by speed',
+  icon: 'bi-sliders',
+  names: SONATA_TURN_MPH.map(speed => 'sonata_steady_' + side + '_' + speed + '_mph'),
+  description: 'Adjust steering while holding a curve. Positive values add steering response. Auto Learn can refine each speed from your drives.',
+}))
+export const SONATA_STEADY_NAMES = Object.freeze(STEADY_GROUPS.flatMap(group => group.names))
+const DELAY_MPH = [10, 15, 20]
+export const SONATA_DELAY_NAMES = Object.freeze(DELAY_MPH.map(speed => 'sonata_delay_' + speed + '_mph'))
+export const SONATA_UNITS = Object.freeze({ ...SONATA_CALIBRATION, ...SONATA_EXTENSION,
+  ...Object.fromEntries(SONATA_DELAY_NAMES.map((name, index) => [name, [200, 'ms', DELAY_MPH[index] + ' mph delay offset']])),
+})
+export const SONATA_SPEED_GROUPS = Object.freeze([...SONATA_TURN_GROUPS, ...SONATA_EXTENSION_GROUPS, ...STEADY_GROUPS, {
+  id: 'sonata-delay', label: 'Response delay by speed', icon: 'bi-stopwatch', names: SONATA_DELAY_NAMES,
+  description: 'Adjust predictor delay in curves around 10–20 mph. Positive values compensate for slower steering response. Auto Learn uses measured steering lag. These offsets fade to zero at 8.5 mph.',
+}])
 export const ROUTE_REVIEW_NAMES = Object.freeze([...SURFACE_NAMES, ...SPEED_FRICTION_NAMES, ...SONATA_CENTER_NAMES,
-  ...SONATA_CALIBRATION_NAMES, ...SONATA_TURN_NAMES, ...SONATA_EXTENSION_NAMES])
+  ...SONATA_CALIBRATION_NAMES, ...SONATA_TURN_NAMES, ...SONATA_EXTENSION_NAMES, ...SONATA_STEADY_NAMES, ...SONATA_DELAY_NAMES])
 const namedCoordinates = (rows, names, limit) => Array.isArray(rows) && rows.length === names.length && rows.every((row, i) =>
   Array.isArray(row) && row.length === 2 && row[0] === names[i] && Number.isFinite(row[1]) && Math.abs(row[1]) <= limit) ? Object.fromEntries(rows) : null
 const frictionCoordinates = rows => namedCoordinates(rows, FRICTION_NAMES, .25)
+
+function responseCoordinates(rows) {
+  if (!Array.isArray(rows)) return null
+  const steady = namedCoordinates(rows.slice(0, SONATA_STEADY_NAMES.length), SONATA_STEADY_NAMES, .06)
+  const delay = namedCoordinates(rows.slice(SONATA_STEADY_NAMES.length), SONATA_DELAY_NAMES, .10)
+  return steady && delay ? { ...steady, ...delay } : null
+}
 
 function sonataSpeedValues(details, prefix) {
   return { ...namedCoordinates(details?.[prefix + ' Sonata center response'], SONATA_CENTER_NAMES, .10),
     ...namedCoordinates(details?.[prefix + ' Sonata highway friction'], HIGHWAY_FRICTION_NAMES, .12),
     ...namedCoordinates(details?.[prefix + ' Sonata calibration'], SONATA_CALIBRATION_NAMES, .25),
     ...namedCoordinates(details?.[prefix + ' Sonata turn response'], SONATA_TURN_NAMES, .06),
-    ...namedCoordinates(details?.[prefix + ' Sonata extension'], SONATA_EXTENSION_NAMES, .25) }
+    ...namedCoordinates(details?.[prefix + ' Sonata extension'], SONATA_EXTENSION_NAMES, .25),
+    ...responseCoordinates(details?.['Sonata speed response']?.[prefix]) }
 }
 
 export function routeAppliedValues(report) {
@@ -315,8 +341,9 @@ export function offroadCoordinateEvidence(report, name, live = false, unit = nul
   const statements = []
   const [factor, calibrationUnit] = SONATA_UNITS[name] || []
   const display = value => factor ? `${coordinateText(value * factor)} ${calibrationUnit}` : unit === '%' ? `${coordinateText(value * 100)}%` : coordinateText(value) + (unit || '')
-  if (row?.applied !== null && row?.applied !== undefined && row.applied !== 0)
-    statements.push(`Auto Learn applied now: ${display(row.applied)}.`)
+  const applied = row?.applied ?? (live && report?.current?.application?.applied ? routeAppliedValues(report)[name] : null)
+  if (Number.isFinite(applied) && applied !== 0)
+    statements.push(`Auto Learn applied now: ${display(applied)}.`)
   const saved = route?.savedValues?.[name]
   if (saved !== undefined && saved !== 0)
     statements.push(`Auto Learn saved: ${display(saved)}${route.configurationState === 'ready_for_next_drive' ? ' for the next drive' : ''}.`)

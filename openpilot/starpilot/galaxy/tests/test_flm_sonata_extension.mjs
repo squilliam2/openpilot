@@ -41,7 +41,7 @@ console.log('Sonata extension settings: groups, units and report rows')
 // setting a by-speed setting replaced keeps its slider only while it holds a non-default value.
 {
   const { FlmPage } = await import('../web/js/flm.js')
-  const { SONATA_SPEED_OWNED, SONATA_CENTER_NAMES: CENTER, SURFACE_NAMES } = await import('../web/js/flm-training-results.js')
+  const { SONATA_SPEED_OWNED, SURFACE_NAMES } = await import('../web/js/flm-training-results.js')
   const page = (rows, savedValues = {}) => {
     const context = { ...FlmPage.data(), report: null, mode: 'local', unauthorized() {} }
     for (const [name, fn] of Object.entries(FlmPage.methods)) context[name] = fn.bind(context)
@@ -51,11 +51,12 @@ console.log('Sonata extension settings: groups, units and report rows')
     return context
   }
   const row = (coordinate, value = 0) => ({ id: 'torque:surface:' + coordinate, coordinate, value })
-  const all = [...new Set([...SURFACE_NAMES, ...CENTER, 'sonata_lane_bias'])].map(name => row(name))
+  const all = ROUTE_REVIEW_NAMES.map(name => row(name))
   const names = context => context.navigationGroups.flatMap(group => group.names)
   const sonata = page(all)
   assert.equal(names(sonata).length, new Set(names(sonata)).size, 'no setting is in two groups')
   for (const name of SONATA_SPEED_OWNED) assert(!names(sonata).includes(name), name)
+  assert.deepEqual(names(sonata).sort(), ROUTE_REVIEW_NAMES.filter(name => !SONATA_SPEED_OWNED.includes(name)).sort())
   assert(names(sonata).includes('sonata_exit_left_35_mph') && names(sonata).includes('sonata_lane_bias_45_mph') && names(sonata).includes('ff_gain_left'))
   assert(!sonata.navigationGroups.some(group => group.id === 'speed'), 'a group left empty is not shown')
   assert.equal(new Set(sonata.navigationGroups.map(group => group.label)).size, sonata.navigationGroups.length)

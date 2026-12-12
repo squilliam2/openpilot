@@ -1,5 +1,6 @@
 """Slow ping-pong at any speed: detected when the car under-delivers, corrected toward more center authority."""
 import math
+from dataclasses import replace
 
 import pytest
 
@@ -69,3 +70,52 @@ def test_wander_lowers_a_softened_center_tune_like_the_users():
   chatter = recorded_observation('center_chatter', 'center', 1.0, 8.0)
   mixed = [(str(i), observed) for i in range(3)] + [(str(i), chatter) for i in range(3, 6)]
   assert not any(c['parameter'].split(':')[-1] in ('center_taper_max', 'center_deadband_low_deg') for c in coordinate_candidates(mixed, previous))
+
+
+def sonata_events(samples):
+  summaries, _ = classify_current_stable(samples, sonata=True)
+  return [(row['bucket'], event) for row in summaries if row['bucket'].startswith('center_') for event in row['events']]
+
+
+def oscillatory_steering(samples, wheel_hz, output_hz):
+  return [replace(row, steering_angle_deg=math.sin(2 * math.pi * wheel_hz * row.t),
+                  output=.1 * math.sin(2 * math.pi * output_hz * row.t + .4)) for row in samples]
+
+
+def test_sonata_overlapping_frequencies_propose_only_one_center_direction():
+  samples = drive(5., amplitude=.055)
+  previous = values()
+  for frequency, bucket, direction in ((.2, 'center_wander', 1), (1., 'center_chatter', -1)):
+    events = sonata_events(oscillatory_steering(samples, frequency, frequency))
+    assert {name for name, _ in events} == {bucket}
+    assert {event['metrics']['frequencyHz'] for _, event in events} == {frequency}
+    observed = recorded_observation(bucket, 'center', events[0][1]['peakScore'], 5.)
+    candidates = coordinate_candidates([(str(index), observed) for index in range(4)], previous, sonata=True)
+    center = [item for item in candidates if item['parameter'] == 'stable:center_response_10_mph']
+    assert len(center) == 1 and center[0]['delta'] * direction > 0
+
+
+@pytest.mark.parametrize(('wheel', 'command'), [(.2, .2), (.5, .5), (1., 2.), (4., 4.)])
+def test_sonata_ambiguous_or_disagreeing_frequencies_cannot_suggest_chatter(wheel, command):
+  samples = oscillatory_steering(drive(15., amplitude=0.), wheel, command)
+  assert not sonata_events(samples)
+  assert not sonata_events([replace(row, actual_la=.001 * row.steering_angle_deg) for row in samples])
+
+
+def test_sonata_nonstraight_driver_and_gapped_windows_do_not_tune_center():
+  samples = oscillatory_steering(drive(15., amplitude=0., seconds=5.2), 1., 1.)
+  assert sonata_events(samples)
+  assert not sonata_events([replace(row, steering_pressed=True) for row in samples])
+  assert not sonata_events([replace(row, t=row.t + float(row.t > 2.)) for row in samples])
+  assert not sonata_events([replace(row, desired_la=.45, actual_la=.5) for row in samples])
+  assert not sonata_events([replace(row, v_ego=1., steering_angle_deg=20 + row.steering_angle_deg) for row in samples])
+
+
+def test_sonata_retains_the_measured_highway_oscillation_at_the_bookmark():
+  from openpilot.starpilot.flm.offroad_stable_policy import cadenced_runs
+  from openpilot.starpilot.flm.tests.test_observed_maneuvers import recorded_highway_samples
+
+  frequencies = [event['metrics']['frequencyHz'] for run in cadenced_runs(recorded_highway_samples())
+                 for bucket, event in sonata_events(list(run)) if bucket == 'center_chatter'
+                 and run[event['startIdx']].t <= 66.935690417 <= run[event['endIdx']].t]
+  assert frequencies and all(.95 < frequency < 1.05 for frequency in frequencies)

@@ -357,7 +357,7 @@ def test_live_trial_history_does_not_use_legacy_fitter_state(tmp_path):
 def test_full_sonata_tune_review_survives_report_transport(tmp_path):
   from openpilot.starpilot.flm.offroad_cache import AssessmentCache
   from openpilot.starpilot.flm.offroad_daemon import StatusReport
-  from openpilot.starpilot.flm.offroad_surface import ROUTE_NAMES, SONATA_TURN_NAMES
+  from openpilot.starpilot.flm.offroad_surface import ROUTE_NAMES, SONATA_RESPONSE_NAMES, SONATA_TURN_NAMES
 
   path = tmp_path / 'turn-report.json'
   status = StatusReport(path=path, clock_ns=lambda: NOW)
@@ -371,7 +371,7 @@ def test_full_sonata_tune_review_survives_report_transport(tmp_path):
     ],
     'recommendation_sources': [[name, route] for name in ROUTE_NAMES],
     'recommendation_assessments': [[name, 'a' * 64, 'b' * 64] for name in ROUTE_NAMES],
-    'combined_limit_held': [[name, .003, .014, .008, route, 118] for name in SONATA_TURN_NAMES],
+    'combined_limit_held': [[name, .003, .014, .008, route, 118] for name in ROUTE_NAMES],
     'configured_values': values, 'configuration_state': 'retained_after_drive',
     'actual_coordinates': list(values.items()), 'actual_control_ns': NOW,
   }
@@ -382,6 +382,9 @@ def test_full_sonata_tune_review_survives_report_transport(tmp_path):
   assert len(details['Recorded coordinate recommendations']) == len(ROUTE_NAMES)
   assert details['Saved Sonata turn response'] == details['Actual Sonata turn response']
   assert dict(details['Actual Sonata turn response']) == dict.fromkeys(SONATA_TURN_NAMES, .003)
+  response = details['Sonata speed response']
+  assert response['Actual'] == response['Saved']
+  assert dict(response['Saved']) == dict.fromkeys(SONATA_RESPONSE_NAMES, .003)
   checkpoint = {'input_fingerprint': 'd' * 64, 'result': {
     **result, 'drive_recommendations': result['recommendations'], 'review_values': values,
     'overall_review': {'coordinates': [[name, 2, 0, 'agreed'] for name in ROUTE_NAMES]},

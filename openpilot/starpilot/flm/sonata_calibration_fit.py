@@ -3,7 +3,9 @@ from statistics import median
 
 import numpy as np
 
-from openpilot.starpilot.flm.offroad_surface import LANE_BIAS, PREDICTOR_DELAY, SONATA_CALIBRATION
+from openpilot.starpilot.flm.offroad_surface import (
+  LANE_BIAS, PREDICTOR_DELAY, SONATA_CALIBRATION, SONATA_DELAY_NAMES, SONATA_DELAY_SCALE, SONATA_DELAY_SPEEDS, interpolate_curve, timing_weights,
+)
 from openpilot.starpilot.lateral.sonata_shaping import plant_parameters, predictor_weight
 
 
@@ -76,17 +78,49 @@ def lane_target(samples, current_cm=0.0):
   return target
 
 
+def _observation(window, coordinate, delta, speed):
+  return window, {'bucket': coordinate, 'direction': 'increase' if delta > 0 else 'decrease',
+                  'calibration_delta': delta, 'severity': 1.0, 'speed_mps': speed}
+
+
 def original_observations(windows, rows, previous):
   observations = []
+  delays = []
+  all_speeds_agree = True
+  global_ms = previous[PREDICTOR_DELAY] * SONATA_CALIBRATION[PREDICTOR_DELAY][0]
+  trims = tuple(previous.get(name, 0.0) for name in SONATA_DELAY_NAMES)
+  lane_scale = SONATA_CALIBRATION[LANE_BIAS][0]
+  current_cm = previous[LANE_BIAS] * lane_scale
   for window in windows:
     samples = rows[window]
-    current_ms = previous[PREDICTOR_DELAY] * SONATA_CALIBRATION[PREDICTOR_DELAY][0]
-    current_cm = previous[LANE_BIAS] * SONATA_CALIBRATION[LANE_BIAS][0]
-    for coordinate, target in ((PREDICTOR_DELAY, delay_target(samples, current_ms)), (LANE_BIAS, lane_target(samples, current_cm))):
-      if target is None:
-        continue
-      delta = target / SONATA_CALIBRATION[coordinate][0] - previous[coordinate]
-      if abs(delta) > .01:
-        observations.append((window, {'bucket': coordinate, 'direction': 'increase' if delta > 0 else 'decrease',
-                                      'calibration_delta': delta, 'severity': 1.0, 'speed_mps': median(s.v_ego for s in samples)}))
+    if not samples or any(getattr(s, 'sonata_lane_change', False) or not getattr(s, 'lat_active', True)
+                          or getattr(s, 'steering_pressed', False) or getattr(s, 'saturated', False) for s in samples):
+      continue
+    speed = median(sample.v_ego for sample in samples)
+    lane = lane_target(samples, current_cm)
+    if lane is not None and abs(lane - current_cm) > .01 * lane_scale:
+      observations.append(_observation(window, LANE_BIAS, (lane - current_cm) / lane_scale, speed))
+    crawl = .44704 <= speed <= 8.5 * .44704
+    if not crawl and timing_weights(speed)[0] < 1.0 - 1e-9:
+      continue
+    current_ms = global_ms if crawl else global_ms + SONATA_DELAY_SCALE * interpolate_curve(speed, SONATA_DELAY_SPEEDS, trims)
+    target = delay_target(samples, current_ms)
+    if target is None:
+      all_speeds_agree = False
+      continue
+    index = None if crawl else min(range(len(SONATA_DELAY_SPEEDS)), key=lambda knot: abs(SONATA_DELAY_SPEEDS[knot] - speed))
+    delays.append((window, speed, index, target - current_ms))
+
+  if not delays:
+    return observations
+  corrections = [delta_ms for _, _, _, delta_ms in delays]
+  bands = {index for _, _, index, _ in delays}
+  # A correction from the local points alone must never move the existing crawl calibration.
+  common_delay = (all_speeds_agree and not any(trims) and None in bands and len(bands) >= 3
+                  and max(corrections) - min(corrections) <= 5.0)
+  for window, speed, index, delta_ms in delays:
+    if index is None and not common_delay:
+      continue
+    coordinate = PREDICTOR_DELAY if common_delay else SONATA_DELAY_NAMES[index]
+    observations.append(_observation(window, coordinate, delta_ms / SONATA_DELAY_SCALE, speed))
   return observations

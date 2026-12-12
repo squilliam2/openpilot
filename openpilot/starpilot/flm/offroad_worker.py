@@ -28,6 +28,7 @@ from openpilot.starpilot.flm.offroad_store import BOUNDED_HIGHWAY, RouteScope, R
 from openpilot.starpilot.flm.offroad_surface import (
   REVISION, SONATA_REVISION, SONATA_CALIBRATION_REVISION, SONATA_TURN_REVISION, SONATA_EXTENSION_REVISION, ROUTE_FIELD_SETS,
   SONATA_CALIBRATION, SONATA_EXTENSION_NAMES, SONATA_TURN_PHASES, current_revision, revision_for_manual, route_values,
+  SONATA_RESPONSE_REVISION, SONATA_RESPONSE_NAMES, SONATA_DELAY_NAMES, SONATA_STEADY_SIDES, PREDICTOR_DELAY,
 )
 from openpilot.starpilot.flm.offroad_tracking import TrackingEstimate, compare_observed
 from openpilot.starpilot.saved_source import read_saved
@@ -39,7 +40,7 @@ RECORDED_ASSESSOR = analyze_latest
 MAX_TRIAL_SEGMENTS = 4096
 MAX_REFRESH_POINTS = 150_000
 ZERO = dict.fromkeys(NAMES, 0.0)
-SONATA_POOLED_NAMES = frozenset((*SONATA_CALIBRATION, *SONATA_TURN_PHASES, *SONATA_EXTENSION_NAMES))
+SONATA_POOLED_NAMES = frozenset((*SONATA_CALIBRATION, *SONATA_TURN_PHASES, *SONATA_EXTENSION_NAMES, *SONATA_RESPONSE_NAMES))
 from openpilot.starpilot.lateral.torque_settings import DOCUMENT_KEY, LEGACY_KEYS
 
 SETTINGS = tuple(
@@ -99,7 +100,7 @@ def recorded_source_contract(cp, metadata, scope, params):
   from openpilot.starpilot.flm.manual_coordinates import selected_manual
   expected_revision = revision_for_manual(selected_manual(cp, params))
   recorded_revision = metadata.get('route_revision', '')
-  if (recorded_revision in (SONATA_REVISION, SONATA_CALIBRATION_REVISION, SONATA_TURN_REVISION, SONATA_EXTENSION_REVISION)
+  if (recorded_revision in (SONATA_REVISION, SONATA_CALIBRATION_REVISION, SONATA_TURN_REVISION, SONATA_EXTENSION_REVISION, SONATA_RESPONSE_REVISION)
       and scope.controller_mode == 'sonata'):
     recorded_revision = REVISION  # Extended coordinate transport carries the same unlocked route math.
   if (recorded_revision and recorded_revision != expected_revision) or (not recorded_revision and expected_revision != REVISION):
@@ -467,6 +468,17 @@ def observed_profile_reports(assessment, root, current, scope, params, *, select
   return reports
 
 
+def _superseded_sonata_settings(names):
+  """Keep global gain and delay as fallbacks when no local correction is available."""
+  from openpilot.starpilot.flm.offroad_coordinate_policy import SONATA_SPEED_OWNED
+  names = set(names)
+  blocked = set(SONATA_SPEED_OWNED)
+  blocked.update('ff_gain_' + side for name, side in SONATA_STEADY_SIDES.items() if name in names)
+  if names.intersection(SONATA_DELAY_NAMES):
+    blocked.add(PREDICTOR_DELAY)
+  return blocked
+
+
 def recorded_recommendations(assessment, previous, report):
   """Publish original candidates independently of automatic qualification.
 
@@ -583,7 +595,8 @@ def _candidate_order(choice):
   # Prefer a direct correction when independent sections both show notchy
   # curves. Use original coverage to order the remaining choices.
   return (proposal.get('notchy_curve_quieting') is not True,
-          proposal.get('parameter', '').removeprefix('stable:') not in SONATA_TURN_PHASES, -input_coverage(cohort), -cohort['whole_windows'],
+          proposal.get('parameter', '').removeprefix('stable:') not in (*SONATA_TURN_PHASES, *SONATA_STEADY_SIDES),
+          -input_coverage(cohort), -cohort['whole_windows'],
           cohort['cohort'], group['original_context_sha256'])
 
 
@@ -939,6 +952,12 @@ def recent_findings(cache, results, display, *, automatic_calibration=False):
     origins[name] = newest[2]['completed_route']
     assessments[name] = [name, newest[2]['assessment_sha256'], newest[2]['source_sha256']]
     support.append([name, len(up), len(down), 'agreed'])
+  if current_scope.controller_mode == 'sonata':
+    owned = _superseded_sonata_settings(found)
+    for name in owned:
+      found.pop(name, None)
+    support = [entry for entry in support if entry[0] not in owned]
+    held = [entry for entry in held if entry[0] not in owned]
   rows = [found[name] for name in NAMES if name in found]
   # Suggestions a kept review showed that this review no longer shows, with why (besttest, Dec 9). A drive that was
   # reviewed in sections and then as a whole votes from the whole drive, so a section-only finding is replaced.
@@ -1021,6 +1040,8 @@ def pooled_agreement_proposals(cache, display, results, current, locked, scope, 
     if type(entry) not in (list, tuple) or len(entry) != 4:
       continue
     name, up, down, verdict = entry
+    if name == PREDICTOR_DELAY and any(point in rows for point in SONATA_DELAY_NAMES):
+      continue
     if verdict != 'agreed' or name not in rows or name in locked or min(up, down) != 0 or max(up, down) < POOLED_MIN_DRIVES:
       continue
     row, mine = rows[name], own.get(name)
@@ -1056,6 +1077,8 @@ def coordinate_guard(assessment, name, witnesses, current, scope, params):
       continue
     for cohort in group['cohorts']:
       phase_side = SONATA_TURN_PHASES.get(name)
+      if name in SONATA_STEADY_SIDES and not cohort['cohort'].endswith(':' + SONATA_STEADY_SIDES[name] + ':steady'):
+        continue
       if phase_side is not None:
         phase, side = phase_side
         if not cohort['cohort'].endswith(':' + side + (':turn_in' if phase == 'entry' else ':unwind')):
@@ -1574,8 +1597,22 @@ class OffroadWorker:
             choices.append((group, {**cohort, 'stable_profile_proof': proof}, alternative))
 
 
+    # A retired setting disqualifies the proposed change, not the original
+    # windows for checking an independent, pooled adjustment.
+    guard_choices = choices
+    if scope.controller_mode == 'sonata':
+      # Stable can also submit a multi-coordinate profile through the legacy path.
+      # Reject the entire proposal if it changes a superseded knob. Never edit
+      # a frozen training profile after it has received independent support.
+      blocked_settings = _superseded_sonata_settings(p['parameter'].removeprefix('stable:') for _, _, p in choices)
+      choices = [(g, c, p) for g, c, p in choices
+                 if not any(p['values'].get(name, current[name]) != current[name] for name in blocked_settings)]
+
     def recommendations_ready():
       recorded['recommendations'] = [r for r in recorded_recommendations(assessment, current, report) if r['parameter'] not in locked]
+      if scope.controller_mode == 'sonata':
+        blocked_settings = _superseded_sonata_settings(r['parameter'] for r in recorded['recommendations'] if r['target'] is not None)
+        recorded['recommendations'] = [r for r in recorded['recommendations'] if r['parameter'] not in blocked_settings]
       recorded['manual_locked_parameters'] = list(locked)
       if provisional_only:
         for recommendation in recorded['recommendations']:
@@ -1884,14 +1921,14 @@ class OffroadWorker:
                 report['refused_parameters'] = [name for name in NAMES if proposal['values'][name] != current[name]]
             break
       calibration_proofs = any(p.get('drive_calibration_candidates') for p in report.get('observed_profile_reports', ()))
-      if not saved and status == 'collecting' and (choices or calibration_proofs):
+      if not saved and status == 'collecting' and (guard_choices or calibration_proofs):
         # Overall review: when two or more independent drives (this one included) agree on a change and none
         # disagrees, try it automatically. It still needs the controller/encoder checks on this drive's windows,
         # and the next drive compares the same windows and rolls it back if tracking got worse.
         from openpilot.starpilot.flm.fast_tune import rate as tune_rate
 
         guards, seen_guards = [], set()
-        for group, cohort, _ in choices:
+        for group, cohort, _ in guard_choices:
           if (id(group), cohort['cohort']) not in seen_guards:
             seen_guards.add((id(group), cohort['cohort']))
             guards.append((group, cohort))

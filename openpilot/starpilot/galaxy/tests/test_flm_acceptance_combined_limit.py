@@ -123,18 +123,26 @@ class TestCombinedLimitAcceptance(unittest.TestCase):
     self.accept('ff_gain_left', .02)
     self.accept('friction_threshold_low', -.024)
     fixture = self.base.fixture.fixture
-    for name, entered in (('friction_threshold_low', -2.0), ('friction_threshold_90_mph', 1.5), ('center_response_1_mph', 1.0)):
+    for name, entered in (('friction_threshold_low', -2.0), ('friction_threshold_90_mph', 1.5), ('center_response_1_mph', 1.0),
+                          ('sonata_steady_left_35_mph', 2.), ('sonata_steady_right_65_mph', -1.), ('sonata_delay_10_mph', 5.)):
       page = fixture.page('tuning')
       index, row = next((i, row) for i, row in enumerate(page['rows']) if row.get('coordinate') == name)
       self.assertTrue(row['available'])
       intent = self.base.settings.preview(page['view'], index, 0, fixture.session, fixture.generation, value=entered)
       self.assertTrue(self.base.settings.confirm(intent['intent'], fixture.session, fixture.generation))
-      self.assertAlmostEqual(self.values()[name], entered / 100)
+      delay = name == 'sonata_delay_10_mph'
+      self.assertEqual(row['unit'], 'ms' if delay else '%')
+      self.assertAlmostEqual(self.values()[name], entered / (200 if delay else 100))
     selected = selected_manual(self.base.cp, self.base.params)
     self.assertEqual(dict(selected.values)['ff_gain_left'], .02)
     self.assertEqual(selected.locked, ())
     self.assertEqual(self.accept('center_response_85_mph', -.02)['status'], 'saved')
     self.assertEqual(self.values()['center_response_85_mph'], -.02)
+    self.assertEqual(self.accept('sonata_delay_10_mph', .015)['status'], 'saved')
+    self.assertEqual(self.accept('sonata_steady_left_35_mph', .03)['status'], 'saved')
+    self.assertEqual(self.values()['sonata_delay_10_mph'], .015)
+    self.assertEqual(self.values()['sonata_steady_left_35_mph'], .03)
+    self.assertEqual(self.values()['sonata_steady_right_65_mph'], -.01)
 
   def test_center_finding_from_a_superseded_trial_still_requires_its_confirmed_baseline(self):
     from openpilot.starpilot.flm.learned_lifecycle import encode

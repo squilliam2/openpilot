@@ -251,6 +251,7 @@ class StableRouteSelector:
             invalid.update(members)
             continue
           cs = companions['carState'].carState
+          lane, torque, roll, changing, accel = sonata_inputs.get(stamp, (2.0, 2.0, 2.0, False, None))
           # These are original observed fields; no derivative interpolation,
           # zero replacement for a consumed field, or nearest-valid metadata.
           sample = FLMSample(
@@ -276,10 +277,8 @@ class StableRouteSelector:
             float(point.commanded_torque),
             0.0 if point.emitted_torque is None else float(point.emitted_torque),
             0.0,
-            *sonata_inputs.get(stamp, (2.0, 2.0, 2.0, False))[:2],
-            sonata_roll=sonata_inputs.get(stamp, (2.0, 2.0, 2.0, False))[2],
-            a_ego=float(cs.aEgo) if self.scope.controller_mode == 'sonata' and math.isfinite(cs.aEgo) else 0.0,
-            sonata_lane_change=sonata_inputs.get(stamp, (2.0, 2.0, 2.0, False))[3],
+            lane, torque, sonata_roll=roll, a_ego=0.0 if accel is None else accel,
+            sonata_lane_change=changing, sonata_inputs_v2=accel is not None,
           )
           for key in members:
             rows[key].append(sample)

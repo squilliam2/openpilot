@@ -56,6 +56,7 @@ class FLMSample:
   sonata_roll: float = 2.0
   a_ego: float = 0.0
   sonata_lane_change: bool = False
+  sonata_inputs_v2: bool = False
 
 
 def _speed_band_label(v_ego: float) -> str:
@@ -967,7 +968,7 @@ def cadenced_runs(samples):
 
   if type(samples) not in (list, tuple) or len(samples) > 60000:
     raise ValueError('Bounded original historical samples required')
-  flags = ('lat_active', 'steering_pressed', 'saturated', 'sonata_lane_change')
+  flags = ('lat_active', 'steering_pressed', 'saturated', 'sonata_lane_change', 'sonata_inputs_v2')
   numeric = tuple(f.name for f in fields(FLMSample) if f.name not in ('route', 'segment', *flags))
   groups = []
   for sample in samples:
@@ -1318,6 +1319,60 @@ CENTER_WANDER_MIN_SPEED = 1.0
 CENTER_WANDER_WINDOW = 100  # ~10 s at the 10 Hz analysis rate (city driving rarely gives longer clean stretches)
 CENTER_WANDER_GAIN = 0.85
 CENTER_WANDER_REVERSALS = (2, 8)  # one full back-and-forth up to ~0.4 Hz: slow ping-pong, not fast chatter
+CHATTER_ERROR_THRESHOLDS = {'low': 0.16, 'mid': 0.12, 'fast': 0.09, 'highway': 0.07}
+CHATTER_OUTPUT_THRESHOLDS = {'low': 0.055, 'mid': 0.045, 'fast': 0.035, 'highway': 0.025}
+
+
+def _sonata_center_frequency(window, speed_band, *, chatter):
+  """Match the dominant frequency across independent signals on the original 10 Hz analysis grid."""
+  times = np.array([sample.t for sample in window])
+  intervals = np.diff(times)
+  if not np.all((intervals >= .05) & (intervals <= .15)):
+    return None
+  desired = np.array([sample.desired_la for sample in window])
+  if abs(float(np.mean(desired))) > .18 or any(sample.v_ego < 2 and abs(sample.steering_angle_deg) > 10 for sample in window):
+    return None
+  actual = np.array([sample.actual_la for sample in window])
+  if chatter:
+    signals = [np.array([sample.steering_angle_deg for sample in window])]
+    outputs = np.array([sample.output for sample in window])
+    if np.ptp(actual - desired) >= CHATTER_ERROR_THRESHOLDS[speed_band]:
+      signals.append(actual - desired)
+    if np.ptp(outputs) >= CHATTER_OUTPUT_THRESHOLDS[speed_band]:
+      signals.append(outputs)
+  else:
+    if np.max(np.abs(desired)) >= .35 or not (desired.min() < 0 < desired.max()):
+      return None
+    signals = [desired, actual]
+  centered = np.array(signals)
+  centered -= centered.mean(axis=1, keepdims=True)
+  trend = times - times.mean()
+  centered -= np.outer(centered @ trend / (trend @ trend), trend)
+  power = np.abs(np.fft.rfft(centered * np.hanning(len(window)))) ** 2
+  power[:, 0] = 0
+  peaks = power.argmax(axis=1)
+  peak = peaks[0]
+  frequency = float(peak / (len(window) * intervals.mean()))
+  if chatter:
+    if peak < 2 or not .6 <= frequency <= 3.5:
+      return None
+  elif not .09 <= frequency <= .45:
+    return None
+  matched = (peaks == peak) & (power[:, peak] > .32 * power.sum(axis=1))
+  if not matched[0] or not matched[1:].any():
+    return None
+  return round(frequency, 3)
+
+
+def _sonata_frequency_events(samples, events, *, chatter):
+  matched = []
+  for event in events:
+    window = samples[event['startIdx']:event['endIdx'] + 1]
+    frequency = _sonata_center_frequency(window, event['speedBand'], chatter=chatter)
+    if frequency is not None:
+      event['metrics']['frequencyHz'] = frequency
+      matched.append(event)
+  return matched
 
 
 def _center_wander_windows(samples: list[FLMSample], eligibility: list[bool], *, minimum_speed=CENTER_WANDER_MIN_SPEED) -> list[dict[str, Any]]:
@@ -1459,6 +1514,10 @@ def _current_stable_build_event_summaries(samples: list[FLMSample], *, sonata=Fa
   entry_phase = [abs(d) > 0.3 and abs(j) > 0.25 and (d * j > 0.0) for d, j in zip(desired, jerk, strict=True)]
   unwind_phase = [abs(d) > 0.25 and abs(j) > 0.2 and (d * j < 0.0) for d, j in zip(desired, jerk, strict=True)]
   steady_curve_phase = [abs(d) > STEADY_CURVE_MIN_LAT_ACCEL and abs(j) < 0.18 for d, j in zip(desired, jerk, strict=True)]
+  if sonata:
+    from openpilot.starpilot.flm.offroad_surface import steady_curve_weight
+    steady_curve_phase = [s.actual_la * s.desired_la > 0 and steady_curve_weight(s.desired_la, s.desired_jerk) >= .5
+                          for s in samples]
   saturation_phase = [
     bool(allowed and sample.saturated and (abs(sample.desired_la) > 0.3) and (abs(sample.desired_jerk) > 0.16 or abs(sample.actual_la) > 0.45))
     for sample, allowed in zip(samples, eligibility, strict=True)
@@ -1498,8 +1557,6 @@ def _current_stable_build_event_summaries(samples: list[FLMSample], *, sonata=Fa
   }
   straight_windows = []
   angle_thresholds = {'low': 0.8, 'mid': 0.55, 'fast': 0.38, 'highway': 0.28}
-  error_thresholds = {'low': 0.16, 'mid': 0.12, 'fast': 0.09, 'highway': 0.07}
-  output_thresholds = {'low': 0.055, 'mid': 0.045, 'fast': 0.035, 'highway': 0.025}
   for start_idx in range(0, max(len(samples) - 20, 1), 10):
     window = samples[start_idx : start_idx + 40]
     if len(window) < 20:
@@ -1527,19 +1584,19 @@ def _current_stable_build_event_summaries(samples: list[FLMSample], *, sonata=Fa
     error_p2p = float(np.ptp(error_series))
     output_p2p = float(np.ptp(output_series))
     angle_reversals = _current_stable_direction_reversal_count(centered_angles, max(angle_thresholds[speed_band] * 0.08, 0.025))
-    error_reversals = _current_stable_direction_reversal_count(error_series, max(error_thresholds[speed_band] * 0.08, 0.006))
-    output_reversals = _current_stable_direction_reversal_count(output_series, max(output_thresholds[speed_band] * 0.08, 0.002))
+    error_reversals = _current_stable_direction_reversal_count(error_series, max(CHATTER_ERROR_THRESHOLDS[speed_band] * 0.08, 0.006))
+    output_reversals = _current_stable_direction_reversal_count(output_series, max(CHATTER_OUTPUT_THRESHOLDS[speed_band] * 0.08, 0.002))
     angle_evidence = angle_p2p >= angle_thresholds[speed_band] and angle_reversals >= 3
-    error_evidence = error_p2p >= error_thresholds[speed_band] and error_reversals >= 3
-    output_evidence = output_p2p >= output_thresholds[speed_band] and output_reversals >= 3
+    error_evidence = error_p2p >= CHATTER_ERROR_THRESHOLDS[speed_band] and error_reversals >= 3
+    output_evidence = output_p2p >= CHATTER_OUTPUT_THRESHOLDS[speed_band] and output_reversals >= 3
     if crawl and (not output_evidence or desired_reversals > 1 or any(abs(sample.desired_la) > .14 for sample in window)):
       continue
     if angle_evidence and (error_evidence or output_evidence):
       chatter_score = min(
         1.5,
         0.3 * (angle_p2p / angle_thresholds[speed_band])
-        + 0.18 * (error_p2p / error_thresholds[speed_band])
-        + 0.18 * (output_p2p / output_thresholds[speed_band])
+        + 0.18 * (error_p2p / CHATTER_ERROR_THRESHOLDS[speed_band])
+        + 0.18 * (output_p2p / CHATTER_OUTPUT_THRESHOLDS[speed_band])
         + 0.025 * min(angle_reversals + error_reversals + output_reversals, 14),
       )
       straight_windows.append(
@@ -1599,6 +1656,14 @@ def _current_stable_build_event_summaries(samples: list[FLMSample], *, sonata=Fa
       )
   summaries: list[dict[str, Any]] = []
   straight_windows.extend(_tracking_oscillation_windows(samples, eligibility))
+  wander_windows = _center_wander_windows(samples, eligibility, minimum_speed=0.44704 if sonata else CENTER_WANDER_MIN_SPEED)
+  if sonata:
+    straight_windows = _sonata_frequency_events(samples, straight_windows, chatter=True)
+    wander_windows = _sonata_frequency_events(samples, wander_windows, chatter=False)
+    fast = np.zeros(len(samples), dtype=bool)
+    for event in straight_windows:
+      fast[event['startIdx']:event['endIdx'] + 1] = True
+    wander_windows = [event for event in wander_windows if not fast[event['startIdx']:event['endIdx'] + 1].any()]
   for bucket, mask in base_masks.items():
     events = _current_stable_group_masked_events(samples, mask, score_map[bucket])
     if events:
@@ -1607,7 +1672,6 @@ def _current_stable_build_event_summaries(samples: list[FLMSample], *, sonata=Fa
     summaries.extend(_current_stable_summaries_from_events('center_chatter', samples, straight_windows, eligibility))
   if curve_windows:
     summaries.extend(_current_stable_summaries_from_events('notchy_mid_curve', samples, curve_windows, eligibility))
-  wander_windows = _center_wander_windows(samples, eligibility, minimum_speed=0.44704 if sonata else CENTER_WANDER_MIN_SPEED)
   if wander_windows:
     summaries.extend(_current_stable_summaries_from_events('center_wander', samples, wander_windows, eligibility))
   left_errors = [abs(sample.actual_la) - abs(sample.desired_la) for sample in active_samples if sample.desired_la > 0.25]

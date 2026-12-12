@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { compile } from '../web/vendor/vue/vue.esm-browser.js'
 import { FlmPage } from '../web/js/flm.js'
 import { GalaxySettingRow } from '../web/js/galaxy-setting-row.js'
+import { SONATA_DELAY_NAMES, SONATA_STEADY_NAMES, trainingReportForDisplay } from '../web/js/flm-training-results.js'
+import { dialPercent, reviewModel } from '../web/js/flm-review.js'
 import { SURFACE_NAMES, FRICTION_NAMES, SONATA_CALIBRATION_NAMES, routeAppliedValues, offroadView, offroadCoordinateEvidence, recommendationText, PID_UNSUPPORTED, validTrainingResults, validTrackingResults, trackingView, surfaceRows, measurementText, validTrackingValues, trackingCoordinates, validTrackingPlot, trackingPlotView, sourceSeconds, tunerStatus } from '../web/js/flm-training-results.js'
 
 const coordinates = amount => SURFACE_NAMES.map((name, i) => [name, i === 0 ? amount : 0])
@@ -462,3 +464,23 @@ assert(validTrainingResults(sonataReport))
 assert.equal(offroadView(sonataReport).savedValues.sonata_predictor_delay, .04)
 assert.equal(routeAppliedValues(sonataReport).sonata_lane_bias, .04)
 assert.match(offroadCoordinateEvidence(sonataReport, 'sonata_predictor_delay', true, 'ms'), /8 ms/)
+
+const speedPoints = [...SONATA_STEADY_NAMES, ...SONATA_DELAY_NAMES]
+const response = { Saved: speedPoints.map(name => [name, .02]), Actual: speedPoints.map(name => [name, -.01]) }
+sonataReport.current.details['Sonata speed response'] = response
+sonataReport.current.details['Recorded coordinate recommendations'] = speedPoints.map(name => [name, .02, .03, 6, 'recorded_provisional_suggestion'])
+assert(validTrainingResults(sonataReport))
+const review = reviewModel(offroadView(sonataReport))
+assert.deepEqual(review.manualGroups.map(group => group.id), ['sonata-steady-left', 'sonata-steady-right', 'sonata-delay'])
+assert.equal(review.manual.length, 19)
+assert.equal(dialPercent(offroadView(sonataReport).savedValues.sonata_delay_15_mph, 'sonata_delay_15_mph'), '4 ms')
+assert.equal(dialPercent(routeAppliedValues(sonataReport).sonata_steady_left_90_mph, 'sonata_steady_left_90_mph'), '-1%')
+assert.match(offroadCoordinateEvidence(sonataReport, 'sonata_delay_10_mph'), /suggested \+6 ms/)
+for (const [index, value] of [[0, .061], [18, .101]]) {
+  const bad = structuredClone(sonataReport)
+  bad.current.details['Sonata speed response'].Saved[index][1] = value
+  assert(!validTrainingResults(bad))
+  const shown = trainingReportForDisplay(bad)
+  assert.deepEqual(shown.omitted, ['Sonata speed response'])
+  assert.equal(offroadView(shown.report).suggestions.length, 19)
+}

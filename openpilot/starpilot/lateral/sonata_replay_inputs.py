@@ -55,14 +55,15 @@ def recorded(values):
   return None
 
 
-# A v1 recording has no lane-change state: a turn signal above openpilot's lane-change speed stands in for it.
+# A v1 signal can exclude a possible maneuver, but cannot prove a model lane change.
 LANE_CHANGE_MIN_SPEED = 20 * 0.44704
 
 
 def align_original_inputs(events, permitted, *, extended=False):
   """Join only a unique controlsState inside its actual publication bracket.
 
-  extended adds the recorded road roll (2.0 when absent) and the lane-change state to each match."""
+  Extended matches carry roll, the maneuver exclusion flag and the v2 acceleration.
+  None for acceleration means both v2 channels are absent."""
   from bisect import bisect_left, bisect_right
   stamps = sorted(int(e.logMonoTime) for e in events if e.which() == 'controlsState')
   matches = {}
@@ -93,13 +94,17 @@ def align_original_inputs(events, permitted, *, extended=False):
         numbers[str(field.name)] = float(field.number)
       if field.name in FIELDS and field.which() == 'text':
         try:
-          _, torque, center, _, left, right, _, lane_change = unpack_all(str(field.text))
+          raw = str(field.text)
+          if len(raw) != (44 if field.name == FIELD else 36) or stamp in matches:
+            matches.pop(stamp, None)
+            break
+          _, torque, center, _, left, right, accel, lane_change = unpack_all(raw)
         except ValueError:
           break
         matches[stamp] = 2.0 if center is None else center, 2.0 if torque is None else torque
         if extended:
           numbers['_lane_change'] = lane_change if field.name == FIELD else (left or right)
-          numbers['_v1'] = field.name != FIELD
+          numbers['_accel'] = accel if field.name == FIELD else None
           matches[stamp] = matches[stamp] + (numbers,)
         if not extended:
           break
@@ -107,6 +112,6 @@ def align_original_inputs(events, permitted, *, extended=False):
       center, torque, numbers = matches[stamp]
       roll = numbers.get('roll', 2.0)
       roll = roll if math.isfinite(roll) and abs(roll) < 1.0 else 2.0
-      lane_change = bool(numbers['_lane_change']) and (not numbers['_v1'] or numbers.get('vEgo', 0.0) >= LANE_CHANGE_MIN_SPEED)
-      matches[stamp] = center, torque, roll, lane_change
+      lane_change = bool(numbers['_lane_change']) and (numbers['_accel'] is not None or numbers.get('vEgo', 0.0) >= LANE_CHANGE_MIN_SPEED)
+      matches[stamp] = center, torque, roll, lane_change, numbers['_accel']
   return matches

@@ -15,7 +15,7 @@ from openpilot.starpilot.flm.manual_coordinates import ManualCoordinates, Manual
 from openpilot.starpilot.flm.offroad_surface import (
   ACCEL_COUPLING, LANE_BIAS, LANE_CHANGE_GAIN, ROLL_GAIN, ROUTE_FIELD_SETS, ROUTE_MANIFEST_SHA256, ROUTE_NAMES, SONATA_EXTENSION,
   SONATA_EXTENSION_NAMES, SONATA_EXTENSION_REVISION, SONATA_INTEGRAL_NAMES, SONATA_LANE_BIAS_NAMES, SONATA_LEAD_NAMES,
-  SONATA_TURN_ROUTE_NAMES, SONATA_UNITS, SonataExtension, UNWIND_RELEASE, compact_route_values, replay_source, route_bounds,
+  SONATA_TURN_ROUTE_NAMES, SONATA_EXTENSION_ROUTE_NAMES, SONATA_UNITS, SonataExtension, UNWIND_RELEASE, compact_route_values, replay_source, route_bounds,
 )
 from openpilot.starpilot.flm.offroad_stable_policy import FLMSample, classify_current_stable, lane_change_mask
 from openpilot.starpilot.flm.tests.test_combined_limit import OWNER_TUNE
@@ -29,12 +29,12 @@ ZERO = dict.fromkeys(ROUTE_NAMES, 0.0)
 
 def test_eighteen_new_coordinates_extend_the_route_profile_last():
   assert len(SONATA_EXTENSION_NAMES) == 18
-  assert ROUTE_NAMES[-18:] == SONATA_EXTENSION_NAMES and ROUTE_FIELD_SETS[-2] == SONATA_TURN_ROUTE_NAMES
+  assert SONATA_EXTENSION_ROUTE_NAMES[-18:] == SONATA_EXTENSION_NAMES and ROUTE_FIELD_SETS[-3] == SONATA_TURN_ROUTE_NAMES
   assert all(route_bounds(name) == (-.25, .25) for name in SONATA_EXTENSION_NAMES)
   assert SONATA_UNITS[SONATA_LEAD_NAMES[0]] == (200.0, 'ms') and SONATA_UNITS[SONATA_LANE_BIAS_NAMES[0]] == (40.0, 'cm')
   # A tune with every new value at zero still saves in the older, shorter form.
   assert tuple(compact_route_values(dict(ZERO, sonata_entry_left_20_mph=.01))) == SONATA_TURN_ROUTE_NAMES
-  assert tuple(compact_route_values(dict(ZERO, **{ROLL_GAIN: .01}))) == ROUTE_NAMES
+  assert tuple(compact_route_values(dict(ZERO, **{ROLL_GAIN: .01}))) == SONATA_EXTENSION_ROUTE_NAMES
 
 
 def test_zero_extension_keeps_revision_and_profile_identity_and_needs_the_sonata():
@@ -151,9 +151,10 @@ def test_v2_inputs_round_trip_and_v1_recordings_still_read():
 
 
 def sample(t, **kw):
-  base = dict(route='r', segment=0, t=t, v_ego=20.0, lat_active=True, steering_pressed=False, saturated=False, actual_la=0.0,
-              desired_la=0.0, desired_jerk=0.0, error=0.0, error_rate=0.0, p=0.0, i=0.0, d=0.0, f=0.0, output=0.0,
-              steering_angle_deg=0.0, steering_torque=0.0, cmd_torque=0.0, out_torque=0.0, roll_deg=0.0)
+  base = {'route': 'r', 'segment': 0, 't': t, 'v_ego': 20.0, 'lat_active': True, 'steering_pressed': False, 'saturated': False,
+          'actual_la': 0.0, 'desired_la': 0.0, 'desired_jerk': 0.0, 'error': 0.0, 'error_rate': 0.0, 'p': 0.0, 'i': 0.0, 'd': 0.0,
+          'f': 0.0, 'output': 0.0, 'steering_angle_deg': 0.0, 'steering_torque': 0.0, 'cmd_torque': 0.0, 'out_torque': 0.0, 'roll_deg': 0.0}
+  base['sonata_inputs_v2'] = True
   base.update(kw)
   return FLMSample(**base)
 
@@ -229,6 +230,13 @@ def test_release_fit_needs_the_integral_to_explain_the_exit_overshoot():
 def test_accel_fit_uses_the_slope_not_the_mean():
   rows = [sample(i * .01, desired_la=.8, a_ego=math.sin(i * .05), actual_la=.8 * (1 + .05 * math.sin(i * .05))) for i in range(300)]
   assert fit.accel_target(rows) == pytest.approx(-.05, abs=.002)
+  for row in rows:
+    row.sonata_inputs_v2 = False
+  assert fit.accel_target(rows) is None
+  for row in rows:
+    row.sonata_lane_change = True
+    row.actual_la = .6
+  assert fit.lane_change_target(rows, 0.) is None
   rows = [sample(i * .01, desired_la=.8, a_ego=math.sin(i * .05), actual_la=.8 * .9) for i in range(300)]
   assert fit.accel_target(rows) is None
 

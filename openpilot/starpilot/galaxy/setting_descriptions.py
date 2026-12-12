@@ -6,6 +6,7 @@ This presentation catalog supplies the purpose before any genuine prerequisite.
 from openpilot.starpilot.flm.offroad_surface import (
   SONATA_CENTER_MPH, SONATA_CENTER_NAMES, SONATA_FRICTION_NAMES, SONATA_INTEGRAL_MPH, SONATA_INTEGRAL_NAMES, SONATA_LANE_BIAS_MPH,
   SONATA_LANE_BIAS_NAMES, SONATA_LEAD_MPH, SONATA_LEAD_NAMES, SONATA_TURN_CURVES, SONATA_TURN_MPH,
+  SONATA_DELAY_MPH, SONATA_DELAY_NAMES, SONATA_STEADY_CURVES, SONATA_STEADY_MPH,
 )
 from openpilot.starpilot.ui.long_profile_feature import CATEGORY_HELP, VALUE_HELP
 from openpilot.starpilot.ui.feature_settings_state import SLC_OFFSET_KEYS
@@ -414,23 +415,35 @@ FLM_DESCRIPTIONS.update({
 })
 FLM_DESCRIPTIONS.update({
   'sonata_roll_gain': 'Adds to the compensation for a road that slopes to one side. Positive compensates more. Zero keeps the original compensation.',
-  'sonata_lane_change_gain': 'Scales steering while the car is changing lanes. Positive steers more firmly across the lane line. Zero keeps the original steering.',
+  'sonata_lane_change_gain': 'Scales steering during a lane change. Positive steers more firmly across the lane line. Zero keeps the original steering.',
   'sonata_unwind_release': 'Changes how fast held steering correction is let go as a curve opens. Positive releases faster. Zero keeps the original rate.',
   'sonata_accel_coupling': 'Scales curve steering per m/s² of braking or acceleration. Positive adds steering while accelerating and reduces it while braking.',
 })
 FLM_DESCRIPTIONS.update({
-  name: f'Starts steering into and out of curves earlier around {speed} mph. Negative starts later. The adjustment blends between speeds.'
+  name: ('Adjusts curve timing as the low-speed predictor fades above 20 mph. Positive starts earlier. Negative starts later.'
+         if speed == 20 else f'Adjusts curve timing around {speed} mph. Positive starts earlier. Negative starts later.')
   for name, speed in zip(SONATA_LEAD_NAMES, SONATA_LEAD_MPH, strict=True)
 })
 FLM_DESCRIPTIONS.update({
-  name: (f'Adds to the lane bias correction around {speed} mph. Positive nudges right and negative nudges left on straights '
+  name: (f'Adds to the lane bias correction around {speed} mph. Positive nudges right and negative nudges left on straights ' +
          'with two reliable lane lines. The adjustment blends between speeds.')
   for name, speed in zip(SONATA_LANE_BIAS_NAMES, SONATA_LANE_BIAS_MPH, strict=True)
 })
 FLM_DESCRIPTIONS.update({
-  name: (f'Scales how fast a lingering steering error is closed around {speed} mph. Positive closes it faster; negative '
-         'reduces overshoot. The adjustment blends between speeds.')
+  name: (f'Adjusts how quickly steering corrects a persistent error around {speed} mph. Positive speeds up the correction. ' +
+         'Negative slows it down. The adjustment blends between speeds.')
   for name, speed in zip(SONATA_INTEGRAL_NAMES, SONATA_INTEGRAL_MPH, strict=True)
+})
+FLM_DESCRIPTIONS.update({
+  name: (f'Adjusts sustained steering in {side} curves around {speed} mph. Higher adds feedforward while holding the curve. ' +
+         'Lower reduces it. The adjustment blends between speeds.')
+  for side, names in SONATA_STEADY_CURVES.items()
+  for name, speed in zip(names, SONATA_STEADY_MPH, strict=True)
+})
+FLM_DESCRIPTIONS.update({
+  name: (f'Offsets the predictor delay around {speed} mph in milliseconds. Higher compensates for slower steering response. ' +
+         'Lower compensates for faster response. Zero keeps the current delay schedule.')
+  for name, speed in zip(SONATA_DELAY_NAMES, SONATA_DELAY_MPH, strict=True)
 })
 
 

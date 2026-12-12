@@ -1189,7 +1189,7 @@ The panda torque limits and STEER_MAX are unchanged; the command is still clippe
 | Setting | What it changes | What Auto Learn measures (and what it leaves to other settings) |
 | --- | --- | --- |
 | Road tilt compensation (±25%) | Scales the existing road-roll feedforward | The share of the recorded road roll the integral still holds on straights. A constant offset is the regression intercept, not tilt |
-| Lane change steering (±25%) | Feedforward while the model is changing lanes | The response ratio inside lane changes. Lane changes (plus 0.5 s before, 1.5 s after) are now left out of every other Sonata learner |
+| Lane change steering (±25%) | Feedforward while the model is changing lanes | The response ratio during recorded model lane changes. The Sonata event classifier excludes the maneuver and buffers 0.5 s before and 1.5 s after |
 | Curve lead by speed, 20-80 mph (±50 ms) | Extra setpoint lead on curve entry and exit | A time shift of the response whose size is right (0.85-1.15). A size error stays with the turn entry/exit points; below the predictor's speeds the predictor delay owns timing |
 | Curve exit integral release (±50%) | The 2 m/s³ integral release rate on curve exit | Exit overshoot the remaining integral explains. Feedforward overshoot stays with the curve exit points |
 | Braking and acceleration effect (±10%/(m/s²), ±2.5 m/s²) | Scales feedforward with longitudinal acceleration | The slope of the steady-curve response ratio against acceleration. Its mean stays with the curve gain |
@@ -1200,9 +1200,32 @@ A window whose turn symptom the lead or release fit explains no longer also vote
 the integral fit explains no longer votes understeer/oversteer. Votes go through the same three-window agreement,
 native replay check and next-drive rollback as the other Sonata calibration settings.
 
-Recording: the device now records `sonata_inputs_v2` (adds longitudinal acceleration and the lane-change state) in
-place of v1; v1 recordings still replay, as zero acceleration, with a turn signal above 20 mph standing in for a lane
-change. Road roll for learning comes from the recorded replay inputs (the learning samples used 0 before).
+The device records longitudinal acceleration and model lane-change state in `sonata_inputs_v2`.
+Older v1 recordings still replay. A signal at 20 mph or above in a v1 recording can exclude a possible maneuver.
+Only v2 samples can train lane-change gain or acceleration coupling. Both fits use the same inputs as controller replay.
 
 Tests: flm/tests/test_sonata_extension.py (29) and galaxy/tests/test_flm_sonata_extension.mjs fail on the previous build and
 pass now.
+
+## Dec 11 follow-up on curve hold, timing and oscillations
+
+Galaxy adds 19 Sonata settings under Your tune. Each starts at zero. Older profiles retain their original field order,
+saved values and format until a new setting is used. The extended recording uses `route-sonata-response-v1`.
+
+* Left and right steady curves each have points at 1, 5, 10, 20, 35, 50, 65 and 90 mph. A point changes sustained
+  feedforward by up to six percentage points. The effect fades out at low lateral demand and during entry and exit.
+  At crawl speed, demand can be too small to activate the setting. The last point holds above 90 mph.
+* A measured response delay can offset the existing predictor by up to 20 ms at 10, 15 and 20 mph. The combined
+  delay adjustment stays within 50 ms. The offsets fade out on straight requests, at 8.5 mph and below, and before
+  curve lead becomes active. A new global delay proposal needs agreement from crawl speeds and at least two higher
+  bands. A local proposal takes precedence when both are available.
+* Slow wander (0.09–0.45 Hz) and faster chatter (0.6–3.5 Hz) require corroborating signal frequencies. They guide
+  the existing center settings. There is no separate frequency gain.
+
+The 25% route feedforward and threshold checks remain in use. This percentage applies to those stages. Other
+controller terms can also affect the final steering command.
+
+The nominal closed-loop simulation repeatedly saturated the baseline at 1 and 5 mph. A timing change at 5 mph could
+send the simulated command to the opposite limit. For that reason this version omits dedicated 1 and 5 mph delay
+sliders. In the revised sweep, changing local delay left the simulated commands identical at 1, 5 and 8.5 mph.
+The simulation uses an approximate steering model. The result does not establish on-road tracking performance.

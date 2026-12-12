@@ -11,7 +11,8 @@ from openpilot.starpilot.flm.fast_tune import FAST, NORMAL
 from openpilot.starpilot.flm.manual_coordinates import ManualCoordinates, ManualEffects
 from openpilot.starpilot.flm.offroad_stable_bridge import independent_profile_support
 from openpilot.starpilot.flm.offroad_surface import (
-  HIGHWAY_MIDPOINT, HIGHWAY_WIDTH, LANE_BIAS, PREDICTOR_DELAY, ROUTE_NAMES, ROUTE_MANIFEST_SHA256, replay_source,
+  HIGHWAY_MIDPOINT, HIGHWAY_WIDTH, LANE_BIAS, PREDICTOR_DELAY, ROUTE_NAMES, ROUTE_MANIFEST_SHA256,
+  SONATA_DELAY_NAMES, SONATA_DELAY_SPEEDS, replay_source,
 )
 from openpilot.starpilot.flm.sonata_calibration_fit import delay_target, lane_target, original_observations
 from openpilot.starpilot.lateral.sonata_replay_inputs import pack, unpack
@@ -22,8 +23,8 @@ from openpilot.starpilot.lateral.sonata_shaping import plant_parameters
 from openpilot.starpilot.lateral.tests.test_sonata_predictor import controller
 
 
-def simulated_eps(dead_time_offset_ms, lane_offset=.24):
-  speed, dt = 3.2, .01
+def simulated_eps(dead_time_offset_ms, lane_offset=.24, *, speed=3.2):
+  dt = .01
   fast, fast_tau, slow, slow_tau, base_delay = plant_parameters(speed)
   time = np.arange(750) * dt
   torque = .32 * np.sin(time * 5) + .12 * np.sin(time * 11)
@@ -70,7 +71,7 @@ def test_all_four_can_make_independent_automatic_candidates(monkeypatch, tune_ra
   monkeypatch.setattr(policy, 'tune_rate', lambda: tune_rate)
   previous = dict.fromkeys(ROUTE_NAMES, 0.0)
   def candidates(prefix):
-    windows = {prefix + str(i): simulated_eps(35) for i in range(3)}
+    windows = {prefix + str(index): simulated_eps(35, speed=speed) for index, speed in enumerate((3.2, *SONATA_DELAY_SPEEDS[:2]))}
     straight_votes = [(name, {'bucket': 'center_wander', 'direction': 'center', 'severity': 1.0, 'speed_mps': speed})
                       for name, speed in zip(windows, (20.0, 20.1, 24.0), strict=True)]
     width_votes = [(name, dict(row, bucket='center_chatter') if row['speed_mps'] < 22 else row) for name, row in straight_votes]
@@ -90,7 +91,71 @@ def test_all_four_can_make_independent_automatic_candidates(monkeypatch, tune_ra
     assert not independent_profile_support(a, None, previous)
 
 
-@pytest.mark.parametrize(('name', 'speed'), [(PREDICTOR_DELAY, 3.2), (LANE_BIAS, 13.0), (HIGHWAY_MIDPOINT, 22.0), (HIGHWAY_WIDTH, 24.0)])
+@pytest.mark.parametrize(('name', 'speed'), zip(SONATA_DELAY_NAMES, SONATA_DELAY_SPEEDS, strict=True))
+@pytest.mark.parametrize('tune_rate', [FAST, NORMAL])
+def test_predictor_learns_a_local_delay_from_independent_original_windows(monkeypatch, name, speed, tune_rate):
+  monkeypatch.setattr(policy, 'tune_rate', lambda: tune_rate)
+  previous = dict.fromkeys(ROUTE_NAMES, 0.0) | {PREDICTOR_DELAY: .05, name: .025}
+
+  def candidates(prefix, target_ms):
+    windows = {prefix + str(index): simulated_eps(target_ms, 0., speed=speed) for index in range(tune_rate.min_windows)}
+    observations = original_observations(windows, windows, previous)
+    return policy.coordinate_candidates(observations, previous, sonata=True)
+
+  train, = candidates('train', 35)
+  check, = candidates('check', 35)
+  assert train['parameter'] == 'stable:' + name
+  assert train['delta'] == pytest.approx(tune_rate.vote_strength)
+  assert train['values'][PREDICTOR_DELAY] == previous[PREDICTOR_DELAY]
+  assert independent_profile_support(train, check, previous)
+  opposite, = candidates('opposite', -10)
+  assert not independent_profile_support(train, opposite, previous)
+  assert candidates('matched', 15) == []
+
+
+def test_predictor_uses_interpolated_delay_and_separates_contradictory_speed_bands():
+  previous = dict.fromkeys(ROUTE_NAMES, 0.) | {PREDICTOR_DELAY: .05, SONATA_DELAY_NAMES[1]: .1}
+  midpoint = (SONATA_DELAY_SPEEDS[1] + SONATA_DELAY_SPEEDS[2]) / 2
+  windows = {'matched': simulated_eps(20, 0., speed=midpoint), 'too_fast': simulated_eps(40, 0., speed=30.)}
+  assert not original_observations(windows, windows, previous)
+  windows = {'shorter': simulated_eps(-10, 0., speed=SONATA_DELAY_SPEEDS[1]),
+             'longer': simulated_eps(30, 0., speed=SONATA_DELAY_SPEEDS[2])}
+  observations = dict(original_observations(windows, windows, dict.fromkeys(ROUTE_NAMES, 0.)))
+  assert observations['shorter']['bucket'] == SONATA_DELAY_NAMES[1]
+  assert observations['shorter']['calibration_delta'] < 0
+  assert observations['longer']['bucket'] == SONATA_DELAY_NAMES[2]
+  assert observations['longer']['calibration_delta'] > 0
+
+
+@pytest.mark.parametrize(('field', 'value'), [('sonata_lane_change', True), ('steering_pressed', True), ('lat_active', False), ('saturated', True)])
+def test_predictor_rejects_contaminated_windows(field, value):
+  rows = {'curve': simulated_eps(30, 0., speed=SONATA_DELAY_SPEEDS[2])}
+  assert original_observations(rows, rows, dict.fromkeys(ROUTE_NAMES, 0.))
+  setattr(rows['curve'][100], field, value)
+  assert not original_observations(rows, rows, dict.fromkeys(ROUTE_NAMES, 0.))
+
+
+def test_delay_training_does_not_stack_global_and_local_votes_from_overlapping_batches():
+  previous = dict.fromkeys(ROUTE_NAMES, 0.)
+  windows = {str(index): simulated_eps(30, 0., speed=speed) for index, speed in enumerate(
+    (SONATA_DELAY_SPEEDS[1],) * 3 + (SONATA_DELAY_SPEEDS[2],) * 3
+  )}
+  local_only = original_observations(windows, windows, previous)
+  assert {row['bucket'] for _, row in local_only} == set(SONATA_DELAY_NAMES[1:])
+  windows['crawl'] = simulated_eps(30, 0., speed=3.2)
+  assert not original_observations(['crawl'], windows, previous)
+  broad = original_observations(windows, windows, previous)
+  assert {row['bucket'] for _, row in broad} == {PREDICTOR_DELAY}
+  local = original_observations(tuple(windows)[:3], windows, previous)
+  candidate, = policy.coordinate_candidates(broad + local, previous, sonata=True)
+  assert candidate['parameter'] == 'stable:' + SONATA_DELAY_NAMES[1]
+  assert candidate['values'][PREDICTOR_DELAY] == 0.
+  windows['matched'] = simulated_eps(0, 0., speed=SONATA_DELAY_SPEEDS[0])
+  assert all(row['bucket'] != PREDICTOR_DELAY for _, row in original_observations(windows, windows, previous))
+
+
+@pytest.mark.parametrize(('name', 'speed'), [(PREDICTOR_DELAY, 3.2), (LANE_BIAS, 13.0), (HIGHWAY_MIDPOINT, 22.0), (HIGHWAY_WIDTH, 24.0),
+                                            (SONATA_DELAY_NAMES[1], SONATA_DELAY_SPEEDS[1])])
 def test_selected_sonata_replay_matches_original_and_each_trial_changes_commands(name, speed):
   actual, vm = controller()
   replay, replay_vm = controller()
@@ -200,3 +265,9 @@ def test_original_lane_and_predictor_metadata_join_only_the_same_controls_tick()
   assert align_original_inputs([previous, tick, feedback], lambda: True) == {tick.logMonoTime: (.24, -.35)}
   assert align_original_inputs([previous, feedback], lambda: True) == {}
   assert align_original_inputs([tick, tick, feedback], lambda: True) == {}
+  for field, raw, expected in (
+    ('sonata_inputs_v1', pack(0., -.35, .24, False, True, False), None),
+    ('sonata_inputs_v2', pack(0., -.35, .24, False, True, False, -1.7, True), -1.7),
+  ):
+    evidence.replayInputs = [{'name': 'vEgo', 'number': 22.}, {'name': field, 'text': raw}]
+    assert align_original_inputs([tick, feedback], lambda: True, extended=True) == {tick.logMonoTime: (.24, -.35, 2., True, expected)}

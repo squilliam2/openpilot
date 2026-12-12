@@ -153,7 +153,7 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     # candidate at the same fade position as the actual controller.
     weight = self.calibration_weight
     predictor_ms, lane_cm, midpoint_mph, width_mph = (
-      tuple(value * weight for value in sonata_calibration(parent)) if weight else (0.0,) * 4
+      tuple(value * weight for value in sonata_calibration(parent, cs.vEgo, curvature)) if weight else (0.0,) * 4
     )
     # Every extension term is skipped at exactly zero, so a zero tune runs the original arithmetic.
     extension = sonata_extension(parent) if weight else None

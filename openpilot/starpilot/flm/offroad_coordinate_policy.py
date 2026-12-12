@@ -8,6 +8,7 @@ from openpilot.starpilot.flm.fast_tune import rate as tune_rate
 from openpilot.starpilot.flm.offroad_surface import (
   HIGHWAY_MIDPOINT, HIGHWAY_WIDTH, LANE_BIAS, PREDICTOR_DELAY, SONATA_CALIBRATION, SONATA_EXTENSION, SONATA_EXTENSION_NAMES,
   SONATA_CENTER_NAMES, SONATA_CENTER_SPEEDS, SONATA_FRICTION_NAMES, SONATA_FRICTION_SPEEDS,
+  SONATA_STEADY_CURVES, SONATA_RESPONSE_NAMES, SONATA_DELAY_NAMES,
   SONATA_TURN_CURVES, SONATA_TURN_NAMES, SONATA_TURN_PHASES, SONATA_TURN_SPEEDS, route_bounds, route_values,
 )
 
@@ -69,7 +70,7 @@ def _all_symptom_steps(summary, previous, *, sonata=False):
     return {}
   strength = tune_rate().vote_strength * min(severity, 1.2)
   steps = {}
-  if sonata and (bucket in (PREDICTOR_DELAY, LANE_BIAS) or bucket in SONATA_EXTENSION):
+  if sonata and (bucket in (PREDICTOR_DELAY, LANE_BIAS, *SONATA_DELAY_NAMES) or bucket in SONATA_EXTENSION):
     measured = summary.get('calibration_delta')
     if type(measured) in (float, int) and math.isfinite(measured) and measured:
       return {bucket: math.copysign(min(abs(measured), strength), measured)}
@@ -108,7 +109,11 @@ def _all_symptom_steps(summary, previous, *, sonata=False):
   if side not in ('left', 'right'):
     return steps
   if bucket in ('understeer', 'oversteer'):
-    steps['ff_gain_' + side] = strength * (1 if bucket == 'understeer' else -1)
+    name = 'ff_gain_' + side
+    if sonata:
+      index = min(range(len(SONATA_TURN_SPEEDS)), key=lambda i: abs(SONATA_TURN_SPEEDS[i] - speed))
+      name = SONATA_STEADY_CURVES[side][index]
+    steps[name] = strength * (1 if bucket == 'understeer' else -1)
   if bucket in ('late_turn_in', 'early_turn_in', 'low_speed_unwillingness'):
     increase = 1 if bucket != 'early_turn_in' else -1
     steps['turn_in_threshold_reduction_' + side] = strength * increase
@@ -186,7 +191,9 @@ def coordinate_candidates(observations, previous, *, offsets=None, sonata=False)
         midpoint = SONATA_CENTER_TAPER_SPEED + previous[HIGHWAY_MIDPOINT] * SONATA_CALIBRATION[HIGHWAY_MIDPOINT][0] * .44704
         transition_sides.setdefault(name, {}).setdefault(window, set()).add(summary['speed_mps'] > midpoint)
   candidates = []
-  for name in ((*SONATA_CALIBRATION, *SONATA_TURN_NAMES, *SONATA_EXTENSION_NAMES, *SONATA_CENTER_NAMES, *SONATA_FRICTION_NAMES, *NAMES)
+  if sonata and any(name in votes for name in SONATA_DELAY_NAMES):
+    votes.pop(PREDICTOR_DELAY, None)
+  for name in ((*SONATA_CALIBRATION, *SONATA_RESPONSE_NAMES, *SONATA_TURN_NAMES, *SONATA_EXTENSION_NAMES, *SONATA_CENTER_NAMES, *SONATA_FRICTION_NAMES, *NAMES)
                if sonata else NAMES):
     windows = votes.get(name, {})
     all_steps = [step for steps in windows.values() for step in steps]
@@ -199,6 +206,11 @@ def coordinate_candidates(observations, previous, *, offsets=None, sonata=False)
         continue
     step = median(median(steps) for steps in windows.values())
     low, high = route_bounds(name)
+    if name in SONATA_DELAY_NAMES:
+      low, high = max(low, -.25 - previous[PREDICTOR_DELAY]), min(high, .25 - previous[PREDICTOR_DELAY])
+    elif name == PREDICTOR_DELAY:
+      low = max(low, -.25 - min(previous[point] for point in SONATA_DELAY_NAMES))
+      high = min(high, .25 - max(previous[point] for point in SONATA_DELAY_NAMES))
     target = round(max(low, min(high, previous[name] + max(-max_step, min(max_step, step)))), 12)
     if target == previous[name]:
       continue
@@ -217,7 +229,7 @@ def coordinate_candidates(observations, previous, *, offsets=None, sonata=False)
         changed[other] = other_target
         applied_offsets[other] = other_target - previous[other]
     speed_coordinate = (name in SONATA_CENTER_NAMES or name in SONATA_FRICTION_NAMES or name in SONATA_CALIBRATION
-                        or name in SONATA_TURN_PHASES or name in SONATA_EXTENSION)
+                        or name in SONATA_TURN_PHASES or name in SONATA_EXTENSION or name in SONATA_RESPONSE_NAMES)
     candidates.append({
       **({'offsets': applied_offsets} if applied_offsets else {}),
       'values': changed,

@@ -18,6 +18,7 @@ REVISION = 'route-reference-relative-v3'
 SONATA_REVISION = 'route-sonata-speed-v1'
 SONATA_CALIBRATION_REVISION = 'route-sonata-calibration-v1'
 SONATA_TURN_REVISION = 'route-sonata-turn-speed-v1'
+SONATA_RESPONSE_REVISION = 'route-sonata-response-v1'
 CURVE_NAMES = ('friction_threshold_crawl', 'friction_threshold_low', 'friction_threshold_mid', 'friction_threshold_fast', 'friction_threshold_highway')
 CURVE_SPEEDS = (0.0, 5.0, 10.0, 15.0, 25.0)
 BASE_ROUTE_NAMES = NAMES + CURVE_NAMES
@@ -73,15 +74,47 @@ SONATA_EXTENSION = {
   LANE_CHANGE_GAIN: (100.0, '%'),
   UNWIND_RELEASE: (200.0, '%'),
   ACCEL_COUPLING: (40.0, '%/(m/s²)'),
-  **{name: (200.0, 'ms') for name in SONATA_LEAD_NAMES},
-  **{name: (40.0, 'cm') for name in SONATA_LANE_BIAS_NAMES},
-  **{name: (200.0, '%') for name in SONATA_INTEGRAL_NAMES},
+  **dict.fromkeys(SONATA_LEAD_NAMES, (200.0, 'ms')),
+  **dict.fromkeys(SONATA_LANE_BIAS_NAMES, (40.0, 'cm')),
+  **dict.fromkeys(SONATA_INTEGRAL_NAMES, (200.0, '%')),
 }
 SONATA_EXTENSION_NAMES = tuple(SONATA_EXTENSION)
-# Every Sonata coordinate with a physical display unit, for sliders and messages.
-SONATA_UNITS = {**SONATA_CALIBRATION, **SONATA_EXTENSION}
-ROUTE_NAMES = SONATA_TURN_ROUTE_NAMES + SONATA_EXTENSION_NAMES
-ROUTE_FIELD_SETS = (BASE_ROUTE_NAMES, SONATA_SPEED_ROUTE_NAMES, SONATA_CALIBRATION_ROUTE_NAMES, SONATA_TURN_ROUTE_NAMES, ROUTE_NAMES)
+SONATA_EXTENSION_ROUTE_NAMES = SONATA_TURN_ROUTE_NAMES + SONATA_EXTENSION_NAMES
+SONATA_STEADY_MPH = SONATA_TURN_MPH
+SONATA_STEADY_CURVES = {
+  side: tuple(f'sonata_steady_{side}_{speed}_mph' for speed in SONATA_STEADY_MPH)
+  for side in ('left', 'right')
+}
+SONATA_STEADY_SIDES = {name: side for side, curve in SONATA_STEADY_CURVES.items() for name in curve}
+SONATA_STEADY_NAMES = tuple(SONATA_STEADY_SIDES)
+SONATA_STEADY_LIMIT = .06
+SONATA_DELAY_MPH = (10, 15, 20)
+SONATA_DELAY_SPEEDS = tuple(speed * .44704 for speed in SONATA_DELAY_MPH)
+SONATA_DELAY_NAMES = tuple(f'sonata_delay_{speed}_mph' for speed in SONATA_DELAY_MPH)
+SONATA_DELAY_SCALE = 200.
+SONATA_DELAY_LIMIT = .1
+SONATA_UNITS = SONATA_CALIBRATION | SONATA_EXTENSION | dict.fromkeys(SONATA_DELAY_NAMES, (SONATA_DELAY_SCALE, 'ms'))
+SONATA_RESPONSE_NAMES = SONATA_STEADY_NAMES + SONATA_DELAY_NAMES
+ROUTE_NAMES = SONATA_EXTENSION_ROUTE_NAMES + SONATA_RESPONSE_NAMES
+ROUTE_FIELD_SETS = (BASE_ROUTE_NAMES, SONATA_SPEED_ROUTE_NAMES, SONATA_CALIBRATION_ROUTE_NAMES, SONATA_TURN_ROUTE_NAMES,
+                    SONATA_EXTENSION_ROUTE_NAMES, ROUTE_NAMES)
+
+
+def timing_weights(speed):
+  """Keep local EPS delay and curve lead disjoint across the predictor handoff."""
+  from openpilot.starpilot.lateral.sonata_shaping import predictor_weight
+  weight = predictor_weight(speed)
+  # Do not extrapolate the first timing trim into crawl-speed steering.
+  delay = min(1.0, max(0.0, (weight - .02) / .005), max(0.0, (speed / .44704 - 8.5) / 1.5))
+  lead = min(1.0, max(0.0, (.02 - weight) / .01))
+  return delay * delay * (3 - 2 * delay), lead * lead * (3 - 2 * lead)
+
+
+def steady_curve_weight(setpoint, jerk):
+  """Fade in after center corrections end and out before entry or unwind."""
+  demand = min(1.0, max(0.0, (abs(setpoint) - .35) / .15))
+  stable = min(1.0, max(0.0, (.18 - abs(jerk)) / .10))
+  return demand * demand * (3 - 2 * demand) * stable * stable * (3 - 2 * stable)
 
 
 def compact_route_values(values):
@@ -116,7 +149,7 @@ def revision_for_manual(manual):
 
 
 def revision_locks(revision):
-  if revision in (REVISION, SONATA_REVISION, SONATA_CALIBRATION_REVISION, SONATA_TURN_REVISION, SONATA_EXTENSION_REVISION):
+  if revision in (REVISION, SONATA_REVISION, SONATA_CALIBRATION_REVISION, SONATA_TURN_REVISION, SONATA_EXTENSION_REVISION, SONATA_RESPONSE_REVISION):
     return (), False
   matched = re.fullmatch(r'route-coordinate-locks-v1-([cr])-([0-9a-f]{9})', revision) if type(revision) is str else None
   if matched is None or not 0 < int(matched[2], 16) < 1 << len(BASE_ROUTE_NAMES):
@@ -136,6 +169,10 @@ def current_revision(revision):
 
 
 def route_bounds(name):
+  if name in SONATA_STEADY_SIDES:
+    return -SONATA_STEADY_LIMIT, SONATA_STEADY_LIMIT
+  if name in SONATA_DELAY_NAMES:
+    return -SONATA_DELAY_LIMIT, SONATA_DELAY_LIMIT
   if name in SONATA_TURN_PHASES:
     return -SONATA_TURN_LIMIT, SONATA_TURN_LIMIT
   if name in SONATA_CALIBRATION or name in SONATA_EXTENSION:
@@ -221,7 +258,7 @@ def _curve_range(knots, values, low, high):
   return min(points), max(points)
 
 
-def _within_sonata_ff_envelope_by_speed(values, side, speed_center, taper_bands, *, entry=(), exit_release=()):
+def _within_sonata_ff_envelope_by_speed(values, side, speed_center, taper_bands, *, entry=(), exit_release=(), steady=()):
   """The phase envelope checked one speed band at a time.
 
   Every speed-dependent term (turn points, center response, highway centering, crawl boost) is bounded by its own
@@ -239,12 +276,13 @@ def _within_sonata_ff_envelope_by_speed(values, side, speed_center, taper_bands,
     band = dict(values, **{crawl_name: values[crawl_name] * crawl_weight})
     if not _within_sonata_ff_envelope(band, side, (1 + min(0.0, center_low)) * taper_low, (1 + max(0.0, center_high)) * taper_high,
                                       entry=_curve_range(SONATA_TURN_SPEEDS, entry, low, high) if entry else (),
+                                      steady=_curve_range(SONATA_TURN_SPEEDS, steady, low, high) if steady else (),
                                       exit_release=_curve_range(SONATA_TURN_SPEEDS, exit_release, low, high) if exit_release else ()):
       return False
   return True
 
 
-def _within_sonata_ff_envelope(values, side, center_min=1.0, center_max=1.0, *, entry=(), exit_release=()):
+def _within_sonata_ff_envelope(values, side, center_min=1.0, center_max=1.0, *, entry=(), exit_release=(), steady=()):
   # Entry and exit use disjoint signed phase weights in _scale. Bound each
   # phase with weights in [0, 1], including the multiplicative composition.
   gain = values['ff_gain_' + side]
@@ -261,16 +299,16 @@ def _within_sonata_ff_envelope(values, side, center_min=1.0, center_max=1.0, *, 
   boost_max = boost + max((0.0, *entry))
   release_min = taper + min((0.0, *exit_release))
   release_max = taper + max((0.0, *exit_release))
-  entry_min = (1.0 + gain + min(0.0, boost_min)) * turn_in_trim * center
-  entry_max = (1.0 + gain + max(0.0, boost_max)) * (1.0 + crawl)
-  exit_min = (1.0 + gain - release_max) * max(0.55, 1.0 - relief) * center
-  exit_max = 1.0 + gain - min(0.0, release_min)
+  entry_min = (1.0 + gain + min(0.0, boost_min, *steady)) * turn_in_trim * center
+  entry_max = (1.0 + gain + max(0.0, boost_max, *steady)) * (1.0 + crawl)
+  exit_min = (1.0 + gain + min(0.0, -release_max, *steady)) * max(0.55, 1.0 - relief) * center
+  exit_max = 1.0 + gain + max(0.0, -release_min, *steady)
   # selected_stage also runs the canonical stage guard before composing route FF.
   # Its FF gain and entry boost are multiplied, and both are speed/accel weighted.
   canonical_min = (1.0 + min(0.0, gain) * (1.0 + boost_up)) * turn_in_trim * center
   canonical_max = 1.0 + max(0.0, gain) * (1.0 + boost_up) + crawl
   high = max(entry_max * center_max, canonical_max)
-  if exit_release:
+  if exit_release or steady:
     high = max(high, exit_max * center_max)
   return min(entry_min * center_min, exit_min * center_min, canonical_min) >= 0.75 and high <= 1.25
 
@@ -333,7 +371,7 @@ class SonataExtension:
   def at(self, speed, weight):
     """Values for this frame, faded in with the calibration weight. Speed points blend linearly between knots."""
     return (self.roll_gain * weight, self.lane_change_gain * weight, self.unwind_release * weight, self.accel_coupling * weight,
-            interpolate_curve(speed, SONATA_LEAD_SPEEDS, self.curve_lead) * weight,
+            interpolate_curve(speed, SONATA_LEAD_SPEEDS, self.curve_lead) * weight * timing_weights(speed)[1],
             interpolate_curve(speed, SONATA_LANE_BIAS_SPEEDS, self.lane_bias) * weight,
             interpolate_curve(speed, SONATA_INTEGRAL_SPEEDS, self.integral) * weight)
 
@@ -351,6 +389,14 @@ class RouteSurfaceEffects(CanonicalSurfaceEffects):
     self.speed_center = tuple(values[name] for name in SONATA_CENTER_NAMES)
     self.speed_friction = (0.0, *(values[name] for name in SONATA_FRICTION_NAMES))
     self.sonata_calibration = tuple(values[name] * scale for name, (scale, _) in SONATA_CALIBRATION.items())
+    self.sonata_delay = tuple(values[name] * SONATA_DELAY_SCALE for name in SONATA_DELAY_NAMES)
+    if any(abs(self.sonata_calibration[0] + offset) > 50.0 + 1e-12 for offset in self.sonata_delay):
+      raise ValueError('The global delay and speed adjustment together must stay within ±50 ms.')
+    self.steady_curves = {
+      side: curve for side, names in SONATA_STEADY_CURVES.items()
+      if any(curve := tuple(values[name] for name in names))
+    }
+    has_response = bool(self.steady_curves) or any(self.sonata_delay)
     self.turn_curves = {
       key: curve for key, names in SONATA_TURN_CURVES.items()
       if any(curve := tuple(values[name] for name in names))
@@ -360,7 +406,7 @@ class RouteSurfaceEffects(CanonicalSurfaceEffects):
     self.has_speed_center = any(self.speed_center)
     self.has_speed_friction = any(self.speed_friction)
     if (self.has_speed_center or self.has_speed_friction or has_calibration or self.turn_curves
-        or self.sonata_extension is not None) and (controller_mode != 'sonata' or locks):
+        or has_response or self.sonata_extension is not None) and (controller_mode != 'sonata' or locks):
       raise ValueError('Extended speed settings require the Sonata controller')
     if self.has_speed_center or self.has_speed_friction:
       self.revision = SONATA_REVISION
@@ -376,6 +422,10 @@ class RouteSurfaceEffects(CanonicalSurfaceEffects):
     if self.sonata_extension is not None:
       self.revision = SONATA_EXTENSION_REVISION
       self.full_profile_sha256 = hashlib.sha256(repr((self.full_profile_sha256, tuple(values[name] for name in SONATA_EXTENSION_NAMES))).encode()).hexdigest()
+    if has_response:
+      self.revision = SONATA_RESPONSE_REVISION
+      response = tuple(values[name] for name in SONATA_RESPONSE_NAMES)
+      self.full_profile_sha256 = hashlib.sha256(repr((self.full_profile_sha256, response)).encode()).hexdigest()
     self.manual_surface = None
     self.automatic_surface = self.surface
     self.relative_values = self.values
@@ -422,16 +472,17 @@ class RouteSurfaceEffects(CanonicalSurfaceEffects):
       # The highway centering calibration scales FF outside the route effects, so it counts here too.
       entry = self.turn_curves.get(('entry', side), ())
       exit_release = self.turn_curves.get(('exit', side), ())
-      if bound <= 0.25 and not (self.has_speed_center or entry or exit_release) and taper_low == taper_high == 1.0:
+      steady = self.steady_curves.get(side, ())
+      if bound <= 0.25 and not (self.has_speed_center or entry or exit_release or steady) and taper_low == taper_high == 1.0:
         continue
       if controller_mode != 'sonata' or locks:
         raise ValueError('Composed route FF envelope exceeds 25%')
       # The all-speed bound first (every profile it admits is unchanged), then speed band by speed band.
       if not _within_sonata_ff_envelope(self.values, side, (1 + min(0.0, *self.speed_center)) * taper_low,
                                         (1 + max(0.0, *self.speed_center)) * taper_high,
-                                        entry=entry, exit_release=exit_release) and not _within_sonata_ff_envelope_by_speed(
+                                        entry=entry, exit_release=exit_release, steady=steady) and not _within_sonata_ff_envelope_by_speed(
                                           self.values, side, self.speed_center, sonata_taper_ff_bands(*self.sonata_calibration[2:]),
-                                          entry=entry, exit_release=exit_release):
+                                          entry=entry, exit_release=exit_release, steady=steady):
         error = SonataHighwayEnvelopeError if taper_low != 1.0 or taper_high != 1.0 else ValueError
         raise error('Sonata route FF phase envelope exceeds 25%')
 
@@ -453,6 +504,9 @@ class RouteSurfaceEffects(CanonicalSurfaceEffects):
       curve = self.turn_curves.get(('entry' if phase > 0 else 'exit', side))
       if curve is not None:
         relative += phase * interpolate_curve(frame.speed, SONATA_TURN_SPEEDS, curve)
+    if side in self.steady_curves:
+      weight = steady_curve_weight(frame.setpoint, frame.jerk) * (1.0 - abs(phase))
+      relative += weight * interpolate_curve(frame.speed, SONATA_TURN_SPEEDS, self.steady_curves[side])
     automatic = self.automatic_surface
     remaining = m._gm_get_flm_full_surface_ff_scale(automatic, automatic.profile, frame.setpoint, frame.jerk, frame.speed, False)
     if self.manual_surface is not None:

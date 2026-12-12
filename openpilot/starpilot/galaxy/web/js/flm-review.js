@@ -1,4 +1,4 @@
-import { SPEED_FRICTION_NAMES as FRICTION_NAMES, SURFACE_GROUPS, SONATA_CENTER_NAMES, SONATA_UNITS, SONATA_CALIBRATION_NAMES, SONATA_TURN_GROUPS, SONATA_EXTENSION_GROUPS, ROUTE_REVIEW_NAMES, isConsistentSuggestion } from './flm-training-results.js'
+import { SPEED_FRICTION_NAMES as FRICTION_NAMES, SURFACE_GROUPS, SONATA_CENTER_NAMES, SONATA_UNITS, SONATA_CALIBRATION_NAMES, SONATA_SPEED_GROUPS, ROUTE_REVIEW_NAMES, isConsistentSuggestion } from './flm-training-results.js'
 
 export function dialPercent(value, name) {
   if (!Number.isFinite(value)) return 'Not reported'
@@ -54,7 +54,7 @@ export function reviewModel(route, historical = false, updating = false) {
   const curve = findings.filter(row => row.kind === 'curve')
   const other = findings.filter(row => row.kind === 'earlier')
   const manualGroups = [...SURFACE_GROUPS, { id: 'sonata-center', label: 'Center response by speed', names: SONATA_CENTER_NAMES },
-    { id: 'sonata-calibration', label: 'Sonata calibration', names: SONATA_CALIBRATION_NAMES }, ...SONATA_TURN_GROUPS, ...SONATA_EXTENSION_GROUPS].map(group => ({ ...group, findings: manual.filter(row => group.names.includes(row.parameter)) })).filter(group => group.findings.length)
+    { id: 'sonata-calibration', label: 'Sonata calibration', names: SONATA_CALIBRATION_NAMES }, ...SONATA_SPEED_GROUPS].map(group => ({ ...group, findings: manual.filter(row => group.names.includes(row.parameter)) })).filter(group => group.findings.length)
   const saved = Object.entries(route.savedValues || {}).filter(([, value]) => value !== 0).map(([parameter, value]) => ({ parameter, value }))
   const areas = manualGroups.map(group => group.label)
   if (curve.length) areas.push('Small corrections by speed')
@@ -171,6 +171,9 @@ export function ideaValue(row) {
 
 
 export function ideaHeading(name) {
+  if (SONATA_UNITS[name]) return SONATA_UNITS[name][2]
+  const group = SONATA_SPEED_GROUPS.find(item => item.names.includes(name))
+  if (group) return group.label.replace(' by speed', ' at ' + name.split('_')[3] + ' mph')
   const labels = {
     highway_center_taper_max: 'Highway steering smoothness', center_taper_max: 'Small straight-road corrections',
     ff_gain_left: 'Steering response in left turns', ff_gain_right: 'Steering response in right turns',

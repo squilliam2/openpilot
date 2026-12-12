@@ -9,7 +9,7 @@ from openpilot.starpilot.flm.review_settings import review_settings, same_review
 from openpilot.starpilot.flm.offroad_cache import AssessmentCache, directory_for_params
 from openpilot.starpilot.flm.offroad_store import KEY, MAX_BYTES, RouteScope, active_route_row
 from openpilot.starpilot.flm.offroad_runtime import current_scope
-from openpilot.starpilot.flm.offroad_surface import BASE_ROUTE_NAMES, ROUTE_NAMES, SONATA_CENTER_NAMES, SONATA_TURN_PHASES, route_bounds
+from openpilot.starpilot.flm.offroad_surface import BASE_ROUTE_NAMES, ROUTE_NAMES, SONATA_CENTER_NAMES, SONATA_TURN_PHASES, SONATA_RESPONSE_NAMES, route_bounds
 from openpilot.starpilot.flm.runtime_adapter_registry import car_params_digest
 from openpilot.starpilot.lateral.controller_selection import read_selection, DOCUMENT_KEY as CONTROLLER_KEY
 from openpilot.starpilot.lateral.learning_preferences import read_preference, KEY as LEARNING_KEY
@@ -222,7 +222,7 @@ def accept_finding(settings, reports, payload, *, authorized, dry_run=False):
       raise ValueError(f'This setting changed since the finding: it is now {_shown(parameter, values[parameter])}, and the ' +
                        f'finding was measured at {_shown(parameter, found[2][1])}. A newer drive will review it from the current value.')
     refusal = None
-    if (str(selection.mode) == 'sonata' and (parameter in SONATA_TURN_PHASES or parameter in SONATA_CENTER_NAMES)
+    if (str(selection.mode) == 'sonata' and parameter in (*SONATA_TURN_PHASES, *SONATA_CENTER_NAMES, *SONATA_RESPONSE_NAMES)
         and (dry_run or original != target) and values[parameter] == reviewed):
       from openpilot.starpilot.flm.combined_limit import within_combined_limit
       low, high = route_bounds(parameter)

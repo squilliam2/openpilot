@@ -19,9 +19,8 @@ from openpilot.common.constants import ACCELERATION_DUE_TO_GRAVITY
 from openpilot.starpilot.flm.offroad_surface import (
   ACCEL_COUPLING, LANE_BIAS, LANE_CHANGE_GAIN, ROLL_GAIN, SONATA_CALIBRATION, SONATA_EXTENSION, SONATA_INTEGRAL_NAMES,
   SONATA_INTEGRAL_SPEEDS, SONATA_LANE_BIAS_NAMES, SONATA_LANE_BIAS_SPEEDS, SONATA_LEAD_NAMES, SONATA_LEAD_SPEEDS, UNWIND_RELEASE,
-  interpolate_curve,
+  interpolate_curve, timing_weights,
 )
-from openpilot.starpilot.lateral.sonata_shaping import predictor_weight
 
 DT = 0.01
 STEADY_JERK = 0.15
@@ -36,7 +35,8 @@ def _usable(samples):
 
 
 def _steady(samples):
-  return [s for s in samples if not s.sonata_lane_change]
+  from openpilot.starpilot.flm.offroad_stable_policy import lane_change_mask
+  return [s for s, changing in zip(samples, lane_change_mask(samples), strict=True) if not changing]
 
 
 def _even(samples):
@@ -66,7 +66,7 @@ def roll_target(samples):
 
 def lane_change_target(samples, current):
   """Response ratio inside model lane changes; only this learner sees those frames."""
-  rows = [s for s in _usable(samples) if s.sonata_lane_change and abs(s.desired_la) >= .15]
+  rows = [s for s in _usable(samples) if s.sonata_inputs_v2 and s.sonata_lane_change and abs(s.desired_la) >= .15]
   if len(rows) < 80:
     return None
   desired = np.array([s.desired_la for s in rows])
@@ -96,7 +96,7 @@ def lead_target(samples):
     return None
   speed = median(s.v_ego for s in rows)
   # The low-speed predictor owns timing where it acts (predictor delay); the lead acts above it.
-  if predictor_weight(speed) >= .02 or max(s.v_ego for s in rows) - min(s.v_ego for s in rows) > 4.0:
+  if timing_weights(speed)[1] < .5 or max(s.v_ego for s in rows) - min(s.v_ego for s in rows) > 4.0:
     return None
   desired = np.array([s.desired_la for s in rows])
   actual = np.array([s.actual_la for s in rows])
@@ -134,7 +134,7 @@ def release_target(samples):
 
 def accel_target(samples):
   """Slope of the steady-curve response ratio against longitudinal acceleration (its mean is the curve gain's)."""
-  rows = [s for s in _steady(_usable(samples)) if abs(s.desired_la) >= .50 and abs(s.desired_jerk) <= .20]
+  rows = [s for s in _usable(_steady(samples)) if s.sonata_inputs_v2 and abs(s.desired_la) >= .50 and abs(s.desired_jerk) <= .20]
   if len(rows) < 150:
     return None
   accel = np.array([float(np.clip(s.a_ego, -2.5, 2.5)) for s in rows])
@@ -151,7 +151,7 @@ def accel_target(samples):
 
 def lane_bias_target(samples, current_cm):
   from openpilot.starpilot.flm.sonata_calibration_fit import lane_target
-  return lane_target(_steady(samples), current_cm)
+  return lane_target(_usable(_steady(samples)), current_cm)
 
 
 def integral_target(samples):
@@ -219,7 +219,7 @@ def original_observations(windows, rows, previous):
       current_ms = previous[name] * scale[name]
       if vote(window, name, current_ms + float(np.clip(lag * 1000.0, -25.0, 25.0)), current_ms, speed):
         explained.setdefault(window, set()).update(TIMING_BUCKETS)
-    release = release_target(samples)
+    release = release_target(samples) if lag is None else None
     if release is not None:
       current = previous[UNWIND_RELEASE] * scale[UNWIND_RELEASE]
       if vote(window, UNWIND_RELEASE, current + release * 100.0, current, speed):
@@ -227,7 +227,8 @@ def original_observations(windows, rows, previous):
     accel = accel_target(samples)
     if accel is not None:
       current = previous[ACCEL_COUPLING] * scale[ACCEL_COUPLING]
-      vote(window, ACCEL_COUPLING, current + accel * 100.0, current, speed)
+      if vote(window, ACCEL_COUPLING, current + accel * 100.0, current, speed):
+        explained.setdefault(window, set()).update(HOLD_BUCKETS)
     name = SONATA_LANE_BIAS_NAMES[_nearest(speed, SONATA_LANE_BIAS_SPEEDS)]
     saved_cm = previous[LANE_BIAS] * SONATA_CALIBRATION[LANE_BIAS][0]
     point_cm = previous[name] * scale[name]
@@ -235,7 +236,7 @@ def original_observations(windows, rows, previous):
     target = lane_bias_target(samples, total_cm)
     if target is not None:
       vote(window, name, point_cm + (target - total_cm), point_cm, speed)
-    integral = integral_target(samples)
+    integral = integral_target(samples) if accel is None else None
     if integral is not None:
       name = SONATA_INTEGRAL_NAMES[_nearest(speed, SONATA_INTEGRAL_SPEEDS)]
       current = previous[name] * scale[name]

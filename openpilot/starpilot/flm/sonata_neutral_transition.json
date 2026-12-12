@@ -19,15 +19,15 @@
     "openpilot/starpilot/flm/manual_coordinates.py": "025439930b26b1e9931b3927baa24a81f87d6408325c10a5a0f74b03903dd608",
     "openpilot/starpilot/flm/native_refinement_wire.py": "a19525340efea755841d48ff55c3d282de1f3341cf0e4088ddb8c0f1a014d146",
     "openpilot/starpilot/flm/offroad_store.py": "38310c38cf365d39224d3538ad57f0067f9c467b3bacd9c066b8b7f574634084",
-    "openpilot/starpilot/flm/offroad_surface.py": "847191a91176daed59e52a6d57c09fed3fbe0b1b3dba0d6d3f2ae9a120b32589",
+    "openpilot/starpilot/flm/offroad_surface.py": "04ce5300639a55ff7ef740aa1d8e50f4fc0ede2f5b0dd3e04feedb230bc49bc2",
     "openpilot/starpilot/flm/runtime_adapter_registry.py": "b150a70374aaae96692f6399b1a924aa2a9648269d9c1d1e66ae3288b6637358",
-    "openpilot/starpilot/flm/selected_effects.py": "e28c2ec04d012268c3abf02eac8d90cb9cb243bdbf5566abdbca14dfe387460e",
+    "openpilot/starpilot/flm/selected_effects.py": "5b705a5ad7aceff80a5027ea97291cc42c75353ce461f71e139f3d5c34e87d2e",
     "openpilot/starpilot/flm/steering_compatibility.py": "b45d98d4f4fb6137535212f02b2ece1805ad43a9c7685de1f85038844371def5",
     "openpilot/starpilot/lateral/generic_torque_policy.py": "911867be1bf642eeb9c0b1455d902ad06bda35f6c2b058bb9d33ccb71bd0d689",
     "openpilot/starpilot/lateral/palisade_policy.py": "fa068473e35b1534f3793fbdb9130eb7bb4f55d60cf96878b0aec5629d42114b",
     "openpilot/starpilot/lateral/sonata_lane_witness.py": "44b0c383b72e131bdf090bcb4e2dcb2a125cd8a27b652007685de172dfc1016c",
-    "openpilot/starpilot/lateral/sonata_policy.py": "bd83ceae84550ed3cb58bee60c4a6d86413b7895e9f1479aa3b1e2c401da8a46",
-    "openpilot/starpilot/lateral/sonata_replay_inputs.py": "e498a6956cc78f2db8e492698556470a0c71b640e82319a9023e128e1acbc10d",
+    "openpilot/starpilot/lateral/sonata_policy.py": "5d63f720abaf289d96c52aaa4d96f4a3cfd95be2c98d23de42b94b0a6ced7966",
+    "openpilot/starpilot/lateral/sonata_replay_inputs.py": "3effd7fbb5e1d821a1f4aac74b56825ecc8a87def2deabbc2c61a9f3602f0eba",
     "openpilot/starpilot/lateral/sonata_shaping.py": "7dfc0ec2212ad091c86d683bae4903807eac9af3faf193287bd7152388631cad"
   }
 }

@@ -356,15 +356,22 @@ def _selected_source(parent):
   return getattr(parent, 'automatic_flm_effects', None)
 
 
-def sonata_calibration(parent):
+def sonata_calibration(parent, speed=None, curvature=None):
   from openpilot.starpilot.flm.offroad_runtime import RouteEffects
-  from openpilot.starpilot.flm.offroad_surface import RouteSurfaceEffects
+  from openpilot.starpilot.flm.offroad_surface import RouteSurfaceEffects, SONATA_DELAY_SPEEDS, interpolate_curve, timing_weights
 
   owner = _selected_source(parent)
   if type(owner) is RouteEffects and not (owner.frame_allowed and owner.enabled):
     return (0.0,) * 4
   source = getattr(owner, 'source', None)
-  return source.sonata_calibration if type(source) is RouteSurfaceEffects else (0.0,) * 4
+  if type(source) is not RouteSurfaceEffects:
+    return (0.0,) * 4
+  if speed is None or not any(source.sonata_delay):
+    return source.sonata_calibration
+  demand = 1.0 if curvature is None else min(1.0, abs(curvature) / .004)
+  weight = timing_weights(speed)[0] * demand * demand * (3 - 2 * demand)
+  delay = source.sonata_calibration[0] + weight * interpolate_curve(speed, SONATA_DELAY_SPEEDS, source.sonata_delay)
+  return (delay, *source.sonata_calibration[1:])
 
 
 def sonata_extension(parent):
