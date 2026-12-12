@@ -44,9 +44,9 @@ def split_rows(doc):
   for key, row in list(rows.items()):
     if type(row) is not dict or type(row.get('scope')) is not dict:
       continue
-    scope = row['scope']
-    if (scope.get('controller_mode') != 'sonata' or scope.get('controller_domain') != 'torque'
-        or scope.get('manifest_sha256') != ROUTE_MANIFEST_SHA256):
+    # The chat branch writes all of its coordinates in every row, for every controller and car, not only the
+    # Sonata's. Archive any such row on this manifest, or one of them would make the whole history unreadable.
+    if row['scope'].get('manifest_sha256') != ROUTE_MANIFEST_SHA256:
       continue
     pair = (row.get('values'), row.get('previous'))
     if not any(type(v) is dict and len(v) > len(ROUTE_NAMES) for v in pair):
