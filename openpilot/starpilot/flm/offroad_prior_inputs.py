@@ -11,7 +11,6 @@ from openpilot.starpilot.flm.offroad_analysis import cohort, _spread
 from openpilot.starpilot.flm.offroad_processor import collect_route_inputs, window_demand
 from openpilot.starpilot.flm.offroad_route import (
   LOCAL_ID, MAX_SEGMENTS, MAX_TOTAL_BYTES, MAX_ANALYSIS_SECONDS, RETAIN, SelectedSourceReceipt, RouteInputError, route_reader, route_inventory,
-  evidence_wall_ns,
 )
 from openpilot.starpilot.flm.log_decode import decode_full_rlog_segment
 from openpilot.starpilot.flm.runtime_adapter_registry import car_params_digest
@@ -150,7 +149,7 @@ def _prior_originals(assessment, group, selected_cohort, root, *, permitted, sta
     except RouteInputError as error:
       logging.getLogger(__name__).warning('Skipping prior drive %s: %s', route['routeId'], error)
       continue
-    if collected.receipt.completed_wall_ns >= evidence_wall_ns(assessment.receipt):  # a cut-off drive: its last intact data
+    if collected.receipt.completed_wall_ns >= assessment.receipt.completed_wall_ns:
       logging.getLogger(__name__).warning('Skipping prior drive %s: independent chronology invalid', route['routeId'])
       continue
     from openpilot.starpilot.flm.offroad_route import original_segment_hashes

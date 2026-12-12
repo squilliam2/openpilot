@@ -47,6 +47,12 @@ def test_native_checks_score_each_intact_segment_and_skip_missing_preroll_segmen
   assert checked['qualified']
   assert [row['window'] for row in checked['windows']] == [row['identity'] for row in windows]
 
+  # A window in the cut-off final section (3) is re-read up to the break and scored like the others.
+  tail_windows = windows + [dict(identity=f'3:{n}', route=receipt.route_id, segment=3, start_ns=n, end_ns=n + 1) for n in range(3)]
+  tail_roles = dict(roles, heldout={'windows': roles['heldout']['windows'] + tuple(f'3:{n}' for n in range(3))})
+  checked = offroad_checks.qualify(assessment, {'selected_original_windows': tail_windows}, tail_roles, values(), Path(tmp_path), permitted=lambda: True)
+  assert checked['qualified'] and {row['window'] for row in checked['windows']} >= {'3:0', '3:1', '3:2'}
+
   windows[0]['segment'] = 1
   with pytest.raises(ValueError, match='intact sections'):
     offroad_checks.qualify(assessment, {'selected_original_windows': windows}, roles, values(), Path(tmp_path), permitted=lambda: True)

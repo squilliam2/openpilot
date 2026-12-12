@@ -191,6 +191,44 @@ def rejected_trial_change(cache, row, proposal):
   return trial['parameter'] == proposal['parameter'] and trial['delta'] == proposal['delta']
 
 
+def evidence_sources_current(root, sources, route_sha256s, *, permitted):
+  """Every drive a trial was trained on is still exactly where it was found, before the trial is saved."""
+  from openpilot.starpilot.flm.offroad_partial import partial_inventory, partial_sources
+
+  required = [s for s in sources.values() if s.receipt.source_sha256 in route_sha256s]
+  complete = [s.source_inventory for s in required if type(s.receipt) is not PartialRouteReceipt]
+  for source in required:
+    if type(source.receipt) is PartialRouteReceipt:
+      # A drive cut off at its end is listed by its own sections, never in the complete-route inventory.
+      try:
+        if partial_sources(partial_inventory(root, source.receipt.route_id, permitted=permitted)) != partial_sources(source.source_inventory):
+          return False
+      except (ValueError, OSError, KeyError, TypeError):
+        return False
+  if not complete:
+    return True
+  inventory = route_inventory(root)
+  return not inventory['scanIncomplete'] and all(sum(r == source for r in inventory['routes']) == 1 for source in complete)
+
+
+def cut_off_sources_repeat(cache, row, sources, route_sha256s):
+  """A cut-off drive's fingerprint covers its omission notes, so reading the same logs again can change it.
+
+  The store's repeated-drive check compares fingerprints; for cut-off drives compare the recorded log bytes with the
+  previous trial's sources instead. Unreadable trial history refuses (only cut-off sources reach this).
+  """
+  hashes = set()
+  for source in sources.values():
+    if type(source.receipt) is PartialRouteReceipt and source.receipt.source_sha256 in route_sha256s:
+      hashes |= original_segment_hashes(source.receipt.segments, intact=source.receipt.decoded_segments)
+  if not hashes or row is None:
+    return False
+  try:
+    return bool(hashes & trial_segment_history(cache, row['analysis_sha256']))
+  except (KeyError, OSError, ValueError, TypeError):
+    return True
+
+
 def assessment_segment_hashes(receipt):
   return original_segment_hashes(receipt.get('segments', ()),
                                  intact=receipt.get('decoded_segments') if receipt.get('truncated_tail') is True else None)
@@ -1493,6 +1531,8 @@ class OffroadWorker:
                 'saved_adjustments': 0, 'manual_locked_parameters': list(locked), 'recommendations': recommendations,
                 'recommendation_count': len(recommendations),
                 'assessment_sha256': self.cache.put({'kind': 'identity_review', 'assessment': report})}
+      if self.evidence_bank is not None:
+        result['evidence_revision'] = self.evidence_bank.revision()  # else the newest review is redone every poll
       if not authorized() or read_saved(self.params, KEY, MAX_BYTES) != (expected, True):
         raise RouteInputCancelled('Recording or settings changed before identity-limited review')
       self._checkpoint(route, self._snapshot(route), result)
@@ -1712,20 +1752,16 @@ class OffroadWorker:
         'source_start_ns': assessment.receipt.original_start_ns,
         'source_end_ns': assessment.receipt.original_end_ns,
         'completed_wall_ns': max(
-          [trial_evidence_wall_ns(assessment.receipt)] + [source.receipt.completed_wall_ns for source in assessment.evidence_sources.values()]
+          [trial_evidence_wall_ns(assessment.receipt)] + [trial_evidence_wall_ns(source.receipt) for source in assessment.evidence_sources.values()]
         ),
         'analysis_sha256': digest,
         'sequence': 1 if row is None else row['sequence'] + 1,
         'state': 'ready_for_next_drive',
       }
+      if cut_off_sources_repeat(self.cache, row, assessment.evidence_sources, new['route_sha256s']):
+        raise ValueError('Stale baseline, repeated drive or reordered route')
       def original_sources_current(new=new):
-        if not authorized():
-          return False
-        required = [s.source_inventory for s in assessment.evidence_sources.values() if s.receipt.source_sha256 in new['route_sha256s']]
-        if not required:
-          return True
-        inventory = route_inventory(self.root)
-        return not inventory['scanIncomplete'] and all(sum(r == source for r in inventory['routes']) == 1 for source in required)
+        return authorized() and evidence_sources_current(self.root, assessment.evidence_sources, new['route_sha256s'], permitted=self.permitted)
 
       if not _save_route_trial(self.params, assessment.cp, new, expected=expected, authorized=original_sources_current):
         raise ValueError('Next-drive tune compare-and-swap refused')

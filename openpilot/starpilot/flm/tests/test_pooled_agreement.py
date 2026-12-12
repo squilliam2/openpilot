@@ -129,7 +129,7 @@ def test_most_supported_change_is_tried_first(review):
 class TestPooledAgreementWorker(unittest.TestCase):
   """The worker saves a pooled change only after checks pass on the newest drive's windows."""
 
-  def assessment(self, route_id, source, completed, delta, name, *, incomplete=None, copy_prefix=False):
+  def assessment(self, route_id, source, completed, delta, name, *, incomplete=None, copy_prefix=False, pooled=False):
     from openpilot.starpilot.flm.offroad_processor import CompletedAssessment
     from openpilot.starpilot.flm.offroad_route import PartialRouteReceipt, RouteReceipt
 
@@ -158,16 +158,24 @@ class TestPooledAgreementWorker(unittest.TestCase):
       intact = ('e' if copy_prefix else source[0]) * 64
       receipt = PartialRouteReceipt(route_id, source, ((route_id + '--0', intact, 42), (route_id + '--1', 'f' * 64, 19)),
                                     'a' * 64, 1, 2, 0, (), (0,), ((1, 'truncated'),), completed, incomplete)
+    if pooled:
+      # As a review pooled with the evidence history: the drive is listed among its own evidence sources,
+      # with the inventory partial_inventory gives a drive cut off at its end.
+      inventory = {'routeId': route_id, 'segmentCount': 2, 'segments': [
+        {'number': n, 'segmentName': f'{route_id}--{n}', 'files': {'rlog': True}, 'unavailable': False} for n in (0, 1)]}
+      return CompletedAssessment(receipt, (group,), {}, cp, (), inventory,
+                                 evidence_sources={route_id: CompletedAssessment(receipt, (), {}, cp, (), inventory)})
     return CompletedAssessment(receipt, (group,), {}, cp, (), {'routeId': route_id})
 
   def run_drives(self, deltas, *, checks_pass=True, name='center_taper_max', matching_windows=True,
-                 incompletes=None, copy_prefix=False, on_save=None):
+                 incompletes=None, copy_prefix=False, on_save=None, pooled=False):
     calibration = name in SPECIAL
     active_scope = replace(scope(), controller_mode='sonata') if calibration else scope()
     def declared_checks(actual, original, ids, trial_values, root, *, permitted):
       # Declared protocol responses only, not a native qualification claim.
       return [{'window': wid, 'qualified': checks_pass, 'numerical': {'qualified': checks_pass, 'changed_frames': 1},
-               'registered_encoder': {'qualified': checks_pass, 'candidate_changed_emissions': 1}} for wid in ids]
+               'registered_encoder': {'qualified': checks_pass, 'candidate_changed_emissions': 1},
+               **({'source_sha256': actual.receipt.source_sha256} if pooled else {})} for wid in ids]
 
     def refuse_training(*args, **kwargs):
       return None, {'declared_training_refusal': True}
@@ -179,7 +187,7 @@ class TestPooledAgreementWorker(unittest.TestCase):
       for index, delta in enumerate(deltas):
         incomplete = None if incompletes is None else incompletes[index]
         assessment = self.assessment(f'declared-drive-{index}', '%x' % (index + 10) * 64, 10 + index, delta, name,
-                                     incomplete=incomplete, copy_prefix=copy_prefix)
+                                     incomplete=incomplete, copy_prefix=copy_prefix, pooled=pooled)
 
         def observed(ids, delta=delta):
           witnesses = ids if matching_windows else tuple('abc'[i] * 64 for i in range(3))
@@ -281,6 +289,17 @@ def test_two_agreeing_truncated_drives_can_save_a_bounded_trial():
   assert not results[0]['configuration_changed']
   assert results[1]['partial_drive'] and results[1]['truncated_tail']
   assert results[1]['reason'] == 'pooled_agreement_trial_configured_for_next_drive'
+  assert results[1]['configuration_changed'] and readable
+  assert decode(raw)[NAMESPACE][active_scope.key()]['values'][name] == pytest.approx(.005)
+
+
+def test_two_agreeing_truncated_drives_pooled_with_the_evidence_history_can_save_a_bounded_trial():
+  # A cut-off drive is checked against its own sections before the save, never the complete-route list (owner, Dec 12).
+  name = 'sonata_entry_left_10_mph'
+  active_scope = replace(scope(), controller_mode='sonata')
+  results, (raw, readable) = TestPooledAgreementWorker().run_drives([.005, .005], name=name, incompletes=[True, True], pooled=True)
+  assert not results[0]['configuration_changed']
+  assert results[1]['truncated_tail'] and results[1]['reason'] == 'pooled_agreement_trial_configured_for_next_drive'
   assert results[1]['configuration_changed'] and readable
   assert decode(raw)[NAMESPACE][active_scope.key()]['values'][name] == pytest.approx(.005)
 

@@ -191,7 +191,8 @@ class EvidenceBank:
   def retain(self, collected, inventory, identity, *, permitted):
     """Selection uses speed, side, phase and source order, never fit outcomes."""
     receipt = collected.receipt
-    # A drive whose final log was cut off supplies its intact sections (owner, Dec 12); other partial reviews stay out.
+    # A drive whose final log was cut off supplies its read sections, the cut-off one up to its break (owner, Dec 12);
+    # other partial reviews stay out.
     partial_tail = type(receipt) is PartialRouteReceipt
     if partial_tail and not (receipt.truncated_tail and receipt.decoded_segments):
       raise ValueError('Partial reviews cannot supply independent-drive evidence')
@@ -303,16 +304,18 @@ def _wall_ns(row):
 
 def _verify_partial_history_source(root, row, receipt, permitted, needed):
   """A drive cut off at its end: every intact section must still be the exact original recording."""
-  from openpilot.starpilot.flm.offroad_partial import partial_inventory
+  from openpilot.starpilot.flm.offroad_partial import partial_inventory, partial_sources
   from openpilot.starpilot.flm.offroad_route import MAX_TOTAL_BYTES, RETAIN, decode_receipt_segment, route_reader, source_revisions
   from openpilot.starpilot.galaxy.drive_analysis import _closed_source
 
   @route_reader
   def verify(root, route, *, permitted):
     intact = set(receipt.decoded_segments)
-    if (partial_inventory(root, receipt.route_id, permitted=permitted) != route
+    current = partial_inventory(root, receipt.route_id, permitted=permitted)
+    if (partial_sources(current) != partial_sources(route)
         or len(route['segments']) != len(receipt.segments) or not needed <= intact):
       raise ValueError('Historical route inventory changed')
+    route = current  # deleted videos change the files listed, never the recorded logs checked below
     before = source_revisions(root, route)
     total = 0
     for number in sorted(intact):
@@ -326,8 +329,8 @@ def _verify_partial_history_source(root, row, receipt, permitted, needed):
           raise ValueError('Historical original recording changed')
         if number in needed or number + 1 in needed:
           decode_receipt_segment(receipt, number, raw, codec, cancelled=lambda: not permitted(), retain=RETAIN)
-    if (source_revisions(root, route) != before or partial_inventory(root, receipt.route_id, permitted=permitted) != route
-        or not permitted()):
+    if (source_revisions(root, route) != before or partial_sources(partial_inventory(root, receipt.route_id, permitted=permitted))
+        != partial_sources(route) or not permitted()):
       raise ValueError('Historical source changed during validation')
 
   verify(root, row['inventory'], permitted=permitted)

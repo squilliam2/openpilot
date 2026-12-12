@@ -60,6 +60,45 @@ def partial_inventory(root, route_id, *, permitted, selected_segment=None):
   return {'routeId': route_id, 'segmentCount': len(rows), 'segments': rows}
 
 
+def _salvage_tail(raw, codec, allowed, message, cp_hash):
+  """The complete records before a cut-off final log's break, or TruncatedLogFrame(message): the section is left out.
+
+  Runs after the failed full decode has been released, so only one decoded copy is held. Every kept record is fully
+  traversed here, so a damaged record in the unchecksummed tail leaves the section out instead of failing the drive.
+  """
+  from openpilot.starpilot.flm.runtime_adapter_registry import car_params_digest
+
+  try:
+    events = decode_truncated_rlog_tail(raw, codec, cancelled=lambda: not allowed(), retain=RETAIN)
+  except LogDecodeCancelled:
+    raise
+  except LogDecodeError:
+    raise TruncatedLogFrame(message) from None
+  try:
+    for index, event in enumerate(events):
+      if index % 128 == 0 and not allowed():
+        raise RouteInputCancelled('Partial review cancelled')
+      event.total_size  # noqa: B018 -- traverses every pointer of the record
+      kind = event.which()
+      if kind == 'carParams' and car_params_digest(event.carParams) != cp_hash:
+        raise ValueError('A different vehicle in the cut-off section')
+      if kind == 'clocks':
+        int(event.clocks.wallTimeNanos)
+      elif kind == 'sentinel':
+        str(event.sentinel.type)
+  except RouteInputCancelled:
+    raise
+  except Exception:
+    raise TruncatedLogFrame(message) from None
+  return events
+
+
+def partial_sources(inventory):
+  """What identifies a cut-off drive's original logs: section names and log availability, not its video files."""
+  return (inventory['routeId'], inventory['segmentCount'],
+          tuple((s['number'], s['segmentName'], s['unavailable'], s['files'].get('rlog') is True) for s in inventory['segments']))
+
+
 @route_reader
 def walk_partial_route(root, route, *, permitted, consume, on_progress=None, on_segment=None):
   from openpilot.starpilot.flm.runtime_adapter_registry import car_params_digest
@@ -108,27 +147,21 @@ def walk_partial_route(root, route, *, permitted, consume, on_progress=None, on_
         # The final log of a drive is often cut off when power is lost. Read its complete records up to the break
         # (owner, Dec 12); if they do not pass every check below, the section is left out as before.
         tail_candidate = selected_segment is None and number == len(route['segments']) - 1 and number - 1 in decoded
-        salvaged = False
+        truncated_message = None
         try:
           events = decode_full_rlog_segment(raw, codec, cancelled=lambda: not allowed(), retain=RETAIN)
         except TruncatedLogFrame as truncated:
           if not tail_candidate:
             raise
-          try:
-            events = decode_truncated_rlog_tail(raw, codec, cancelled=lambda: not allowed(), retain=RETAIN)
-          except LogDecodeCancelled:
-            raise
-          except LogDecodeError:
-            raise truncated from None
-          salvaged = True
-          truncated_error = truncated
+          truncated_message = str(truncated)  # keep only the text: the exception's frames hold the failed decode
+        salvaged = truncated_message is not None
+        if salvaged:
+          events = _salvage_tail(raw, codec, allowed, truncated_message, cp_hash)
         cp, start, end, clock, endings = None, None, 0, None, []
         for event in events:
           kind, stamp = event.which(), int(event.logMonoTime)
           if kind == 'carParams':
             actual = car_params_digest(event.carParams)
-            if salvaged and (cp is not None and cp != actual or cp_hash != actual):
-              raise truncated_error  # a salvaged tail never decides the vehicle: leave it out instead
             if not torque_vehicle(event.carParams):
               raise RouteInputError(route_id, 'Non-torque partial vehicle')
             if cp is not None and cp != actual or cp_hash is not None and cp_hash != actual:
@@ -141,9 +174,12 @@ def walk_partial_route(root, route, *, permitted, consume, on_progress=None, on_
           if kind not in ('initData', 'carParams', 'sentinel') and stamp > 0:
             start = stamp if start is None else min(start, stamp)
             end = max(end, stamp)
-        if salvaged and (cp is None or start is None or start >= end or len(endings) > 1
-                         or clock is None or not 0 <= end - clock[0] <= 10_000_000_000):
-          raise truncated_error  # too little survived before the break: leave the section out as before
+        if salvaged:
+          # carParams is logged every 50 s, so a short cut-off section often has none: the vehicle is the one the
+          # previous intact section of this drive proved (checked in _salvage_tail if one is present).
+          cp = cp or cp_hash
+          if start is None or start >= end or len(endings) > 1 or clock is None or not 0 <= end - clock[0] <= 10_000_000_000:
+            raise TruncatedLogFrame(truncated_message)  # too little survived before the break: left out as before
         if selected_segment is None and 'endOfRoute' in endings and number != len(route['segments']) - 1:
           raise RouteInputError(route_id, 'Route ended before its final original segment')
         # A parked final log can be fully decodable even if power was lost

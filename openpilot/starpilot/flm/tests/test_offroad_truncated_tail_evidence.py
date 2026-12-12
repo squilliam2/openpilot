@@ -77,13 +77,26 @@ class TestReadUpToTheBreak:
     with pytest.raises(LogDecodeError):
       decode_truncated_rlog_tail(raw, 'zst', cancelled=lambda: False, retain=ALL)
 
+  def test_every_whole_block_before_the_break_is_read(self, recording):
+    body, ends = recording
+    # A frame missing only its 4-byte checksum: every record is whole, none may be lost to a block boundary.
+    complete = zstd.ZstdCompressor(write_checksum=True, level=1).compress(body * 40)
+    salvaged = decode_truncated_rlog_tail(complete[:-4], 'zst', cancelled=lambda: False, retain=ALL)
+    assert len(salvaged) == 40 * len(ends)
+
+  def test_a_framing_header_no_record_can_have_rejects_the_tail(self, recording):
+    body, ends = recording
+    bogus = (100_000).to_bytes(4, 'little') + b'\0' * 64  # 100001 segments: damage, not a cut-off record
+    with pytest.raises(LogDecodeError, match='malformed record framing'):
+      decode_truncated_rlog_tail(cut_off(body[:ends[5]] + bogus, ends[5] + 68), 'zst', cancelled=lambda: False, retain=ALL)
+
   def test_nothing_complete_before_the_break_is_not_a_readable_tail(self, recording):
     body, ends = recording
     with pytest.raises(LogDecodeError, match='no complete record'):
       decode_truncated_rlog_tail(cut_off(body, ends[0] - 1), 'zst', cancelled=lambda: False, retain=ALL)
 
 
-def record(root, tail_fraction, sections=3):
+def record(root, tail_fraction, sections=3, edit_tail=None, raw_insert=None):
   maker = fault_isolation.TestPartialDriveReview()
   route_id, _, _ = maker.segment(root, 18, 0)
   for number in range(1, sections - 1):
@@ -95,18 +108,23 @@ def record(root, tail_fraction, sections=3):
   clock = next(event for event in events if event.which() == 'clocks').as_builder()
   position = int(len(events) * .8)
   clock.logMonoTime = int(events[position - 1].logMonoTime)
-  messages = [event.as_builder().to_bytes() for event in events]
+  builders = [event.as_builder() for event in events]
+  if edit_tail is not None:
+    builders = edit_tail(builders)
+  messages = [builder.to_bytes() for builder in builders]
   messages.insert(position, clock.to_bytes())
+  if raw_insert is not None:
+    messages.insert(*raw_insert)
   ends = [sum(map(len, messages[:n + 1])) for n in range(len(messages))]
   length = ends[int(len(ends) * tail_fraction)] - 3  # the break lands inside a record
   tail.write_bytes(cut_off(b''.join(messages), length))
   return route_id, tail
 
 
-def drive(root, tail_fraction):
+def drive(root, tail_fraction, edit_tail=None, raw_insert=None):
   from openpilot.starpilot.flm.offroad_partial import partial_inventory, walk_partial_route
 
-  route_id, _ = record(root, tail_fraction)
+  route_id, _ = record(root, tail_fraction, edit_tail=edit_tail, raw_insert=raw_insert)
   inventory = partial_inventory(root, route_id, permitted=lambda: True)
   consumed = []
   receipt = walk_partial_route(root, inventory, permitted=lambda: True, consume=lambda number, events: consumed.append((number, len(events))))
@@ -130,6 +148,31 @@ class TestCutOffFinalSection:
     assert [number for number, _ in consumed] == [0, 1]
     assert receipt.omitted_segments[0][0] == 2 and 'zstd' in receipt.omitted_segments[0][1]
 
+  def test_a_cut_off_section_without_its_own_vehicle_record_uses_the_drives(self, tmp_path):
+    # carParams is logged every 50 s, so a short cut-off section often has none.
+    receipt, _, consumed = drive(tmp_path, .9, edit_tail=lambda rows: [row for row in rows if row.which() != 'carParams'])
+    assert receipt.decoded_segments == (0, 1, 2) and receipt.truncated_tail
+    assert [number for number, _ in consumed] == [0, 1, 2]
+
+  def test_a_cut_off_section_of_another_vehicle_is_left_out(self, tmp_path):
+    def other_car(rows):
+      for row in rows:
+        if row.which() == 'carParams':
+          row.carParams.carFingerprint = 'ANOTHER_CAR'
+      return rows
+
+    receipt, _, consumed = drive(tmp_path, .9, edit_tail=other_car)
+    assert receipt.decoded_segments == (0, 1) and receipt.truncated_tail
+    assert [number for number, _ in consumed] == [0, 1]
+
+  def test_a_damaged_record_before_the_break_leaves_the_section_out_without_failing_the_drive(self, tmp_path):
+    # Correctly framed, but its content is not a Cereal Event (the cut-off frame has no checksum to catch it).
+    damaged = (0).to_bytes(4, 'little') + (2).to_bytes(4, 'little') + b'\xff' * 16
+    receipt, _, consumed = drive(tmp_path, .9, raw_insert=(30, damaged))
+    assert receipt.decoded_segments == (0, 1) and receipt.truncated_tail
+    assert [number for number, _ in consumed] == [0, 1]
+    assert 'zstd' in receipt.omitted_segments[0][1]
+
   def test_checks_reread_the_salvaged_section_the_same_way(self, tmp_path):
     from openpilot.starpilot.flm.offroad_route import decode_receipt_segment, salvaged_tail
 
@@ -151,6 +194,51 @@ class TestCutOffFinalSection:
     with pytest.raises(ValueError, match='changed'):
       _verify_partial_history_source(tmp_path, {'inventory': inventory}, receipt, lambda: True, {2})
 
+  def test_deleting_videos_keeps_a_stored_cut_off_drive_usable(self, tmp_path):
+    from openpilot.starpilot.flm.offroad_history import _verify_partial_history_source
+    from openpilot.starpilot.flm.offroad_partial import partial_inventory
+
+    route_id, _ = record(tmp_path, .9)
+    video = tmp_path / f'{route_id}--0' / 'qcamera.ts'
+    video.write_bytes(b'video')
+    inventory = partial_inventory(tmp_path, route_id, permitted=lambda: True)
+    receipt = drive_receipt(tmp_path, inventory)
+    assert inventory['segments'][0]['files'].get('qcamera')
+    video.unlink()
+    _verify_partial_history_source(tmp_path, {'inventory': inventory}, receipt, lambda: True, {1, 2})
+
+  def test_a_trial_trained_on_a_cut_off_drive_checks_that_drive_by_its_own_sections(self, tmp_path):
+    from openpilot.starpilot.flm.offroad_partial import partial_inventory
+    from openpilot.starpilot.flm.offroad_processor import CompletedAssessment
+    from openpilot.starpilot.flm.offroad_worker import evidence_sources_current
+
+    route_id, _ = record(tmp_path, .9)
+    video = tmp_path / f'{route_id}--0' / 'qcamera.ts'
+    video.write_bytes(b'video')
+    inventory = partial_inventory(tmp_path, route_id, permitted=lambda: True)
+    receipt = drive_receipt(tmp_path, inventory)
+    sources = {route_id: CompletedAssessment(receipt, (), {}, None, (), inventory)}
+    assert evidence_sources_current(tmp_path, sources, [receipt.source_sha256], permitted=lambda: True)
+    video.unlink()
+    assert evidence_sources_current(tmp_path, sources, [receipt.source_sha256], permitted=lambda: True)
+    import shutil
+    shutil.rmtree(tmp_path / f'{route_id}--1')
+    assert not evidence_sources_current(tmp_path, sources, [receipt.source_sha256], permitted=lambda: True)
+
+  def test_an_identity_limited_review_records_the_history_version(self, tmp_path):
+    from openpilot.starpilot.flm.offroad_runtime import VehicleIdentityUnavailable
+
+    route_id, _ = record(tmp_path / 'logs', .9, sections=2)
+    _, worker = fault_isolation.TestRouteFaultIsolation().setup_worker(str(tmp_path), route_id)
+
+    def unavailable(*args):
+      raise VehicleIdentityUnavailable('declared unavailable')
+
+    worker.scope_for = unavailable
+    result = worker.run_once()
+    assert result['reason'] == 'vehicle_identity_unavailable'
+    assert 'evidence_revision' in result
+
   def test_the_worker_gives_a_cut_off_drive_the_evidence_history(self, tmp_path):
     from unittest.mock import patch
     from openpilot.starpilot.flm import offroad_partial
@@ -168,6 +256,12 @@ class TestCutOffFinalSection:
       result = worker.run_once()
     assert result['partial_drive'] and result['truncated_tail'] and result['partial_segments'] == [2, 2]
     assert calls and calls[0]['evidence_bank'] is worker.evidence_bank and callable(calls[0]['history_identity'])
+
+
+def drive_receipt(root, inventory):
+  from openpilot.starpilot.flm.offroad_partial import walk_partial_route
+
+  return walk_partial_route(root, inventory, permitted=lambda: True, consume=lambda *_: None)
 
 
 def partial_drive(number, *, truncated_tail=True, decoded=(0, 1)):
@@ -225,19 +319,53 @@ class TestCutOffDrivesShareEvidence:
       bank.retain(collected, inventory, 'same-settings', permitted=lambda: True)
     assert bank.revision() is None
 
-  def test_a_stored_cut_off_drive_read_again_whole_replaces_its_entry_but_changed_recordings_are_refused(self, tmp_path):
+  def test_a_stored_cut_off_drive_read_again_whole_replaces_its_entry(self, tmp_path):
     from openpilot.starpilot.flm.offroad_history import EvidenceBank
 
     bank = EvidenceBank(tmp_path)
-    collected, inventory = partial_drive(1)
-    tail = collected.receipt.segments[1]
-    collected = replace(collected, receipt=replace(collected.receipt, segments=(collected.receipt.segments[0], (tail[0], 'c' * 64, 1)),
-                                                   source_sha256='d' * 64))
-    bank.retain(collected, inventory, 'same-settings', permitted=lambda: True)
+    bank.retain(cut_off_copy(1, 'c'), partial_drive(1)[1], 'same-settings', permitted=lambda: True)
     whole, whole_inventory = fixtures.TestCrossDriveEvidence.inputs(1)
     history = bank.retain(whole, whole_inventory, 'same-settings', permitted=lambda: True)
     assert len(history) == 1 and 'partial_tail' not in history[0]
+
+  def test_a_stored_cut_off_drive_whose_intact_section_changed_is_refused(self, tmp_path):
+    from openpilot.starpilot.flm.offroad_history import EvidenceBank
+
+    bank = EvidenceBank(tmp_path)
+    collected = cut_off_copy(1, 'c')
+    bank.retain(collected, partial_drive(1)[1], 'same-settings', permitted=lambda: True)
     changed = replace(collected, receipt=replace(collected.receipt, segments=(('x', 'e' * 64, 1), collected.receipt.segments[1]),
                                                  source_sha256='f' * 64))
     with pytest.raises(ValueError, match='changed'):
-      bank.retain(changed, inventory, 'same-settings', permitted=lambda: True)
+      bank.retain(changed, partial_drive(1)[1], 'same-settings', permitted=lambda: True)
+    # Only the cut-off section differs (read again up to a different break): accepted.
+    retail = replace(collected, receipt=replace(collected.receipt, segments=(collected.receipt.segments[0], ('t', '9' * 64, 1)),
+                                                source_sha256='8' * 64))
+    assert len(bank.retain(retail, partial_drive(1)[1], 'same-settings', permitted=lambda: True)) == 1
+
+
+def cut_off_copy(number, tail_digest):
+  collected, _ = partial_drive(number)
+  tail = collected.receipt.segments[1]
+  return replace(collected, receipt=replace(collected.receipt, segments=(collected.receipt.segments[0], (tail[0], tail_digest * 64, 1)),
+                                            source_sha256='d' * 64))
+
+
+class TestCutOffTrialSources:
+  def test_a_cut_off_drive_read_again_cannot_train_the_next_trial_too(self, tmp_path):
+    from dataclasses import asdict
+    from openpilot.starpilot.flm.offroad_cache import AssessmentCache
+    from openpilot.starpilot.flm.offroad_processor import CompletedAssessment
+    from openpilot.starpilot.flm.offroad_worker import cut_off_sources_repeat
+
+    cache = AssessmentCache(tmp_path / 'cache')
+    before = partial_drive(1)[0].receipt
+    digest = cache.put({'kind': 'next_drive_trial', 'assessment': {'route': asdict(before), 'evidence_sources': []}})
+    row = {'analysis_sha256': digest}
+    reread = replace(before, source_sha256='e' * 64)  # same logs, new fingerprint after the update
+    sources = {reread.route_id: CompletedAssessment(reread, (), {}, None, (), {})}
+    assert cut_off_sources_repeat(cache, row, sources, [reread.source_sha256])
+    other = partial_drive(2)[0].receipt
+    assert not cut_off_sources_repeat(cache, row, {other.route_id: CompletedAssessment(other, (), {}, None, (), {})}, [other.source_sha256])
+    assert not cut_off_sources_repeat(cache, row, sources, ['not used by the trial'])
+    assert not cut_off_sources_repeat(cache, None, sources, [reread.source_sha256])

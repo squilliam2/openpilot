@@ -127,25 +127,32 @@ def decode_segment(data: bytes, codec: str, *, cancelled: Callable[[], bool] = l
 
 
 MAX_RECORD_SEGMENTS = 512  # Cap'n Proto's own reader limit
+TAIL_INPUT_CHUNK = 1024  # compressed bytes per step: bounds expansion overshoot to a few MiB past the ceiling
 
 
-def _complete_records(expanded: bytes) -> bytes:
-  """The leading bytes that hold only whole Cereal records (standard unpacked Cap'n Proto stream framing)."""
+def _complete_records(expanded: bytes) -> int:
+  """Length of the leading bytes that hold only whole Cereal records (unpacked Cap'n Proto stream framing).
+
+  The bytes after them must look like the start of ONE record that the break cut short; a framing header that no
+  record can have is damage, not a break, and rejects the tail.
+  """
   offset, size = 0, len(expanded)
   while offset + 4 <= size:
     count = int.from_bytes(expanded[offset:offset + 4], 'little') + 1
     if count > MAX_RECORD_SEGMENTS:
-      break
+      raise LogDecodeError("malformed record framing before the truncated end")
     header = 4 + 4 * count
     header += header % 8  # the segment table is padded to a whole word
     if offset + header > size:
       break
     words = sum(int.from_bytes(expanded[offset + 4 + 4 * i:offset + 8 + 4 * i], 'little') for i in range(count))
     end = offset + header + 8 * words
+    if words == 0 or 8 * words > MAX_FULL_RLOG_BYTES:
+      raise LogDecodeError("malformed record framing before the truncated end")
     if end > size:
       break
     offset = end
-  return expanded[:offset]
+  return offset
 
 
 def decode_truncated_rlog_tail(data: bytes, codec: str, *, cancelled: Callable[[], bool], retain: frozenset[str]) -> tuple[Any, ...]:
@@ -160,28 +167,35 @@ def decode_truncated_rlog_tail(data: bytes, codec: str, *, cancelled: Callable[[
   if type(data) is not bytes or len(data) > MAX_COMPRESSED_BYTES or codec != "zst":
     raise LogDecodeError("only a zstd full rlog can have a readable truncated tail")
   _not_cancelled(cancelled)
+  chunks: list[bytes] = []
+  total = 0
   try:
-    with zstd.ZstdDecompressor(max_window_size=MAX_FULL_RLOG_BYTES).stream_reader(io.BytesIO(data)) as reader:
-      expanded = _bounded_read(reader, cancelled, MAX_FULL_RLOG_BYTES)
+    # zstd emits each block once it is whole, so this yields every complete block before the break.
     decoder = zstd.ZstdDecompressor(max_window_size=MAX_FULL_RLOG_BYTES).decompressobj()
-    verified = decoder.decompress(data)
+    for start in range(0, len(data), TAIL_INPUT_CHUNK):
+      if decoder.eof:
+        break
+      if start % CHUNK_BYTES == 0:
+        _not_cancelled(cancelled)
+      chunk = decoder.decompress(data[start:start + TAIL_INPUT_CHUNK])
+      total += len(chunk)
+      if total > MAX_FULL_RLOG_BYTES:
+        raise LogDecodeError(f"expanded segment exceeds {MAX_FULL_RLOG_BYTES // (1024 * 1024)} MiB")
+      chunks.append(chunk)
   except LogDecodeError:
     raise
   except (OSError, EOFError, ValueError, zstd.ZstdError) as error:
     raise LogDecodeError("corrupt or incomplete compressed segment") from error
-  if decoder.eof or not verified:
+  if decoder.eof or not total:
     raise LogDecodeError("final log frame is not truncated")
-  # Both decoders must agree on the produced bytes; use the shorter one.
-  if verified.startswith(expanded):
-    produced = expanded
-  elif expanded.startswith(verified):
-    produced = verified
-  else:
-    raise LogDecodeError("truncated frame decoded inconsistently")
-  records = _complete_records(produced)
-  if not records:
+  produced = b"".join(chunks)
+  del chunks
+  length = _complete_records(produced)
+  if not length:
     raise LogDecodeError("no complete record before the truncated end")
-  return _read_events(records, cancelled=cancelled, retain=retain)
+  if length < len(produced):
+    produced = produced[:length]
+  return _read_events(produced, cancelled=cancelled, retain=retain)
 
 
 def decode_full_rlog_segment(data: bytes, codec: str, *, cancelled: Callable[[], bool], retain: frozenset[str]) -> tuple[Any, ...]:
