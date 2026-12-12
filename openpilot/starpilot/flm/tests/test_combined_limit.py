@@ -1,6 +1,7 @@
 """Findings stay inside StarPilot's combined 25% route envelope, so an offered finding can be accepted (besttest)."""
 from dataclasses import replace
 from itertools import product
+from types import SimpleNamespace
 
 import pytest
 
@@ -12,7 +13,7 @@ from openpilot.starpilot.flm.torque_stages import StageFrame
 
 ZERO = dict.fromkeys(ROUTE_NAMES, 0.0)
 FF_ERROR = 'Composed route FF envelope exceeds 25%'
-PHASE_ERROR = 'Sonata route FF phase envelope exceeds 25%'
+REVERSE_ERROR = 'Sonata route FF would reverse steering direction'
 SONATA_TUNE = ZERO | {
   'ff_gain_left': .02, 'turn_in_boost_left': .063, 'unwind_taper_left': .0375,
   'curvy_unwind_floor_relief_left': .04649, 'curvy_unwind_extra_reduction_left': .05249,
@@ -143,13 +144,57 @@ def test_sonata_findings_above_the_sum_limit_stay_inside_the_frame_limit():
   assert source.selected_stage(frame, original_anchor=source.original_effect_anchor) == (.4, .2)
 
 
-@pytest.mark.parametrize('values', [
+PAST_THE_OLD_PHASE_BOUND = [
   {'ff_gain_left': .17, 'turn_in_boost_left': .087, 'crawl_turn_in_ff_boost_left': .05},
   {'ff_gain_right': -.10, 'unwind_taper_right': .16, 'curvy_unwind_extra_reduction_right': .12},
   {'ff_gain_left': -.21, 'turn_in_boost_left': .25, 'curvy_turn_in_trim_left': .04},
-])
-def test_sonata_rejects_a_profile_that_exceeds_a_phase_bound(values):
-  assert limit_issue(ZERO | values, controller_mode='sonata') == PHASE_ERROR
+]
+
+
+@pytest.mark.parametrize('values', PAST_THE_OLD_PHASE_BOUND)
+def test_sonata_has_no_composed_ff_cap_but_other_controllers_keep_it(values):
+  assert limit_issue(ZERO | values, controller_mode='sonata') is None
+  assert limit_issue(ZERO | values) == FF_ERROR
+
+
+def sweep(source, base=1.0):
+  frames = product([x * .5 for x in range(0, 91)], (-4, -1, -.2, .2, 1, 4), (-10, -1, 0, 1, 10))
+  for tick, (speed, setpoint, jerk) in enumerate(frames, 1):
+    source.begin_frame(tick)
+    yield source.selected_stage(StageFrame(speed, setpoint, jerk, base, .2, True, False, False), original_anchor=source.original_effect_anchor)
+
+
+def test_sonata_delivers_feedforward_past_the_old_frame_limit_without_falling_back_to_stock():
+  from openpilot.starpilot.flm.selected_effects import apply_selected_stage
+  values = ZERO | PAST_THE_OLD_PHASE_BOUND[0]
+  source = RouteSurfaceEffects({'ff_gain_left': values['ff_gain_left']}, 'a' * 64, accumulated=values, controller_mode='sonata')
+  delivered = [ff for ff, _ in sweep(source)]
+  assert max(delivered) > 1.25 and min(delivered) > 0
+  # The production boundary passes it through instead of using stock FF for the frame.
+  source = RouteSurfaceEffects({'ff_gain_left': values['ff_gain_left']}, 'a' * 64, accumulated=values, controller_mode='sonata')
+  source.begin_frame(1)
+  ff, _ = apply_selected_stage(SimpleNamespace(automatic_flm_effects=source), StageFrame(10, 1.5, 4, 1.0, .2, True, False, False))
+  assert ff > 1.25
+
+
+def test_every_sonata_coordinate_at_its_bound_keeps_the_steering_direction():
+  from openpilot.starpilot.flm.offroad_surface import route_bounds
+  for side in ('left', 'right'):
+    names = ('ff_gain_', 'turn_in_boost_', 'unwind_taper_', 'curvy_turn_in_trim_', 'curvy_unwind_floor_relief_',
+             'curvy_unwind_extra_reduction_', 'crawl_turn_in_ff_boost_')
+    for pick in (0, 1):  # every push coordinate at its lower bound, then at its upper bound
+      values = ZERO | {name + side: route_bounds(name + side)[pick] for name in names}
+      values |= {name: route_bounds(name)[1 - pick] for name in ('center_taper_max', 'highway_center_taper_max')}
+      assert limit_issue(values, controller_mode='sonata') is None
+      for base in (1.0, -1.0):
+        source = RouteSurfaceEffects({'ff_gain_left': values['ff_gain_left']}, 'a' * 64, accumulated=values, controller_mode='sonata')
+        assert all(ff * base > 0 for ff, _ in sweep(source, base))
+
+
+def test_a_sonata_profile_that_would_reverse_the_push_is_refused():
+  from openpilot.starpilot.flm.offroad_surface import _sonata_ff_keeps_direction
+  assert not _sonata_ff_keeps_direction(ZERO | {'ff_gain_left': -1.2}, 'left')
+  assert _sonata_ff_keeps_direction(ZERO | {'ff_gain_left': -.25, 'turn_in_boost_left': -.25}, 'left')
 
 
 def test_sonata_review_can_restore_findings_held_by_the_old_check(review):
@@ -191,9 +236,9 @@ def test_the_owners_exported_tune_takes_both_full_findings_on_sonata_inside_the_
 
 
 def test_sonata_refusal_names_the_side_and_what_to_do():
-  message = refusal_message(PHASE_ERROR, 'unwind_taper_right')
-  assert 'Sonata’s 25% feedforward limit during turn entry or unwind on the right side' in message
-  assert 'nothing was changed' in message and 'Lower another right-side steering setting' in message
+  message = refusal_message(REVERSE_ERROR, 'unwind_taper_right')
+  assert 'right-side steering push to nothing' in message
+  assert 'nothing was changed' in message and 'Raise another right-side steering setting' in message
 
 
 def old_check(monkeypatch):
@@ -258,3 +303,25 @@ def test_a_finding_cut_for_one_drive_does_not_change_another_drives_vote(review,
   result = recent_findings(review.cache, [six, five], six)
   votes = sorted(entry for entry in [cut, .087])
   assert result['recommendations'][0]['target'] == pytest.approx(sum(votes) / 2)  # median of the two drives' own values
+
+
+@pytest.mark.parametrize('mode', ['sonata', 'starpilot'])
+def test_a_typed_manual_tune_in_the_older_format_has_no_cap_only_on_the_sonata(mode):
+  from opendbc.car.hyundai.interface import CarInterface
+  from opendbc.car.hyundai.values import CAR
+  from openpilot.starpilot.flm.canonical_surface_adapter import NAMES as CANONICAL
+  from openpilot.starpilot.flm.manual_coordinates import ManualCoordinates, ManualEffects, context
+  from openpilot.starpilot.flm.selected_effects import apply_selected_stage
+  cp = CarInterface.get_non_essential_params(CAR.HYUNDAI_SONATA_HYBRID)
+  values = dict.fromkeys(CANONICAL, 0.0) | {'ff_gain_left': .25, 'turn_in_boost_left': .25, 'crawl_turn_in_ff_boost_left': .25}
+  profile = ManualCoordinates(context(cp, mode), tuple(values.items())).validate()
+  assert not profile.route_format
+  effect = ManualEffects(profile)
+  delivered = []
+  for speed, setpoint, jerk in product((.5, 1, 2, 3, 10, 20, 30), (.2, 1, 3), (0, 1, 4, 10)):
+    effect.begin_frame()
+    delivered.append(apply_selected_stage(SimpleNamespace(manual_flm_effects=effect), StageFrame(speed, setpoint, jerk, 1.0, .2, True, False, False))[0])
+  if mode == 'sonata':
+    assert max(delivered) > 1.25
+  else:  # other controllers still use stock FF on a frame past 25%
+    assert max(delivered) <= 1.25

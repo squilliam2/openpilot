@@ -80,10 +80,11 @@ class TestCombinedLimitAcceptance(unittest.TestCase):
     self.assertEqual(self.values(), SONATA_TUNE | SONATA_FINDINGS)
     self.assertEqual(selected_manual(self.base.cp, self.base.params).locked, ())
 
-  def test_sonata_refuses_excess_during_turn_entry_and_preserves_its_saved_value(self):
+  def test_sonata_has_no_composed_feedforward_cap(self):
+    # 17% gain + 8.7% turn-in boost is 1.257x stock at peak turn entry: refused on other controllers (above), saved on the Sonata.
     self.select_sonata()
     self.build_left_side()
-    before = self.base.raw()
-    with self.assertRaisesRegex(ValueError, 'Sonata’s 25% feedforward limit during turn entry or unwind'):
-      self.accept('turn_in_boost_left', .087)
-    self.assertEqual(self.base.raw(), before)
+    self.assertEqual(self.accept('turn_in_boost_left', .087)['status'], 'saved')
+    self.assertEqual(self.values()['turn_in_boost_left'], .087)
+    from openpilot.starpilot.flm.manual_coordinates import load
+    self.assertEqual(load(self.base.cp, 'sonata', self.base.params)[1], 'configured')

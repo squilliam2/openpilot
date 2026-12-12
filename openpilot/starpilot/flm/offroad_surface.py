@@ -2,7 +2,10 @@
 
 Legacy/manual surfaces keep their existing composition. Here relative FF and
 transition knobs act on actual native FF. Original phase/speed shapes,
-per-coordinate bounds, sign and 25% stage envelopes remain authoritative.
+per-coordinate bounds, sign and 25% stage envelopes remain authoritative,
+except that the Sonata controller has no composed 25% feedforward cap (owner's
+choice, 2026-12-12): its FF keeps only per-coordinate bounds and its sign. Panda
+and the car port's torque limits still bound the final steering command.
 """
 
 import hashlib
@@ -69,7 +72,7 @@ def route_values(values, *, legacy_allowed=False):
   return result
 
 
-def _within_sonata_ff_envelope(values, side):
+def _sonata_ff_range(values, side):
   # Entry and exit use disjoint signed phase weights in _scale. Bound each
   # phase with weights in [0, 1], including the multiplicative composition.
   gain = values['ff_gain_' + side]
@@ -88,13 +91,20 @@ def _within_sonata_ff_envelope(values, side):
   # Its FF gain and entry boost are multiplied, and both are speed/accel weighted.
   canonical_min = (1.0 + min(0.0, gain) * (1.0 + boost_up)) * turn_in_trim * center
   canonical_max = 1.0 + max(0.0, gain) * (1.0 + boost_up) + crawl
-  return min(entry_min, exit_min, canonical_min) >= 0.75 and max(entry_max, canonical_max) <= 1.25
+  return min(entry_min, exit_min, canonical_min), max(entry_max, canonical_max)
+
+
+def _sonata_ff_keeps_direction(values, side):
+  # No composed cap on the Sonata. The FF must still never reach zero or reverse.
+  return _sonata_ff_range(values, side)[0] > 0.0
 
 
 class RouteSurfaceEffects(CanonicalSurfaceEffects):
   def __init__(self, coordinates, baseline_revision, *, accumulated, revision=REVISION, controller_mode=''):
     self.revision = revision
     locks, canonical_manual = revision_locks(revision)
+    # Read by the canonical stage guard too (super().selected_stage).
+    self.unbounded_sonata_ff = controller_mode == 'sonata' and not locks
     values = route_values(accumulated, legacy_allowed=True)
     if type(coordinates) is not dict or any(name not in NAMES for name in coordinates):
       raise ValueError('Original canonical frame anchor required')
@@ -131,6 +141,10 @@ class RouteSurfaceEffects(CanonicalSurfaceEffects):
     ) < 0.75 - 1e-12:
       raise ValueError('Composed route threshold profile exceeds original 25% envelope')
     for side in ('left', 'right'):
+      if self.unbounded_sonata_ff:
+        if not _sonata_ff_keeps_direction(self.values, side):
+          raise ValueError('Sonata route FF would reverse steering direction')
+        continue
       # Keep profiles admitted by the original sum check compatible.
       bound = (
         abs(self.values['ff_gain_' + side])
@@ -145,10 +159,7 @@ class RouteSurfaceEffects(CanonicalSurfaceEffects):
       )
       if bound <= 0.25:
         continue
-      if controller_mode != 'sonata' or locks:
-        raise ValueError('Composed route FF envelope exceeds 25%')
-      if not _within_sonata_ff_envelope(self.values, side):
-        raise ValueError('Sonata route FF phase envelope exceeds 25%')
+      raise ValueError('Composed route FF envelope exceeds 25%')
 
   def _scale(self, frame):
     if frame.setpoint == 0.0:
@@ -174,7 +185,9 @@ class RouteSurfaceEffects(CanonicalSurfaceEffects):
 
   def _ff(self, frame):
     value = frame.baseline_ff * self._scale(frame)
-    if not math.isfinite(value) or value * frame.baseline_ff < 0 or abs(value - frame.baseline_ff) > 0.25 * abs(frame.baseline_ff) + 1e-12:
+    if not math.isfinite(value) or value * frame.baseline_ff < 0:
+      raise ValueError('Route effect outside original stage envelope')
+    if not self.unbounded_sonata_ff and abs(value - frame.baseline_ff) > 0.25 * abs(frame.baseline_ff) + 1e-12:
       raise ValueError('Route effect outside original stage envelope')
     return value
 

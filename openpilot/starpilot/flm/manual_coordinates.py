@@ -147,6 +147,9 @@ class ManualEffects:
       from openpilot.starpilot.flm.offroad_surface import revision_for_manual
       kwargs['revision'] = revision_for_manual(profile)
     self.source = effects(dict(profile.values[:1]), profile.digest(), accumulated=dict(profile.values), **kwargs)
+    if effects is CanonicalSurfaceEffects and profile.context[1] == 'sonata':
+      # A Sonata manual tune in the older canonical format: no composed FF cap either (see offroad_surface.py).
+      self.source.unbounded_sonata_ff = True
     self.original_effect_anchor = self.source.original_effect_anchor
 
   def compatible(self, cp, ci, controller, params=None):

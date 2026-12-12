@@ -321,7 +321,9 @@ class CanonicalSurfaceEffects:
       not finite(ff)
       or not finite(threshold)
       or threshold <= 0
-      or abs(ff - frame.baseline_ff) > 0.25 * abs(frame.baseline_ff) + 1e-12
+      or ff * frame.baseline_ff < 0
+      # The Sonata route surface has no composed FF cap (see offroad_surface.py).
+      or (not getattr(self, 'unbounded_sonata_ff', False) and abs(ff - frame.baseline_ff) > 0.25 * abs(frame.baseline_ff) + 1e-12)
       or abs(threshold - frame.baseline_threshold) > 0.25 * frame.baseline_threshold + 1e-12
     ):
       raise ValueError('composed original selected effect envelope')

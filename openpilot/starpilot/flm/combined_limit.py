@@ -64,9 +64,9 @@ def refusal_message(issue, parameter):
   """Plain words for a refused accept, naming what to change."""
   sides = [side for side, names in SIDE_SETTINGS.items() if parameter in names]
   side = sides[0] if len(sides) == 1 else 'left or right'
-  if issue == 'Sonata route FF phase envelope exceeds 25%':
-    return (f'Accepting this would exceed the Sonata’s 25% feedforward limit during turn entry or unwind on the {side} side, so ' +
-            f'nothing was changed. Lower another {side}-side steering setting first to make room, or keep the current value.')
+  if issue == 'Sonata route FF would reverse steering direction':
+    return (f'Accepting this would cut the {side}-side steering push to nothing during part of a turn, so nothing was changed. ' +
+            f'Raise another {side}-side steering setting first, or keep the current value.')
   if issue == 'Composed route FF envelope exceeds 25%':
     return (f'Accepting this would take your combined {side}-side steering adjustments past StarPilot’s 25% limit, so nothing was ' +
             f'changed. Lower another {side}-side steering setting first to make room, or keep the current value.')
