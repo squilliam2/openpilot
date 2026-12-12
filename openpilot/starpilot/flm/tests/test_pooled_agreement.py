@@ -94,10 +94,10 @@ def test_manual_locks_are_never_moved(review):
   assert proposals(review, drives, locked={'friction_threshold_fast'}) == []
 
 
-def test_sonata_pairing_follows_the_agreed_change_only_on_the_sonata_controller(review):
+def test_pooled_gain_change_preserves_speed_owned_turn_boost(review):
   drives = [drive(review, 6, {'ff_gain_left': .006}), drive(review, 5, {'ff_gain_left': .006})]
   paired = proposals(review, drives, SONATA)[0]['values']
-  assert paired['ff_gain_left'] == pytest.approx(.006) and paired['turn_in_boost_left'] == pytest.approx(-.006)
+  assert paired['ff_gain_left'] == pytest.approx(.006) and paired['turn_in_boost_left'] == 0
   plain = proposals(review, drives, STARPILOT)[0]['values']
   assert plain['turn_in_boost_left'] == 0
   both = [drive(review, 6, {'ff_gain_left': .006, 'turn_in_boost_left': .004}),

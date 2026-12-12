@@ -294,10 +294,15 @@ export const FlmPage = {
       try {
         const result = await requestJson('./api/settings/flm-finding/check', { request: { method: 'POST',
           headers: { 'Content-Type': 'application/json' }, body: '{}' } })
-        if (key !== this.findingCheckKey || !Array.isArray(result?.checks)) return
+        if (key !== this.findingCheckKey) return
+        if (!Array.isArray(result?.checks)) throw new Error('Missing finding checks')
         this.findingChecks = Object.fromEntries(result.checks.filter(row => Array.isArray(row) && row.length === 3 && typeof row[0] === 'string' &&
           Number.isFinite(row[1]) && (row[2] === null || typeof row[2] === 'string')).map(([name, target, refusal]) => [name + ':' + target, refusal ? refusal.slice(0, 400) : '']))
       } catch (error) {
+        if (key === this.findingCheckKey) {
+          this.findingCheckKey = ''
+          this.findingChecks = {}
+        }
         if (error.status === 401) this.unauthorized()  // otherwise Accept still checks the finding before saving
       }
     },

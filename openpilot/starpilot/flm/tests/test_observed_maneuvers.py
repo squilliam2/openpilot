@@ -119,6 +119,29 @@ def selector(count=17):
   return reader, tuple(w['identity'] for w in windows)
 
 
+@pytest.mark.parametrize('direction', (-1, 1))
+def test_sonata_slow_turn_entry_votes_stop_at_unwind(direction):
+  from openpilot.starpilot.flm.offroad_stable_policy import classify_current_stable
+
+  samples = []
+  for tick in range(20):
+    desired = direction * (.8 - .03 * abs(tick - 10))
+    jerk = direction * (.3 if tick < 10 else -.3)
+    actual = desired - direction * .25
+    samples.append(FLMSample('slow-turn', 0, tick / 10, 2.3, True, False, False, actual, desired, jerk, actual - desired,
+                             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+
+  def events(rows, sonata):
+    summaries, _ = classify_current_stable(rows, sonata=sonata)
+    return {summary['bucket']: summary['events'] for summary in summaries}
+
+  mixed = events(samples, True)
+  assert mixed['low_speed_unwillingness'][0]['endIdx'] == 9
+  assert mixed['unwind_too_fast'][0]['startIdx'] == 10
+  assert 'low_speed_unwillingness' not in events(samples[10:], True)
+  assert 'low_speed_unwillingness' in events(samples[10:], False)
+
+
 def test_original_symptoms_pool_across_batches_but_not_automatic_roles():
   from openpilot.starpilot.flm.offroad_worker import recorded_recommendations
 

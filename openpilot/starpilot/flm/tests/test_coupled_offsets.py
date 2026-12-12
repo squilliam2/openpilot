@@ -83,3 +83,12 @@ def test_left_understeer_finding_pairs_with_less_left_turn_in():
   (candidate,) = coordinate_candidates([(str(i), observed) for i in range(3)], values(), offsets=policy.SONATA_OFFSETS)
   assert candidate['parameter'] == 'stable:ff_gain_left' and candidate['delta'] > 0
   assert candidate['offsets'] == {'turn_in_boost_left': pytest.approx(-candidate['delta'])}
+
+
+def test_sonata_speed_ownership_also_applies_to_secondary_offsets():
+  observed = recorded_observation('understeer', 'left', 0.25, 20.0)
+  previous = values()
+  (candidate,) = coordinate_candidates([(str(index), observed) for index in range(4)], previous,
+                                       offsets=policy.SONATA_OFFSETS, sonata=True)
+  assert candidate['delta'] > 0 and 'offsets' not in candidate
+  assert candidate['values']['turn_in_boost_left'] == previous['turn_in_boost_left']

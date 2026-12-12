@@ -202,8 +202,14 @@ def accept_finding(settings, reports, payload, *, authorized, dry_run=False):
       raise ValueError('The saved automatic tune conflicts with a manual setting. Review the saved tune.')
     if previous is not None and parameter in previous.locked:
       raise ValueError('This setting is manually locked. Select Default before accepting a finding.')
-    if (values[parameter] not in (found[2][1], target)
-        and not (pending and active['values'].get(parameter, 0.) == found[2][1])):
+    reviewed = found[2][1]
+    trial = active if pending else None
+    if values[parameter] not in (reviewed, target) and active is None and saved_review_bound and previous is not None and previous.acceptance_epoch:
+      trial, _ = active_route_row(dependencies[KEY][0], RouteScope(**origin_scope))
+    matches_trial = (trial is not None and trial['state'] == 'ready_for_next_drive'
+                     and trial['values'].get(parameter, 0.) == reviewed
+                     and trial['previous'].get(parameter, 0.) == values[parameter])
+    if values[parameter] not in (reviewed, target) and not matches_trial:
       if active is None and _orphaned_learned_value(dependencies[KEY][0], scope, parameter, found[2][1]):
         raise ValueError(ORPHANED_TUNE)
       raise ValueError(f'This setting changed since the finding: it is now {_shown(parameter, values[parameter])}, and the '

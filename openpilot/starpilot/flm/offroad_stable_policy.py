@@ -1451,6 +1451,7 @@ def _current_stable_build_event_summaries(samples: list[FLMSample], *, sonata=Fa
         and sample.v_ego < 6.0
         and (abs(sample.desired_la) > 0.3)
         and (abs(sample.desired_jerk) > 0.18)
+        and (not sonata or sample.desired_la * sample.desired_jerk > 0.0)
         and (abs(sample.actual_la) + 0.18 < abs(sample.desired_la))
       )
       for sample, allowed in zip(samples, eligibility, strict=True)
