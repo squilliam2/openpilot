@@ -305,6 +305,15 @@ console.log('The drive review has one button to Your tune')
     vm.canReviewFindings = false
     await vm.refreshFindingChecks(true)
     assert.equal(requests.length, 4, 'Nothing is checked while driving or disconnected')
+    vm.canReviewFindings = true
+    const healthyFetch = globalThis.fetch
+    globalThis.fetch = async () => { throw new Error('Connection interrupted') }
+    await vm.refreshFindingChecks(true)
+    assert.equal(vm.findingBlock(center), '')
+    globalThis.fetch = healthyFetch
+    await vm.refreshFindingChecks()
+    assert.equal(requests.length, 5, 'Retry an interrupted check even if the report has not changed')
+    assert.equal(vm.findingBlock(center), refusal)
     assert.equal(vm.findingBlock({ ...center, blockedByLimit: true }), '', 'A finding held by the 25% limit keeps its own card')
   } finally { globalThis.fetch = checkFetch }
   const template = FlmPage.template

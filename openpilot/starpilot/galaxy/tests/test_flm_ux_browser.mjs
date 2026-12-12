@@ -169,7 +169,12 @@ const server = createServer(async (req, res) => {
     if (pathname === '/api/settings/pages/tuning') return json(settings())
     if (pathname.startsWith('/api/settings/')) {
       let raw = ''; for await (const chunk of req) raw += chunk
-      const body = JSON.parse(raw); requests.push({ path: pathname, body })
+      const body = JSON.parse(raw)
+      if (pathname === '/api/settings/flm-finding/check') {
+        assert.deepEqual(body, {})
+        return json({ checks: hints.map(([name, target]) => [name, target, null]) })
+      }
+      requests.push({ path: pathname, body })
       if (!parked || saveError) return json({ error: 'Declared save refusal' }, 503)
       if (pathname === '/api/settings/flm-finding/accept') {
         const available = scenario === 'capped-finding' ? [['turn_in_boost_left', .08]] : hints
@@ -423,7 +428,10 @@ try {
       assert(await execute('return document.querySelector(".gx-tuner__summary").textContent.includes("Saved state not confirmed")&&!document.querySelector(".gx-tuner__summary").textContent.includes("0 saved")'))
     }
     if (name === 'stale') assert(await execute('return window.flm.review.historical&&!/Refresh|Reconnect/.test(window.flm.review.description)&&window.flm.savedSummary==="0 saved"'))
-    if (name === 'saved') assert.equal(await execute('return window.flm.currentApplied'), false)
+    if (name === 'saved') {
+      assert.equal(await execute('return window.flm.currentApplied'), false)
+      assert.deepEqual(await execute('return [...document.querySelectorAll(".gx-tuner__drive-actions button")].map(button => button.textContent.trim())'), ['View 4 findings and saved tune'])
+    }
     if (name === 'history-unavailable') {
       await click('#tuner-tab-tune')
       assert(await execute('return document.querySelector(".gx-tuner__saved-list").textContent.includes("Saved settings are temporarily unavailable.")'))

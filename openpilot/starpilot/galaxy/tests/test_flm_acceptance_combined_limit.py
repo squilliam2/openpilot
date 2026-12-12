@@ -106,3 +106,32 @@ class TestCombinedLimitAcceptance(unittest.TestCase):
     self.assertEqual(selected.locked, ())
     self.assertEqual(self.accept('center_response_85_mph', -.02)['status'], 'saved')
     self.assertEqual(self.values()['center_response_85_mph'], -.02)
+
+  def test_center_finding_from_a_superseded_trial_still_requires_its_confirmed_baseline(self):
+    from openpilot.starpilot.flm.learned_lifecycle import encode
+    from openpilot.starpilot.flm.offroad_store import NAMESPACE
+    from openpilot.starpilot.flm.review_settings import review_settings
+
+    self.select_sonata()
+    scope = self.base.fixture.scope
+    name = 'center_response_45_mph'
+    row = dict(self.base.fixture.row, scope=scope.document(), state='ready_for_next_drive',
+               previous=self.values() | {name: -.004}, values=self.values() | {name: -.01})
+    pending = encode({'version': 3, 'profiles': {}, 'fullSurfaces': {}, NAMESPACE: {scope.key(): row}})
+    self.base.params.put(KEY, pending, block=True)
+    assessment = self.base.cache.get(self.base.assessment)
+    assessment['assessment'].update(current_scope=scope.document(), review_settings_sha256=review_settings(self.base.cp, self.base.params))
+    self.base.assessment = self.base.cache.put(assessment)
+    details = self.base.report['current']['details']
+    details['Offroad assessment hash'] = self.base.assessment
+    details['Recorded coordinate recommendations'].append([name, -.01, -.014, 6, 'recorded_provisional_suggestion'])
+    self.base.accept()
+    self.assertEqual(self.values()[name], -.004)
+    self.base.accept(name, -.014)
+    self.assertEqual(self.values()[name], -.014)
+    self.assertEqual(self.values()['ff_gain_left'], .005)
+    self.assertEqual(self.base.fixture.stored(), pending)
+    details['Recorded coordinate recommendations'][-1][2] = -.016
+    with self.assertRaisesRegex(ValueError, 'setting changed'):
+      self.base.accept(name, -.016)
+    self.assertEqual(self.values()[name], -.014)

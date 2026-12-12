@@ -168,6 +168,24 @@ class TestRouteFaultIsolation(unittest.TestCase):
     worker = OffroadWorker(params, root / 'logs', root / 'cache', permitted=lambda: True, scope_for=lambda *args: scope())
     return params, worker
 
+  def test_completed_review_pools_against_accepted_center_value_when_no_trial_is_active(self):
+    from dataclasses import replace
+    from openpilot.starpilot.flm.runtime_adapter_registry import car_params_digest
+
+    with tempfile.TemporaryDirectory() as directory:
+      name, _, _ = recording(Path(directory) / 'logs', 18)
+      params, worker = self.setup_worker(directory, name)
+      worker.scope_for = lambda cp, params: replace(scope(), cp_sha256=car_params_digest(cp), controller_mode='sonata')
+      coordinate = 'center_response_45_mph'
+      manual = SimpleNamespace(values=((coordinate, -.01),), starting_values={coordinate: -.01}, locked=())
+      finding = {'parameter': coordinate, 'baseline': -.01, 'target': -.015, 'whole_windows': 6, 'reason': 'recorded_provisional_suggestion'}
+      with patch('openpilot.starpilot.flm.manual_coordinates.selected_manual', return_value=manual), \
+           patch('openpilot.starpilot.flm.offroad_worker.recorded_recommendations', return_value=[finding]):
+        result = worker.run_once()
+      self.assertEqual(result['recommendations'], [finding])
+      self.assertEqual(worker.run_once()['recommendations'], [finding])
+      self.assertIsNone(params.get(KEY))
+
   def test_interrupted_zstd_tail_does_not_stop_daemon_or_admit_its_valid_prefix(self):
     from openpilot.starpilot.flm import offroad_daemon as daemon
 

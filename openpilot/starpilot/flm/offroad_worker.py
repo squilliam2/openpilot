@@ -1006,7 +1006,7 @@ def pooled_agreement_proposals(cache, display, results, current, locked, scope, 
   A proposal is only a candidate: it still has to pass the controller/encoder checks on this drive's own
   windows and then the next-drive comparison, which rolls it back if tracking gets worse.
   """
-  from openpilot.starpilot.flm.offroad_coordinate_policy import offsets_for
+  from openpilot.starpilot.flm.offroad_coordinate_policy import SONATA_SPEED_OWNED, offsets_for
   from openpilot.starpilot.flm.offroad_surface import route_bounds
 
   pooled = recent_findings(cache, results, display, automatic_calibration=True)
@@ -1035,7 +1035,7 @@ def pooled_agreement_proposals(cache, display, results, current, locked, scope, 
       continue
     values = dict(current, **{name: target})
     rule = offsets.get(name, {}).get('+' if target > current[name] else '-')
-    if rule is not None and rule[0] not in rows and rule[0] not in locked:
+    if rule is not None and rule[0] not in SONATA_SPEED_OWNED and rule[0] not in rows and rule[0] not in locked:
       other, ratio = rule
       other_low, other_high = route_bounds(other)
       values[other] = round(max(other_low, min(other_high, current[other] + max(-step, min(step, ratio * abs(target - current[name]))))), 12)
@@ -1999,6 +1999,8 @@ class OffroadWorker:
       result['configured_values'] = saved_values = route_values(configured['values'])
       result['configuration_state'] = configured['state']
       result['recommendations'] = [r for r in result['recommendations'] if r['target'] is None or r['target'] != saved_values[r['parameter']]]
+    else:
+      result['review_values'] = current
     result['recommendation_count'] = len(result['recommendations'])
     if not result['recommendation_count'] and result['reason'] == 'recorded_tracking_suggestion_not_yet_qualified_for_automatic_application':
       result['reason'] = 'no_consistent_adjustment_in_completed_drive'

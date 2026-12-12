@@ -205,6 +205,8 @@ def coordinate_candidates(observations, previous, *, offsets=None, sonata=False)
     changed = dict(previous, **{name: target})
     applied_offsets = {}
     rule = (offsets or {}).get(name, {}).get('+' if target > previous[name] else '-')
+    if rule is not None and sonata and rule[0] in SONATA_SPEED_OWNED:
+      rule = None
     if rule is not None and rule[0] not in votes:  # a coordinate with its own evidence in this drive follows that evidence
       other, ratio = rule
       other_low, other_high = route_bounds(other)
