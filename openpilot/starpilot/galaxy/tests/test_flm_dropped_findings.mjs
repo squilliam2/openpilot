@@ -59,15 +59,16 @@ for (const bad of [[["not_a_setting", "saved", 0, 0, "", ""]], [["ff_gain_left",
   assert.equal(shown.report.current.details["Completed drive analyzed"], route)
   assert.deepEqual(offroadView(shown.report).dropped, [])
 }
-// Owner, Dec 11: on the Sonata the by-speed points own turn entry, curve exit and center response, so an older
-// suggestion for the single-value setting is withdrawn with that reason rather than vanishing.
+// Owner, Dec 11: on the Sonata the by-speed points own turn entry, curve exit and center response. The device still
+// reports why an older single-setting suggestion left, but Galaxy does not list it: the by-speed setting tunes that effect.
 {
   const replaced = ["turn_in_boost_right", "replaced_by_speed_setting", 0, 0, route, ""]
   assert(validDroppedFindings([replaced]))
   const shown = trainingReportForDisplay(report([replaced]))
   assert.deepEqual(shown.omitted, [])
-  const [row] = reviewModel(offroadView(shown.report)).dropped
-  assert.deepEqual([row.parameter, row.state], replaced.slice(0, 2))
-  assert.match(droppedText(row), /by-speed setting.*no longer changes it/)
+  assert.equal(offroadView(shown.report).dropped.length, 1)
+  assert.deepEqual(reviewModel(offroadView(shown.report)).dropped, [])
+  const other = ["ff_gain_left", "no_longer_supported", 0, 0, route, ""]
+  assert.deepEqual(reviewModel(offroadView(trainingReportForDisplay(report([replaced, other])).report)).dropped.map(row => row.parameter), ["ff_gain_left"])
 }
 console.log("ok")

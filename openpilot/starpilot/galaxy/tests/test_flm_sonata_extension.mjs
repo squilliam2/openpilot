@@ -36,3 +36,34 @@ assert.equal(applied.sonata_lane_bias_25_mph, .01)  // index 9
 assert.equal(applied.sonata_integral_80_mph, .01)  // index 17
 assert.equal(applied.sonata_roll_gain, -.01)
 console.log('Sonata extension settings: groups, units and report rows')
+
+// Owner, Dec 11: one slider per effect on the Sonata. Every setting sits in exactly one group, and an older single
+// setting a by-speed setting replaced keeps its slider only while it holds a non-default value.
+{
+  const { FlmPage } = await import('../web/js/flm.js')
+  const { SONATA_SPEED_OWNED, SONATA_CENTER_NAMES: CENTER, SURFACE_NAMES } = await import('../web/js/flm-training-results.js')
+  const page = (rows, savedValues = {}) => {
+    const context = { ...FlmPage.data(), report: null, mode: 'local', unauthorized() {} }
+    for (const [name, fn] of Object.entries(FlmPage.methods)) context[name] = fn.bind(context)
+    for (const [name, fn] of Object.entries(FlmPage.computed)) if (name !== 'offroad') Object.defineProperty(context, name, { get: () => fn.call(context) })
+    context.manualState = { status: 'ready', data: { rows }, error: '' }
+    Object.defineProperty(context, 'offroad', { get: () => ({ savedValues, suggestions: [], heldBack: [], dropped: [], saved: false, configurationState: null }) })
+    return context
+  }
+  const row = (coordinate, value = 0) => ({ id: 'torque:surface:' + coordinate, coordinate, value })
+  const all = [...new Set([...SURFACE_NAMES, ...CENTER, 'sonata_lane_bias'])].map(name => row(name))
+  const names = context => context.navigationGroups.flatMap(group => group.names)
+  const sonata = page(all)
+  assert.equal(names(sonata).length, new Set(names(sonata)).size, 'no setting is in two groups')
+  for (const name of SONATA_SPEED_OWNED) assert(!names(sonata).includes(name), name)
+  assert(names(sonata).includes('sonata_exit_left_35_mph') && names(sonata).includes('sonata_lane_bias_45_mph') && names(sonata).includes('ff_gain_left'))
+  assert(!sonata.navigationGroups.some(group => group.id === 'speed'), 'a group left empty is not shown')
+  assert.equal(new Set(sonata.navigationGroups.map(group => group.label)).size, sonata.navigationGroups.length)
+  const kept = page(all.map(r => r.coordinate === 'unwind_taper_left' ? row('unwind_taper_left', .01) : r), { sonata_lane_bias: .05 })
+  assert(names(kept).includes('unwind_taper_left') && names(kept).includes('sonata_lane_bias') && !names(kept).includes('unwind_taper_right'))
+  assert(kept.replacedSetting('unwind_taper_left') && !kept.replacedSetting('ff_gain_left'))
+  // Other controllers keep every original slider.
+  const plain = page(SURFACE_NAMES.map(name => row(name)))
+  assert.deepEqual([...names(plain)].filter(name => SURFACE_NAMES.includes(name)).sort(), [...SURFACE_NAMES].sort())
+}
+console.log('ok')

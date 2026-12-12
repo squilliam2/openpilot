@@ -9,7 +9,7 @@ import { requestJson } from "./startup.js"
 import { bluetoothConnection } from "./bluetooth-notice.js"
 import { FlmBackup } from './flm-backup.js'
 import { PlotGraph, PlotsPage, chartGeometry } from "./plots.js"
-import { trainingReportForDisplay, readable, detailText, surfaceRows, coordinateText, trackingView, measurementText, validTrackingValues, trackingPlotView, sourceSeconds, validLearningPreference, SURFACE_GROUPS, tunerStatus, learningReason, sourceCaptureCounts, historyTitle, offroadView, SPEED_FRICTION_NAMES as FRICTION_NAMES, HIGHWAY_FRICTION_NAMES, SONATA_CENTER_NAMES, SONATA_UNITS, SONATA_CALIBRATION_NAMES, SONATA_TURN_GROUPS, SONATA_TURN_NAMES, SONATA_EXTENSION_GROUPS, routeAppliedValues, sonataFrictionPreview, offroadCoordinateEvidence, recommendationText } from "./flm-training-results.js"
+import { trainingReportForDisplay, readable, detailText, surfaceRows, coordinateText, trackingView, measurementText, validTrackingValues, trackingPlotView, sourceSeconds, validLearningPreference, SURFACE_GROUPS, tunerStatus, learningReason, sourceCaptureCounts, historyTitle, offroadView, SPEED_FRICTION_NAMES as FRICTION_NAMES, HIGHWAY_FRICTION_NAMES, SONATA_CENTER_NAMES, SONATA_UNITS, SONATA_CALIBRATION_NAMES, SONATA_TURN_GROUPS, SONATA_TURN_NAMES, SONATA_EXTENSION_GROUPS, SONATA_SPEED_OWNED, routeAppliedValues, sonataFrictionPreview, offroadCoordinateEvidence, recommendationText } from "./flm-training-results.js"
 
 import { reviewModel, dialPercent, ideaStatus, ideaExplanation, ideaValue, ideaHeading, curvePointLabel, ideaDetails, coordinateStatus, droppedText } from "./flm-review.js"
 import { parkedAnalysisProgress, UNSUPPORTED_TRAINING_REPORT } from './flm-training-results.js'
@@ -197,13 +197,17 @@ export const FlmPage = {
     groupRows() { return this.rows.filter(row => this.selectedGroup.names.includes(row.name)) },
     sonataSpeedSettings() { return this.manualState.data?.rows?.some(row => SONATA_CENTER_NAMES.includes(row.coordinate)) === true },
     navigationGroups() {
-      const groups = this.groups.map(group => ({ ...group, description: GROUP_DESCRIPTIONS[group.id] || group.description }))
+      // On the Sonata an older single setting that a by-speed setting replaced keeps its slider only while it holds
+      // a non-default value (so it can be returned to Default); otherwise the by-speed slider is the only one.
+      const shown = name => !this.sonataSpeedSettings || !SONATA_SPEED_OWNED.includes(name) || this.replacedInUse(name)
+      const groups = this.groups.map(group => ({ ...group, names: group.names.filter(shown), description: GROUP_DESCRIPTIONS[group.id] || group.description }))
+        .filter(group => group.names.length)
       if (this.sonataSpeedSettings || this.review?.manual?.some(row => SONATA_CENTER_NAMES.includes(row.parameter))) {
         groups.push({ id: 'sonata-center', label: 'Center response by speed', icon: 'bi-bullseye', names: SONATA_CENTER_NAMES,
           description: 'Adjust steering response near straight travel. Positive values add response. Larger turns fade out the adjustment.' })
       }
       if (this.sonataSpeedSettings || this.review?.manual?.some(row => SONATA_CALIBRATION_NAMES.includes(row.parameter))) {
-        groups.push({ id: 'sonata-calibration', label: 'Sonata calibration', icon: 'bi-sliders', names: SONATA_CALIBRATION_NAMES,
+        groups.push({ id: 'sonata-calibration', label: 'Sonata calibration', icon: 'bi-sliders', names: SONATA_CALIBRATION_NAMES.filter(shown),
           description: 'Auto Learn can adjust steering delay, lane bias, and the highway centering transition after compatible drives agree and pass replay checks. You can also edit these settings while parked.' })
       }
       for (const group of [...SONATA_TURN_GROUPS, ...SONATA_EXTENSION_GROUPS]) {
@@ -214,7 +218,7 @@ export const FlmPage = {
           'Five speed settings managed by Auto Learn.', names: this.sonataSpeedSettings ? FRICTION_NAMES : FRICTION_NAMES.filter(name => !HIGHWAY_FRICTION_NAMES.includes(name)) })
       return groups
     },
-    selectedGroup() { return this.navigationGroups.find(group => group.id === this.group) || this.groups[0] },
+    selectedGroup() { return this.navigationGroups.find(group => group.id === this.group) || this.navigationGroups[0] },
     appliedRouteValues() { return this.currentApplied ? routeAppliedValues(this.report) : {} },
     frictionPreviewRows() {
       const values = Object.fromEntries(this.manualRows.map(({ row }) => [row.coordinate, Number(row.value) / 100]))
@@ -394,6 +398,12 @@ export const FlmPage = {
     groupHasIdeas(group) { return [...this.review.manual, ...this.review.curve].some(row => group.names.includes(row.parameter)) },
     dialIdeas(name) { return this.review.findings.filter(row => row.parameter === name) },
     droppedFor(name) { return (this.review.dropped || []).filter(row => row.parameter === name) },
+    replacedSetting(name) { return this.sonataSpeedSettings && SONATA_SPEED_OWNED.includes(name) },
+    replacedInUse(name) {
+      const value = this.manualState.data?.rows?.find(row => row.coordinate === name)?.value
+      const state = this.dialState(name)
+      return [value, state?.saved, state?.applied].some(v => Number.isFinite(Number(v)) && v !== null && v !== '' && Number(v) !== 0)
+    },
     dialState(name) {
       return this.rows.find(row => row.name === name) || { saved: this.offroad?.savedValues?.[name],
         applied: this.appliedRouteValues[name] ?? null }
@@ -553,12 +563,6 @@ export const FlmPage = {
               <span>{{ parameterLabel(row.parameter) }}</span><span class="gx-tuner__saved-value"><strong>{{ dialPercent(row.value, row.parameter) }}</strong><small>Default {{ dialPercent(0, row.parameter) }}</small></span>
             </div>
           </template>
-          <template v-else-if="!review.saved.length && earlierSaved.length">
-            <span class="gx-tuner__badge" data-tone="neutral">Earlier saved setup</span>
-            <div v-for="[name, value] in earlierSaved[0].values" :key="name">
-              <span>{{ parameterLabel(name) }}</span><span class="gx-tuner__saved-value"><strong>{{ dialPercent(value, name) }}</strong><small>Default {{ dialPercent(0, name) }}</small></span>
-            </div>
-          </template>
           <p v-else>{{ report?.savedHistory?.status === 'unavailable' ? 'Saved settings are temporarily unavailable.' : savedSummary === 'Saved state not confirmed' ? 'Saved state not confirmed.' : review.saved.length || acceptedCount === null ? 'No automatic save is shown here.' : 'No saved adjustments reported.' }}</p>
           <template v-if="savedSettings.personal.length">
             <h4>Your changes</h4>
@@ -586,7 +590,7 @@ export const FlmPage = {
               <p v-if="!manualState.data" class="gx-tuner__caption">{{ manualState.status === 'loading' ? 'Loading saved manual tune…' : 'Manual tuning unavailable. Reconnecting…' }}</p>
               <p v-else-if="!manualRows.length" class="gx-tuner__caption">{{ manualState.data.rows[0]?.reason || 'Manual tuning is unavailable for this controller.' }}</p>
               <article v-for="{ row, index } in manualRows" :key="row.coordinate" :id="'tuner-dial-' + row.coordinate" tabindex="-1" class="gx-tuner__dial" :class="{ 'has-ideas': dialIdeas(row.coordinate).length }"><div class="gx-tuner__dial-status"><span v-if="dialIdeas(row.coordinate).length || !coordinateStatus(row)" class="gx-tuner__badge" :data-tone="dialIdeas(row.coordinate).length ? 'review' : 'neutral'">{{ dialIdeas(row.coordinate).length ? 'Drive finding' : 'Manual setting' }}</span><span v-if="coordinateStatus(row)" class="gx-tuner__badge" :data-tone="coordinateStatus(row).tone">{{ coordinateStatus(row).label }}</span><small v-if="coordinateStatus(row)">{{ coordinateStatus(row).learning }}</small><span v-if="dialState(row.coordinate)?.applied != null && dialState(row.coordinate)?.applied !== 0" class="gx-tuner__badge" data-tone="saved">Auto Learn applied {{ dialPercent(dialState(row.coordinate).applied, row.coordinate) }}</span><span v-else-if="dialState(row.coordinate)?.saved" class="gx-tuner__badge" data-tone="saved">Auto Learn saved {{ dialPercent(dialState(row.coordinate).saved, row.coordinate) }}</span></div>
-                <div v-for="idea in dialIdeas(row.coordinate)" :key="idea.parameter" class="gx-tuner__dial-idea"><strong>{{ findingAccepted(idea) ? 'Accepted for next drive' : ideaStatus(idea) }}</strong><p>{{ ideaExplanation(idea) }}</p><details class="gx-tuner__disclosure"><summary>Recorded values</summary><dl class="gx-tuner__exact-values"><template v-for="value in ideaDetails(idea)" :key="value.label"><dt>{{ value.label }}</dt><dd>{{ value.value }}</dd></template></dl><p>Your manual value below is separate.</p></details></div><p v-for="old in droppedFor(row.coordinate)" :key="'dropped-' + old.parameter" class="gx-tuner__caption" :data-dropped="old.parameter">Earlier suggestion no longer shown. {{ droppedText(old) }}</p>
+                <div v-for="idea in dialIdeas(row.coordinate)" :key="idea.parameter" class="gx-tuner__dial-idea"><strong>{{ findingAccepted(idea) ? 'Accepted for next drive' : ideaStatus(idea) }}</strong><p>{{ ideaExplanation(idea) }}</p><details class="gx-tuner__disclosure"><summary>Recorded values</summary><dl class="gx-tuner__exact-values"><template v-for="value in ideaDetails(idea)" :key="value.label"><dt>{{ value.label }}</dt><dd>{{ value.value }}</dd></template></dl><p>Your manual value below is separate.</p></details></div><p v-for="old in droppedFor(row.coordinate)" :key="'dropped-' + old.parameter" class="gx-tuner__caption" :data-dropped="old.parameter">Earlier suggestion no longer shown. {{ droppedText(old) }}</p><p v-if="replacedSetting(row.coordinate)" class="gx-tuner__caption" data-role="replaced-setting">A by-speed setting now does this and Auto Learn tunes it there. Set this to Default to leave it to that setting.</p>
                 <GalaxySettingRow :row="{ ...row, label: parameterLabel(row.coordinate) }" :compact="true" :index="index" :busy="manualBusy" :disabled="!!manualState.error" :save-value="saveManual" @reset-default="resetManualDefault" />
               </article>
               <GalaxySettingRow v-for="{ row, index } in manualActions" :key="index" :row="row" :index="index" :busy="manualBusy" :disabled="!!manualState.error" :save-value="saveManual" @review="reviewManualReset" />

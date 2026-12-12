@@ -282,3 +282,12 @@ def test_extension_names_are_pooled_and_shown_with_units():
   assert set(SONATA_EXTENSION_NAMES) <= SONATA_POOLED_NAMES
   assert _shown(SONATA_LEAD_NAMES[0], .1) == '20.0 ms'
   assert _shown(ROLL_GAIN, .1) == '10.00%'
+
+
+def test_galaxy_hides_the_same_replaced_settings_the_device_stops_learning():
+  import re
+  from pathlib import Path
+  from openpilot.starpilot.flm.offroad_coordinate_policy import SONATA_SPEED_OWNED
+  source = (Path(__file__).resolve().parents[2] / 'galaxy/web/js/flm-training-results.js').read_text()
+  block = re.search(r'export const SONATA_SPEED_OWNED = Object\.freeze\(\[(.*?)\]\)', source, re.S).group(1)
+  assert set(re.findall(r"'([a-z0-9_]+)'", block)) == set(SONATA_SPEED_OWNED)

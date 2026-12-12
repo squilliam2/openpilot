@@ -231,6 +231,14 @@ export const SONATA_TURN_GROUPS = Object.freeze(['entry', 'exit'].flatMap(phase 
     ' The adjustment blends between speeds. Auto Learn can refine each point from your drives.',
 }))))
 export const SONATA_TURN_NAMES = Object.freeze(SONATA_TURN_GROUPS.flatMap(group => group.names))
+// Older single settings the Sonata's by-speed settings replaced, as offroad_coordinate_policy.SONATA_SPEED_OWNED.
+// Galaxy hides their sliders on the Sonata while they are at default, so each effect has one slider.
+export const SONATA_SPEED_OWNED = Object.freeze([
+  'turn_in_boost_left', 'turn_in_boost_right', 'crawl_turn_in_ff_boost_left', 'crawl_turn_in_ff_boost_right',
+  'curvy_turn_in_trim_left', 'curvy_turn_in_trim_right', 'curvy_turn_in_trim_speed_min', 'curvy_turn_in_trim_speed_max',
+  'unwind_taper_left', 'unwind_taper_right', 'curvy_unwind_floor_relief_left', 'curvy_unwind_floor_relief_right',
+  'curvy_unwind_extra_reduction_left', 'curvy_unwind_extra_reduction_right', 'curvy_speed_min', 'curvy_speed_max',
+  'center_taper_max', 'highway_center_taper_max', 'sonata_lane_bias'])
 // Sonata extension settings (Dec 11): [display factor, unit, label] per normalized coordinate, as offroad_surface.SONATA_EXTENSION.
 const speedPoints = (prefix, speeds, factor, unit, label) => speeds.map(speed => [`sonata_${prefix}_${speed}_mph`, [factor, unit, `${label} at ${speed} mph`]])
 export const SONATA_EXTENSION = Object.freeze(Object.fromEntries([

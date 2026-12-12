@@ -132,7 +132,8 @@ export function reviewModel(route, historical = false, updating = false) {
     next = 'Review the recorded values below.'
   }
   // Earlier suggestions this review no longer shows, with why; never counted as findings.
-  const dropped = (route.dropped || []).map(row => ({ ...row, kind: FRICTION_NAMES.includes(row.parameter) ? 'curve' : 'manual' }))
+  // A setting the Sonata's by-speed settings took over is still tuned, through them: no notice for it (owner, Dec 11).
+  const dropped = (route.dropped || []).filter(row => row.state !== 'replaced_by_speed_setting').map(row => ({ ...row, kind: FRICTION_NAMES.includes(row.parameter) ? 'curve' : 'manual' }))
   return { title, description, next, tone, manual, manualGroups, curve, other, findings, saved, areas, count, available, historical, dropped }
 }
 

@@ -129,8 +129,8 @@ context.view = 'tune'
 context.report = { version: 1, history: [], current: null, savedHistory }
 assert(validTrainingResults(context.report))
 const earlierText = textOf(renderEmpty.call(context, context, []))
-assert(earlierText.includes('Earlier saved setup') && earlierText.includes('Mid-speed friction threshold'))
-assert(!earlierText.includes('No saved adjustments reported'))
+// Owner, Dec 11: the saved settings card no longer lists an earlier saved setup; it stays in the collapsed history.
+assert(!earlierText.includes('Earlier saved setup') && earlierText.includes('Saved setup history') && earlierText.includes('Mid-speed friction threshold'))
 assert.equal(context.currentApplied, false, 'History cannot acknowledge current application')
 assert.equal(context.review.saved.length, 0, 'An earlier setup does not become the current tune')
 context.view = 'overview';context.report = null

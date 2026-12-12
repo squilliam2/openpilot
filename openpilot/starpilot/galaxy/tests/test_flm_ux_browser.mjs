@@ -447,7 +447,7 @@ try {
       const writes = requests.length
       await click('#tuner-tab-tune')
       assert(await execute('return window.flm.earlierSaved[0].values.length===3 && window.flm.review.saved.length===0 && !window.flm.currentApplied'))
-      assert(await execute('const e=document.querySelector(".gx-tuner__saved-list");return e.textContent.includes("Earlier saved setup")&&e.textContent.includes("0.36%")&&e.textContent.includes("0.48%")&&!e.textContent.includes("No saved adjustments reported")'))
+      assert(await execute('const e=document.querySelector(".gx-tuner__saved-list");return !e.textContent.includes("Earlier saved setup")&&e.textContent.includes("Saved setup history")&&e.textContent.includes("0.36%")&&e.textContent.includes("0.48%")'))
       assert.equal(await execute('return window.flm.review.count'), name === 'earlier-saved' ? 5 : 0, 'Displaying saved history must preserve the current suggestion count')
       await click('.gx-tuner__saved-list summary');await layout(name);await capture(name+'-history')
       assert.equal(requests.length, writes, 'Reviewing saved history must never write or reactivate a tune')
