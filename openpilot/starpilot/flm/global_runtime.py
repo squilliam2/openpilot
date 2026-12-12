@@ -688,11 +688,12 @@ class GlobalRuntime:
         ('model_source_ns.low', float(int(model_source_ns) & 0xFFFFFFFF)),
       )
       if self.descriptor.controller_mode == 'sonata':
-        from openpilot.starpilot.lateral.sonata_replay_inputs import pack
-        self.replay_inputs += (('sonata_inputs_v1', pack(
+        from openpilot.starpilot.lateral.sonata_replay_inputs import FIELD as SONATA_FIELD, pack
+        self.replay_inputs += ((SONATA_FIELD, pack(
           cs.steeringTorque, getattr(self.controller, 'reported_steering_torque', None),
           getattr(self.controller, 'sonata_lane_center', None), bool(getattr(self.controller, 'turn_assist_maneuver', False)),
-          bool(cs.leftBlinker), bool(cs.rightBlinker))),)
+          bool(cs.leftBlinker), bool(cs.rightBlinker), a_ego=cs.aEgo,
+          lane_change=bool(getattr(self.controller, 'sonata_lane_change', False)))),)
       # Original receipt metadata only. No controller update, model, new native
       # permission or full checkpoint is produced here.
       provenance = getattr(self.controller, 'native_learning_provenance', ())

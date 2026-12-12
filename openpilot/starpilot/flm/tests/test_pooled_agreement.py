@@ -16,7 +16,9 @@ import pytest
 from openpilot.common.params import Params
 from openpilot.starpilot.flm.learned_lifecycle import decode
 from openpilot.starpilot.flm.offroad_store import KEY, MAX_BYTES, NAMESPACE
-from openpilot.starpilot.flm.offroad_surface import REVISION, SONATA_CALIBRATION, SONATA_TURN_PHASES
+from openpilot.starpilot.flm.offroad_surface import (
+  LANE_BIAS, REVISION, ROLL_GAIN, SONATA_CALIBRATION, SONATA_INTEGRAL_NAMES, SONATA_LANE_BIAS_NAMES, SONATA_LEAD_NAMES, SONATA_TURN_PHASES,
+)
 from openpilot.starpilot.flm.offroad_worker import pooled_agreement_proposals
 from openpilot.starpilot.flm.tests import test_offroad_coordinate_policy as policy_tests
 from openpilot.starpilot.flm.tests.test_offroad_backend import scope, trial, values
@@ -26,7 +28,10 @@ SONATA = SimpleNamespace(controller_mode='sonata')
 STARPILOT = SimpleNamespace(controller_mode='starpilot')
 ZERO = values()
 TURN_TESTS = ('sonata_entry_left_10_mph', 'sonata_entry_right_35_mph', 'sonata_exit_left_50_mph', 'sonata_exit_right_90_mph')
-SPECIAL = (*SONATA_CALIBRATION, *TURN_TESTS)
+# Dec 11: on the Sonata the lane bias by speed learns what the single lane bias used to.
+CALIBRATION_TESTS = tuple(name for name in SONATA_CALIBRATION if name != LANE_BIAS)
+EXTENSION_TESTS = (ROLL_GAIN, SONATA_LEAD_NAMES[1], SONATA_LANE_BIAS_NAMES[0], SONATA_INTEGRAL_NAMES[-1])
+SPECIAL = (*CALIBRATION_TESTS, *TURN_TESTS, *EXTENSION_TESTS)
 
 
 @pytest.fixture
@@ -64,7 +69,14 @@ def test_two_agreeing_drives_including_this_one_give_a_bounded_proposal(review):
   assert capped[0]['delta'] == pytest.approx(.01)  # never more than the per-drive step
 
 
-@pytest.mark.parametrize('name', ['center_response_1_mph', 'center_response_85_mph', 'friction_threshold_90_mph', *SONATA_CALIBRATION])
+def test_the_single_lane_bias_no_longer_enters_the_sonata_trial_path(review):
+  profile = replace(scope(), controller_mode='sonata')
+  drives = [drive(review, n, {LANE_BIAS: .03}, profile=profile) for n in (7, 6)]
+  assert proposals(review, drives, SONATA) == []
+
+
+@pytest.mark.parametrize('name', ['center_response_1_mph', 'center_response_85_mph', 'friction_threshold_90_mph', *CALIBRATION_TESTS,
+                                  *EXTENSION_TESTS])
 def test_sonata_speed_findings_can_enter_the_existing_trial_path(review, name):
   profile = replace(scope(), controller_mode='sonata')
   drives = [drive(review, n, {name: .03}, profile=profile) for n in (7, 6)]

@@ -16,7 +16,7 @@ from opendbc.car.hyundai.values import CAR
 from openpilot.cereal import log
 from openpilot.common.constants import ACCELERATION_DUE_TO_GRAVITY
 from openpilot.starpilot.flm import torque_stages as auto_stages
-from openpilot.starpilot.flm.selected_effects import sonata_calibration
+from openpilot.starpilot.flm.selected_effects import sonata_calibration, sonata_extension
 from openpilot.starpilot.lateral import sonata_shaping as shaping
 from openpilot.starpilot.lateral.hkg_torque_policy import HKGShapedTorquePolicy, supported_torque_cp
 from openpilot.starpilot.lateral.torque_extension import apply_turn_assist
@@ -36,6 +36,9 @@ from openpilot.starpilot.lateral.torque_shaping import (
 SONATA_CARS = frozenset((CAR.HYUNDAI_SONATA_HYBRID,))
 POLICY = 'sonata_hybrid_controller'  # == controller_selection.SONATA_POLICY
 UNWIND_INTEGRAL_RELEASE_RATE = 2.0  # m/s^3 of lateral acceleration contribution
+# The acceleration coupling scales feedforward by at most this many m/s² of braking or acceleration.
+ACCEL_COUPLING_LIMIT = 2.5
+NO_EXTENSION = (0.0,) * 7
 
 
 def supported_cp(cp):
@@ -152,6 +155,13 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     predictor_ms, lane_cm, midpoint_mph, width_mph = (
       tuple(value * weight for value in sonata_calibration(parent)) if weight else (0.0,) * 4
     )
+    # Every extension term is skipped at exactly zero, so a zero tune runs the original arithmetic.
+    extension = sonata_extension(parent) if weight else None
+    roll_gain, lane_change_gain, release_gain, accel_coupling, lead_s, lane_bias_cm, integral_gain = (
+      NO_EXTENSION if extension is None else extension.at(cs.vEgo, weight)
+    )
+    if lane_bias_cm:
+      lane_cm += lane_bias_cm
     curvature = self._smoothed_curvature(active, curvature, cs.vEgo)
     actual = -vm.calc_curvature(math.radians(cs.steeringAngleDeg - params.angleOffsetDeg), cs.vEgo, params.roll) * cs.vEgo**2
     # Feedback (not the log) sees the measured response plus what is still coming from torque already sent.
@@ -181,6 +191,8 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
       parent.pid.i *= 0.8
     fade = np.interp(cs.vEgo, FF_ROLL_OFFSET_FADE_BP, FF_ROLL_OFFSET_FADE_V)
     roll = params.roll * ACCELERATION_DUE_TO_GRAVITY * fade
+    if roll_gain:
+      roll *= 1.0 + roll_gain
     deadzone = abs(vm.calc_curvature(math.radians(parent.steering_angle_deadzone_deg), cs.vEgo, 0.0)) * cs.vEgo**2
     deadzone = auto_stages.apply_selected_deadzone(parent, cs, vm, float(deadzone), curvature,
       active=active, limited=safety_limited or curvature_limited, curvature_limited=curvature_limited)
@@ -195,7 +207,11 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     raw_jerk = np.clip((future - expected) / max(delay, self.dt), -MAX_LAT_JERK_UP, MAX_LAT_JERK_UP)
     jerk = np.clip(self.jerk_filter.update(raw_jerk), -MAX_LAT_JERK_UP, MAX_LAT_JERK_UP)
     self.last_jerk = float(jerk)
-    setpoint = expected + jerk * (delay + shaping.expected_lead(cs.vEgo) + shaping.curve_lead(cs.vEgo, expected))
+    if lead_s:
+      lead = max(delay + shaping.expected_lead(cs.vEgo) + shaping.curve_lead(cs.vEgo, expected) + lead_s, 0.0)
+      setpoint = expected + jerk * lead
+    else:
+      setpoint = expected + jerk * (delay + shaping.expected_lead(cs.vEgo) + shaping.curve_lead(cs.vEgo, expected))
     measurement = actual + correction * shaping.predictor_demand_scale(setpoint, cs.vEgo)
     previous = self.previous_setpoint
     previous_magnitude = abs(previous)
@@ -204,7 +220,8 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     unwind = (remaining - previous_magnitude) / self.dt < UNWIND_D_DES_THRESHOLD and remaining < UNWIND_LAT_ACCEL_NEAR_ZERO
     if unwind and parent.pid.i * previous > 0.0:
       released = abs(parent.pid.i) * (1.0 - remaining / previous_magnitude)
-      parent.pid.i -= math.copysign(min(released, UNWIND_INTEGRAL_RELEASE_RATE * self.dt), parent.pid.i)
+      rate_limit = UNWIND_INTEGRAL_RELEASE_RATE * (1.0 + release_gain) if release_gain else UNWIND_INTEGRAL_RELEASE_RATE
+      parent.pid.i -= math.copysign(min(released, rate_limit * self.dt), parent.pid.i)
     self.previous_setpoint = setpoint
     rate = np.clip(self.measurement_filter.update((measurement - self.previous_measurement) / self.dt), -MAX_LAT_JERK_UP, MAX_LAT_JERK_UP)
     self.previous_measurement = measurement
@@ -216,6 +233,11 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     gravity_adjusted = self._accord_feedforward(future, setpoint, cs, curvature_limited) - roll
     ff = gravity_adjusted - parent.torque_params.latAccelOffset * fade
     ff = self.feedforward_context(ff, setpoint, jerk, measurement, cs.vEgo)
+    if accel_coupling:
+      a_ego = cs.aEgo if math.isfinite(cs.aEgo) else 0.0
+      ff *= 1.0 + accel_coupling * float(np.clip(a_ego, -ACCEL_COUPLING_LIMIT, ACCEL_COUPLING_LIMIT))
+    if lane_change_gain and getattr(parent, 'sonata_lane_change', False):
+      ff *= 1.0 + lane_change_gain
     # The native near-center taper is shared by FF and output. Curves fade out of it.
     if midpoint_mph or width_mph:
       taper = shaping.get_center_taper_scale(setpoint, cs.vEgo, midpoint_mph * 0.44704, width_mph * 0.44704)
@@ -235,9 +257,19 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
       parent.pid.reset()
     freeze = safety_limited or curvature_limited or cs.steeringPressed or cs.vEgo < self.low_speed_reset_threshold or unwind
     pid_log.error = float(self.pid_error_context(error, setpoint, cs.vEgo))
-    output = parent.torque_from_lateral_accel(
-      parent.pid.update(pid_log.error, error_rate=-rate, speed=cs.vEgo, feedforward=ff, freeze_integrator=freeze), parent.torque_params
-    )
+    if integral_gain:
+      # Scale only this frame's integral gain; the stored integral keeps its value.
+      k_i = parent.pid._k_i
+      parent.pid._k_i = [k_i[0], [value * (1.0 + integral_gain) for value in k_i[1]]]
+      try:
+        command = parent.pid.update(pid_log.error, error_rate=-rate, speed=cs.vEgo, feedforward=ff, freeze_integrator=freeze)
+      finally:
+        parent.pid._k_i = k_i
+      output = parent.torque_from_lateral_accel(command, parent.torque_params)
+    else:
+      output = parent.torque_from_lateral_accel(
+        parent.pid.update(pid_log.error, error_rate=-rate, speed=cs.vEgo, feedforward=ff, freeze_integrator=freeze), parent.torque_params
+      )
     output = apply_turn_assist(parent, cs, vm, params, curvature, output)
     output = self.output_context(output, setpoint, jerk, measurement, cs.vEgo)
     if taper_ratio != 1.0:

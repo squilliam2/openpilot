@@ -221,7 +221,7 @@ class StableRouteSelector:
         sonata_inputs = {}
         if self.scope.controller_mode == 'sonata':
           from openpilot.starpilot.lateral.sonata_replay_inputs import align_original_inputs
-          sonata_inputs = align_original_inputs(events, self.permitted)
+          sonata_inputs = align_original_inputs(events, self.permitted, extended=True)
         for index, event in enumerate(events):
           if index % 128 == 0 and not self.permitted():
             raise ValueError('Parked Stable analysis cancelled')
@@ -276,7 +276,10 @@ class StableRouteSelector:
             float(point.commanded_torque),
             0.0 if point.emitted_torque is None else float(point.emitted_torque),
             0.0,
-            *sonata_inputs.get(stamp, (2.0, 2.0)),
+            *sonata_inputs.get(stamp, (2.0, 2.0, 2.0, False))[:2],
+            sonata_roll=sonata_inputs.get(stamp, (2.0, 2.0, 2.0, False))[2],
+            a_ego=float(cs.aEgo) if self.scope.controller_mode == 'sonata' and math.isfinite(cs.aEgo) else 0.0,
+            sonata_lane_change=sonata_inputs.get(stamp, (2.0, 2.0, 2.0, False))[3],
           )
           for key in members:
             rows[key].append(sample)
@@ -354,7 +357,10 @@ class StableRouteSelector:
             selected.append({**summary, 'original_window': key, 'primaryAdjustmentRaw': adjustment})
     if self.scope.controller_mode == 'sonata':
       from openpilot.starpilot.flm.sonata_calibration_fit import original_observations
+      from openpilot.starpilot.flm.sonata_extension_fit import original_observations as extension_observations, without_explained
       observations.extend(original_observations(windows, rows, self.previous))
+      extension, explained = extension_observations(windows, rows, self.previous)
+      observations = without_explained(observations, explained) + extension
     profiles = self.policy.build_trial_profiles('stable:' + cohort, selected, {}, capabilities)
     recommended = next((p for p in profiles if p['label'] == 'Recommended'), None)
     if recommended is not None:

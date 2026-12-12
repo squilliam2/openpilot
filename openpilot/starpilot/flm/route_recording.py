@@ -14,6 +14,7 @@ from openpilot.starpilot.flm.offroad_surface import (
   ROUTE_NAMES,
   BASE_ROUTE_NAMES,
   SONATA_REVISION, SONATA_SPEED_ROUTE_NAMES, SONATA_CALIBRATION_REVISION, SONATA_CALIBRATION_ROUTE_NAMES, SONATA_TURN_REVISION, ROUTE_FIELD_SETS,
+  SONATA_TURN_ROUTE_NAMES, SONATA_EXTENSION_REVISION,
   route_bounds,
   current_revision,
 )
@@ -53,8 +54,10 @@ def configured_schema(schema):
 def _wire_names(revision):
   if revision == LEGACY_REVISION:
     return NAMES
-  if revision == SONATA_TURN_REVISION:
+  if revision == SONATA_EXTENSION_REVISION:
     return ROUTE_NAMES
+  if revision == SONATA_TURN_REVISION:
+    return SONATA_TURN_ROUTE_NAMES
   if revision == SONATA_CALIBRATION_REVISION:
     return SONATA_CALIBRATION_ROUTE_NAMES
   return SONATA_SPEED_ROUTE_NAMES if revision == SONATA_REVISION else BASE_ROUTE_NAMES

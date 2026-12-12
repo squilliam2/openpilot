@@ -83,8 +83,8 @@ UNAVAILABLE_REASONS = ('conflicting_recorded_candidates', 'heldout_profile_does_
 
 
 def _shown(parameter, value):
-  from openpilot.starpilot.flm.offroad_surface import SONATA_CALIBRATION
-  factor, unit = SONATA_CALIBRATION.get(parameter, (100, '%'))
+  from openpilot.starpilot.flm.offroad_surface import SONATA_UNITS
+  factor, unit = SONATA_UNITS.get(parameter, (100, '%'))
   return f'{value * factor:.2f}{unit}' if unit == '%' else f'{value * factor:.1f} {unit}'
 
 

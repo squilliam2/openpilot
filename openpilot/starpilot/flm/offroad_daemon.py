@@ -158,7 +158,8 @@ class StatusReport:
         details[title] = value[key]
     from openpilot.starpilot.flm.canonical_surface_adapter import NAMES
     from openpilot.starpilot.flm.offroad_surface import (
-      CURVE_NAMES, SONATA_CALIBRATION, SONATA_CENTER_NAMES, SONATA_FRICTION_NAMES, SONATA_TURN_NAMES, ROUTE_NAMES, route_values,
+      CURVE_NAMES, SONATA_CALIBRATION, SONATA_CENTER_NAMES, SONATA_EXTENSION_NAMES, SONATA_FRICTION_NAMES, SONATA_TURN_NAMES, ROUTE_NAMES,
+      route_values,
     )
 
     if 'completed_route' in value:
@@ -244,6 +245,8 @@ class StatusReport:
         details['Saved Sonata calibration'] = [[n, value['configured_values'][n]] for n in SONATA_CALIBRATION]
       if any(value['configured_values'].get(n, 0.0) for n in SONATA_TURN_NAMES):
         details['Saved Sonata turn response'] = [[n, value['configured_values'][n]] for n in SONATA_TURN_NAMES]
+      if any(value['configured_values'].get(n, 0.0) for n in SONATA_EXTENSION_NAMES):
+        details['Saved Sonata extension'] = [[n, value['configured_values'][n]] for n in SONATA_EXTENSION_NAMES]
       details['Saved route configuration state'] = value['configuration_state']
     actual_values = None
     if value.get('actual_coordinates') is not None:
@@ -265,6 +268,8 @@ class StatusReport:
         details['Actual Sonata calibration'] = [[n, actual[n]] for n in SONATA_CALIBRATION]
       if any(actual[n] for n in SONATA_TURN_NAMES):
         details['Actual Sonata turn response'] = [[n, actual[n]] for n in SONATA_TURN_NAMES]
+      if any(actual[n] for n in SONATA_EXTENSION_NAMES):
+        details['Actual Sonata extension'] = [[n, actual[n]] for n in SONATA_EXTENSION_NAMES]
       details['Actual route control timestamp'] = value['actual_control_ns']
       details['Native delivery is not asserted by this status'] = True
     from openpilot.starpilot.flm.fullrate_collector import ControlEvidence

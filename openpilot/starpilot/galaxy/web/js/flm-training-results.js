@@ -42,6 +42,7 @@ const detailValid = (key, item) => text(key, 80) &&
       item.every(number => typeof number === 'number' && Number.isFinite(number) && Math.abs(number) <= .25) :
     key === 'GLOBAL source observation refusals' ? validSourceRefusals(item) :
     ['Saved Sonata turn response', 'Actual Sonata turn response'].includes(key) ? namedCoordinates(item, SONATA_TURN_NAMES, .06) !== null :
+    ['Saved Sonata extension', 'Actual Sonata extension'].includes(key) ? namedCoordinates(item, SONATA_EXTENSION_NAMES, .25) !== null :
     key === 'Recorded steering response' ? item === null || recordedSteeringView(item) !== null :
     key === 'Recorded coordinate recommendations' ? validCoordinateRecommendations(item) :
     key === 'Recorded suggestion sources' ? validSuggestionSources(item) :
@@ -230,8 +231,34 @@ export const SONATA_TURN_GROUPS = Object.freeze(['entry', 'exit'].flatMap(phase 
     ' The adjustment blends between speeds. Auto Learn can refine each point from your drives.',
 }))))
 export const SONATA_TURN_NAMES = Object.freeze(SONATA_TURN_GROUPS.flatMap(group => group.names))
+// Sonata extension settings (Dec 11): [display factor, unit, label] per normalized coordinate, as offroad_surface.SONATA_EXTENSION.
+const speedPoints = (prefix, speeds, factor, unit, label) => speeds.map(speed => [`sonata_${prefix}_${speed}_mph`, [factor, unit, `${label} at ${speed} mph`]])
+export const SONATA_EXTENSION = Object.freeze(Object.fromEntries([
+  ['sonata_roll_gain', [100, '%', 'Road tilt compensation']],
+  ['sonata_lane_change_gain', [100, '%', 'Lane change steering']],
+  ['sonata_unwind_release', [200, '%', 'Curve exit integral release']],
+  ['sonata_accel_coupling', [40, '%/(m/s²)', 'Braking and acceleration effect']],
+  ...speedPoints('curve_lead', [20, 35, 50, 65, 80], 200, 'ms', 'Curve lead'),
+  ...speedPoints('lane_bias', [25, 45, 65, 80], 40, 'cm', 'Lane bias'),
+  ...speedPoints('integral', [10, 25, 45, 65, 80], 200, '%', 'Integral gain'),
+]))
+export const SONATA_EXTENSION_NAMES = Object.freeze(Object.keys(SONATA_EXTENSION))
+export const SONATA_UNITS = Object.freeze({ ...SONATA_CALIBRATION, ...SONATA_EXTENSION })
+const extensionNames = prefix => SONATA_EXTENSION_NAMES.filter(name => name.startsWith('sonata_' + prefix + '_'))
+export const SONATA_EXTENSION_GROUPS = Object.freeze([
+  { id: 'sonata-response', label: 'Road tilt, lane changes, exits and braking', icon: 'bi-sliders',
+    names: ['sonata_roll_gain', 'sonata_lane_change_gain', 'sonata_unwind_release', 'sonata_accel_coupling'],
+    description: 'Road tilt adds to the compensation for a sloped road. Lane change scales steering while the car changes lanes. ' +
+      'Curve exit releases held correction faster as a curve opens. Braking and acceleration scales curve steering per m/s². Zero keeps the original behavior.' },
+  { id: 'sonata-curve-lead', label: 'Curve lead by speed', icon: 'bi-sliders', names: extensionNames('curve_lead'),
+    description: 'Positive values start steering into and out of curves earlier. The adjustment blends between speeds.' },
+  { id: 'sonata-lane-bias', label: 'Lane bias by speed', icon: 'bi-sliders', names: extensionNames('lane_bias'),
+    description: 'Positive nudges right and negative nudges left on straights with two reliable lane lines. Adds to the lane bias correction and blends between speeds.' },
+  { id: 'sonata-integral', label: 'Integral gain by speed', icon: 'bi-sliders', names: extensionNames('integral'),
+    description: 'Positive values close a lingering steering error faster in long curves; negative values reduce overshoot. The adjustment blends between speeds.' },
+])
 export const ROUTE_REVIEW_NAMES = Object.freeze([...SURFACE_NAMES, ...SPEED_FRICTION_NAMES, ...SONATA_CENTER_NAMES,
-  ...SONATA_CALIBRATION_NAMES, ...SONATA_TURN_NAMES])
+  ...SONATA_CALIBRATION_NAMES, ...SONATA_TURN_NAMES, ...SONATA_EXTENSION_NAMES])
 const namedCoordinates = (rows, names, limit) => Array.isArray(rows) && rows.length === names.length && rows.every((row, i) =>
   Array.isArray(row) && row.length === 2 && row[0] === names[i] && Number.isFinite(row[1]) && Math.abs(row[1]) <= limit) ? Object.fromEntries(rows) : null
 const frictionCoordinates = rows => namedCoordinates(rows, FRICTION_NAMES, .25)
@@ -240,7 +267,8 @@ function sonataSpeedValues(details, prefix) {
   return { ...namedCoordinates(details?.[prefix + ' Sonata center response'], SONATA_CENTER_NAMES, .10),
     ...namedCoordinates(details?.[prefix + ' Sonata highway friction'], HIGHWAY_FRICTION_NAMES, .12),
     ...namedCoordinates(details?.[prefix + ' Sonata calibration'], SONATA_CALIBRATION_NAMES, .25),
-    ...namedCoordinates(details?.[prefix + ' Sonata turn response'], SONATA_TURN_NAMES, .06) }
+    ...namedCoordinates(details?.[prefix + ' Sonata turn response'], SONATA_TURN_NAMES, .06),
+    ...namedCoordinates(details?.[prefix + ' Sonata extension'], SONATA_EXTENSION_NAMES, .25) }
 }
 
 export function routeAppliedValues(report) {
@@ -268,7 +296,7 @@ export function recommendationText(row, unit = null) {
   if (row.target === null) return 'No consistent suggested value'
   if (row.target === undefined) return `change ${coordinateText(row.delta)}`
   // The setting owner displays every canonical coordinate as percent, including window edges.
-  const [factor, calibrationUnit] = SONATA_CALIBRATION[row.parameter] || []
+  const [factor, calibrationUnit] = SONATA_UNITS[row.parameter] || []
   const suffix = calibrationUnit ?? unit ?? '%'
   const display = value => factor ? `${coordinateText(value * factor)} ${suffix}` : `${coordinateText(suffix === '%' ? value * 100 : value)}${suffix === 'm/s' ? ' ' : ''}${suffix}`
   return `suggested ${display(row.target)} (from ${display(row.baseline)}; change ${display(row.delta)})`
@@ -277,7 +305,7 @@ export function recommendationText(row, unit = null) {
 export function offroadCoordinateEvidence(report, name, live = false, unit = null) {
   const route = offroadView(report), row = surfaceRows(report, live).find(row => row.name === name)
   const statements = []
-  const [factor, calibrationUnit] = SONATA_CALIBRATION[name] || []
+  const [factor, calibrationUnit] = SONATA_UNITS[name] || []
   const display = value => factor ? `${coordinateText(value * factor)} ${calibrationUnit}` : unit === '%' ? `${coordinateText(value * 100)}%` : coordinateText(value) + (unit || '')
   if (row?.applied !== null && row?.applied !== undefined && row.applied !== 0)
     statements.push(`Auto Learn applied now: ${display(row.applied)}.`)

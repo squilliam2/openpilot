@@ -26,8 +26,8 @@ from openpilot.starpilot.flm.offroad_route import (
 from openpilot.starpilot.flm.offroad_runtime import current_configuration as _current_configuration, VehicleIdentityUnavailable
 from openpilot.starpilot.flm.offroad_store import BOUNDED_HIGHWAY, RouteScope, RouteStorage, KEY, MAX_BYTES, MAX_ROUTE_STEP, NAMESPACE, active_route_row
 from openpilot.starpilot.flm.offroad_surface import (
-  REVISION, SONATA_REVISION, SONATA_CALIBRATION_REVISION, SONATA_TURN_REVISION, ROUTE_FIELD_SETS,
-  SONATA_CALIBRATION, SONATA_TURN_PHASES, current_revision, revision_for_manual, route_values,
+  REVISION, SONATA_REVISION, SONATA_CALIBRATION_REVISION, SONATA_TURN_REVISION, SONATA_EXTENSION_REVISION, ROUTE_FIELD_SETS,
+  SONATA_CALIBRATION, SONATA_EXTENSION_NAMES, SONATA_TURN_PHASES, current_revision, revision_for_manual, route_values,
 )
 from openpilot.starpilot.flm.offroad_tracking import TrackingEstimate, compare_observed
 from openpilot.starpilot.saved_source import read_saved
@@ -39,7 +39,7 @@ RECORDED_ASSESSOR = analyze_latest
 MAX_TRIAL_SEGMENTS = 4096
 MAX_REFRESH_POINTS = 150_000
 ZERO = dict.fromkeys(NAMES, 0.0)
-SONATA_POOLED_NAMES = frozenset((*SONATA_CALIBRATION, *SONATA_TURN_PHASES))
+SONATA_POOLED_NAMES = frozenset((*SONATA_CALIBRATION, *SONATA_TURN_PHASES, *SONATA_EXTENSION_NAMES))
 from openpilot.starpilot.lateral.torque_settings import DOCUMENT_KEY, LEGACY_KEYS
 
 SETTINGS = tuple(
@@ -99,7 +99,8 @@ def recorded_source_contract(cp, metadata, scope, params):
   from openpilot.starpilot.flm.manual_coordinates import selected_manual
   expected_revision = revision_for_manual(selected_manual(cp, params))
   recorded_revision = metadata.get('route_revision', '')
-  if recorded_revision in (SONATA_REVISION, SONATA_CALIBRATION_REVISION, SONATA_TURN_REVISION) and scope.controller_mode == 'sonata':
+  if (recorded_revision in (SONATA_REVISION, SONATA_CALIBRATION_REVISION, SONATA_TURN_REVISION, SONATA_EXTENSION_REVISION)
+      and scope.controller_mode == 'sonata'):
     recorded_revision = REVISION  # Extended coordinate transport carries the same unlocked route math.
   if (recorded_revision and recorded_revision != expected_revision) or (not recorded_revision and expected_revision != REVISION):
     return None

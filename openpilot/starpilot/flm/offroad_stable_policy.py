@@ -51,6 +51,11 @@ class FLMSample:
   roll_deg: float
   sonata_lane_center_m: float = 2.0
   sonata_reported_torque: float = 2.0
+  # Sonata extension inputs (Dec 11): recorded road roll in radians (2.0 = not recorded), longitudinal
+  # acceleration from carState, and whether the model was changing lanes.
+  sonata_roll: float = 2.0
+  a_ego: float = 0.0
+  sonata_lane_change: bool = False
 
 
 def _speed_band_label(v_ego: float) -> str:
@@ -962,7 +967,8 @@ def cadenced_runs(samples):
 
   if type(samples) not in (list, tuple) or len(samples) > 60000:
     raise ValueError('Bounded original historical samples required')
-  numeric = tuple(f.name for f in fields(FLMSample) if f.name not in ('route', 'segment', 'lat_active', 'steering_pressed', 'saturated'))
+  flags = ('lat_active', 'steering_pressed', 'saturated', 'sonata_lane_change')
+  numeric = tuple(f.name for f in fields(FLMSample) if f.name not in ('route', 'segment', *flags))
   groups = []
   for sample in samples:
     if (
@@ -972,7 +978,7 @@ def cadenced_runs(samples):
       or type(sample.segment) is not int
       or sample.segment < 0
       or any(type(getattr(sample, n)) not in (int, float) or not math.isfinite(getattr(sample, n)) for n in numeric)
-      or any(type(getattr(sample, n)) is not bool for n in ('lat_active', 'steering_pressed', 'saturated'))
+      or any(type(getattr(sample, n)) is not bool for n in flags)
     ):
       raise ValueError('Actual finite original FLM sample required')
     previous = groups[-1][-1] if groups else None
@@ -1421,8 +1427,27 @@ def _tracking_oscillation_windows(samples: list[FLMSample], eligibility: list[bo
   return events
 
 
+LANE_CHANGE_PRE_BUFFER_S = 0.5
+LANE_CHANGE_POST_BUFFER_S = 1.5
+
+
+def lane_change_mask(samples: list[FLMSample]) -> list[bool]:
+  """True where a sample is in, or settling from, a model lane change (owner, Dec 11: keep lane changes out of learning)."""
+  changes = [sample.t for sample in samples if sample.sonata_lane_change]
+  if not changes:
+    return [False] * len(samples)
+  from bisect import bisect_left
+  result = []
+  for sample in samples:
+    i = bisect_left(changes, sample.t - LANE_CHANGE_POST_BUFFER_S)
+    result.append(i < len(changes) and changes[i] <= sample.t + LANE_CHANGE_PRE_BUFFER_S)
+  return result
+
+
 def _current_stable_build_event_summaries(samples: list[FLMSample], *, sonata=False) -> tuple[list[dict[str, Any]], dict[str, Any]]:
   eligibility = _current_stable_analysis_eligibility_mask(samples)
+  if sonata:
+    eligibility = [allowed and not changing for allowed, changing in zip(eligibility, lane_change_mask(samples), strict=True)]
   active_samples = [sample for sample, allowed in zip(samples, eligibility, strict=True) if allowed]
   if not active_samples:
     return ([], {'sampleCount': 0})

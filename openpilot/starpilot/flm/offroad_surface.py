@@ -6,6 +6,7 @@ per-coordinate bounds, sign and 25% stage envelopes remain authoritative.
 """
 
 from bisect import bisect_right
+from dataclasses import dataclass
 from functools import lru_cache
 import hashlib
 import math
@@ -49,8 +50,38 @@ SONATA_TURN_CURVES = {
 SONATA_TURN_PHASES = {name: (phase, side) for (phase, side), curve in SONATA_TURN_CURVES.items() for name in curve}
 SONATA_TURN_NAMES = tuple(SONATA_TURN_PHASES)
 SONATA_TURN_LIMIT = 0.06
-ROUTE_NAMES = SONATA_CALIBRATION_ROUTE_NAMES + SONATA_TURN_NAMES
-ROUTE_FIELD_SETS = (BASE_ROUTE_NAMES, SONATA_SPEED_ROUTE_NAMES, SONATA_CALIBRATION_ROUTE_NAMES, ROUTE_NAMES)
+SONATA_TURN_ROUTE_NAMES = SONATA_CALIBRATION_ROUTE_NAMES + SONATA_TURN_NAMES
+# Sonata-only extensions (owner, Dec 11). Each scales or offsets an existing controller term and is exactly neutral at
+# zero: road tilt compensation, lane changes, the integral release on curve exit, longitudinal-acceleration coupling,
+# curve lead, lane bias and integral gain by speed. Physical display units per normalized coordinate.
+SONATA_EXTENSION_REVISION = 'route-sonata-extension-v1'
+ROLL_GAIN = 'sonata_roll_gain'
+LANE_CHANGE_GAIN = 'sonata_lane_change_gain'
+UNWIND_RELEASE = 'sonata_unwind_release'
+ACCEL_COUPLING = 'sonata_accel_coupling'
+SONATA_LEAD_MPH = (20, 35, 50, 65, 80)
+SONATA_LEAD_SPEEDS = tuple(speed * 0.44704 for speed in SONATA_LEAD_MPH)
+SONATA_LEAD_NAMES = tuple(f'sonata_curve_lead_{speed}_mph' for speed in SONATA_LEAD_MPH)
+SONATA_LANE_BIAS_MPH = (25, 45, 65, 80)
+SONATA_LANE_BIAS_SPEEDS = tuple(speed * 0.44704 for speed in SONATA_LANE_BIAS_MPH)
+SONATA_LANE_BIAS_NAMES = tuple(f'sonata_lane_bias_{speed}_mph' for speed in SONATA_LANE_BIAS_MPH)
+SONATA_INTEGRAL_MPH = (10, 25, 45, 65, 80)
+SONATA_INTEGRAL_SPEEDS = tuple(speed * 0.44704 for speed in SONATA_INTEGRAL_MPH)
+SONATA_INTEGRAL_NAMES = tuple(f'sonata_integral_{speed}_mph' for speed in SONATA_INTEGRAL_MPH)
+SONATA_EXTENSION = {
+  ROLL_GAIN: (100.0, '%'),
+  LANE_CHANGE_GAIN: (100.0, '%'),
+  UNWIND_RELEASE: (200.0, '%'),
+  ACCEL_COUPLING: (40.0, '%/(m/s²)'),
+  **{name: (200.0, 'ms') for name in SONATA_LEAD_NAMES},
+  **{name: (40.0, 'cm') for name in SONATA_LANE_BIAS_NAMES},
+  **{name: (200.0, '%') for name in SONATA_INTEGRAL_NAMES},
+}
+SONATA_EXTENSION_NAMES = tuple(SONATA_EXTENSION)
+# Every Sonata coordinate with a physical display unit, for sliders and messages.
+SONATA_UNITS = {**SONATA_CALIBRATION, **SONATA_EXTENSION}
+ROUTE_NAMES = SONATA_TURN_ROUTE_NAMES + SONATA_EXTENSION_NAMES
+ROUTE_FIELD_SETS = (BASE_ROUTE_NAMES, SONATA_SPEED_ROUTE_NAMES, SONATA_CALIBRATION_ROUTE_NAMES, SONATA_TURN_ROUTE_NAMES, ROUTE_NAMES)
 
 
 def compact_route_values(values):
@@ -85,7 +116,7 @@ def revision_for_manual(manual):
 
 
 def revision_locks(revision):
-  if revision in (REVISION, SONATA_REVISION, SONATA_CALIBRATION_REVISION, SONATA_TURN_REVISION):
+  if revision in (REVISION, SONATA_REVISION, SONATA_CALIBRATION_REVISION, SONATA_TURN_REVISION, SONATA_EXTENSION_REVISION):
     return (), False
   matched = re.fullmatch(r'route-coordinate-locks-v1-([cr])-([0-9a-f]{9})', revision) if type(revision) is str else None
   if matched is None or not 0 < int(matched[2], 16) < 1 << len(BASE_ROUTE_NAMES):
@@ -107,7 +138,7 @@ def current_revision(revision):
 def route_bounds(name):
   if name in SONATA_TURN_PHASES:
     return -SONATA_TURN_LIMIT, SONATA_TURN_LIMIT
-  if name in SONATA_CALIBRATION:
+  if name in SONATA_CALIBRATION or name in SONATA_EXTENSION:
     return -0.25, 0.25
   if name in CURVE_NAMES:
     return -0.25, 0.25
@@ -278,6 +309,35 @@ def saved_route_surface(values, baseline_revision, *, controller_mode='', revisi
     return safe
 
 
+@dataclass(frozen=True)
+class SonataExtension:
+  """The Sonata extension coordinates in the controller's own units; None when every one is zero."""
+  roll_gain: float          # fraction added to the road-tilt compensation
+  lane_change_gain: float   # fraction added to feedforward while the model is changing lanes
+  unwind_release: float     # fraction added to the integral release rate on curve exit
+  accel_coupling: float     # feedforward fraction per m/s² of longitudinal acceleration
+  curve_lead: tuple         # seconds of extra setpoint lead at SONATA_LEAD_SPEEDS
+  lane_bias: tuple          # cm added to the lane bias at SONATA_LANE_BIAS_SPEEDS
+  integral: tuple           # fraction added to the integral gain at SONATA_INTEGRAL_SPEEDS
+
+  @staticmethod
+  def from_values(values):
+    if not any(values[name] for name in SONATA_EXTENSION_NAMES):
+      return None
+    physical = {name: values[name] * scale for name, (scale, _) in SONATA_EXTENSION.items()}
+    return SonataExtension(
+      physical[ROLL_GAIN] / 100.0, physical[LANE_CHANGE_GAIN] / 100.0, physical[UNWIND_RELEASE] / 100.0,
+      physical[ACCEL_COUPLING] / 100.0, tuple(physical[name] / 1000.0 for name in SONATA_LEAD_NAMES),
+      tuple(physical[name] for name in SONATA_LANE_BIAS_NAMES), tuple(physical[name] / 100.0 for name in SONATA_INTEGRAL_NAMES))
+
+  def at(self, speed, weight):
+    """Values for this frame, faded in with the calibration weight. Speed points blend linearly between knots."""
+    return (self.roll_gain * weight, self.lane_change_gain * weight, self.unwind_release * weight, self.accel_coupling * weight,
+            interpolate_curve(speed, SONATA_LEAD_SPEEDS, self.curve_lead) * weight,
+            interpolate_curve(speed, SONATA_LANE_BIAS_SPEEDS, self.lane_bias) * weight,
+            interpolate_curve(speed, SONATA_INTEGRAL_SPEEDS, self.integral) * weight)
+
+
 class RouteSurfaceEffects(CanonicalSurfaceEffects):
   def __init__(self, coordinates, baseline_revision, *, accumulated, revision=REVISION, controller_mode=''):
     self.revision = revision
@@ -295,10 +355,12 @@ class RouteSurfaceEffects(CanonicalSurfaceEffects):
       key: curve for key, names in SONATA_TURN_CURVES.items()
       if any(curve := tuple(values[name] for name in names))
     }
+    self.sonata_extension = SonataExtension.from_values(values)
     has_calibration = any(self.sonata_calibration)
     self.has_speed_center = any(self.speed_center)
     self.has_speed_friction = any(self.speed_friction)
-    if (self.has_speed_center or self.has_speed_friction or has_calibration or self.turn_curves) and (controller_mode != 'sonata' or locks):
+    if (self.has_speed_center or self.has_speed_friction or has_calibration or self.turn_curves
+        or self.sonata_extension is not None) and (controller_mode != 'sonata' or locks):
       raise ValueError('Extended speed settings require the Sonata controller')
     if self.has_speed_center or self.has_speed_friction:
       self.revision = SONATA_REVISION
@@ -311,6 +373,9 @@ class RouteSurfaceEffects(CanonicalSurfaceEffects):
     if self.turn_curves:
       self.revision = SONATA_TURN_REVISION
       self.full_profile_sha256 = hashlib.sha256(repr((self.full_profile_sha256, tuple(self.turn_curves.items()))).encode()).hexdigest()
+    if self.sonata_extension is not None:
+      self.revision = SONATA_EXTENSION_REVISION
+      self.full_profile_sha256 = hashlib.sha256(repr((self.full_profile_sha256, tuple(values[name] for name in SONATA_EXTENSION_NAMES))).encode()).hexdigest()
     self.manual_surface = None
     self.automatic_surface = self.surface
     self.relative_values = self.values

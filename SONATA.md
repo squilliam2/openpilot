@@ -1178,3 +1178,31 @@ document kept above made its saved-history section "unavailable". It now reads h
    after the other reasons. Saved values stay in use unchanged, and other controllers keep every older tuner
    (test_sonata_speed_ownership). The ff_gain/turn-in pairing is unchanged: it holds turn entry steady when ff_gain
    changes. The full-surface learner (fullSurfaces) has no runtime reader, so it cannot overlap.
+
+## Dec 11 (later): seven more Sonata tuners (chat)
+
+Each is a new Galaxy slider group under Your tune and an Auto Learn coordinate. All are Sonata-only, start at zero, and
+at zero run the original arithmetic: with every new value at zero, the live command, the replayed command and every PID
+term are byte-identical to the previous chat build on four 7 s drives (roll, braking, lane change, press and release).
+The panda torque limits and STEER_MAX are unchanged; the command is still clipped to steer max.
+
+| Setting | What it changes | What Auto Learn measures (and what it leaves to other settings) |
+| --- | --- | --- |
+| Road tilt compensation (±25%) | Scales the existing road-roll feedforward | The share of the recorded road roll the integral still holds on straights. A constant offset is the regression intercept, not tilt |
+| Lane change steering (±25%) | Feedforward while the model is changing lanes | The response ratio inside lane changes. Lane changes (plus 0.5 s before, 1.5 s after) are now left out of every other Sonata learner |
+| Curve lead by speed, 20-80 mph (±50 ms) | Extra setpoint lead on curve entry and exit | A time shift of the response whose size is right (0.85-1.15). A size error stays with the turn entry/exit points; below the predictor's speeds the predictor delay owns timing |
+| Curve exit integral release (±50%) | The 2 m/s³ integral release rate on curve exit | Exit overshoot the remaining integral explains. Feedforward overshoot stays with the curve exit points |
+| Braking and acceleration effect (±10%/(m/s²), ±2.5 m/s²) | Scales feedforward with longitudinal acceleration | The slope of the steady-curve response ratio against acceleration. Its mean stays with the curve gain |
+| Lane bias by speed, 25-80 mph (±10 cm) | Adds to the lane bias correction | The lane offset on straights, at the nearest speed point. It replaces the single lane bias in learning (saved value kept, as for the Dec 11 ownership change) |
+| Integral gain by speed, 10-80 mph (±50%) | Scales the integral gain at each speed | A curve-hold error that decays slowly (more) or overshoots through zero once (less). A constant error stays with the curve gain |
+
+A window whose turn symptom the lead or release fit explains no longer also votes the turn entry/exit points, and one
+the integral fit explains no longer votes understeer/oversteer. Votes go through the same three-window agreement,
+native replay check and next-drive rollback as the other Sonata calibration settings.
+
+Recording: the device now records `sonata_inputs_v2` (adds longitudinal acceleration and the lane-change state) in
+place of v1; v1 recordings still replay, as zero acceleration, with a turn signal above 20 mph standing in for a lane
+change. Road roll for learning comes from the recorded replay inputs (the learning samples used 0 before).
+
+Tests: flm/tests/test_sonata_extension.py (29) and galaxy/tests/test_flm_sonata_extension.mjs fail on the previous build and
+pass now.

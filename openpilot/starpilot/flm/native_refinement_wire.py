@@ -81,9 +81,9 @@ def valid_inputs(values):
              type(value) is str and len(value) <= 96) for name,value in ordinary):
       return False
     for name, value in ordinary:
-      if name == 'sonata_inputs_v1':
-        from openpilot.starpilot.lateral.sonata_replay_inputs import unpack
-        unpack(value)
+      if name in ('sonata_inputs_v1', 'sonata_inputs_v2'):
+        from openpilot.starpilot.lateral.sonata_replay_inputs import unpack_all
+        unpack_all(value)
     proof = tuple((name,value) for name,value in values if name == FIELD)
     if proof:
       decode(proof[0][1])

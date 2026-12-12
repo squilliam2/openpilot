@@ -447,11 +447,12 @@ def _car_state(values, *, first_segment_words=None):
   for name in _CS_FIELDS:
     setattr(cs, name, bool(values[name]) if name in ('steeringPressed', 'standstill', 'steerFaultTemporary', 'steerFaultPermanent') else values[name])
   cs.gearShifter = int(values['gearShifter'])
-  sonata_inputs = values.get('sonata_inputs_v1')
+  from openpilot.starpilot.lateral.sonata_replay_inputs import recorded
+  sonata_inputs = recorded(values)
   if sonata_inputs is not None:
-    from openpilot.starpilot.lateral.sonata_replay_inputs import unpack
-    driver, _, _, _, left, right = unpack(sonata_inputs)
-    cs.steeringTorque, cs.leftBlinker, cs.rightBlinker = driver, left, right
+    from openpilot.starpilot.lateral.sonata_replay_inputs import unpack_all
+    driver, _, _, _, left, right, a_ego, _ = unpack_all(sonata_inputs)
+    cs.steeringTorque, cs.leftBlinker, cs.rightBlinker, cs.aEgo = driver, left, right, a_ego
   else:
     cs.leftBlinker = bool(values.get('leftBlinker', False))
     cs.rightBlinker = bool(values.get('rightBlinker', False))
@@ -512,13 +513,16 @@ def _run(
     controller.torque_params.friction = tune['friction']
     controller.pid.set_limits(tune['pid_pos_limit'], tune['pid_neg_limit'])
   cs = _replay_car_state(inputs, values, _prepared_car_state)
-  if 'sonata_inputs_v1' in values:
-    from openpilot.starpilot.lateral.sonata_replay_inputs import unpack
-    _, torque, center, turning, _, _ = unpack(values['sonata_inputs_v1'])
+  from openpilot.starpilot.lateral.sonata_replay_inputs import recorded
+  sonata_inputs = recorded(values)
+  if sonata_inputs is not None:
+    from openpilot.starpilot.lateral.sonata_replay_inputs import unpack_all
+    _, torque, center, turning, _, _, _, lane_change = unpack_all(sonata_inputs)
     controller.reported_steering_torque, controller.sonata_lane_center, controller.turn_assist_maneuver = torque, center, turning
+    controller.sonata_lane_change = lane_change
   elif hasattr(controller, 'reported_steering_torque'):
     controller.reported_steering_torque = controller.sonata_lane_center = None
-    controller.turn_assist_maneuver = False
+    controller.turn_assist_maneuver = controller.sonata_lane_change = False
   for name in _VM_FIELDS:
     setattr(vm, name, values['vm.' + name])
   params = SimpleNamespace(angleOffsetDeg=values['angleOffsetDeg'], roll=values['roll'])

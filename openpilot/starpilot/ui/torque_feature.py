@@ -73,7 +73,7 @@ class TorqueFeature:
   def manual_rows(self, capability, allowed):
     from openpilot.starpilot.flm.canonical_surface_adapter import NAMES
     from openpilot.starpilot.flm.offroad_store import KEY
-    from openpilot.starpilot.flm.offroad_surface import CURVE_NAMES, ROUTE_NAMES, SONATA_CALIBRATION, route_bounds
+    from openpilot.starpilot.flm.offroad_surface import CURVE_NAMES, ROUTE_NAMES, SONATA_UNITS, route_bounds
     raw = self._raw(DOCUMENT_KEY)
     if capability is None or not self._readable(DOCUMENT_KEY):
       return (FeatureRow("", "Manual tune", "Unavailable", reason="Current vehicle and readable saved settings are required"),)
@@ -103,7 +103,7 @@ class TorqueFeature:
       rows = []
       for name in ROUTE_NAMES if seeds else NAMES:
         low, high = route_bounds(name)
-        factor, unit = SONATA_CALIBRATION.get(name, (100, "%"))
+        factor, unit = SONATA_UNITS.get(name, (100, "%"))
         label = name.removeprefix("sonata_").replace("_", " ").capitalize()
         rows.append(FeatureRow("torque:surface:" + name, label,
           f"{factor * values.get(name, 0.0):.4f}", step=(.1 if name not in NAMES else .25),
@@ -132,7 +132,7 @@ class TorqueFeature:
   def _edit_manual(self, profiles, request, fingerprint, basis):
     from openpilot.starpilot.flm.canonical_surface_adapter import NAMES
     from openpilot.starpilot.flm.manual_coordinates import ManualCoordinates, context
-    from openpilot.starpilot.flm.offroad_surface import ROUTE_NAMES, SONATA_CALIBRATION
+    from openpilot.starpilot.flm.offroad_surface import ROUTE_NAMES, SONATA_UNITS
     if not self.authority("parked_preferences") or request.related_source != self._manual_token():
       raise ValueError("Manual tuning requires the same parked vehicle and controller")
     prior = profiles.get(fingerprint, PlatformProfile(basis, FieldChoice(), FieldChoice()))
@@ -158,7 +158,7 @@ class TorqueFeature:
       values = {key: values.get(key, 0.0) for key in ROUTE_NAMES}
       automatic = automatic or ()
       current = context(self.owner.vehicle_params(), current[1], recovered=True)
-    values[name] = float(request.value) / SONATA_CALIBRATION.get(name, (100, '%'))[0]
+    values[name] = float(request.value) / SONATA_UNITS.get(name, (100, '%'))[0]
     manual = ManualCoordinates(current, tuple(values.items()), '' if saved is None else saved.compatibility, automatic,
                                '' if saved is None else saved.acceptance_epoch).validate()
     return {**profiles, fingerprint: replace(prior, manual_coordinates=manual if any(values.values()) else None)}

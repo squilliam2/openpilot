@@ -1,9 +1,9 @@
-import { SPEED_FRICTION_NAMES as FRICTION_NAMES, SURFACE_GROUPS, SONATA_CENTER_NAMES, SONATA_CALIBRATION, SONATA_CALIBRATION_NAMES, SONATA_TURN_GROUPS, ROUTE_REVIEW_NAMES, isConsistentSuggestion } from './flm-training-results.js'
+import { SPEED_FRICTION_NAMES as FRICTION_NAMES, SURFACE_GROUPS, SONATA_CENTER_NAMES, SONATA_UNITS, SONATA_CALIBRATION_NAMES, SONATA_TURN_GROUPS, SONATA_EXTENSION_GROUPS, ROUTE_REVIEW_NAMES, isConsistentSuggestion } from './flm-training-results.js'
 
 export function dialPercent(value, name) {
   if (!Number.isFinite(value)) return 'Not reported'
-  if (SONATA_CALIBRATION[name]) {
-    const [factor, unit] = SONATA_CALIBRATION[name]
+  if (SONATA_UNITS[name]) {
+    const [factor, unit] = SONATA_UNITS[name]
     return `${Number((value * factor).toFixed(4))} ${unit}`
   }
   const percent = value * 100
@@ -54,7 +54,7 @@ export function reviewModel(route, historical = false, updating = false) {
   const curve = findings.filter(row => row.kind === 'curve')
   const other = findings.filter(row => row.kind === 'earlier')
   const manualGroups = [...SURFACE_GROUPS, { id: 'sonata-center', label: 'Center response by speed', names: SONATA_CENTER_NAMES },
-    { id: 'sonata-calibration', label: 'Sonata calibration', names: SONATA_CALIBRATION_NAMES }, ...SONATA_TURN_GROUPS].map(group => ({ ...group, findings: manual.filter(row => group.names.includes(row.parameter)) })).filter(group => group.findings.length)
+    { id: 'sonata-calibration', label: 'Sonata calibration', names: SONATA_CALIBRATION_NAMES }, ...SONATA_TURN_GROUPS, ...SONATA_EXTENSION_GROUPS].map(group => ({ ...group, findings: manual.filter(row => group.names.includes(row.parameter)) })).filter(group => group.findings.length)
   const saved = Object.entries(route.savedValues || {}).filter(([, value]) => value !== 0).map(([parameter, value]) => ({ parameter, value }))
   const areas = manualGroups.map(group => group.label)
   if (curve.length) areas.push('Small corrections by speed')
@@ -157,7 +157,7 @@ export function droppedText(row) {
   if (row.state === 'whole_drive_did_not_confirm')
     return `It came from part of a drive${drive} reviewed before the recording finished. The review of the whole drive did not show the same change, so the whole drive's result is used.`
   if (row.state === 'replaced_by_speed_setting')
-    return 'On the Sonata, the matching by-speed setting (turn entry, curve exit or center response by speed) now learns this. Your saved value stays in use and Auto Learn no longer changes it, so this older suggestion is not offered.'
+    return 'On the Sonata, the matching by-speed setting (turn entry, curve exit, center response or lane bias by speed) now learns this. Your saved value stays in use and Auto Learn no longer changes it, so this older suggestion is not offered.'
   return 'None of the drives kept for review (the newest 16) point to a change for this setting any more.'
 }
 

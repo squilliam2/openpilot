@@ -367,6 +367,18 @@ def sonata_calibration(parent):
   return source.sonata_calibration if type(source) is RouteSurfaceEffects else (0.0,) * 4
 
 
+def sonata_extension(parent):
+  """The Sonata extension record of the selected route tune, or None (every extension coordinate at zero)."""
+  from openpilot.starpilot.flm.offroad_runtime import RouteEffects
+  from openpilot.starpilot.flm.offroad_surface import RouteSurfaceEffects
+
+  owner = _selected_source(parent)
+  if type(owner) is RouteEffects and not (owner.frame_allowed and owner.enabled):
+    return None
+  source = getattr(owner, 'source', None)
+  return source.sonata_extension if type(source) is RouteSurfaceEffects else None
+
+
 def manual(parent):
   from openpilot.starpilot.flm.manual_coordinates import ManualEffects
   policy = getattr(getattr(parent, 'starpilot_extension', None), 'policy', None)

@@ -837,6 +837,10 @@ class Controls:
           center = previous + (center - previous) * .2
         self.sonata_lane_sample, self.sonata_lane_value = model_ns, center
       self.LaC.sonata_lane_center = self.sonata_lane_value if valid_lane and model_ns - self.sonata_lane_since >= 750_000_000 else None
+      # The lane-change gain acts only while the model is moving the car across the lane line (not while it waits
+      # for the driver's nudge in preLaneChange).
+      self.LaC.sonata_lane_change = bool(CC.latActive) and model_v2.meta.laneChangeState in (
+        LaneChangeState.laneChangeStarting, LaneChangeState.laneChangeFinishing)
     automatic = getattr(self, 'global_learning', None)
     if automatic is not None:
       try:

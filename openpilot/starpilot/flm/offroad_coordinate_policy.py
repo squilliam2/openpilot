@@ -6,7 +6,7 @@ from statistics import median
 from openpilot.starpilot.flm.canonical_surface_adapter import NAMES, DEADBANDS, RAW_DOMAINS, WINDOWS
 from openpilot.starpilot.flm.fast_tune import rate as tune_rate
 from openpilot.starpilot.flm.offroad_surface import (
-  HIGHWAY_MIDPOINT, HIGHWAY_WIDTH, LANE_BIAS, PREDICTOR_DELAY, SONATA_CALIBRATION,
+  HIGHWAY_MIDPOINT, HIGHWAY_WIDTH, LANE_BIAS, PREDICTOR_DELAY, SONATA_CALIBRATION, SONATA_EXTENSION, SONATA_EXTENSION_NAMES,
   SONATA_CENTER_NAMES, SONATA_CENTER_SPEEDS, SONATA_FRICTION_NAMES, SONATA_FRICTION_SPEEDS,
   SONATA_TURN_CURVES, SONATA_TURN_NAMES, SONATA_TURN_PHASES, SONATA_TURN_SPEEDS, route_bounds, route_values,
 )
@@ -48,6 +48,8 @@ SONATA_SPEED_OWNED = frozenset((
   'unwind_taper_left', 'unwind_taper_right', 'curvy_unwind_floor_relief_left', 'curvy_unwind_floor_relief_right',
   'curvy_unwind_extra_reduction_left', 'curvy_unwind_extra_reduction_right', 'curvy_speed_min', 'curvy_speed_max',
   'center_taper_max', 'highway_center_taper_max',
+  # The lane bias by speed owns the single lane bias the same way (Dec 11).
+  LANE_BIAS,
 ))
 
 
@@ -67,7 +69,7 @@ def _all_symptom_steps(summary, previous, *, sonata=False):
     return {}
   strength = tune_rate().vote_strength * min(severity, 1.2)
   steps = {}
-  if sonata and bucket in (PREDICTOR_DELAY, LANE_BIAS):
+  if sonata and (bucket in (PREDICTOR_DELAY, LANE_BIAS) or bucket in SONATA_EXTENSION):
     measured = summary.get('calibration_delta')
     if type(measured) in (float, int) and math.isfinite(measured) and measured:
       return {bucket: math.copysign(min(abs(measured), strength), measured)}
@@ -184,7 +186,8 @@ def coordinate_candidates(observations, previous, *, offsets=None, sonata=False)
         midpoint = SONATA_CENTER_TAPER_SPEED + previous[HIGHWAY_MIDPOINT] * SONATA_CALIBRATION[HIGHWAY_MIDPOINT][0] * .44704
         transition_sides.setdefault(name, {}).setdefault(window, set()).add(summary['speed_mps'] > midpoint)
   candidates = []
-  for name in (*SONATA_CALIBRATION, *SONATA_TURN_NAMES, *SONATA_CENTER_NAMES, *SONATA_FRICTION_NAMES, *NAMES) if sonata else NAMES:
+  for name in ((*SONATA_CALIBRATION, *SONATA_TURN_NAMES, *SONATA_EXTENSION_NAMES, *SONATA_CENTER_NAMES, *SONATA_FRICTION_NAMES, *NAMES)
+               if sonata else NAMES):
     windows = votes.get(name, {})
     all_steps = [step for steps in windows.values() for step in steps]
     if len(windows) < min_windows or not all_steps or min(all_steps) * max(all_steps) <= 0:
@@ -211,7 +214,8 @@ def coordinate_candidates(observations, previous, *, offsets=None, sonata=False)
       if other_target != previous[other]:
         changed[other] = other_target
         applied_offsets[other] = other_target - previous[other]
-    speed_coordinate = name in SONATA_CENTER_NAMES or name in SONATA_FRICTION_NAMES or name in SONATA_CALIBRATION or name in SONATA_TURN_PHASES
+    speed_coordinate = (name in SONATA_CENTER_NAMES or name in SONATA_FRICTION_NAMES or name in SONATA_CALIBRATION
+                        or name in SONATA_TURN_PHASES or name in SONATA_EXTENSION)
     candidates.append({
       **({'offsets': applied_offsets} if applied_offsets else {}),
       'values': changed,

@@ -79,7 +79,9 @@ def test_all_four_can_make_independent_automatic_candidates(monkeypatch, tune_ra
     width = policy.coordinate_candidates(width_votes, previous, sonata=True)
     return {item['parameter'].removeprefix('stable:'): item for item in (*main, *width)}
   training, heldout = candidates('train'), candidates('heldout')
-  for name in (PREDICTOR_DELAY, LANE_BIAS, HIGHWAY_MIDPOINT, HIGHWAY_WIDTH):
+  # Dec 11: the lane bias by speed owns lane bias learning on the Sonata (test_sonata_extension).
+  assert LANE_BIAS not in training and LANE_BIAS not in heldout
+  for name in (PREDICTOR_DELAY, HIGHWAY_MIDPOINT, HIGHWAY_WIDTH):
     a, b = training[name], heldout[name]
     assert set(a['original_windows']).isdisjoint(b['original_windows'])
     assert a['policy'] == 'original_stable_recommended_bounded_route_v1'
