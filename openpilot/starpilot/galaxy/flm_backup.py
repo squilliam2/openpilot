@@ -36,6 +36,20 @@ class BackupRefused(ValueError):
   pass
 
 
+def _portable(backup):
+  """A backed-up manual tune built from accepted findings, with no compatibility token.
+
+  The device saves such a tune unbound to a software build: it keeps loading after an update while the vehicle
+  fingerprint, controller and effect definition match (ManualCoordinates.matches_context). So may its backup.
+  """
+  from openpilot.starpilot.flm.manual_coordinates import ManualCoordinates
+  recovery = backup.get('recovery') if backup.get('version') == 2 else None
+  if type(recovery) is not dict or recovery.get('manualProfile') is None:
+    return False
+  retained = ManualCoordinates.from_document(json.loads(recovery['manualProfile']))
+  return retained.automatic is not None and retained.compatibility == ''
+
+
 class FlmBackup:
   def __init__(self, settings, *, clock=time.monotonic):
     self.settings = settings
@@ -180,7 +194,10 @@ class FlmBackup:
     if (not authorized() or not ctx.parked or ctx.cp is None or type(ctx.cp_raw) is not bytes or
         read_saved(self.settings.params, 'IsOffroad', 1) != (b'1', True)):
       raise SettingsChanged('Park and switch off the vehicle before restoring a tune.')
-    if str(ctx.cp.carFingerprint) != backup['vehicle'] or car_params_digest(ctx.cp) != backup['cpSha256']:
+    # A portable manual tune (see _portable) loads on the device whatever the car-parameter hash, as long as the
+    # vehicle fingerprint matches, so its backup is held to the same rule. Everything else needs the exact hash.
+    exact_vehicle = mode == 'learned' or not _portable(backup)
+    if str(ctx.cp.carFingerprint) != backup['vehicle'] or exact_vehicle and car_params_digest(ctx.cp) != backup['cpSha256']:
       raise BackupRefused('This tune is for a different vehicle or vehicle configuration. Nothing was changed.')
     if self._mode(ctx.cp) != backup['controllerMode']:
       raise BackupRefused('Select the same lateral controller as the backup before restoring.')
@@ -260,20 +277,18 @@ class FlmBackup:
     implementation_revision.cache_clear()
     native_identity.cache_clear()
     compatible = current_compatibility(ctx.cp, self.settings.params)
-    # A tune built from accepted findings is saved on the device without a compatibility token, so it keeps loading
-    # after a software update (only its context must match: vehicle, controller and effect definition). Its backup
-    # needs no more than that either; the context is checked below. Every software update changes controller_revision.
-    portable = False
-    if recovery['manualProfile'] is not None:
-      retained = ManualCoordinates.from_document(json.loads(recovery['manualProfile']))
-      portable = retained.automatic is not None and retained.compatibility == ''
+    # Every software update changes controller_revision. A portable tune needs no more than the device needs to
+    # load it (see _portable); its context is checked below.
+    portable = _portable(backup)
     if not portable and recovery['compatibility'] != compatible:
       raise BackupRefused('No saved setup matches the current steering implementation and baseline. Nothing was changed.')
     token = digest(compatible)
     if recovery['manualProfile'] is not None:
       known = [doc, *(decode(text.encode()) for text in SavedHistory(self.settings.params).read().values())]
+      # A portable tune is checked against the setup it was exported from, which may predate an update.
+      reference = recovery['compatibility'] if portable else compatible
       local = [row for saved in known for row in saved.get(NAMESPACE, {}).values()
-               if all(row['scope'].get(name) == value for name, value in compatible.items() if name != 'settings_sha256')]
+               if all(row['scope'].get(name) == value for name, value in reference.items() if name != 'settings_sha256')]
       newest = max(local, key=lambda row: (row['completed_wall_ns'], row['sequence'], row['state'] == 'rolled_back'), default=None)
       if newest is not None and newest['state'] == 'rolled_back':
         raise BackupRefused('The latest compatible local setup was rolled back. Review that outcome before manual recovery.')
@@ -292,8 +307,11 @@ class FlmBackup:
             raise BackupRefused('A newer local outcome supersedes this backup. Existing rollback history was preserved.')
       manual = ManualCoordinates(context(ctx.cp, self._mode(ctx.cp), recovered=True),
                                  tuple((name, selected['values'][name]) for name in ROUTE_NAMES), token).validate()
+    current = context(ctx.cp, self._mode(ctx.cp), recovered=True)
+    if portable and manual.matches_context(current):
+      manual = replace(manual, context=current).validate()  # same vehicle fingerprint; rebind to its current parameters
     if (manual.compatibility != token and not (manual.automatic is not None and manual.compatibility == '')
-        or manual.context != context(ctx.cp, self._mode(ctx.cp), recovered=True)):
+        or manual.context != current):
       raise BackupRefused('The recovered manual tune needs a different controller or vehicle. Nothing was changed.')
     expected, readable = read_saved(self.settings.params, DOCUMENT_KEY, MAX_DOCUMENT_BYTES)
     if not readable:

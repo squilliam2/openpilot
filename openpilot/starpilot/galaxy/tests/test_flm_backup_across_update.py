@@ -4,6 +4,7 @@ Every update changes the steering source revision. A tune built from accepted fi
 token and keeps loading on the device after an update, so its backup must restore too. A tune bound to one
 controller revision (recovered from an Auto Learn setup) is still refused.
 """
+import copy
 from dataclasses import replace
 import json
 from pathlib import Path
@@ -67,14 +68,34 @@ class TestBackupAcrossUpdate(unittest.TestCase):
         effect, status = load(self.cp, 'sonata', self.params)
         self.assertEqual(status, 'configured')
         self.assertEqual(dict(effect.profile.values), OWNER_TUNE)
-        self.assertTrue(effect.compatible(self.cp, None, None, self.params))
+        self.assertEqual(effect.profile.compatibility, '')  # still portable, not bound to the new build
         self.assertEqual(self.limit.accept('turn_in_boost_left', .087)['status'], 'saved')
         self.build(OLD)
-    # A different vehicle configuration is still refused.
-    other = replace(self.fixture.scope, cp_sha256='f' * 64)
-    with patch('openpilot.starpilot.galaxy.flm_backup.car_params_digest', return_value=other.cp_sha256):
+    # A different vehicle is still refused.
+    other = copy.deepcopy(backup)
+    other['vehicle'] = 'HYUNDAI_SONATA'
+    self.fixture.seal(other)
+    with self.assertRaisesRegex(BackupRefused, 'different vehicle'):
+      self.fixture.owner.preview(other, 'manual', self.fixture.identity, authorized=lambda: True)
+
+  def test_it_also_restores_when_the_update_changed_the_car_parameters(self):
+    for name, value in OWNER_TUNE.items():
+      if value:
+        self.limit.accept(name, value)
+    backup = self.fixture.owner.export()
+    Path(self.params.get_param_path(DOCUMENT_KEY)).unlink()
+    self.build(NEW)
+    changed = 'e' * 64
+    with patch('openpilot.starpilot.galaxy.flm_backup.car_params_digest', return_value=changed), \
+         patch('openpilot.starpilot.flm.runtime_adapter_registry.car_params_digest', return_value=changed):
+      self.restore(backup, 'manual')
+      effect, status = load(self.cp, 'sonata', self.params)
+      self.assertEqual(status, 'configured')
+      self.assertEqual(effect.profile.context[0], changed)  # rebound to the car's current parameters
+      self.assertEqual(dict(effect.profile.values), OWNER_TUNE)
+      # Auto Learn setups stay bound to the exact car parameters.
       with self.assertRaisesRegex(BackupRefused, 'different vehicle'):
-        self.fixture.owner.preview(backup, 'manual', self.fixture.identity, authorized=lambda: True)
+        self.fixture.owner.preview(backup, 'learned', self.fixture.identity, authorized=lambda: True)
 
   def test_a_tune_bound_to_one_controller_revision_is_still_refused_after_an_update(self):
     tune = self.cp.lateralTuning.torque
