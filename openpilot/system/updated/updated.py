@@ -177,6 +177,40 @@ def run(cmd: list[str], cwd: str | None = None, *, download: bool = False, progr
   return subprocess.check_output(cmd, cwd=cwd, stderr=subprocess.STDOUT, encoding='utf8')
 
 
+def branch_check_failure(error: Exception) -> tuple[str, bool] | None:
+  """Explain a failed branch listing without exposing remote URLs or credentials."""
+  if not isinstance(error, (subprocess.CalledProcessError, subprocess.TimeoutExpired)):
+    return None
+  if not isinstance(error.cmd, (tuple, list)) or list(error.cmd[:3]) != ['git', 'ls-remote', '--heads']:
+    return None
+  if isinstance(error, subprocess.TimeoutExpired):
+    return 'The branch list request timed out. Check your connection and try again.', False
+  output = error.output or error.stderr or ''
+  text = (output.decode('utf-8', errors='replace') if isinstance(output, bytes) else str(output)).lower()
+  if any(s in text for s in ('certificate', 'host key verification failed', 'ssl peer')):
+    return 'Could not verify the update server. Check the device clock and Wi-Fi sign-in.', False
+  if any(s in text for s in ('repository not found', 'authentication failed', 'could not read username', 'permission denied (publickey)',
+                             'returned error: 401', 'returned error: 403', 'returned error: 404')):
+    return 'Cannot access the update repository. Check the installed repository address and access permissions.', False
+  if 'returned error: 429' in text:
+    return 'The update server is limiting requests. Wait a few minutes before checking again.', False
+  if any(s in text for s in ('could not resolve host', 'could not resolve hostname', 'temporary failure in name resolution')):
+    return 'DNS could not find the update server. Check Wi-Fi or try another network.', True
+  if any(s in text for s in ('failed to connect', 'connection reset', 'connection timed out', 'network is unreachable',
+                             'could not connect', 'http/2 stream', 'early eof', 'tls connection was non-properly terminated')):
+    return 'The connection to the update server failed. Check Wi-Fi or try another network.', True
+  if re.search(r'returned error: 50[0234]\b', text):
+    return 'The update server is temporarily unavailable. Try again in a few minutes.', True
+  if 'no space left on device' in text:
+    return 'The device is out of storage. Free up space before checking again.', False
+  return f'Could not read the update branch list (Git exit {error.returncode}). Check the repository and network.', False
+
+
+def check_error_detail(error: Exception) -> str:
+  failure = branch_check_failure(error)
+  return failure[0] if failure else str(error)[:512]
+
+
 def set_consistent_flag(consistent: bool) -> None:
   os.sync()
   consistent_file = Path(os.path.join(FINALIZED, ".overlay_consistent"))
@@ -519,7 +553,7 @@ class Updater:
             download_permitted(self.params, manual=False) and self.update_available and not self.latest_update_ready):
           self.wake_automatic()
       except Exception as error:
-        self._write_progress(check={'state': 'error', 'branch': branch, 'detail': str(error)[:512], 'completedAt': time.monotonic()})
+        self._write_progress(check={'state': 'error', 'branch': branch, 'detail': check_error_detail(error), 'completedAt': time.monotonic()})
 
   def close(self):
     self._closed.set()
@@ -656,7 +690,7 @@ class Updater:
         self._write_progress(check={'state': 'complete', 'branch': branch, 'detail': 'Version metadata refreshed.',
                                     'completedAt': time.monotonic()})
       except Exception as error:
-        self._write_progress(check={'state': 'error', 'branch': branch, 'detail': str(error)[:512], 'completedAt': time.monotonic()})
+        self._write_progress(check={'state': 'error', 'branch': branch, 'detail': check_error_detail(error), 'completedAt': time.monotonic()})
         raise
 
   def _check_for_update(self, branch) -> None:
@@ -675,8 +709,23 @@ class Updater:
     setup_git_options(str(metadata))
     try:
       def probe(remote):
-        return run(["git", "ls-remote", "--heads", remote], str(metadata), cancelled=self._closed.is_set,
-                   timeout=30 if remote == "origin" else 12)
+        command = ["git", "ls-remote", "--heads", remote]
+        timeout = 30 if remote == "origin" else 12
+        deadline = time.monotonic() + timeout
+        try:
+          return run(command, str(metadata), cancelled=self._closed.is_set, timeout=timeout)
+        except subprocess.CalledProcessError as error:
+          # Official sources already have failover. A fork must stay on its own origin.
+          failure = branch_check_failure(error)
+          if remote != 'origin' or not failure or not failure[1] or deadline - time.monotonic() < 3:
+            raise
+          self._write_progress(check={'state': 'checking', 'branch': branch, 'detail': 'Retrying the branch list on the same server…'})
+          if self._closed.wait(1):
+            raise FastUpdateError('Updater operation stopped') from error
+          remaining = deadline - time.monotonic()
+          if remaining <= 0:
+            raise
+          return run(command, str(metadata), cancelled=self._closed.is_set, timeout=remaining)
 
       self._update_source, output, self._require_forward_update = update_source(remote, probe)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
@@ -1062,18 +1111,18 @@ def main() -> None:
               raise FastUpdateError("Selected update could not be downloaded")
         update_failed_count = 0
       except subprocess.CalledProcessError as e:
-        cloudlog.event(
-          "update process failed",
-          cmd=e.cmd,
-          output=e.output,
-          returncode=e.returncode
-        )
-        exception = f"command failed: {e.cmd}\n{e.output}"
+        failure = branch_check_failure(e)
+        if failure:
+          exception = failure[0]
+          cloudlog.event("update process failed", cmd=e.cmd[:3], output=exception, returncode=e.returncode)
+        else:
+          cloudlog.event("update process failed", cmd=e.cmd, output=e.output, returncode=e.returncode)
+          exception = f"command failed: {e.cmd}\n{e.output}"
         if requested != UserRequest.VERSIONS:
           OVERLAY_INIT.unlink(missing_ok=True)
       except Exception as e:
         cloudlog.exception("uncaught updated exception, shouldn't happen")
-        exception = str(e)
+        exception = check_error_detail(e) if isinstance(e, subprocess.TimeoutExpired) else str(e)
         if requested != UserRequest.VERSIONS:
           OVERLAY_INIT.unlink(missing_ok=True)
 

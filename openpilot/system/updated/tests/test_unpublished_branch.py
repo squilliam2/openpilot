@@ -172,6 +172,81 @@ class TestUnpublishedBranch(unittest.TestCase):
     self.assertFalse(self.updater.update_available)
     self.updated.set_consistent_flag.assert_not_called()
 
+  def test_retry_transient_fork_lookup_once_within_original_deadline(self):
+    original = self.updated.run
+    attempts = []
+    self.remote_heads = f"{CURRENT}\trefs/heads/{TARGET}\n"
+
+    def run(command, cwd, **kwargs):
+      if command[1] == "ls-remote":
+        self.assertEqual(command[3], "origin")
+        attempts.append(kwargs['timeout'])
+        if len(attempts) == 1:
+          raise subprocess.CalledProcessError(128, command, output=b'fatal: Could not resolve host: origin.invalid')
+      return original(command, cwd, **kwargs)
+
+    self.updated.run = run
+    self.updater.check_for_update()
+    self.assertEqual(len(attempts), 2)
+    self.assertLessEqual(attempts[1], 29)
+    self.assertEqual(self.updater.branches[TARGET], CURRENT)
+    self.assertEqual(self.updater.params.values['UpdaterFastState']['check']['state'], 'complete')
+    self.assertIn("UpdaterLastCheckTime", self.updater.params.values)
+
+  def test_background_lookup_error_does_not_reveal_remote_or_report_success(self):
+    original = self.updated.run
+    attempts = []
+
+    def run(command, cwd, **kwargs):
+      if command[1] == 'ls-remote':
+        attempts.append(command[3])
+        raise subprocess.CalledProcessError(128, command, output=b'fatal: Authentication failed for https://secret@host/repo')
+      return original(command, cwd, **kwargs)
+
+    self.updated.run = run
+    self.updater._pending_check = (TARGET, None, False)
+    self.updater._run_checks()
+    check = self.updater.params.values['UpdaterFastState']['check']
+    self.assertEqual(check['state'], 'error')
+    self.assertIn('access', check['detail'])
+    self.assertNotIn('secret', check['detail'])
+    self.assertEqual(attempts, ['origin'])
+    self.assertNotIn('UpdaterLastCheckTime', self.updater.params.values)
+    self.assertFalse(self.updater.update_available)
+
+  def test_failed_retry_does_not_download_or_switch_remotes(self):
+    original = self.updated.run
+    attempts = []
+
+    def run(command, cwd, **kwargs):
+      if command[1] == 'ls-remote':
+        attempts.append(command[3])
+        raise subprocess.CalledProcessError(128, command, output=b'Could not resolve host: secret.example')
+      return original(command, cwd, **kwargs)
+
+    self.updated.run = run
+    with self.assertRaises(subprocess.CalledProcessError):
+      self.updater.fetch_update()
+    self.assertEqual(attempts, ['origin', 'origin'])
+    check = self.updater.params.values['UpdaterFastState']['check']
+    self.assertIn('DNS', check['detail'])
+    self.assertNotIn('secret', check['detail'])
+    self.assertNotIn('UpdaterLastCheckTime', self.updater.params.values)
+    self.assertFalse(self.updater.update_available)
+    self.assertFalse(any(c[1] == 'fetch' for c in self.commands))
+
+  def test_branch_check_diagnostics(self):
+    command = ['git', 'ls-remote', '--heads', 'origin']
+    for output, expected, retry in [('SSL certificate problem', 'verify', False), ('returned error: 429', 'limiting', False),
+                                    ('returned error: 503', 'unavailable', True), ('Connection reset by peer', 'connection', True),
+                                    ('unknown error', 'Git exit 128', False), ('No space left on device', 'storage', False)]:
+      error = subprocess.CalledProcessError(128, command, output=output)
+      detail, retryable = self.updated.branch_check_failure(error)
+      self.assertIn(expected, detail)
+      self.assertEqual(retryable, retry)
+    self.assertIn('timed out', self.updated.check_error_detail(subprocess.TimeoutExpired(command, 30)))
+    self.assertIsNone(self.updated.branch_check_failure(subprocess.CalledProcessError(128, ['git', 'fetch'])))
+
 
 if __name__ == "__main__":
   unittest.main()
