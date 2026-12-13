@@ -254,6 +254,7 @@ export const SURFACE_GROUPS = Object.freeze([
 
 const REASONS = {
   partial_drive_provisional_only: "Only intact, fully saved sections were reviewed. These suggestions will not change your tune automatically.",
+  center_wander_unverified_tune: "Slow corrections tracked weakly. The recording lacks the active tune. This estimate uses your saved settings and requires manual review.",
   "candidate encoder clipping regression": "This change did not pass the steering-limit checks.",
   newer_drive_refused_same_adjustment: "A newer drive did not support this same adjustment. Auto Learn left the tune unchanged.",
   controller_checks_did_not_support_change: "This change did not pass the steering-command checks. Auto Learn kept your existing tune.",
@@ -451,7 +452,9 @@ export function offroadView(report) {
     routes: Array.isArray(overallRoutes) && overallRoutes.length <= 16 &&
       overallRoutes.every(row => Array.isArray(row) && row.length === 2 && text(row[0], 64) && typeof row[1] === 'boolean') ?
       overallRoutes.map(([route, found]) => ({ route, found })) : [] } : null
+  const centerChecks = details['Straight steering checks']
   return { route: details['Completed drive analyzed'], samples: details['Recorded steering observations'], overall,
+    ...(Array.isArray(centerChecks) && centerChecks.length === 3 && centerChecks.every(stamp) ? { centerChecks } : {}),
     partial, partialSegments: partial ? partialSegments : null,
     evidenceDrives: stamp(details['Drives in steering evidence history']) && details['Drives in steering evidence history'] <= 8 ?
       details['Drives in steering evidence history'] : null,

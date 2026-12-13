@@ -407,6 +407,15 @@ def observed_profile_reports(assessment, root, current, scope, params, *, select
       proof, source_coordinate_baselines=source['coordinate_baselines'],
       original_metadata_missing_rows=source['missing_metadata_rows'], diagnostic_tracking_only=True,
     ))
+  for group in assessment.diagnostic_groups:
+    runs = group.get('tracking_center_runs')
+    if not runs or scope.controller_mode != 'sonata':
+      continue
+    reader = StableRouteSelector(assessment, root, current, scope, permitted=permitted)
+    reader.spans, reader.contexts = {}, {}
+    reader.include_observations(group['original_tracking_context_sha256'], [w for run in runs for w in run])
+    proof = reader.observe_center_runs(tuple(tuple(w['identity'] for w in run) for run in runs))
+    reports.append(dict(proof, diagnostic_tracking_only=True, unknown_recorded_tune=True))
   for group in assessment.groups:
     metadata = group['original_metadata']
     baseline = _recorded_values(metadata)
@@ -418,6 +427,7 @@ def observed_profile_reports(assessment, root, current, scope, params, *, select
     if baseline != current:
       source_selector = StableRouteSelector(assessment, root, baseline, scope, permitted=permitted)
       source_selector.rows = selector.rows
+      source_selector.signalled = selector.signalled
     if observed:
       proof = source_selector.observe(tuple(w['identity'] for w in observed))
       selector.rows = source_selector.rows
@@ -445,7 +455,7 @@ def recorded_recommendations(assessment, previous, report):
     if type(proposal) is not dict or type(windows) is not int or windows <= 0:
       return
     symptoms = proposal.get('symptoms', ())
-    if len(symptoms) == 1 and len(symptoms[0]) == 2 and reason != 'heldout_profile_does_not_support_training_step':
+    if len(symptoms) == 1 and len(symptoms[0]) == 2 and reason not in ('heldout_profile_does_not_support_training_step', TRACKING_ONLY):
       reason = 'observed_' + '_'.join(symptoms[0])
     values = proposal.get('values')
     if type(values) is not dict:
@@ -484,7 +494,11 @@ def recorded_recommendations(assessment, previous, report):
       else:
         found[name] = {'parameter': name, 'baseline': base, 'target': target, 'whole_windows': windows, 'reason': coordinate_reason}
 
-  for group in (*assessment.groups, *assessment.diagnostic_groups):
+  # Historical inputs may help qualify a fit. Do not credit their observations
+  # to another drive when recording that drive's vote for the next review.
+  single = getattr(assessment, 'single_drive', None) if len(getattr(assessment, 'evidence_sources', {})) > 1 else None
+  own = single or assessment
+  for group in (*own.groups, *own.diagnostic_groups):
     for cohort in group['cohorts']:
       baseline = _recorded_values(group['original_metadata']) if 'original_metadata' in group else previous
       if baseline is not None:
@@ -492,8 +506,11 @@ def recorded_recommendations(assessment, previous, report):
         add(cohort.get('provisional_proposal'), cohort.get('whole_windows', 0), 'recorded_provisional_suggestion', baseline)
         for candidate in cohort.get('provisional_coordinate_candidates', ()):
           add(candidate, len(candidate['original_windows']), 'recorded_provisional_suggestion', baseline)
+  local_ids = {w['identity'] for g in (*own.groups, *own.stable_groups) for w in g.get('selected_original_windows', ())} if single else set()
   for proof in (*report.get('stable_profile_reports', ()), *report.get('short_turn_profile_reports', ())):
     roles = proof.get('roles', {})
+    if single and any(wid not in local_ids for role in roles.values() for wid in role.get('original_windows', ())):
+      continue
     windows = sum(len(roles.get(role, {}).get('original_windows', ())) for role in ('training', 'heldout'))
     feedback = proof.get('coordinate_review', ())
     add(proof.get('frozen_training_profile'), windows, proof.get('reason', 'recorded_candidate_requires_automatic_checks'), feedback=feedback)
@@ -501,9 +518,11 @@ def recorded_recommendations(assessment, previous, report):
     for proposal in roles.get('training', {}).get('coordinate_candidates', ()):
       add(proposal, windows, 'training_candidate_not_independently_confirmed', feedback=feedback)
   for proof in report.get('observed_profile_reports', ()):
+    for frozen in proof.get('frozen_findings', ()):
+      add({'values': {frozen['parameter']: frozen['target']}}, frozen['whole_windows'], TRACKING_ONLY)
     for proposal in proof.get('coordinate_candidates', ()):
       add(proposal, len(proposal.get('original_windows', proof['original_windows'])),
-          'recorded_candidate_not_independently_confirmed', proof.get('source_baseline'))
+          TRACKING_ONLY if proof.get('unknown_recorded_tune') else 'recorded_candidate_not_independently_confirmed', proof.get('source_baseline'))
   for name in report.get('refused_parameters', ()):
     if name in found and found[name]['target'] is not None:
       found[name]['reason'] = 'controller_checks_did_not_support_change'
@@ -627,7 +646,7 @@ def newer_original_refusal(cache, receipt, scope, values):
   return None
 
 
-def recent_findings(cache, results, display):
+def recent_findings(cache, results, display, *, automatic=False):
   """Keep compatible provisional findings; never merge save decisions or evidence counts."""
   from openpilot.starpilot.flm.offroad_surface import route_bounds, route_values
   from openpilot.starpilot.flm.review_settings import same_review_controller
@@ -636,8 +655,19 @@ def recent_findings(cache, results, display):
   if latest.get('status') not in ('collecting', 'ready_for_next_drive', 'accepted_after_drive', 'retained_after_drive', 'rolled_back'):
     return display
 
+  history = cache.route_reviews()
+  documents = {entry['result']['assessment_sha256']: entry['binding'] for entry in history.values()}
+
+  def binding(digest):
+    if digest not in documents:
+      original = cache.get(digest)
+      # Retain only the identity fields during this pass, not whole decoded reports.
+      documents[digest] = {'kind': original['kind'], 'assessment': {k: original['assessment'][k] for k in
+        ('current_scope', 'route', 'review_settings_sha256', 'vehicle') if k in original['assessment']}}
+    return documents[digest]
+
   def source(value):
-    document = cache.get(value['assessment_sha256'])
+    document = binding(value['assessment_sha256'])
     assessment = document['assessment']
     receipt = assessment['route']
     if (document['kind'] not in ('completed_assessment', 'partial_assessment')
@@ -672,22 +702,21 @@ def recent_findings(cache, results, display):
   def is_compatible(scope, settings, vehicle):
     if current_vehicle is not None and vehicle is not None and vehicle != current_vehicle:
       return False
+    if settings is not None and current_settings is not None and settings != current_settings:
+      return False
     return scope == current_scope or (type(settings) is str and len(settings) == 64 and not settings.strip('0123456789abcdef')
       and settings == current_settings and same_review_controller(scope, current_scope, same_fingerprint=bool(vehicle and vehicle == current_vehicle)))
 
   compatible = []
-  for index, value in enumerate(results[:MAX_CHECKPOINTS + 1]):
+  for index, value in enumerate([*results, *(entry['result'] for entry in history.values())]):
     try:
       scope, partial, stamp, settings, vehicle = source(value)
     except (KeyError, OSError, TypeError, ValueError):
       continue
     if is_compatible(scope, settings, vehicle):
       compatible.append((stamp, index, partial, value))
-  # Overall review. Which reviews are pooled is StarPilot's rule (upstream recent_findings): the newest
-  # MAX_CHECKPOINTS reviews kept on the device, the current one included, each carrying forward older drives'
-  # findings (with provenance) with no age limit until a newer drive disagrees. The Sonata Hybrid owner asked for
-  # the same rule as StarPilot (Dec 5): an 8-drive cap on carried findings had been added here and is gone again.
-  # On top of that (besttest): every route (drive) behind a pooled finding casts one vote per coordinate. A route
+  # Checkpoints schedule work. The separate history holds original votes, including backfilled drives.
+  # Every route behind a pooled finding casts one vote per coordinate. A route
   # can be reviewed more than once (sections reviewed while it was still partial, then the whole drive); those are
   # still one drive, voting from its whole-drive review once there is one, else its newest section. A direction
   # backed by at least two thirds of the voting routes is shown with the median of its proposed steps; otherwise the
@@ -722,8 +751,6 @@ def recent_findings(cache, results, display):
   for checkpoint_stamp, _, checkpoint_partial, value in sorted(compatible, key=lambda row: (-row[0], row[1])):
     if value['source_sha256'] in seen:
       continue
-    if len(seen) >= MAX_CHECKPOINTS:
-      break
     seen.add(value['source_sha256'])
     # A stored checkpoint's 'recommendations' is the pooled view: it carries older drives' findings
     # forward (with provenance) but drops coordinates its own drive disagreed on. The drive's own findings
@@ -751,9 +778,12 @@ def recent_findings(cache, results, display):
         if len(links) > 1:
           continue
         routes = dict(value.get(source_key, ()))
+        if links and routes[name] in history and link_key == 'recommendation_assessments':
+          # A carried median can differ from its named drive's own vote.
+          continue
         origin = dict(value, assessment_sha256=links[0][1], source_sha256=links[0][2], completed_route=routes[name]) if links else value
         if links:
-          origin['partial_drive'] = cache.get(links[0][1])['kind'] == 'partial_assessment'
+          origin['partial_drive'] = binding(links[0][1])['kind'] == 'partial_assessment'
         origin_scope, origin_partial, origin_stamp, origin_settings, origin_vehicle = source(origin)
         if not is_compatible(origin_scope, origin_settings, origin_vehicle):
           continue
@@ -795,6 +825,8 @@ def recent_findings(cache, results, display):
     if route not in best:
       continue
     for name, entry in candidates.get(route, {}).get(best[route][1], {}).items():
+      if automatic and (entry[4] or entry[1]['reason'] in (TRACKING_ONLY, 'partial_drive_provisional_only')):
+        continue
       votes.setdefault(name, []).append(entry)
       if entry[0] is not None:
         contributing.add(route)
@@ -830,7 +862,9 @@ def recent_findings(cache, results, display):
     target = limited
     # Evidence is the newest agreeing drive's own windows: drives are never summed into stronger evidence.
     row = dict(newest[1], target=target)
-    if all(entry[4] for entry in major):
+    if any(entry[1]['reason'] == TRACKING_ONLY for entry in major):
+      row['reason'] = TRACKING_ONLY
+    elif any(entry[4] for entry in major):
       row['reason'] = 'partial_drive_provisional_only'
     found[name] = row
     origins[name] = newest[2]['completed_route']
@@ -840,6 +874,7 @@ def recent_findings(cache, results, display):
   # Drives reviewed: the current drive and every drive behind a pooled finding or refusal, so the summary is the
   # same whichever kept reviews a caller passes (a fresh review or a repeated poll of the same drive).
   voters = {latest['completed_route']} | {entry[3] for entries in votes.values() for entry in entries}
+  voters.update(route for route in reviewed if route in history)
   listed = sorted(voters, key=lambda route: (-reviewed[route], route))
   own = 'drive_recommendations' in display
   return dict(display, recommendations=rows, recommendation_count=len(rows),
@@ -857,7 +892,8 @@ def recent_findings(cache, results, display):
 POOLED_POLICY = 'pooled_agreement_v1'
 POOLED_MIN_DRIVES = 2
 POOLED_MAX_GUARD_COHORTS = 4
-POOLED_REFUSALS = ('conflicting_recorded_candidates', 'heldout_profile_does_not_support_training_step',
+TRACKING_ONLY = 'center_wander_unverified_tune'
+POOLED_REFUSALS = (TRACKING_ONLY, 'conflicting_recorded_candidates', 'heldout_profile_does_not_support_training_step',
                    'controller_checks_did_not_support_change', 'partial_drive_provisional_only')
 
 
@@ -873,7 +909,7 @@ def pooled_agreement_proposals(cache, display, results, current, locked, scope, 
   from openpilot.starpilot.flm.offroad_coordinate_policy import offsets_for
   from openpilot.starpilot.flm.offroad_surface import route_bounds
 
-  pooled = recent_findings(cache, results, display)
+  pooled = recent_findings(cache, results, display, automatic=True)
   overall = pooled.get('overall_review')
   if type(overall) is not dict or type(overall.get('coordinates')) is not list:
     return []
@@ -1053,6 +1089,7 @@ class OffroadWorker:
       self.skipped_routes.append(fault)
 
   def _checkpoint(self, route, fingerprint, result):
+    self.cache.remember_review(result)
     if not self.backfill_input:
       self.cache.checkpoint({'input_fingerprint': fingerprint, 'result': result})
     route_id = route['routeId']
@@ -1346,15 +1383,37 @@ class OffroadWorker:
     if (
       type(assessment) is CompletedAssessment and (
         assessment.stable_groups or short_groups or raw_observed or any(g.get('observed_original_windows') for g in assessment.groups)
+        or any(g.get('tracking_center_runs') for g in assessment.diagnostic_groups)
       )
       and self.checker is qualify and scope.controller_domain == 'torque'
     ):
       from openpilot.starpilot.flm.offroad_stable_bridge import StableRouteSelector
 
       selector = StableRouteSelector(assessment, self.root, current, scope, permitted=self.permitted)
+      own = assessment.single_drive if len(assessment.evidence_sources) > 1 and assessment.single_drive else assessment
+      observations = selector if own is assessment else StableRouteSelector(own, self.root, current, scope, permitted=self.permitted)
       report['observed_profile_reports'] = observed_profile_reports(
-        assessment, self.root, current, scope, self.params, selector=selector, raw_observed=raw_observed, permitted=self.permitted,
+        own, self.root, current, scope, self.params, selector=observations, raw_observed=raw_observed, permitted=self.permitted,
       )
+      centers = [p for p in report['observed_profile_reports'] if p.get('center_runs')]
+      if centers:
+        counts = {'center_runs': sum(len(p['center_runs']) for p in centers),
+                  'center_wander_events': sum(p['center_wander_events'] for p in centers),
+                  'center_chatter_events': sum(p['center_chatter_events'] for p in centers)}
+        recorded['analysis_counts'].update(counts)
+        report['counts'].update(counts)
+        # Reanalysis must not repeatedly step an unknown historical tune from newly accepted values.
+        old = self.cache.route_reviews().get(recorded['completed_route'])
+        if old and old['result']['source_sha256'] == recorded['source_sha256']:
+          from openpilot.starpilot.flm.review_settings import same_review_controller
+          binding = old['binding']['assessment']
+          compatible = (review_settings is not None and review_settings == binding.get('review_settings_sha256')
+                        and same_review_controller(RouteScope(**binding['current_scope']).validate(), scope, same_fingerprint=True))
+          for proof in centers:
+            if proof.get('unknown_recorded_tune'):
+              proof['coordinate_candidates'] = []
+              proof['frozen_findings'] = [r for r in old['result']['drive_recommendations']
+                                         if compatible and r['reason'] == TRACKING_ONLY and r['baseline'] == current[r['parameter']]]
       report['stable_profile_reports'] = []
       for group in assessment.stable_groups:
         metadata = group['original_metadata']
@@ -1406,7 +1465,7 @@ class OffroadWorker:
       recorded['manual_locked_parameters'] = list(locked)
       if partial:
         for recommendation in recorded['recommendations']:
-          if recommendation['target'] is not None:
+          if recommendation['target'] is not None and recommendation['reason'] != TRACKING_ONLY:
             recommendation['reason'] = 'partial_drive_provisional_only'
       if self.on_recommendations is not None:
         self.on_recommendations(dict(recorded))
@@ -1775,7 +1834,7 @@ class OffroadWorker:
       'policy': POLICY,
       'completed_route': assessment.receipt.route_id,
       'source_is_latest': assessment.receipt.route_id == latest['routeId'],
-      'analysis_counts': dict(assessment.counts),
+      'analysis_counts': recorded['analysis_counts'],
       'actual_application_proven': False,
       'road_improvement_confirmed': False,
       'assessment_sha256': self.cache.put({'kind': 'completed_assessment', 'assessment': report}),
@@ -1785,6 +1844,7 @@ class OffroadWorker:
       'skipped_routes': [*self.skipped_routes, *getattr(assessment, 'route_skips', ())][:16],
       'suggestion_count': len(diagnostics) + len(profile_suggestions),
       'recommendations': [r for r in recorded_recommendations(assessment, current, report) if r['parameter'] not in locked],
+      'review_values': current,
       'manual_locked_parameters': list(locked),
       'suggestions': profile_suggestions
       + [

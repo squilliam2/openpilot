@@ -797,9 +797,19 @@ def _assess_inputs(route, collected, previous, *, permitted, sources=None, route
   for key, values in sorted(raw_windows.items()):
     if not values:
       continue
+    # Without a controller envelope these spans can only describe observed response.
+    runs = ()
+    if (str(state['cp'].carFingerprint) == 'HYUNDAI_SONATA_HYBRID' and values[0].domain == 'lateral_acceleration'
+        and not counts.get('original_control_metadata_rows') and not counts.get('invalid_control_metadata')
+        and counts.get('omitted_control_metadata') and not quality_stops):
+      runs = observed_center_runs(values)
     diagnostic.append(
       {
         'original_tracking_context_sha256': key,
+        **({'tracking_center_runs': [
+          [{'identity': w.identity, 'route': w.points[0].route, 'segment': w.points[0].segment,
+            'start_ns': w.points[0].mono_ns, 'end_ns': w.points[-1].mono_ns} for w in run] for run in runs
+        ]} if runs else {}),
         **analyze(tuple(values), amplitude_prior, permitted=permitted),
         'qualification': 'recorded_tracking_only_not_controller_or_native_qualification',
         'automatic_application_allowed': False,

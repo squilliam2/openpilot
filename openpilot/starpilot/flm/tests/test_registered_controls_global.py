@@ -233,7 +233,12 @@ def test_registered_configuration_paths_disabled_and_insufficient_confidence():
         actual_torque = isinstance(candidate.LaC, LatControlTorque)
         actual_pid_torque = type(candidate.LaC) is LatControlPID and str(cp.steerControlType) == 'torque' and cp.lateralTuning.which() == 'pid'
         eligible = (actual_torque or actual_pid_torque) and not (cp.notCar or cp.passive or cp.dashcamOnly)
-        assert (candidate.global_learning.descriptor is not None) is eligible
+        if str(cp.brand) == 'subaru':
+          # Upstream disables automatic learning for Subaru telemetry.
+          assert candidate.global_learning is None
+          eligible = False
+        else:
+          assert (candidate.global_learning.descriptor is not None) is eligible
         original = candidate.LaC.torque_params.to_dict() if actual_torque else None
         updates = 0
         real_update = candidate.LaC.update

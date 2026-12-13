@@ -96,6 +96,11 @@ fastReview.current.details['Recorded coordinate recommendations'][1][2] = .0099
 assert(!validTrainingResults(fastReview), 'Recommendations above the worker’s ceiling must still be rejected')
 assert.equal(offroadView(completed).suggestions.length, 5)
 assert.equal(offroadView(completed).samples, 241573)
+const straightReview = structuredClone(completed)
+straightReview.current.details['Straight steering checks'] = [8, 17, 8]
+assert.deepEqual(offroadView(straightReview).centerChecks, [8, 17, 8])
+straightReview.current.details['Straight steering checks'] = [8, -1, 8]
+assert.equal(offroadView(straightReview).centerChecks, undefined)
 // Dec 5: the overall review says which drives (routes) it reviewed, newest first, and which found something.
 const reviewed = structuredClone(completed)
 reviewed.current.details['Overall review'] = [3, 2]

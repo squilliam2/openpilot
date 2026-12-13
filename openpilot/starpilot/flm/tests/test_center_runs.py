@@ -153,6 +153,37 @@ def test_the_old_even_spread_found_nothing_on_the_same_drive():
   assert findings(reader, reader.observe(tuple(w.identity for w in old))) == ({}, [])
 
 
+def test_overlapping_flags_are_not_independent_and_signalled_windows_are_excluded():
+  windows, rows = straight(3, 24)
+  reader = selector(windows, rows)
+  keys = tuple(w.identity for w in windows)
+  proof = reader.observe_center_runs((keys,))
+  assert proof['center_wander_events'] > 2
+  assert all(len(c['original_windows']) <= 2 for c in proof['coordinate_candidates'])
+  reader.signalled.update(keys[4:8])
+  blocked = reader.observe_center_runs((keys,))
+  assert blocked['unavailable_original_windows'] == list(keys[4:8])
+  assert not blocked['center_wander_events'] and not blocked['coordinate_candidates']
+
+
+def test_no_envelope_straights_supply_only_manual_review(monkeypatch):
+  from openpilot.starpilot.flm.offroad_worker import TRACKING_ONLY, observed_profile_reports
+
+  drives = [straight(n, 24) for n in range(1, 4)]
+  rows = {k: v for _, segment_rows in drives for k, v in segment_rows.items()}
+  reader = selector([w for windows, _ in drives for w in windows], rows)
+  runs = [[reader.spans[w.identity] for w in windows] for windows, _ in drives]
+  diagnostic = {'cohorts': [], 'original_tracking_context_sha256': 'c' * 64, 'tracking_center_runs': runs}
+  assessment = replace(reader.assessment, groups=(), diagnostic_groups=(diagnostic,))
+  monkeypatch.setattr(StableRouteSelector, '_load', lambda sel: setattr(sel, 'rows', rows))
+  reports = observed_profile_reports(assessment, '.', values(), replace(scope(), controller_mode='sonata'), None,
+                                    selector=reader, raw_observed=[], permitted=lambda: True)
+  assert len(reports) == 1 and reports[0]['unknown_recorded_tune'] and not reports[0]['automatic_application_allowed']
+  findings = recorded_recommendations(assessment, values(), {'observed_profile_reports': reports})
+  assert findings and all(f['reason'] == TRACKING_ONLY for f in findings)
+  assert not observed_profile_reports(assessment, '.', values(), scope(), None, selector=reader, raw_observed=[], permitted=lambda: True)
+
+
 @pytest.mark.parametrize('gain', (0.6, 1.0))
 def test_twitchy_real_signals_on_runs_never_soften_the_center(gain):
   # On whole straights the fast-twitch check fires on real logs and would raise taper, deadband and friction

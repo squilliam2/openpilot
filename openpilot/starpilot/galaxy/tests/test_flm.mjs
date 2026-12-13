@@ -254,5 +254,13 @@ try {
   assert.equal(calls.length, 3, 'A newly analyzed route must not invalidate an unchanged original finding')
   assert.equal(JSON.parse(calls[2].options.body).assessment, 'c'.repeat(64))
   assert.equal(pending.findingError, '')
+  const saved = accepting()
+  saved.canAcceptFindings = false
+  saved.current.fresh = false
+  saved.review.findings = [originalFinding]
+  saved.reviewFinding(originalFinding)
+  await saved.acceptFinding()
+  assert.equal(calls.length, 4, 'An exact saved finding can reach the parked server checks during analysis')
+  assert.equal(saved.findingError, '')
 } finally { globalThis.fetch = acceptanceFetch }
 console.log('Accept finding survives stale polling, refreshes exact authority, refuses changed/driving/offline data and never retries a write')

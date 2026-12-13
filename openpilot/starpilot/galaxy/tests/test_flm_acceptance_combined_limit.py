@@ -80,6 +80,33 @@ class TestCombinedLimitAcceptance(unittest.TestCase):
     self.assertEqual(self.values(), SONATA_TUNE | SONATA_FINDINGS)
     self.assertEqual(selected_manual(self.base.cp, self.base.params).locked, ())
 
+  def test_bound_saved_report_replaces_pending_trial_and_stacks_while_parked(self):
+    from openpilot.starpilot.flm.offroad_store import remember
+    from openpilot.starpilot.flm.review_settings import review_settings
+    self.select_sonata()
+    b = self.base
+    scope = b.fixture.scope
+    row = dict(b.fixture.row, scope=scope.document(), state='ready_for_next_drive')
+    pending = remember(None, row)
+    b.params.put(KEY, pending, block=True)
+    self.assertTrue(b.cache.claim_trial(row['analysis_sha256'], 'a' * 32))
+    b.assessment = b.cache.put({'kind': 'completed_assessment', 'assessment': {
+      'route': {'cp_sha256': scope.cp_sha256, 'source_sha256': b.source}, 'current_scope': scope.document(),
+      'vehicle': str(b.cp.carFingerprint), 'review_settings_sha256': review_settings(b.cp, b.params)}})
+    b.report['current']['fresh'] = False
+    b.report['current']['details'].update({'Offroad assessment hash': b.assessment, 'Recorded coordinate recommendations': [
+      ['ff_gain_left', 0., .005, 6, 'recorded_provisional_suggestion'],
+      ['friction_threshold_mid', .0036, .006, 4, 'center_wander_unverified_tune']]})
+    b.accept()
+    self.assertEqual(self.values()['friction_threshold_fast'], 0.)
+    b.accept('friction_threshold_mid', .006)
+    before = b.raw()
+    b.accept('friction_threshold_mid', .006)
+    self.assertEqual(b.raw(), before)
+    self.assertEqual(self.values()['ff_gain_left'], .005)
+    self.assertEqual(self.values()['friction_threshold_mid'], .006)
+    self.assertEqual(b.fixture.stored(), pending)
+
   def test_sonata_has_no_composed_feedforward_cap(self):
     # 17% gain + 8.7% turn-in boost is 1.257x stock at peak turn entry: refused on other controllers (above), saved on the Sonata.
     self.select_sonata()

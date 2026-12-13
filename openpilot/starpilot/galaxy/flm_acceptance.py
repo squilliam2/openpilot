@@ -2,6 +2,7 @@
 from dataclasses import replace
 import math
 import re
+from secrets import token_hex
 
 from openpilot.starpilot.flm.manual_coordinates import ManualCoordinates, context, selected_manual
 from openpilot.starpilot.flm.review_settings import review_settings, same_review_controller
@@ -20,8 +21,6 @@ from openpilot.starpilot.saved_source import read_saved
 def _finding(report, parameter, target, assessment):
   current = report.get('current') or {}
   details = current.get('details') or {}
-  if current.get('fresh') is not True:
-    raise ValueError('Refresh the drive findings before accepting this change.')
   rows = details.get('Recorded coordinate recommendations', ())
   matches = [row for row in rows if type(row) is list and len(row) == 5 and row[0] == parameter and row[2] == target
              and type(row[3]) is int and row[3] > 0 and row[4] not in (
@@ -50,7 +49,7 @@ REVIEW_REFUSALS = {
 
 
 def review_binding_issue(cache, assessment, cp, source_digest):
-  document = cache.get(assessment)
+  document = cache.review_document(assessment)
   kind = document.get('kind')
   if kind == 'identity_review':
     return document, 'vehicle_identity_unavailable'
@@ -100,7 +99,8 @@ def accept_finding(settings, reports, payload, *, authorized):
     preference = read_preference(settings.params, cp, preference_snapshot=dependencies[LEARNING_KEY], legacy_snapshot=dependencies['ForceAutoTuneOff'])
     if not preference.valid or not preference.enabled:
       raise ValueError('Enable Auto Learn before accepting a finding for continued learning.')
-    found = _finding(reports.snapshot(), parameter, target, assessment)
+    snapshot = reports.snapshot()
+    found = _finding(snapshot, parameter, target, assessment)
     if found[0] not in (None, str(cp.carFingerprint)):
       raise ValueError('This finding belongs to a different vehicle.')
     directory = directory_for_params(settings.params)
@@ -119,8 +119,13 @@ def accept_finding(settings, reports, payload, *, authorized):
       raise ValueError('This finding belongs to a different controller setup. Review its current findings.')
     if origin_settings is not None and not settings_match:
       raise ValueError('The steering settings changed since this finding. Review the current findings.')
-    active = decode(dependencies[KEY][0]).get(NAMESPACE, {}).get(scope.key())
-    if active is not None and active['state'] == 'ready_for_next_drive':
+    bound = (settings_match and origin_scope is not None and document['assessment'].get('vehicle') == str(cp.carFingerprint))
+    if not bound and (snapshot.get('current') or {}).get('fresh') is not True:
+      raise ValueError('Refresh the drive findings before accepting this change.')
+    history = decode(dependencies[KEY][0]).get(NAMESPACE, {})
+    active = history.get(scope.key())
+    pending = active is not None and active['state'] == 'ready_for_next_drive'
+    if pending and not bound:
       raise ValueError('Complete the saved tune’s next-drive review before accepting another finding. The other findings remain available.')
     raw, readable = read_saved(settings.params, DOCUMENT_KEY, MAX_DOCUMENT_BYTES)
     if not readable:
@@ -138,13 +143,20 @@ def accept_finding(settings, reports, payload, *, authorized):
       from openpilot.starpilot.flm.runtime_adapter_registry import digest
       if previous.compatibility != digest(current_compatibility(cp, settings.params)):
         raise ValueError('Review the recovered tune before accepting this finding.')
-    source_values = dict(active['values']) if active is not None else {} if previous is None else dict(previous.values)
+    # Supersede an experiment without silently accepting it or losing the last confirmed tune.
+    source_values = dict(active['previous' if pending else 'values']) if active is not None else {} if previous is None else dict(previous.values)
     values = dict.fromkeys(ROUTE_NAMES, 0.) | source_values
     if previous is not None and any(values[name] != dict(previous.values)[name] for name in previous.locked):
       raise ValueError('The saved automatic tune conflicts with a manual setting. Review the saved tune.')
     if previous is not None and parameter in previous.locked:
       raise ValueError('This setting is manually locked. Select Default before accepting a finding.')
-    if values[parameter] not in (found[2][1], target):
+    reviewed = found[2][1]
+    trial = active if pending else None
+    if active is None and bound and previous is not None and previous.acceptance_epoch:
+      trial = history.get(RouteScope(**origin_scope).key())
+    reviewed_trial = (trial is not None and trial['state'] == 'ready_for_next_drive'
+                      and trial['values'][parameter] == reviewed and trial['previous'][parameter] == values[parameter])
+    if values[parameter] not in (reviewed, target) and not reviewed_trial:
       raise ValueError('This setting changed since the finding. Review the current value.')
     values[parameter] = target
     automatic = set(() if previous is None else previous.automatic or ()) | {parameter}
@@ -152,7 +164,8 @@ def accept_finding(settings, reports, payload, *, authorized):
       automatic.update(name for name, value in source_values.items() if value != 0 and (previous is None or name not in previous.locked))
     try:
       accepted = ManualCoordinates(identity, tuple(values.items()), '' if previous is None else previous.compatibility,
-                                   tuple(name for name in ROUTE_NAMES if name in automatic)).validate()
+                                   tuple(name for name in ROUTE_NAMES if name in automatic),
+                                   '' if previous is None else previous.acceptance_epoch).validate()
     except ValueError as error:
       from openpilot.starpilot.flm.combined_limit import refusal_message
       message = refusal_message(str(error), parameter)
@@ -161,10 +174,18 @@ def accept_finding(settings, reports, payload, *, authorized):
       raise ValueError(message) from error
     profiles[fingerprint] = replace(profile, manual_coordinates=accepted)
     desired = serialize_document(profiles)
+    if pending or (bound and desired != raw):
+      # Identical retries are idempotent. A new acceptance cannot reactivate an old trial.
+      profiles[fingerprint] = replace(profile, manual_coordinates=replace(accepted, acceptance_epoch=token_hex(16)))
+      desired = serialize_document(profiles)
+
     def permitted():
       fresh = settings.context.sample()
+      current = reports.snapshot()
       return (authorized() and fresh.parked and fresh.cp_raw == ctx.cp_raw and owner.authority('parked_preferences')
-              and owner.authority('torque') and _finding(reports.snapshot(), parameter, target, assessment) == found
+              and owner.authority('torque') and (bound or (current.get('current') or {}).get('fresh') is True)
+              and _finding(current, parameter, target, assessment) == found
+              and (not bound or review_settings(cp, settings.params) == origin_settings)
               and all(read_saved(settings.params, key, MAX_BYTES if key == KEY else MAX_DOCUMENT_BYTES) == value for key, value in dependencies.items()))
 
     if not permitted():

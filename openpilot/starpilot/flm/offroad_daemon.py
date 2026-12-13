@@ -178,6 +178,8 @@ class StatusReport:
       details['Drives in steering evidence history'] = count('evidence_drives')
       details['Control windows in steering evidence history'] = count('evidence_windows')
       details['Original controller observations'] = count('original_control_metadata_rows')
+      if count('center_runs'):
+        details['Straight steering checks'] = [count('center_runs'), count('center_wander_events'), count('center_chatter_events')]
       details['Controller eligibility refusals'] = count('controller_fit_refusals')
       details['Automatic configuration changed'] = bool(value.get('configuration_changed', False))
       details['Analysis decision'] = value.get('retained_decision', value['reason'])

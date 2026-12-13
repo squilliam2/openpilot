@@ -11,6 +11,7 @@ MAX_DOCUMENT = 4 * 1024 * 1024
 MAX_FILES = 128
 MAX_TOTAL = 64 * 1024 * 1024
 MAX_CHECKPOINTS = 8
+MAX_REVIEWS_BYTES = 16 * 1024 * 1024
 
 
 def _pairs(rows):
@@ -107,7 +108,7 @@ class AssessmentCache:
   def _capacity(self, size, files=1):
     total = count = 0
     for p in self.directory.iterdir():
-      if p.name in ('latest.json', 'inputs.json', 'reviewed-inputs.json'):
+      if p.name in ('latest.json', 'inputs.json', 'reviewed-inputs.json', 'route-reviews.json'):
         continue
       if not p.name.endswith('.json'):
         raise ValueError('Unexpected assessment directory contents')
@@ -260,6 +261,65 @@ class AssessmentCache:
     rows = [row for row in self.checkpoints() if row['input_fingerprint'] != value['input_fingerprint']] + [value]
     self._write('inputs.json', json.dumps(rows[-MAX_CHECKPOINTS:], sort_keys=True, separators=(',', ':'), allow_nan=False).encode())
     self._write('latest.json', raw)
+
+  def route_reviews(self):
+    """Compact original votes and bindings. Never a native assessment or a trial receipt."""
+    from openpilot.starpilot.galaxy.drive_history import MAX_ROOT_ENTRIES
+
+    try:
+      raw = self._read('route-reviews.json', MAX_REVIEWS_BYTES)
+    except FileNotFoundError:
+      return {}
+    wrapper = json.loads(raw, object_pairs_hook=_pairs)
+    if type(wrapper) is not dict or type(wrapper.get('reviews')) is not dict or len(wrapper['reviews']) > MAX_ROOT_ENTRIES:
+      raise ValueError('Invalid route reviews')
+    encoded = json.dumps(wrapper['reviews'], sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
+    if hashlib.sha256(encoded).hexdigest() != wrapper.get('sha256'):
+      raise ValueError('Route review history changed')
+    return wrapper['reviews']
+
+  def remember_review(self, result):
+    from openpilot.starpilot.flm.offroad_route import LOCAL_ID
+    from openpilot.starpilot.galaxy.drive_history import MAX_ROOT_ENTRIES
+
+    route = result.get('completed_route')
+    if (type(route) is not str or not LOCAL_ID.fullmatch(route) or 'drive_recommendations' not in result
+        or result.get('route_skipped') or 'assessment_sha256' not in result):
+      return
+    doc = self.get(result['assessment_sha256'])
+    if doc.get('kind') not in ('partial_assessment', 'completed_assessment'):
+      return
+    assessment = doc['assessment']
+    receipt = assessment['route']
+    partial = doc['kind'] == 'partial_assessment'
+    if (receipt['route_id'] != route or receipt['source_sha256'] != result['source_sha256']
+        or partial != bool(result.get('partial_drive')) or 'current_scope' not in assessment):
+      return
+    reviews = self.route_reviews()
+    old = reviews.get(route)
+    if old and partial and (not old['result']['partial_drive'] or
+        old['binding']['assessment']['route']['last_intact_wall_ns'] > receipt['last_intact_wall_ns']):
+      return
+    binding = {k: assessment[k] for k in ('current_scope', 'vehicle', 'review_settings_sha256') if k in assessment}
+    binding['route'] = {k: receipt[k] for k in ('route_id', 'source_sha256', 'cp_sha256', 'completed_wall_ns', 'last_intact_wall_ns') if k in receipt}
+    vote = {k: result[k] for k in ('vehicle', 'completed_route', 'source_sha256', 'assessment_sha256') if k in result}
+    vote.update(partial_drive=partial, drive_recommendations=result['drive_recommendations'])
+    reviews[route] = {'result': vote, 'binding': {'kind': doc['kind'], 'assessment': binding}}
+    if len(reviews) > MAX_ROOT_ENTRIES:
+      raise ValueError('Route review count bound')
+    encoded = json.dumps(reviews, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
+    raw = b'{"sha256":"' + hashlib.sha256(encoded).hexdigest().encode() + b'","reviews":' + encoded + b'}'
+    self._write('route-reviews.json', raw, maximum=MAX_REVIEWS_BYTES)
+
+  def review_document(self, digest):
+    """Galaxy may check a compact source binding after the full analysis ages out."""
+    try:
+      return self.get(digest)
+    except FileNotFoundError:
+      for item in self.route_reviews().values():
+        if item['result']['assessment_sha256'] == digest:
+          return item['binding']
+      raise
 
   def reviewed_inputs(self):
     from openpilot.starpilot.flm.offroad_route import LOCAL_ID

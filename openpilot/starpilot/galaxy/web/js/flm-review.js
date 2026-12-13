@@ -7,6 +7,7 @@ export function dialPercent(value) {
 }
 
 export function ideaStatus(row) {
+  if (row.reason === 'center_wander_unverified_tune') return 'Manual review only'
   if (row.blockedByLimit) return 'Steering adjustment limit'
   if (row.reason === 'partial_drive_provisional_only') return 'Partial-drive suggestion'
   if (row.target === null) return 'Conflicting findings'
@@ -17,6 +18,8 @@ export function ideaStatus(row) {
 }
 
 export function ideaExplanation(row) {
+  if (row.reason === 'center_wander_unverified_tune')
+    return 'Slow steering corrections tracked weakly. The recording did not identify the active tune. This estimate starts from your saved values and requires manual review.'
   if (row.blockedByLimit) return 'Your current tune has no room for this adjustment within StarPilot’s 25% steering adjustment limit.'
   if (!isConsistentSuggestion(row)) return 'Different parts of the drive did not support the same change. Your tune was left unchanged.'
   const source = row.earlierDrive ? 'From an earlier drive with the same setup. ' : ''

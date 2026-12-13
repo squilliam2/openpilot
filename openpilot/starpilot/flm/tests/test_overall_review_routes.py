@@ -1,13 +1,4 @@
-"""Sonata Hybrid owner (Dec 5): the overall review pools drives the way StarPilot does, and says which drives.
-
-StarPilot pools the newest 8 kept reviews, and each carries older drives' findings forward with no age limit until a
-newer drive disagrees (the owner saw 16 drives this way). besttest votes on top of that: every drive (route) behind
-a pooled finding votes once per setting, and a drive reviewed in sections while still partial, then as a whole, is
-one drive (its whole-drive review votes once there is one). "Drives reviewed" lists the current drive and every
-drive behind a pooled finding or refusal, so a repeated poll of the same drive reports the same drives.
-
-Each step below runs as the analysis worker does: pool the new review with the kept ones, then keep the result.
-"""
+"""Each compatible drive votes once per setting. Whole reviews supersede partial ones."""
 import pytest
 
 from openpilot.starpilot.flm.offroad_surface import ROUTE_NAMES, route_bounds
@@ -32,7 +23,7 @@ def pool(review, latest):  # noqa: F811
   """The worker's step: pool with the kept reviews (offroad_worker.py run_once), then keep the pooled result."""
   kept = [row['result'].get('pending_review', row['result']) for row in review.cache.checkpoints()]
   result = recent_findings(review.cache, [latest, *kept], latest)
-  review.cache.checkpoint({'input_fingerprint': _digest(('input', latest['source_sha256'])), 'result': result})
+  review.worker._checkpoint({'routeId': latest['completed_route']}, _digest(('input', latest['source_sha256'])), result)
   return result
 
 
@@ -85,18 +76,16 @@ def test_sixteen_drives_all_count_with_no_eight_drive_cap(review):  # noqa: F811
   assert {row['parameter'] for row in result['recommendations']} == set(names)
 
 
-def test_a_finding_outlives_eight_drives_that_found_nothing_until_a_drive_disagrees(review):  # noqa: F811
+def test_older_independent_votes_survive_eight_abstentions_and_a_disagreement(review):  # noqa: F811
   for number in range(1, 17):
     result = pool(review, drive(review, number, {NAME: .004} if number <= 8 else {}))
   # StarPilot carries the finding forward with its newest drive (8); drives 9-16 found nothing and do not vote.
   assert [row['parameter'] for row in result['recommendations']] == [NAME]
   assert result['recommendation_sources'] == [[NAME, route(8)]]
-  assert result['overall_review']['routes'] == [[route(16), 16_000_000_000, False], [route(8), 8_000_000_000, True]]
-  assert result['overall_review']['drives_reviewed'] == 2 and result['overall_review']['drives_with_findings'] == 1
-  # A newer drive that disagrees ends it: one drive each way is not a two-thirds majority.
+  assert result['overall_review']['drives_reviewed'] == 16 and result['overall_review']['drives_with_findings'] == 8
   result = pool(review, drive(review, 17, {NAME: -.004}))
-  assert result['recommendations'] == []
-  assert coordinates(result)[NAME] == (1, 1, 'conflicting')
+  assert result['recommendations'][0]['target'] == .004
+  assert coordinates(result)[NAME] == (8, 1, 'agreed')
 
 
 def test_a_repeated_review_of_the_same_drive_reports_the_same_routes(review):  # noqa: F811
@@ -104,8 +93,7 @@ def test_a_repeated_review_of_the_same_drive_reports_the_same_routes(review):  #
     first = pool(review, drive(review, number, {NAME: .004} if number != 2 else {}))
   again = pool(review, drive(review, 3, {NAME: .004}))
   assert again['overall_review'] == first['overall_review']
-  # Drive 2 found nothing and is not the current drive, so it is not listed.
-  assert again['overall_review']['routes'] == [[route(3), 3_000_000_000, True], [route(1), 1_000_000_000, True]]
+  assert again['overall_review']['routes'] == [[route(3), 3_000_000_000, True], [route(2), 2_000_000_000, False], [route(1), 1_000_000_000, True]]
 
 
 def test_report_details_list_the_reviewed_drives(review):  # noqa: F811
@@ -122,10 +110,52 @@ def test_report_details_list_the_reviewed_drives(review):  # noqa: F811
   assert details['Overall review routes'] == [[route(3), False], [route(2), True], [route(1), True]]
 
 
-@pytest.mark.parametrize('count', [1, 8, 9])
-def test_the_pooled_reviews_are_the_newest_eight_kept_ones(review, count):  # noqa: F811
-  # As StarPilot: at most 8 kept reviews are read, plus the current one; each drive found the same setting, so only
-  # drives whose own review is read (or the newest one a carried finding names) vote.
+@pytest.mark.parametrize('count', [1, 8, 9, 22])
+def test_original_votes_survive_checkpoint_rotation(review, count):  # noqa: F811
   for number in range(1, count + 1):
     result = pool(review, drive(review, number, {NAME: .004}))
-  assert coordinates(result)[NAME][0] == min(count, 8)
+  assert coordinates(result)[NAME][0] == count
+  assert len(review.cache.checkpoints()) == min(count, 8)
+
+
+def test_backfill_survives_retirement_and_does_not_cast_the_pooled_median(review):  # noqa: F811
+  from openpilot.starpilot.flm.offroad_cache import AssessmentCache
+  for n in range(10, 18):
+    pool(review, drive(review, n, {NAME: .001 if n < 14 else .006}))
+  review.worker.backfill_input = True
+  old = drive(review, 1, {NAME: .002})
+  pool(review, old)
+  assert len(review.cache.checkpoints()) == 8
+  (review.cache.directory / (old['assessment_sha256'] + '.json')).unlink()
+  reopened = AssessmentCache(review.cache.directory)
+  latest = reopened.latest()['result']
+  result = recent_findings(reopened, [latest], latest)
+  assert coordinates(result)[NAME] == (9, 0, 'agreed')
+  assert result['recommendations'][0]['target'] == .002
+  assert reopened.review_document(old['assessment_sha256'])['assessment']['route']['source_sha256'] == old['source_sha256']
+  with pytest.raises(FileNotFoundError):
+    reopened.get(old['assessment_sha256'])
+
+
+def test_only_whole_verified_votes_can_support_automatic_agreement(review):  # noqa: F811
+  from openpilot.starpilot.flm.offroad_worker import TRACKING_ONLY
+  unknown = drive(review, 1, {NAME: .003})
+  unknown['recommendations'][0]['reason'] = TRACKING_ONLY
+  pool(review, unknown)
+  pool(review, section(review, 2, 1, {NAME: .004}))
+  latest = pool(review, drive(review, 3, {NAME: .006}))
+  assert coordinates(latest)[NAME] == (3, 0, 'agreed')
+  assert latest['recommendations'][0]['reason'] == TRACKING_ONLY
+  qualified = recent_findings(review.cache, [latest], latest, automatic=True)
+  assert coordinates(qualified)[NAME] == (1, 0, 'agreed')
+  assert qualified['recommendations'][0]['target'] == .006
+
+
+def test_partial_cannot_resurrect_earlier_votes_after_a_whole_review(review):  # noqa: F811
+  pool(review, section(review, 3, 1, {NAME: .004}))
+  pool(review, drive(review, 3, {}))
+  pool(review, section(review, 3, 2, {NAME: .004}))
+  for n in range(4, 14):
+    result = pool(review, drive(review, n, {}))
+  assert not result['recommendations']
+  assert result['overall_review']['drives_reviewed'] == 11

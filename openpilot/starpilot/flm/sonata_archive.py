@@ -17,13 +17,16 @@ _GROUPS = (
   {**{f'sonata_steady_{side}_{s}_mph': .06 for side in ('left', 'right') for s in _TURN},
    **{f'sonata_delay_{s}_mph': .10 for s in (10, 15, 20)}},
 )
+# The local expanded-profile build appended two coordinates to the published
+# 126-field schema. Preserve only the exact pair and never apply either one.
+_EXTRA_DELAY = {'sonata_delay_1_mph': .10, 'sonata_delay_5_mph': .10}
 
 
 def archived_names(values):
   if type(values) is not dict:
     raise ValueError('Expected saved coordinates')
   bounds = {}
-  for group in _GROUPS:
+  for group in (*_GROUPS, _EXTRA_DELAY):
     bounds.update(group)
     names = (*ROUTE_NAMES, *bounds)
     if values.keys() == set(names):

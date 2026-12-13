@@ -146,6 +146,7 @@ class StableRouteSelector:
     # No old platform preset or invented baseline/friction curve is installed.
     self.policy = StablePolicy(self.catalog, {self.family: factors})
     self.rows: dict[str, list[FLMSample] | None] | None = None
+    self.signalled = set()
     self.spans: dict[str, dict] = {}
     self.contexts: dict[str, str] = {}
     for group, ids in groups:
@@ -247,6 +248,8 @@ class StableRouteSelector:
             invalid.update(members)
             continue
           cs = companions['carState'].carState
+          if cs.leftBlinker or cs.rightBlinker:
+            self.signalled.update(members)
           # These are original observed fields; no derivative interpolation,
           # zero replacement for a consumed field, or nearest-valid metadata.
           sample = FLMSample(
@@ -312,6 +315,8 @@ class StableRouteSelector:
     selected = []
     unavailable = []
     observations = []
+    chatter = 0
+    wander = 0
     from openpilot.starpilot.flm.offroad_coordinate_policy import coordinate_candidates, recorded_observation
 
     sections, owners = profile_sections(windows, rows, self.contexts)
@@ -319,9 +324,19 @@ class StableRouteSelector:
       for run in cadenced_runs(values):
         summaries, _ = classify_current_stable(list(run))
         for summary in summaries:
+          if summary['bucket'] == 'center_chatter':
+            chatter += len(summary['events'])
           if not summary['events'] or buckets is not None and summary['bucket'] not in buckets:
             continue
+          last_end = -1
           for event in summary['events']:
+            if buckets == ('center_wander',):
+              # The detector advances 2.5 s each time it tests 10 s. Count
+              # all flags for display, but overlapping slices are one vote.
+              wander += 1
+              if event['startIdx'] <= last_end:
+                continue
+              last_end = event['endIdx']
             event_samples = run[event['startIdx']:event['endIdx'] + 1]
             sample = event_samples[0]
             key = owners[(sample.route, sample.segment, sample.t)]
@@ -357,6 +372,8 @@ class StableRouteSelector:
     report['coordinate_candidates'] = coordinate_candidates(observations, self.previous, offsets=offsets_for(self.scope))
     if observations_only:
       report['coordinate_observations'] = observations
+      report['center_chatter_events'] = chatter
+      report['center_wander_events'] = wander
     if recommended is None:
       mapped = None
     else:
@@ -418,21 +435,25 @@ class StableRouteSelector:
       self._load()
     assert self.rows is not None
     observations, profiles, unavailable = [], [], []
+    chatter = wander = 0
     for run in runs:
       if not self.permitted():
         raise ValueError('Parked observation analysis cancelled')
-      available = tuple(key for key in run if self.rows.get(key) is not None)
+      available = tuple(key for key in run if self.rows.get(key) is not None and key not in getattr(self, 'signalled', ()))
       unavailable.extend(key for key in run if key not in available)
       if not available:
         continue
       mapped, proof = self.profile(available, 'observed_center_runs', observations_only=True, buckets=('center_wander',))
+      chatter += proof.get('center_chatter_events', 0)
+      wander += proof['center_wander_events']
       observations.extend(proof['coordinate_observations'])
       profiles.append((mapped, proof['coordinate_observations']))
     return {
       'original_windows': keys,
       'unavailable_original_windows': unavailable,
       'center_runs': [list(run) for run in runs],
-      'center_wander_events': len(observations),
+      'center_wander_events': wander,
+      'center_chatter_events': chatter,
       'coordinate_candidates': (coordinate_candidates(observations, self.previous, offsets=offsets_for(self.scope))
                                 + curve_candidates(profiles, self.previous)),
       'automatic_application_allowed': False,

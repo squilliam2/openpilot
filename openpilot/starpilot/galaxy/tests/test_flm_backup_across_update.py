@@ -130,6 +130,25 @@ class TestBackupAcrossUpdate(unittest.TestCase):
     path.write_bytes(json.dumps(doc).encode())
     return backup, path
 
+  def test_local_delay_profile_is_archivable_only_with_both_bounded_fields(self):
+    from openpilot.starpilot.flm.sonata_archive import archived_names
+    backup, path = self.branch_switch()
+    doc = json.loads(path.read_bytes())
+    values = doc['vehicles'][backup['vehicle']]['manualCoordinates']['values']
+    values['sonata_delay_1_mph'] = .01
+    with self.assertRaises(ValueError):
+      archived_names(values)
+    values['sonata_delay_5_mph'] = .11
+    with self.assertRaises(ValueError):
+      archived_names(values)
+    values['sonata_delay_5_mph'] = -.01
+    self.assertEqual(len(archived_names(values)), 128)
+    path.write_bytes(json.dumps(doc).encode())
+    before = path.read_bytes()
+    preview = self.fixture.owner.preview(backup, 'recovery', self.fixture.identity, authorized=lambda: True)
+    self.assertIn('archived', preview['question'])
+    self.assertEqual(path.read_bytes(), before)
+
   def test_branch_switch_archives_exact_settings_and_preserves_full_history(self):
     from openpilot.starpilot.flm.learned_lifecycle import decode, encode
     from openpilot.starpilot.flm.offroad_cache import AssessmentCache, directory_for_params
