@@ -443,8 +443,20 @@ class TestHyundaiFingerprint(unittest.TestCase):
           if b"-" not in code:
             continue
           part = code.split(b"-")[1]
-          verified_shared_camera = car_model == CAR.HYUNDAI_TUCSON_4TH_GEN and code == b'NX4-CW010'
+          verified_shared_camera = car_model == CAR.HYUNDAI_TUCSON_4TH_GEN and code in (b'NX4-CW000', b'NX4-CW010')
           assert verified_shared_camera or not part.startswith(b'CW'), "Car has bad part number"
+
+  def test_shared_nx4_cameras_require_distinguishing_radar(self):
+    from opendbc.car.fw_versions import match_fw_to_car_exact
+
+    for model in (CAR.HYUNDAI_TUCSON_4TH_GEN, CAR.HYUNDAI_SANTA_CRUZ_1ST_GEN):
+      ecus = FW_VERSIONS[model]
+      for part in (b'99211-CW000', b'99211-CW010'):
+        camera = {v for v in ecus[(Ecu.fwdCamera, 0x7c4, None)] if part in v}
+        assert len(camera) == 1
+        assert not match_fw_to_car_exact({(0x7c4, None): camera}, 'hyundai')
+        for radar in ecus[(Ecu.fwdRadar, 0x7d0, None)]:
+          assert match_fw_to_car_exact({(0x7c4, None): camera, (0x7d0, None): {radar}}, 'hyundai') == {model}
 
   def test_correct_ecu_response_database(self):
     """

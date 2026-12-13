@@ -3,6 +3,7 @@ import { GxState } from "./state.js"
 import { GxNotice } from "./notice.js"
 import { BluetoothNotice, bluetoothConnection } from "./bluetooth-notice.js"
 import { SnapshotFeed } from "./snapshot-feed.js"
+import { requestJson } from "./startup.js"
 import { RecordingActions } from "./recording-actions.js"
 import { GalaxySelect } from "./galaxy-select.js"
 import { relayUsageLabel } from "./live-camera.js"
@@ -70,11 +71,13 @@ export const LocalRecordingsPage = {
   },
   methods: {
     async readRelay() {
+      if (this.mode !== "local" || this.bluetooth) return
       try {
-        const response = await fetch("./api/cameras/live", { credentials: "same-origin", cache: "no-store" })
-        if (response.status === 401) { this.unauthorized(); return }
-        if (response.ok) this.relay = await response.json()
-      } catch {}  // The setup hint is optional; replay still tries a direct connection.
+        this.relay = await requestJson("./api/cameras/live")
+      } catch (error) {
+        if (error.status === 401) this.unauthorized()
+        // The setup hint is optional. Replay can still try a direct connection.
+      }
     },
     openExports() { if (bluetoothConnection()) this.exports.close(); else this.exports.open() },
     hasVideo, replayableSegment, formatDuration,
