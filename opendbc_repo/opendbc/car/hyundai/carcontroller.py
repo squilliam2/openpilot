@@ -277,8 +277,11 @@ class CarController(CarControllerBase):
     if self.g90_longitudinal is not None:
       accel = self.g90_longitudinal.update(accel, CS.out.vEgo, actuators.longControlState, self.CP.openpilotLongitudinalControl)
     if self.sonata_soft_stop is not None:
+      feedback_ok = (CS.out.canValid and not CS.out.canTimeout and not CS.out.gasPressed and not CS.out.brakePressed and
+                     not CS.out.stockAeb and not CS.out.stockFcw and hud_control.visualAlert != VisualAlert.fcw)
       accel = self.sonata_soft_stop.update(accel, CS.out.vEgo, CS.out.standstill, actuators.longControlState,
-                                           CC.enabled and CC.longActive and not CC.cruiseControl.override)
+                                           CC.enabled and CC.longActive and not CC.cruiseControl.override,
+                                           measured_accel=CS.out.aEgo if feedback_ok else None)
     set_speed_in_units = hud_control.setSpeed * (CV.MS_TO_KPH if CS.is_metric else CV.MS_TO_MPH)
 
     can_sends = []
