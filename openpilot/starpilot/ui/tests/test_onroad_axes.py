@@ -17,7 +17,7 @@ from openpilot.starpilot.ui import onroad
 from openpilot.starpilot.ui.onroad import axis_status_color, clock_text, driving_mode_description
 from openpilot.starpilot.ui.onroad_customization import MODE_WIDGET
 from openpilot.starpilot.ui.onroad_compact_widgets import CompactHudRenderer, MiciSidebarWidgets
-from openpilot.starpilot.ui.onroad_large_widgets import UnifiedSpeedWidget
+from openpilot.starpilot.ui.onroad_large_widgets import CurrentSpeedHud
 from openpilot.starpilot.ui.onroad_state import AlertSize, OnroadAlert, OnroadInput
 from openpilot.starpilot.ui.onroad_torque import TorqueBarWidget
 from openpilot.starpilot.ui.presentation import Profile
@@ -202,7 +202,7 @@ class TestOnroadAxes(unittest.TestCase):
         fonts.horizontal_ink.return_value = (0, 20)
         with patch("openpilot.starpilot.ui.onroad_large_widgets.draw_control_card"), patch.object(rl, "draw_line_ex"), \
              patch.object(rl, "draw_rectangle"), patch("openpilot.starpilot.ui.horizon.label") as hlabel:
-          UnifiedSpeedWidget(fonts).render(rl.Rectangle(30, 30, 1800, 1020), state)
+          CurrentSpeedHud(fonts).render(rl.Rectangle(30, 30, 1800, 1020), state)
         label_color = hlabel.call_args_list[0].args[-1]
         self.assertEqual(rgba(label_color), (255, 255, 255, 255))
         fonts.profile = Profile.COMPACT
@@ -441,6 +441,36 @@ class TestOnroadAxes(unittest.TestCase):
     self.assertEqual(self.state(True, True).e2e_slowdown, 'Stopping')
     companion.sourcePlanMonoTime -= 1
     self.assertEqual(self.state(True, True).e2e_slowdown, 'Slowing')
+
+  def test_end_to_end_pedal_override_keeps_lead_cue_between_model_and_plan(self):
+    self.ui.params.put('ConditionalModeConfig', json.loads(encode_preferences(SavedPreferences(mode=ModeChoice.STOCK))), block=True)
+    sm = self.ui.sm
+    sm['selfdriveState'].experimentalMode = True
+    sm['selfdriveState'].state = 'overriding'
+    sm['carState'].gasPressed = True
+    action = NS(shouldStop=False, desiredAcceleration=-0.3)
+    plan = NS(aTarget=-0.5, hasLead=True, shouldStop=False, longitudinalPlanSource='lead0', modelMonoTime=NOW - 50_000_000)
+    sm.put('modelV2', NS(action=action))
+    sm.put('longitudinalPlan', plan)
+    sidebar = MiciSidebarWidgets(Mock())
+
+    for age, expected in ((24_000_000, 'lead'), (101_000_000, 'slowdown')):
+      sm.logMonoTime['longitudinalPlan'] = NOW - age
+      state = self.state(True, False)
+      self.assertTrue(state.longitudinal_overridden)
+      self.assertFalse(state.longitudinal_active)
+      self.assertIsNone(state.e2e_slowdown)
+      self.assertEqual(sidebar._cue_name(state), expected)
+
+    sm.logMonoTime['longitudinalPlan'] = NOW - 24_000_000
+    action.shouldStop = True
+    self.assertEqual(sidebar._cue_name(self.state(True, False)), 'stop')
+    action.shouldStop = False
+    plan.longitudinalPlanSource = 'e2e'
+    self.assertEqual(sidebar._cue_name(self.state(True, False)), 'slowdown')
+    plan.longitudinalPlanSource = 'lead0'
+    sm['carState'].gasPressed = False
+    self.assertEqual(sidebar._cue_name(self.state(True, False)), 'slowdown')
 
   def test_end_to_end_sidebar_previews_slowdown_without_longitudinal_engagement(self):
     self.ui.params.put('ConditionalModeConfig', json.loads(encode_preferences(SavedPreferences(mode=ModeChoice.STOCK))), block=True)
@@ -835,7 +865,7 @@ class TestOnroadAxes(unittest.TestCase):
     fonts.horizontal_ink.return_value = (0, 20)
     with patch("openpilot.starpilot.ui.onroad_large_widgets.draw_control_card"), patch.object(rl, "draw_line_ex"), \
          patch.object(rl, "draw_rectangle"), patch("openpilot.starpilot.ui.horizon.label") as hlabel:
-      UnifiedSpeedWidget(fonts).render(rl.Rectangle(30, 30, 1800, 1020), state)
+      CurrentSpeedHud(fonts).render(rl.Rectangle(30, 30, 1800, 1020), state)
     self.assertEqual(rgba(hlabel.call_args_list[0].args[-1]), (255, 255, 255, 255))
     fonts.profile = Profile.COMPACT
     compact = CompactHudRenderer(fonts, Path("/unused"))

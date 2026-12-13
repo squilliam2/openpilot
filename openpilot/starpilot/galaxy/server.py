@@ -94,6 +94,11 @@ def forget_app_keys(address):
     pass
 
 
+# Video and files never cross the Galaxy tunnel; remote replay video uses replay_channel.py.
+LOCAL_ONLY_ROUTES = ('/api/replay/media', '/api/replay/export-', '/api/recordings/route/', '/api/recordings/media/',
+                     '/api/recordings/files/', '/api/recordings/logs/', '/api/recordings/action', '/api/recordings/delete-videos')
+
+
 def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashes=None, software=None, maps=None, models=None, settings=None,
                 plots=None, map_operations=None, recordings=None, recording_media=None, segment_summary=None,
                 sentry_events=None, notifications=None, training_results=None, bluetooth=None, vehicle_selection=None,
@@ -103,7 +108,8 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
                 starport_client=None, navigation=None, offline_maps=None, drive_state=None, cloud_provider=None, cloud_offroad=None, projection_layout=None,
                 local_access=None, tmux_live=None, starport_logs=None, starport_log_sender=None, log_relay_stager=None, hotspot=None, toyota_tools=None,
                 replay_client=None, replay_root=None,
-                spotify_setup=None, companion=None, phone_location=None, reverse_proxy=None, local_hostnames=None, sound_preview=None):
+                spotify_setup=None, companion=None, phone_location=None, reverse_proxy=None, local_hostnames=None, sound_preview=None,
+                live_camera=None, replay_channel=None):
   from openpilot.starpilot.galaxy.local_hostnames import LocalHostnames
   hostname_source = local_hostnames if local_hostnames is not None else LocalHostnames(clock=clock)
   from openpilot.starpilot.galaxy.companion import CompanionRegistry, APK_PATH
@@ -219,6 +225,10 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
   access = owner if owner is not None else default_owner()
   from openpilot.starpilot.galaxy.reverse_proxy import ReverseProxySettings
   proxy_settings = ReverseProxySettings(access.root)
+  from openpilot.starpilot.galaxy.live_camera import LiveCamera, LiveRejected, LiveUnavailable
+  live = live_camera if live_camera is not None else LiveCamera(access.root)
+  from openpilot.starpilot.galaxy.replay_channel import ReplayChannels
+  replay_channels = replay_channel if replay_channel is not None else ReplayChannels(replay_api, live.path.parent, footage=lambda: local_media())
   pairing = remote_pairing if remote_pairing is not None else default_remote_pairing()
   pairing_authority = None
   device_name = DeviceName(pairing.root)
@@ -806,8 +816,8 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
       if not self.local_request():
         return
       path = urlsplit(self.path).path
-      if path.startswith(('/api/replay/', '/api/recordings/')) and not self.direct_local():
-        self.json(403, {'error': 'Routes require a local Galaxy connection', 'code': 'local_only'})
+      if path.startswith(LOCAL_ONLY_ROUTES) and not self.direct_local():
+        self.json(403, {'error': 'Route video and files require a local Galaxy connection', 'code': 'local_only'})
         return
       if path.startswith('/api/replay/'):
         replay_api.get(self, path)
@@ -823,6 +833,11 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
           self.json(400, {'error': 'Unexpected media query'})
         else:
           self.camera_video(path.removeprefix('/api/recordings/media/'))
+        return
+      if path == '/api/cameras/live':
+        if not self.require_session():
+          return
+        self.json(200, {**live.status(), 'parked': bool(parked()), 'directLocal': self.direct_local()})
         return
       if path == '/api/connect/proxy':
         if not self.require_session():
@@ -1726,8 +1741,8 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
       if not self.local_request(mutation=True):
         return
       path = urlsplit(self.path).path
-      if path.startswith(('/api/replay/', '/api/recordings/')) and not self.direct_local():
-        self.json(403, {'error': 'Routes require a local Galaxy connection', 'code': 'local_only'})
+      if path.startswith(LOCAL_ONLY_ROUTES) and not self.direct_local():
+        self.json(403, {'error': 'Route video and files require a local Galaxy connection', 'code': 'local_only'})
         return
       if path == '/api/starport/upload':
         if not self.require_session():
@@ -1816,10 +1831,11 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
                       '/api/settings/flm-backup/preview', '/api/settings/flm-backup/confirm',
                       '/api/settings/flm-finding/accept',
                       '/api/settings/reset-default', '/api/settings/restore', '/api/recordings/action',
-                      '/api/replay/start', '/api/replay/control', '/api/replay/stop',
+                      '/api/replay/start', '/api/replay/control', '/api/replay/stop', '/api/replay/channel',
                       '/api/replay/export-start',
                       '/api/galaxy/pair', '/api/galaxy/unpair', '/api/galaxy/device-name', '/api/galaxy/hotspot', '/api/galaxy/networks',
                       '/api/cameras/snapshot', '/api/cameras/white-balance',
+                      '/api/cameras/live/ice', '/api/cameras/live/offer', '/api/cameras/live/relay',
                       '/api/starport/layout', '/api/starport/enable', '/api/starport/control', '/api/starport/pairing',
                       '/api/starport/logs/send', '/api/logs/stage',
                       '/api/starport/pairing/response', '/api/starport/pairing/cancel', '/api/starport/pairing/select',
@@ -1855,7 +1871,8 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
       except ValueError:
         size = -1
       max_size = (256 * 1024 if path == '/api/settings/restore' else 320 * 1024 if path == '/api/navigation/phone-trip' else
-                  66 * 1024 if path == '/api/settings/flm-backup/preview' else 17408 if path in ('/api/ui/layout', '/api/ui/layout/preview') else 4096)
+                  66 * 1024 if path == '/api/settings/flm-backup/preview' else 32 * 1024 if path in ('/api/cameras/live/offer', '/api/replay/channel') else
+                  17408 if path in ('/api/ui/layout', '/api/ui/layout/preview') else 4096)
       if not 0 < size <= max_size:
         self.json(413, {'error': 'Invalid request size'})
         return
@@ -1953,6 +1970,29 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
           self.json(503, {'error': 'Could not confirm this finding was saved. Refresh the saved settings before trying again.'})
         else:
           self.json(200 if authorized() else 401, result if authorized() else {'error': 'Sign in to Galaxy'})
+        return
+      if path == '/api/replay/channel':
+        identity, token, local = self.settings_session(), self.session_token(), self.direct_local()
+        def current():
+          # The channel outlives this request, so it rechecks the session from what the request carried.
+          return identity is not None and self.current_settings_session(token, local) == identity
+        if type(payload) is not dict or set(payload) != {'sdp'}:
+          self.json(400, {'error': 'Invalid replay video request'})
+          return
+        try:
+          result = replay_channels.open(payload['sdp'], identity, current, relay=not local)
+        except LiveRejected as error:
+          self.json(409, {'error': str(error)})
+        except LiveUnavailable as error:
+          self.json(503, {'error': str(error)})
+        except (OSError, RuntimeError, ImportError):
+          cloudlog.exception('replay channel request failed')
+          self.json(503, {'error': 'Replay video is unavailable. Try again.'})
+        else:
+          if current():
+            self.json(200, result)
+          else:
+            self.json(401, {'error': 'Sign in to Galaxy'})
         return
       if path.startswith('/api/replay/'):
         replay_api.post(self, path, payload)
@@ -2296,6 +2336,42 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
           self.json(503, {'error': 'Navigation is unavailable. Try again shortly.'})
         else:
           if self.settings_session() == identity:
+            self.json(200, result)
+          else:
+            self.json(401, {'error': 'Sign in to Galaxy'})
+        return
+      if path.startswith('/api/cameras/live/'):
+        identity = self.settings_session()
+        def authorized():
+          return identity is not None and self.settings_session() == identity
+        try:
+          if path == '/api/cameras/live/ice' and payload in ({}, {'relay': True}):
+            result = live.ice(self.direct_local(), force_relay=payload == {'relay': True})
+          elif path == '/api/cameras/live/offer' and type(payload) is dict and set(payload) in ({'sdp'}, {'sdp', 'camera'}):
+            if not parked():
+              raise LiveRejected('Turn the vehicle off to watch the cameras')
+            result = live.offer(payload['sdp'], payload.get('camera', 'driver'), relay=not self.direct_local())
+          elif path == '/api/cameras/live/relay' and type(payload) is dict and set(payload) == {'keyId', 'token'}:
+            result = live.save(payload['keyId'], payload['token'], authorized)
+          elif path == '/api/cameras/live/relay' and payload == {'remove': True}:
+            result = live.remove(authorized)
+          elif path == '/api/cameras/live/relay' and type(payload) is dict and set(payload) in ({'test'}, {'test', 'keyId', 'token'}) and \
+               payload['test'] is True:
+            result = live.test(payload.get('keyId'), payload.get('token'))
+          else:
+            self.json(400, {'error': 'Invalid live camera request'})
+            return
+        except LiveRejected as error:
+          self.json(409, {'error': str(error)})
+        except LiveUnavailable as error:
+          self.json(503, {'error': str(error)})
+        except PermissionError:
+          self.json(401, {'error': 'Sign in to Galaxy'})
+        except (OSError, ValueError):
+          cloudlog.exception('live camera request failed')
+          self.json(503, {'error': 'Live camera is unavailable'})
+        else:
+          if authorized():
             self.json(200, result)
           else:
             self.json(401, {'error': 'Sign in to Galaxy'})
@@ -3404,6 +3480,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
   if pairing_authority is not None:
     server.pairing_authority = pairing_authority
   server.evidence_source = evidence_source
+  server.replay_channel_source = replay_channels
   server.map_source = map_source
   if recording_media_source is not None:
     server.recording_media_source = recording_media_source
