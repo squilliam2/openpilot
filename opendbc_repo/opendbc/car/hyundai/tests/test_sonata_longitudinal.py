@@ -1,0 +1,125 @@
+import numpy as np
+import pytest
+
+from opendbc.can import CANParser
+from opendbc.car import Bus, gen_empty_fingerprint, structs
+from opendbc.car.hyundai.interface import CarInterface
+from opendbc.car.hyundai.sonata_longitudinal import SonataSoftStop, LongCtrlState
+from opendbc.car.hyundai.values import CAR, DBC
+
+# Route 00000020 at 1215.5 s, 10 Hz: (vEgo, planner stopping request, standstill). The request reached
+# -2.0 while the car still rolled, and the stop ended with a jolt.
+ROUTE_20_STOP = [[1.061, -0.758, 0], [0.994, -0.878, 0], [0.928, -0.958, 0], [0.871, -1.058, 0], [0.809, -1.158, 0],
+                 [0.741, -1.258, 0], [0.663, -1.358, 0], [0.581, -1.448, 0], [0.481, -1.568, 0], [0.388, -1.648, 0],
+                 [0.305, -1.758, 0], [0.224, -1.858, 0], [0.152, -1.958, 0], [0.106, -2.008, 0], [0.078, -2.008, 1],
+                 [0.071, -2.008, 1], [0.067, -2.008, 1], [0.057, -2.008, 1], [0.047, -2.008, 1], [0.042, -2.008, 1],
+                 [0.038, -2.008, 1], [0.036, -2.008, 1], [0.032, -2.008, 1], [0.031, -2.008, 1], [0.029, -2.008, 1],
+                 [0.027, -2.008, 1], [0.025, -2.008, 1], [0.021, -2.008, 1], [0.018, -2.008, 1], [0.019, -2.008, 1],
+                 [0.019, -2.008, 1], [0.018, -2.008, 1], [0.017, -2.008, 1], [0.017, -2.008, 1]]
+
+
+def params(car=CAR.HYUNDAI_SONATA_HYBRID, alpha=True, release=False):
+  return CarInterface.get_params(car, gen_empty_fingerprint(), [], alpha, release, False)
+
+
+def replay(rows, steps=10):
+  policy = SonataSoftStop()
+  policy.update(rows[0][1], rows[0][0], False, LongCtrlState.pid, True)
+  out = []
+  for (v0, a0, ss), (v1, a1, _) in zip(rows, rows[1:] + rows[-1:], strict=True):
+    for step in range(steps):
+      w = step / steps
+      speed, accel = v0 + (v1 - v0) * w, a0 + (a1 - a0) * w
+      out.append((speed, bool(ss), accel, policy.update(accel, speed, bool(ss), LongCtrlState.stopping, True)))
+  return policy, out
+
+
+def test_route_20_stop_ends_softly_then_restores_full_hold():
+  policy, out = replay(ROUTE_20_STOP)
+  rolling_slow = [(planner, sent) for speed, ss, planner, sent in out if not ss and speed < 0.5]
+  assert min(planner for planner, _ in rolling_slow) < -1.9
+  assert min(sent for _, sent in rolling_slow) >= -0.51
+  # Never brakes harder than the planner, and the request never jumps while rolling.
+  assert all(sent >= planner - 1e-9 for _, _, planner, sent in out)
+  rolling = [sent for _, ss, _, sent in out if not ss]
+  assert max(abs(b - a) for a, b in zip(rolling, rolling[1:], strict=False)) <= 0.1 + 1e-9
+  # Stopped: back to the planner's full hold at 1 m/s^3 and never weaker on the way.
+  held = [sent for _, ss, _, sent in out if ss]
+  assert all(b <= a + 1e-9 for a, b in zip(held, held[1:], strict=False))
+  assert max(a - b for a, b in zip(held, held[1:], strict=False)) <= 0.01 + 1e-9
+  for _ in range(300):
+    policy.update(-2.008, 0.0, True, LongCtrlState.stopping, True)
+  assert policy.output == pytest.approx(-2.008)
+
+
+def test_stopped_hold_never_relaxes_when_standstill_flickers():
+  policy = SonataSoftStop()
+  policy.update(-1.0, 0.2, False, LongCtrlState.stopping, True)
+  for _ in range(200):
+    policy.update(-2.0, 0.0, True, LongCtrlState.stopping, True)
+  held = policy.output
+  for speed in (0.02, 0.05, 0.12):
+    assert policy.update(-2.0, speed, False, LongCtrlState.stopping, True) <= held + 1e-9
+    held = policy.output
+
+
+@pytest.mark.parametrize('state', [LongCtrlState.pid, LongCtrlState.starting, LongCtrlState.off])
+def test_outside_stopping_the_request_is_unchanged(state):
+  policy = SonataSoftStop()
+  for accel, speed in ((-2.5, 0.3), (-1.0, 5.0), (0.8, 0.0), (-3.5, 0.1)):
+    assert policy.update(accel, speed, False, state, True) == accel
+
+
+def test_inactive_override_saturated_and_fast_requests_are_unchanged():
+  policy = SonataSoftStop()
+  assert policy.update(-2.0, 0.3, False, LongCtrlState.stopping, False) == -2.0
+  assert policy.update(-3.5, 0.3, False, LongCtrlState.stopping, True) == -3.5
+  assert policy.update(-2.0, 3.5, False, LongCtrlState.stopping, True) == -2.0
+  # The rolling cap never asks for positive acceleration and never weakens below the table.
+  policy = SonataSoftStop()
+  for speed in np.linspace(3.0, 0.05, 60):
+    sent = policy.update(-2.0, float(speed), False, LongCtrlState.stopping, True)
+    assert -2.0 <= sent <= 0.0
+
+
+@pytest.mark.parametrize('car', [CAR.HYUNDAI_SONATA_HYBRID, CAR.HYUNDAI_SONATA, CAR.GENESIS_G90])
+@pytest.mark.parametrize('alpha', [False, True])
+def test_only_the_sonata_hybrid_with_openpilot_longitudinal_uses_it(car, alpha):
+  cp = params(car, alpha)
+  ci = CarInterface(cp)
+  assert (ci.CC.sonata_soft_stop is not None) == (car == CAR.HYUNDAI_SONATA_HYBRID and cp.openpilotLongitudinalControl)
+
+
+def test_classic_can_sends_the_soft_request_and_panda_accepts_every_frame():
+  from opendbc.safety.tests.libsafety import libsafety_py
+  from opendbc.safety.tests.libsafety.libsafety_py import make_CANPacket
+
+  cp = params()
+  assert cp.openpilotLongitudinalControl
+  native = libsafety_py.libsafety
+  assert native.set_safety_hooks(cp.safetyConfigs[-1].safetyModel.raw, cp.safetyConfigs[-1].safetyParam) == 0
+  native.init_tests()
+  native.set_controls_allowed(True)
+  ci = CarInterface(cp)
+  ci.update([])
+  parser = CANParser(DBC[CAR.HYUNDAI_SONATA_HYBRID][Bus.pt], [("SCC12", 0)], 0)
+  command = structs.CarControl(enabled=True, longActive=True)
+  command.hudControl.setSpeed = 20
+  sent = []
+  for frame in range(200):
+    command.actuators.longControlState = LongCtrlState.stopping if frame < 160 else LongCtrlState.pid
+    command.actuators.accel = -2.0 if frame < 160 else 0.5
+    ci.CS.out.vEgo = max(0.0, 0.5 - frame * 0.005)
+    ci.CS.out.standstill = ci.CS.out.vEgo == 0.0
+    native.set_timer(frame * 10_000)
+    actuators, messages = ci.CC.update(command.as_reader(), ci.CS, frame * 10_000_000)
+    for address, data, bus in messages:
+      assert native.safety_tx_hook(make_CANPacket(address, bus, data)), (frame, address, data)
+    if frame % 2 == 0:
+      parser.update((1_000_000_000 + frame * 10_000_000, messages))
+      assert parser.vl["SCC12"]["aReqRaw"] == pytest.approx(actuators.accel, abs=0.011)
+      assert parser.vl["SCC12"]["aReqValue"] == pytest.approx(actuators.accel, abs=0.011)
+      assert parser.vl["SCC12"]["StopReq"] == (1 if frame < 160 else 0)
+    sent.append((ci.CS.out.vEgo, actuators.accel))
+  assert min(accel for speed, accel in sent if 0.0 < speed < 0.5) >= -0.51
+  assert sent[-1][1] == pytest.approx(0.5)
