@@ -350,11 +350,10 @@ class CarController(CarControllerBase):
     self.frame += 1
     if _projection is not None:
       _projection.finish(new_actuators.torque)
-    for message in CS.daw.command(now_nanos):
-      # On Sonata Hybrid, Panda already forwards unchanged LKAS12 frames.
-      # Do not replay the same cluster status at the 100 Hz control rate.
-      if self.CP.carFingerprint != CAR.HYUNDAI_SONATA_HYBRID or message.dat != CS.daw.data:
-        can_sends.append(message)
+    # Keep sending the current LKAS12 copy even when it is unchanged: Panda hides a camera
+    # coffee-break frame only when it matches a host copy sent in the last 100 ms. Without
+    # these copies the first frame of every advisory reaches the cluster.
+    can_sends.extend(CS.daw.command(now_nanos))
     if self.reset_pulse_pacing is not None:
       self.reset_pulse = bool(CC.latActive and not apply_steer_req)
     return new_actuators, can_sends

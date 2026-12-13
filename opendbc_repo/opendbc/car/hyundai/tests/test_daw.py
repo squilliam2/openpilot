@@ -87,21 +87,36 @@ def test_actual_parser_and_controller_keep_optional_message_out_of_driving_healt
 
 
 @pytest.mark.parametrize('alpha', [False, True])
-def test_sonata_hybrid_does_not_repeat_forwarded_cluster_frames(alpha):
+@pytest.mark.parametrize('status', ['83', '82', '81'])
+def test_sonata_hybrid_hides_the_first_frame_of_an_advisory(alpha, status):
+  # Routes 00000021/22: the camera sends 000000000885 at 10 Hz, then raises status 1-3. Panda forwards
+  # before openpilot sees the new frame, so it can hide it only by matching a host copy from the last 100 ms.
+  from opendbc.safety.tests.libsafety import libsafety_py
+
   cp = CarInterface.get_params(CAR.HYUNDAI_SONATA_HYBRID, gen_empty_fingerprint(), [], alpha, False, False)
+  safety = libsafety_py.libsafety
+  assert safety.set_safety_hooks(cp.safetyConfigs[-1].safetyModel.raw, cp.safetyConfigs[-1].safetyParam) == 0
+  safety.init_tests()
   ci = CarInterface(cp)
   control = structs.CarControl().as_reader()
-  # Recorded status transitions, including a change outside the status field.
-  for index, raw in enumerate(('000000000884', '000000000885', '000000000883', '010000000884', '000000000880')):
-    stamp = BASE + index * 100_000_000
-    data = bytes.fromhex(raw)
-    ci.update([(stamp, [CanData(0x53E, data, 2)])])
-    for tick in range(10):
-      _, frames = ci.apply(control, stamp + tick * 10_000_000)
-      cluster = [frame for frame in frames if frame[0] == 0x53E]
-      expected = [CanData(0x53E, bytes.fromhex('000000000880'), 0)] if raw == '000000000883' else []
-      assert cluster == expected
-      assert ci.CS.daw.data == data
+  for tick in range(100):
+    now = BASE + tick * 10_000_000
+    safety.set_timer(tick * 10_000)
+    frames = []
+    if tick % 10 == 0:
+      quiet = libsafety_py.make_CANPacket(0x53E, 2, bytes.fromhex('000000000885'))
+      assert safety.safety_fwd_packet_hook(quiet) == 0
+      safety.safety_rx_hook(quiet)
+      frames = [CanData(0x53E, bytes.fromhex('000000000885'), 2)]
+    ci.update([(now, frames)])
+    for address, data, bus in ci.apply(control, now)[1]:
+      if address == 0x53E:
+        assert safety.safety_tx_hook(libsafety_py.make_CANPacket(address, bus, data))
+  safety.set_timer(100 * 10_000)
+  advisory = libsafety_py.make_CANPacket(0x53E, 2, bytes.fromhex('0000000008' + status))
+  assert safety.safety_fwd_packet_hook(advisory) == -1
+  # Only the status-1..3 advisory is hidden; the normal status keeps passing through.
+  assert safety.safety_fwd_packet_hook(libsafety_py.make_CANPacket(0x53E, 2, bytes.fromhex('000000000885'))) == 0
 
 
 def test_unrelated_canfd_profiles_do_not_emit_new_frames():
