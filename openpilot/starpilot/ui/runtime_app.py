@@ -87,7 +87,7 @@ from openpilot.starpilot.system.starport.projection_bookmark import BookmarkRece
 from openpilot.starpilot.system.starport.projection_slc_action import SlcActionReceiver
 from openpilot.starpilot.controllers.mode_actions import ModeActionPublisher, producer_available, authority as mode_action_authority
 from openpilot.starpilot.favorites.actions import (BOOKMARK, CYCLE_PERSONALITY, EXPERIMENTAL, INCREASE_SPEED, DECREASE_SPEED, SET_SPEED,
-                                                  FORCE_COAST, PULSE_GLIDE, DISENGAGE, TRAFFIC, SWITCHBACK, SCREEN_OFF, mapped_actions)
+                                                  FORCE_COAST, PULSE_GLIDE, DISENGAGE, TOGGLE_AOL, TRAFFIC, SWITCHBACK, SCREEN_OFF, mapped_actions)
 from openpilot.starpilot.favorites.state import FavoriteAction
 from openpilot.starpilot.ui.tesla_speed_actions import TeslaSpeedActions
 from openpilot.starpilot.favorites.layout_actions import layout_actions
@@ -284,7 +284,7 @@ class StarShellSession(TeslaSpeedActions):
     self._mode = ShellMode.HOME
     self._on_settings: Any = None
     self._on_home: Any = None
-    self._on_pairing: Any = None
+    self._on_connect: Any = None
     self._on_alerts: Any = None
     self._on_compact_destination: Any = None
     self._on_destination_change: Any = None
@@ -515,10 +515,12 @@ class StarShellSession(TeslaSpeedActions):
         token=repr((drive, mode, requested, allowed)), invoke=toggle_mode)
 
     for key, label, mode in ((FORCE_COAST, "Force Coasting", "coast"), (PULSE_GLIDE, "Pulse and Glide", "pulse"),
-                             (DISENGAGE, "Disengage Openpilot", "disengage")):
+                             (DISENGAGE, "Disengage Openpilot", "disengage"),
+                             (TOGGLE_AOL, "Toggle AOL", "toggle_aol")):
       now_ns = time.monotonic_ns()
       allowed = (self._favorite_authority() and mode_action_authority(ui_state.sm, ui_state.CP, now_ns, mode) and
-                 (mode == "disengage" or not ui_state.params.get_bool("SafeMode") and producer_available(ui_state.sm, now_ns=now_ns)))
+                 (mode == "disengage" or not ui_state.params.get_bool("SafeMode") and
+                  (mode == "toggle_aol" or producer_available(ui_state.sm, now_ns=now_ns))))
       def apply_mode(mode=mode):
         return bool(self._favorite_authority() and (mode == "disengage" or not ui_state.params.get_bool("SafeMode")) and
                     self.mode_actions.dispatch(mode, ui_state.sm, ui_state.CP, _slc_action_publisher(), now_ns=time.monotonic_ns()))
@@ -702,11 +704,11 @@ class StarShellSession(TeslaSpeedActions):
     return bool(success)
 
 
-  def set_navigation(self, *, on_settings: Any, on_home: Any, on_pairing: Any = None, on_compact_destination: Any = None,
+  def set_navigation(self, *, on_settings: Any, on_home: Any, on_connect: Any = None, on_compact_destination: Any = None,
                      on_destination_change: Any = None, on_alerts: Any = None) -> None:
     self._on_settings = on_settings
     self._on_home = on_home
-    self._on_pairing = on_pairing
+    self._on_connect = on_connect
     self._on_alerts = on_alerts
     self._on_compact_destination = on_compact_destination
     self._on_destination_change = on_destination_change
@@ -1492,13 +1494,17 @@ class StarShellSession(TeslaSpeedActions):
           drive_label=drive_label(self.adapter.ui_state.started,snapshot.device.offroad,drive['effective']),
           drive_menu_available=drive['available'],
           gpu_state=home_gpu_state(self,snapshot.home,self.adapter.ui_state.started,time.monotonic())))
+      else:
+        large_label = "Onroad" if self.adapter.ui_state.started else "Parked" if snapshot.device.offroad else "State unavailable"
+        snapshot = replace(snapshot, home=replace(snapshot.home, drive_label=large_label,
+                                                 journal_open=getattr(self, "_large_journal_open", False)))
       now = time.monotonic()
       previous = getattr(self, "_home_model", None)
       if previous is None or not 0 <= now - previous[0] < 1.0:
         try:
           if self.model_source is None:
             self.model_source = ModelStatusSource(self.adapter.ui_state.params)
-          label = self.model_source.home_label(snapshot.home.commit if self.profile == Profile.COMPACT else "")
+          label = self.model_source.home_label()
         except (OSError, RuntimeError, ValueError):
           label = "Driving model unavailable"
         self._home_model = (now, label)
@@ -1675,14 +1681,26 @@ class StarShellSession(TeslaSpeedActions):
       elif action.kind in (HomeActionKind.OPEN_SETTINGS, HomeActionKind.OPEN_ALERTS) and self._on_settings is not None:
         self.selected = Destination.STAR
         self._on_settings()
-      elif action.kind == HomeActionKind.OPEN_TOGGLES and self.profile == Profile.LARGE:
-        self.selected = Destination.TOGGLES
-        self._on_settings()
-      elif (action.kind == HomeActionKind.OPEN_PAIRING and self.profile == Profile.LARGE and
-            self._on_pairing is not None and not self.snapshot(ShellMode.HOME).home.paired and self.confirmed_offroad()):
-        self._on_pairing()
-      elif action.kind == HomeActionKind.OPEN_PAIRING:
-        self._unavailable("device pairing")
+      elif action.kind in (HomeActionKind.OPEN_JOURNAL, HomeActionKind.CLOSE_JOURNAL) and self.profile == Profile.LARGE:
+        self._large_journal_open = action.kind == HomeActionKind.OPEN_JOURNAL
+        self._snapshot_cache = None
+      elif self.profile == Profile.LARGE and self._on_settings is not None and action.kind in (
+          HomeActionKind.OPEN_TOGGLES, HomeActionKind.OPEN_PRIVACY, HomeActionKind.OPEN_SOFTWARE, HomeActionKind.OPEN_MODELS):
+        destination = {HomeActionKind.OPEN_TOGGLES: Destination.TOGGLES, HomeActionKind.OPEN_PRIVACY: Destination.TOGGLES,
+                       HomeActionKind.OPEN_SOFTWARE: Destination.SOFTWARE, HomeActionKind.OPEN_MODELS: Destination.DRIVING_MODEL}[action.kind]
+        if self.snapshot(ShellMode.SETTINGS).settings.destination(destination).available:
+          if destination == Destination.DRIVING_MODEL:
+            self.model_scroll, self.model_page, self.model_stack = 0, "models", []
+          self.selected = destination
+          self._on_settings()
+        else:
+          self._unavailable(destination.value)
+      elif action.kind == HomeActionKind.OPEN_CONNECT:
+        if (self.profile == Profile.LARGE and self._mode == ShellMode.HOME and
+            self._on_connect is not None and self.confirmed_offroad()):
+          self._on_connect()
+        else:
+          self._unavailable("Comma Connect")
       else:
         self._unavailable("End to End owner")
     elif request.source == "settings" and isinstance(action, SettingsAction):
@@ -2013,7 +2031,7 @@ class StarMainLayout(MainLayout):
     self._network_bridge.presentation = StarPilotSettingsAdapterLarge(native_network, self.star.fonts, "Network", self._settings_back)
     self.star.set_navigation(on_settings=lambda: self._set_current_layout(MainState.SETTINGS),
                              on_home=self._set_mode_for_state,
-                             on_pairing=self._show_pairing,
+                             on_connect=self._show_connect,
                              on_destination_change=self._network_destination)
     self.star.set_request_owner(self._deliver_settings_request)
     self.star._native_favorite_actions = self._native_favorites
@@ -2071,6 +2089,15 @@ class StarMainLayout(MainLayout):
     if index in (0, 1) and allowed():
       owner = self._panel_owner(PanelType.DEVICE)
       (owner._reboot_prompt, owner._power_off_prompt)[index](allowed)
+
+  def _show_connect(self) -> None:
+    if not self._confirmed_offroad():
+      return
+    if ui_state.prime_state.is_paired():
+      from openpilot.selfdrive.ui.widgets.pairing_dialog import PairedConnectDialog
+      gui_app.push_widget(PairedConnectDialog(self._confirmed_offroad))
+    else:
+      self._show_pairing()
 
   def _show_pairing(self) -> None:
     if self._confirmed_offroad() and not ui_state.prime_state.is_paired():
@@ -2205,6 +2232,9 @@ class StarMainLayout(MainLayout):
     changed = layout != self._current_mode
     if changed and hasattr(self, "page"):
       self.page.hide_event()
+      if layout != MainState.HOME:
+        self.star._large_journal_open = False
+        self.star._snapshot_cache = None
     super()._set_current_layout(layout)
     if changed and hasattr(self, "page") and layout != MainState.ARABESQUE:
       self.page.show_event()
