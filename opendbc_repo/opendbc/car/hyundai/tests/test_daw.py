@@ -86,6 +86,24 @@ def test_actual_parser_and_controller_keep_optional_message_out_of_driving_healt
   assert cp.to_dict() == before
 
 
+@pytest.mark.parametrize('alpha', [False, True])
+def test_sonata_hybrid_does_not_repeat_forwarded_cluster_frames(alpha):
+  cp = CarInterface.get_params(CAR.HYUNDAI_SONATA_HYBRID, gen_empty_fingerprint(), [], alpha, False, False)
+  ci = CarInterface(cp)
+  control = structs.CarControl().as_reader()
+  # Recorded status transitions, including a change outside the status field.
+  for index, raw in enumerate(('000000000884', '000000000885', '000000000883', '010000000884', '000000000880')):
+    stamp = BASE + index * 100_000_000
+    data = bytes.fromhex(raw)
+    ci.update([(stamp, [CanData(0x53E, data, 2)])])
+    for tick in range(10):
+      _, frames = ci.apply(control, stamp + tick * 10_000_000)
+      cluster = [frame for frame in frames if frame[0] == 0x53E]
+      expected = [CanData(0x53E, bytes.fromhex('000000000880'), 0)] if raw == '000000000883' else []
+      assert cluster == expected
+      assert ci.CS.daw.data == data
+
+
 def test_unrelated_canfd_profiles_do_not_emit_new_frames():
   cp = CarInterface.get_params(CAR.KIA_EV6, gen_empty_fingerprint(), [], False, False, False)
   owner = DawSource(cp)

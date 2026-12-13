@@ -405,7 +405,7 @@ export const FlmPage = {
     },
   },
   template: `<div class="gx-view gx-tuner" :style="{ '--tuner-header-offset': headerOffset + 'px' }">
-    <header class="gx-page-header gx-settings__header gx-tuner__heading"><div><h2>Your steering</h2><p>{{ vehicle }}</p></div><WikiHelp /></header>
+    <header class="gx-page-header gx-settings__header gx-tuner__heading"><div><h2>Your steering</h2><p>{{ vehicle }}</p></div><div class="gx-actions"><button type="button" class="gx-btn gx-btn--tonal" @click="go('/tuning/longitudinal')">Long Auto Tune</button><WikiHelp /></div></header>
     <GxState v-if="mode !== 'local'">Connect to your device to see its steering tune.</GxState>
     <template v-else>
       <p v-if="nonTorqueController" class="gx-tuner__caption" data-autotune-scope="torque-only">Autotune is available for torque steering only. Live plots remain available.</p>

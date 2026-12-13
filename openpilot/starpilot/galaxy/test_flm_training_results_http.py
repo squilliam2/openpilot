@@ -19,7 +19,8 @@ class TrainingResultsHTTPTest(unittest.TestCase):
     self.results = mock.Mock()
     self.results.snapshot.return_value = {'version': 1, 'current': {'fresh': True, 'progress': {'blocks': 3}}, 'history': []}
     self.parked = mock.Mock(return_value=False)
-    self.server = make_server(port=0, owner=self.access, training_results=self.results,
+    self.stats = mock.Mock()
+    self.server = make_server(port=0, owner=self.access, training_results=self.results, drive_stats=self.stats,
                               parked=self.parked)
     self.thread = threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': .01}, daemon=True)
     self.thread.start()
@@ -67,6 +68,20 @@ class TrainingResultsHTTPTest(unittest.TestCase):
       assert headers['Cache-Control'] == 'no-store'
     self.parked.assert_not_called()
     assert self.results.snapshot.call_count == 2
+
+  def test_long_auto_tune_read_is_authenticated_and_read_only(self):
+    path = '/api/flm/longitudinal'
+    self.stats.long_auto_tune.return_value = {'profile': None}
+    assert self.request(path)[0] == 503
+    self.login()
+    assert self.request(path + '?route=1')[0] == 400
+    assert self.request(path, origin='http://foreign.invalid')[0] == 403
+    assert self.request(path, payload={})[0] == 404
+    self.stats.long_auto_tune.assert_not_called()
+    status, body, headers = self.request(path)
+    assert status == 200 and body == {'profile': None}
+    assert headers['Cache-Control'] == 'no-store'
+    self.stats.long_auto_tune.assert_called_once_with()
 
   def test_queries_and_cross_origin_are_rejected_before_report_read(self):
     self.login()

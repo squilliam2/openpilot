@@ -51,6 +51,7 @@ export const DrivingPage = {
           </div>
         </section>
         <div class="gx-driving__extras gx-actions"><button type="button" class="gx-btn gx-btn--tonal" @click="go('/driving/longitudinal-curves')">Edit longitudinal curves</button>
+          <button type="button" class="gx-btn gx-btn--tonal" @click="go('/tuning/longitudinal')">Long Auto Tune</button>
           <button type="button" class="gx-btn gx-btn--tonal" @click="go('/tuning/plots')">Live plots</button>
           <button type="button" class="gx-btn gx-btn--tonal" @click="go('/tuning')">Tuning & Analysis</button></div>
       </template>

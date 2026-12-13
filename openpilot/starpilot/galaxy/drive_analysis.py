@@ -14,6 +14,7 @@ import time
 
 from openpilot.starpilot.flm.local_logs import DIR_FLAGS, FILE_FLAGS, MAX_COMPRESSED_BYTES, LocalLogUnavailable
 from openpilot.starpilot.flm.log_decode import LogDecodeCancelled, LogDecodeError, decode_segment
+from openpilot.starpilot.galaxy.long_auto_tune import LongDriveLearner
 from openpilot.starpilot.galaxy.lateral_stats import ControlSamples, aol_statistics
 from openpilot.starpilot.galaxy.drive_history import MAX_ROOT_ENTRIES, MAX_SEGMENT_ENTRIES, MAX_STATS_SEGMENTS_PER_ROUTE, SEGMENT_NAME
 from openpilot.starpilot.models.catalog import model_entries
@@ -27,7 +28,7 @@ MAX_SPEED_MPS = 70.0
 # Route bytes are processed one bounded segment at a time, never concatenated.
 # Admit long recordings above the old 256 MiB cap without unbounded offroad work.
 MAX_ROUTE_COMPRESSED_BYTES = 64 * 1024 * 1024 * 1024
-ANALYSIS_VERSION = 8
+ANALYSIS_VERSION = 9
 # Long drives (hundreds of one-minute segments) need a budget that scales with
 # their length. The previous fixed 120 s ceiling cancelled every attempt for
 # multi-hour routes, so they never appeared on the dashboard. Bump the revision
@@ -375,6 +376,7 @@ def analyze_route(root: Path, route: dict, *, permitted: Callable[[], bool], pre
     first_car = last_car = first_state = last_state = None
     previous_car = previous_state = None
     control_samples = ControlSamples()
+    learner = LongDriveLearner()
     distance = engaged = 0.0
     car_pairs = state_pairs = 0
     coverage_gap = False
@@ -405,7 +407,7 @@ def analyze_route(root: Path, route: dict, *, permitted: Callable[[], bool], pre
         events = decode_segment(compressed, codec, cancelled=lambda: not allowed(),
                                 retain=frozenset(('clocks', 'initData', 'logMessage', 'modelV2', 'drivingModelData',
                                                   'carState', 'selfdriveState', 'carControl', 'onroadEvents', 'sentinel',
-                                                  'gpsLocation', 'gpsLocationExternal')))
+                                                  'gpsLocation', 'gpsLocationExternal', 'radarState', 'carParams')))
       except LogDecodeCancelled:
         raise
       except LogDecodeError:
@@ -421,6 +423,7 @@ def analyze_route(root: Path, route: dict, *, permitted: Callable[[], bool], pre
           raise _Incomplete('Analysis cancelled')
         kind = event.which()
         stamp = int(event.logMonoTime)
+        learner.observe(event, kind, stamp / 1e9)
         if kind == 'carControl':
           control_samples.append(stamp, bool(event.valid), bool(event.carControl.latActive and not event.carControl.enabled))
         if stamp <= 0 or not event.valid:
@@ -557,6 +560,7 @@ def analyze_route(root: Path, route: dict, *, permitted: Callable[[], bool], pre
       raise _Incomplete('Analysis cancelled')
     if allow_partial and recording_inventory(root, route_id, allowed) != inventory:
       raise _Incomplete('Route source changed')
+    result['longTune'] = learner.summary()
     result['complete'] = end_of_route and not omitted_tail
     result['partial'] = not result['complete']
     if result['partial']:

@@ -52,6 +52,31 @@ def test_route_20_stop_ends_softly_then_restores_full_hold():
   assert policy.output == pytest.approx(-2.008)
 
 
+@pytest.mark.parametrize('standstill', [False, True])
+def test_braking_beyond_normal_hold_ramp_is_never_softened(standstill):
+  policy = SonataSoftStop(stop_accel=-2.0)
+  policy.update(-1.5, .3, False, LongCtrlState.stopping, True)
+  for request in (-2.05, -2.7, -3.4, -3.5):
+    assert policy.update(request, .1, standstill, LongCtrlState.stopping, True) == request
+  if standstill:
+    assert policy.update(-2., .05, False, LongCtrlState.stopping, True) == -2.
+
+
+def test_lighter_controller_request_immediately_bounds_the_stop_ramp():
+  policy = SonataSoftStop()
+  assert policy.update(-2.6, .7, False, LongCtrlState.stopping, True) == -2.6
+  assert policy.update(-.4, .6, False, LongCtrlState.stopping, True) == -.4
+  assert policy.update(0., .4, False, LongCtrlState.stopping, True) == 0.
+
+
+@pytest.mark.parametrize('speed', [.4, -.4])
+def test_rolling_again_during_hold_restore_gets_full_requested_braking(speed):
+  policy = SonataSoftStop()
+  policy.update(-1.8, .15, False, LongCtrlState.stopping, True)
+  policy.update(-2., 0., True, LongCtrlState.stopping, True)
+  assert policy.update(-2., speed, False, LongCtrlState.stopping, True) == -2.
+
+
 def test_stopped_hold_never_relaxes_when_standstill_flickers():
   policy = SonataSoftStop()
   policy.update(-1.0, 0.2, False, LongCtrlState.stopping, True)

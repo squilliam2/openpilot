@@ -85,7 +85,7 @@ def test_default_off_is_exact_numeric_and_state_path():
     assert vars(policy) == vars(LeadTakeoff())
 
 
-@pytest.mark.parametrize('family', ['hyundai', 'honda', 'toyota'])
+@pytest.mark.parametrize('family', ['hyundai', 'sonata', 'honda', 'toyota'])
 @pytest.mark.parametrize('selected_cap', [None, .2, 1.2, 2.])
 def test_native_planner_stopped_release_and_off_trajectory_equivalence(selected_cap, family):
   from opendbc.car.hyundai.interface import CarInterface
@@ -93,8 +93,8 @@ def test_native_planner_stopped_release_and_off_trajectory_equivalence(selected_
   from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
   from openpilot.starpilot.longitudinal.profile_runtime import SelectedProfileTuning
   from openpilot.starpilot.longitudinal.tests.test_conditional_handoff import Frame as NativeFrame
-  if family == 'hyundai':
-    cp = CarInterface.get_non_essential_params(CAR.HYUNDAI_IONIQ_6)
+  if family in ('hyundai', 'sonata'):
+    cp = CarInterface.get_non_essential_params(CAR.HYUNDAI_SONATA_HYBRID if family == 'sonata' else CAR.HYUNDAI_IONIQ_6)
   elif family == 'honda':
     from opendbc.car.honda.interface import CarInterface as Honda
     from opendbc.car.honda.values import CAR as HondaCar
@@ -133,9 +133,14 @@ def test_native_planner_stopped_release_and_off_trajectory_equivalence(selected_
     assert enabled.last_profile is None
     if selected_cap is not None:
       assert enabled.output_a_target <= selected_cap
+    expected = .35 if selected_cap is None else selected_cap
+    if family == 'sonata':
+      expected = min(expected, .35)
+      # The floor may increase as the native planner accelerates. A launch
+      # must not jump to the full profile ceiling for this stationary trace.
+      assert enabled.output_a_target <= .55
     if (native.output_should_stop and not enabled.output_should_stop and
-        enabled.output_a_target > native.output_a_target and
-        enabled.output_a_target >= (.35 if selected_cap is None else selected_cap)):
+        enabled.output_a_target > native.output_a_target and enabled.output_a_target >= expected):
       released = True
   assert released  # Old partial port cannot release a stopped normal-ACC plan.
 
@@ -277,12 +282,13 @@ def test_highlander_departure_preserves_native_target_user_cap_and_safety():
   ('TOYOTA_HIGHLANDER_TSS2', False), ('TOYOTA_HIGHLANDER', True),
   ('TOYOTA_COROLLA_TSS2', True), ('HYUNDAI_IONIQ_6', True),
   ('HYUNDAI_KONA_EV', True), ('HONDA_CIVIC', True),
+  ('HYUNDAI_SONATA_HYBRID', False), ('HYUNDAI_SONATA', True),
 ])
 @pytest.mark.parametrize('hybrid', [False, True])
-def test_maximum_breakaway_exception_is_exact_highlander_tss2(fingerprint, maximum, hybrid):
+def test_maximum_breakaway_platform_exceptions(fingerprint, maximum, hybrid):
   from opendbc.car.toyota.values import ToyotaFlags
   from openpilot.starpilot.longitudinal.tests.test_conditional_handoff import Frame as NativeFrame
-  if hybrid:
+  if hybrid and fingerprint == 'TOYOTA_HIGHLANDER_TSS2':
     maximum = True
   sm = NativeFrame()
   sm.recv_time = dict.fromkeys(sm, (NOW-5_000_000)/1e9)
@@ -301,8 +307,8 @@ def test_every_other_registered_platform_retains_maximum_breakaway():
   from opendbc.car.values import PLATFORMS
   for fingerprint in PLATFORMS:
     for hybrid in (False, True):
-      expected = fingerprint != 'TOYOTA_HIGHLANDER_TSS2' or hybrid
-      test_maximum_breakaway_exception_is_exact_highlander_tss2(fingerprint, expected, hybrid)
+      expected = fingerprint != 'HYUNDAI_SONATA_HYBRID' and (fingerprint != 'TOYOTA_HIGHLANDER_TSS2' or hybrid)
+      test_maximum_breakaway_platform_exceptions(fingerprint, expected, hybrid)
 
 
 @pytest.mark.parametrize('cap', [None, .2, 1.2, 2.])

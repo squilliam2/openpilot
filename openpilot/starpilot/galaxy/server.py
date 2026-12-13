@@ -1476,6 +1476,15 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
         body = with_dashboard_diagnostics(body, drive_stats_source, getattr(server, 'drive_stats_authority', None))
         if self.require_session():
           self.attachment(filename, body, 'application/json; charset=utf-8')
+      elif path == '/api/flm/longitudinal':
+        if not self.require_session():
+          return
+        if urlsplit(self.path).query:
+          self.json(400, {'error': 'Unexpected longitudinal query'})
+          return
+        result = statistics_owner().long_auto_tune()
+        if self.require_session():
+          self.json(200, result)
       elif path == '/api/flm/training-results':
         if not self.require_session():
           return

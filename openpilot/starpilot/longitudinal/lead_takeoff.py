@@ -6,6 +6,7 @@ This does not modify MPC costs, obstacles, trajectories or ordinary following.
 from dataclasses import dataclass
 import math
 
+from opendbc.car.hyundai.values import CAR as HYUNDAI
 from opendbc.car.toyota.values import CAR as TOYOTA, ToyotaFlags
 from openpilot.starpilot.longitudinal.toyota_output_policy import corolla_eligible
 
@@ -163,7 +164,7 @@ class LeadTakeoff:
     result = max(target, bounded)
     # Modern stop threshold is .1 m/s²: a lower saved/physical cap cannot prove release.
     output_stop = False if bounded >= .1 else should_stop
-    # Gas Highlander TSS2 keeps the departure floor instead of a maximum-accel pulse.
+    # Some vehicles use only the confirmed departure floor at standstill.
     if (f.maximum_breakaway and f.standstill and not output_stop and lead.distance >= BREAKAWAY_MIN_DISTANCE and
         lead.speed >= BREAKAWAY_MIN_LEAD_SPEED and lead.speed - f.speed >= .25 and lead.acceleration >= -.2):
       result = max(result, f.acceleration_max)
@@ -197,12 +198,16 @@ def project(sm, cp, *, now_ns, drive_id, stop_plan, acceleration_max, mpc_accel,
                    any(radar.radar and radar.distance <= 18 and abs(radar.lateral) >= 1.5 and
                        abs(radar.distance - float(lead.x[0])) <= 4. for radar in leads)
                    for lead in model.leadsV3)
+    # On the Sonata Hybrid, keep the confirmed departure floor throughout
+    # wheel-speed lag instead of jumping to the full profile limit at rest.
+    fingerprint = getattr(cp, 'carFingerprint', '')
+    gentle_launch = (fingerprint == HYUNDAI.HYUNDAI_SONATA_HYBRID or
+                     (fingerprint == TOYOTA.TOYOTA_HIGHLANDER_TSS2 and not (getattr(cp, 'flags', 0) & ToyotaFlags.HYBRID)))
     return Frame(now_ns, int(sm.logMonoTime['modelV2']), drive_id, bool(eligible), bool(car.standstill),
                  float(car.vEgo), float(model.action.desiredAcceleration), float(mpc_accel), float(acceleration_max),
                  float(follow_seconds), leads, bool(blocked or not light_current or stop_plan.takeoff_light or
                                                   stop_plan.forcing or stop_plan.should_stop or conflict),
-                 maximum_breakaway=(getattr(cp, "carFingerprint", "") != TOYOTA.TOYOTA_HIGHLANDER_TSS2 or
-                                    bool(getattr(cp, "flags", 0) & ToyotaFlags.HYBRID)),
+                 maximum_breakaway=not gentle_launch,
                  track_swap_tolerant=corolla_eligible(cp))
   except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError, RuntimeError):
     return None

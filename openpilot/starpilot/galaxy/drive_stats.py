@@ -16,6 +16,7 @@ import time
 
 from openpilot.starpilot.galaxy.drive_history import DriveHistory, MAX_ROOT_ENTRIES, MAX_STATS_SEGMENTS_PER_ROUTE
 from openpilot.starpilot.galaxy.drive_analysis import ANALYSIS_BUDGET_REVISION, ANALYSIS_VERSION, TIME_LIMIT_REASON, recording_inventory
+from openpilot.starpilot.galaxy.long_auto_tune import learned_profile, valid_summary
 from openpilot.starpilot.storage import galaxy_storage_root
 
 SOURCE_LIMITATIONS = frozenset({'Route has no observed duration', 'End of route was not recorded',
@@ -470,6 +471,8 @@ class DriveStatsOwner:
           record = {key: result.get(key) for key in ('routeId', 'startTime', 'endTime', 'distanceMeters',
                     'durationSeconds', 'engagedSeconds', 'engagedPercent', 'aolSeconds', 'aolPercent', 'model',
                     'distractedMoments', 'unresponsiveMoments', 'complete', 'reason', 'segmentCount')}
+          if valid_summary(result.get('longTune')):
+            record['longTune'] = result['longTune']
           record['partial'] = result.get('partial', False)
           record['ignored'] = bool(existing and existing.get('ignored'))
           record['analysisVersion'] = result.get('analysisVersion', ANALYSIS_VERSION)
@@ -584,6 +587,13 @@ class DriveStatsOwner:
       return {identifier: self._records[identifier]['startTime'] for identifier in route_ids
               if identifier in self._records and self._records[identifier].get('startTime') is not None}
 
+  def long_auto_tune(self) -> dict:
+    with self._lock:
+      profile = learned_profile(self._records.values())
+      return {'profile': profile, 'pending': max(self._pending, int(not self._scanned)),
+              'running': self._worker is not None and self._worker.is_alive(),
+              'failed': len(self._failures), 'corrupt': self._corrupt}
+
   def diagnostics(self) -> dict:
     """Existing worker/cache state only; no routes, locations or new instrumentation."""
     with self._lock:
@@ -674,7 +684,7 @@ class DriveStatsOwner:
              'queued' if pending else 'retrying' if any(
                not retry_stopped(f, self.clock()) for f in self._failures.values()) else 'failed' if self._failures else 'ready')
     def public(record):
-      return {key: value for key, value in record.items() if key not in ('sourceSignature', 'sourceManifest')}
+      return {key: value for key, value in record.items() if key not in ('sourceSignature', 'sourceManifest', 'longTune')}
     last_drive = next((record for record in recent if not record['ignored']), None)
     return {'schemaVersion': SCHEMA_VERSION, 'isMetric': is_metric,
             'analysis': {'running': running, 'pending': pending, 'state': state,

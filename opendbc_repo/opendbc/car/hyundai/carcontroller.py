@@ -178,7 +178,7 @@ class CarController(CarControllerBase):
     self.g90_lead_state = G90LeadState() if g90_lead_eligible(CP) else None
     self.g90_longitudinal = (G90LongitudinalPolicy()
                               if CP.carFingerprint == CAR.GENESIS_G90 and CP.openpilotLongitudinalControl else None)
-    self.sonata_soft_stop = SonataSoftStop() if sonata_soft_stop_eligible(CP) else None
+    self.sonata_soft_stop = SonataSoftStop(CP.stopAccel) if sonata_soft_stop_eligible(CP) else None
     ioniq6_status = (self.ioniq6_longitudinal is not None and
                      int(CP.safetyConfigs[-1].safetyParam) in (0x8015, 0x8095, 0x8815, 0x8895))
     self.niro_mirror_counter = 0
@@ -350,7 +350,11 @@ class CarController(CarControllerBase):
     self.frame += 1
     if _projection is not None:
       _projection.finish(new_actuators.torque)
-    can_sends.extend(CS.daw.command(now_nanos))
+    for message in CS.daw.command(now_nanos):
+      # On Sonata Hybrid, Panda already forwards unchanged LKAS12 frames.
+      # Do not replay the same cluster status at the 100 Hz control rate.
+      if self.CP.carFingerprint != CAR.HYUNDAI_SONATA_HYBRID or message.dat != CS.daw.data:
+        can_sends.append(message)
     if self.reset_pulse_pacing is not None:
       self.reset_pulse = bool(CC.latActive and not apply_steer_req)
     return new_actuators, can_sends
