@@ -49,6 +49,41 @@ def test_parked_recording_persists_once_and_respects_ignore(tmp_path: Path):
   assert restored.long_auto_tune()['profile'] is None
 
 
+@pytest.mark.parametrize('damaged', [b'', b'torn summary'])
+def test_recovers_bad_summary_from_same_segment_without_double_counting(tmp_path, damaged):
+  rows = list(recording())
+  write(tmp_path, 0, rows[:44], kind='qlog')
+  write(tmp_path, 1, rows[44:120])
+  (tmp_path / f'{ROUTE}--1' / 'qlog.zst').write_bytes(damaged)
+  write(tmp_path, 2, rows[120:], kind='qlog')
+  owner = DriveStatsOwner(root=tmp_path, store=tmp_path / 'cache', permitted=lambda: True)
+  owner._run()
+  report = owner.long_auto_tune()
+  assert report['failed'] == 0 and not report['failures']
+  assert report['profile']['metrics']['finish']['events'] == 1
+  assert report['profile']['metrics']['launch']['typical'] == 1
+  assert not report['profile']['history'][0]['partial']
+  assert (tmp_path / f'{ROUTE}--1' / 'qlog.zst').read_bytes() == damaged
+
+
+def test_unreadable_recording_is_explained_and_retried_on_repair(tmp_path):
+  write(tmp_path, 0, list(recording()))
+  full = tmp_path / f'{ROUTE}--0' / 'rlog.zst'
+  original = full.read_bytes()
+  full.write_bytes(original[:-5])
+  owner = DriveStatsOwner(root=tmp_path, store=tmp_path / 'cache', permitted=lambda: True)
+  owner._run()
+  report = owner.long_auto_tune()
+  assert report['profile'] is None and report['failed'] == 1
+  assert report['failures'] == [{'route': ROUTE, 'reason': 'incomplete or trailing zstd frame', 'retry': True}]
+  owner._failures[ROUTE]['reason'] = 'private filesystem error'
+  assert 'private' not in str(owner.long_auto_tune())
+  full.write_bytes(original)
+  owner._run()
+  assert owner.long_auto_tune()['failures'] == []
+  assert owner.long_auto_tune()['profile']['metrics']['finish']['events'] == 1
+
+
 @pytest.mark.parametrize('reason', ['pedal', 'inactive', 'stale', 'aeb'])
 def test_interruption_discards_pending_stop_or_lead(tmp_path: Path, reason):
   write(tmp_path, 0, list(recording(reason)))

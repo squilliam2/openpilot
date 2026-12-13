@@ -107,14 +107,14 @@ class DriveAnalysisTest(unittest.TestCase):
     self.assertFalse(observed['complete'])
     (self.root / last['segmentName'] / 'rlog.zst').unlink()
     (self.root / last['segmentName']).rmdir()
-    decode = drive_analysis.decode_segment
+    decode = drive_analysis.decode_full_rlog_segment
 
     def mutate(*args, **kwargs):
       events = decode(*args, **kwargs)
       (self.root / tail['segmentName'] / 'rlog.lock').unlink()
       return events
 
-    with mock.patch.object(drive_analysis, 'decode_segment', side_effect=mutate):
+    with mock.patch.object(drive_analysis, 'decode_full_rlog_segment', side_effect=mutate):
       observed = drive_analysis.analyze_recorded_route(self.root, selection(first), permitted=lambda: True)
     self.assertFalse(observed['partial'])
     self.assertFalse(observed['complete'])
@@ -221,7 +221,7 @@ class DriveAnalysisTest(unittest.TestCase):
   def test_cancelled_tail_decode_is_not_mislabeled_as_damaged_tail(self):
     first = write(self.root, 0, [*self.sample(BASE, 10, True), *self.sample(BASE + 500_000_000, 10, True)])
     last = write(self.root, 1, self.sample(BASE + 1_000_000_000, 10, True))
-    decode = drive_analysis.decode_segment
+    decode = drive_analysis.decode_full_rlog_segment
     calls = 0
 
     def cancelled(*args, **kwargs):
@@ -231,7 +231,7 @@ class DriveAnalysisTest(unittest.TestCase):
         raise drive_analysis.LogDecodeCancelled('declared transient cancellation')
       return decode(*args, **kwargs)
 
-    with mock.patch.object(drive_analysis, 'decode_segment', side_effect=cancelled):
+    with mock.patch.object(drive_analysis, 'decode_full_rlog_segment', side_effect=cancelled):
       result = drive_analysis.analyze_recorded_route(self.root, selection(first, last), permitted=lambda: True)
     self.assertFalse(result['partial'])
     self.assertFalse(result['complete'])
@@ -274,12 +274,12 @@ class DriveAnalysisTest(unittest.TestCase):
                                event('sentinel', BASE + 1_500_000_000, type='endOfRoute')])
     selected = selection(first, tail)
     total = sum((self.root / part['segmentName'] / 'rlog.zst').stat().st_size for part in (first, tail))
-    decode = drive_analysis.decode_segment
+    decode = drive_analysis.decode_full_rlog_segment
     sizes = []
     def bounded(data, *args, **kwargs):
       sizes.append(len(data))
       return decode(data, *args, **kwargs)
-    with mock.patch.object(drive_analysis, 'decode_segment', side_effect=bounded), \
+    with mock.patch.object(drive_analysis, 'decode_full_rlog_segment', side_effect=bounded), \
          mock.patch.object(drive_analysis, 'MAX_ROUTE_COMPRESSED_BYTES', total):
       result = drive_analysis.analyze_recorded_route(self.root, selected, permitted=lambda: True)
     self.assertTrue(result['complete'], result)

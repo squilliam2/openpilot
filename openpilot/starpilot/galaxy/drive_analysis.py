@@ -13,7 +13,7 @@ import stat
 import time
 
 from openpilot.starpilot.flm.local_logs import DIR_FLAGS, FILE_FLAGS, MAX_COMPRESSED_BYTES, LocalLogUnavailable
-from openpilot.starpilot.flm.log_decode import LogDecodeCancelled, LogDecodeError, decode_segment
+from openpilot.starpilot.flm.log_decode import LogDecodeCancelled, LogDecodeError, decode_full_rlog_segment, decode_segment
 from openpilot.starpilot.galaxy.long_auto_tune import LongDriveLearner
 from openpilot.starpilot.galaxy.lateral_stats import ControlSamples, aol_statistics
 from openpilot.starpilot.galaxy.drive_history import MAX_ROOT_ENTRIES, MAX_SEGMENT_ENTRIES, MAX_STATS_SEGMENTS_PER_ROUTE, SEGMENT_NAME
@@ -33,7 +33,8 @@ ANALYSIS_VERSION = 9
 # their length. The previous fixed 120 s ceiling cancelled every attempt for
 # multi-hour routes, so they never appeared on the dashboard. Bump the revision
 # when the budget changes so routes that failed only on time are retried.
-ANALYSIS_BUDGET_REVISION = 3
+# Retry previously failed sources once with per-segment rlog recovery.
+ANALYSIS_BUDGET_REVISION = 4
 SECONDS_PER_SEGMENT = 12.0
 MIN_ROUTE_ANALYSIS_SECONDS = 60.0
 MAX_ROUTE_ANALYSIS_SECONDS = 48 * 3600.0
@@ -200,12 +201,20 @@ def recording_inventory(root: Path, route_id: str, allowed: Callable[[], bool]) 
   return inventory
 
 
+def _empty_summary_with_full_log(record: tuple) -> bool:
+  summaries = [item for item in record[2] if item[0].startswith('qlog.') and item[0] in LOGS]
+  full = [item for item in record[2] if item[0].startswith('rlog.') and item[0] in LOGS]
+  return (len(summaries) == len(full) == 1 and stat.S_ISREG(summaries[0][1]) and summaries[0][2][2] == 0 and
+          stat.S_ISREG(full[0][1]) and 0 < full[0][2][2] <= MAX_COMPRESSED_BYTES)
+
+
 def _unavailable_tail(record: tuple, *, prefer_rlog: bool) -> bool:
   sources = record[2]
   if any(name.endswith('.lock') for name, _, _ in sources):
     return True
   logs = [source for source in sources if source[0] in LOGS]
-  preferred = [source for source in logs if source[0].startswith('rlog.' if prefer_rlog else 'qlog.')]
+  prefix = 'rlog.' if prefer_rlog or _empty_summary_with_full_log(record) else 'qlog.'
+  preferred = [source for source in logs if source[0].startswith(prefix)]
   selected = preferred if preferred else logs
   return len(selected) != 1 or not stat.S_ISREG(selected[0][1]) or not 0 < selected[0][2][2] <= MAX_COMPRESSED_BYTES
 
@@ -396,26 +405,38 @@ def analyze_route(root: Path, route: dict, *, permitted: Callable[[], bool], pre
     for index, name in enumerate(names):
       if not allowed():
         raise _Incomplete('Analysis cancelled')
-      with _closed_source(root, name, route['segments'][index]['files'], allowed, prefer_rlog=prefer_rlog) as (compressed, codec, current, source_evidence):
-        if not current():
-          raise _Incomplete('Route source changed')
-      evidence.append(source_evidence)
-      compressed_total += len(compressed)
-      if compressed_total > MAX_ROUTE_COMPRESSED_BYTES:
-        raise _Incomplete('Route source changed or exceeds analysis limit')
-      try:
-        events = decode_segment(compressed, codec, cancelled=lambda: not allowed(),
-                                retain=frozenset(('clocks', 'initData', 'logMessage', 'modelV2', 'drivingModelData',
-                                                  'carState', 'selfdriveState', 'carControl', 'onroadEvents', 'sentinel',
-                                                  'gpsLocation', 'gpsLocationExternal', 'radarState', 'carParams')))
-      except LogDecodeCancelled:
-        raise
-      except LogDecodeError:
-        if not allow_partial or index == 0 or index != len(names) - 1 or not allowed():
+      files = route['segments'][index]['files']
+      use_full = prefer_rlog or not files.get('qlog') or (allow_partial and _empty_summary_with_full_log(inventory[name]))
+      # Only dashboard analysis can substitute a full segment for a broken
+      # summary. Never mix samples within a segment or skip an interior hole.
+      choices = (False, True) if allow_partial and not use_full and files.get('qlog') and files.get('rlog') else (use_full,)
+      for full in choices:
+        with _closed_source(root, name, files, allowed, prefer_rlog=full) as (compressed, codec, current, source_evidence):
+          if not current():
+            raise _Incomplete('Route source changed')
+        compressed_total += len(compressed)
+        if compressed_total > MAX_ROUTE_COMPRESSED_BYTES:
+          raise _Incomplete('Route source changed or exceeds analysis limit')
+        try:
+          decode = decode_full_rlog_segment if allow_partial and full else decode_segment
+          events = decode(compressed, codec, cancelled=lambda: not allowed(),
+                          retain=frozenset(('clocks', 'initData', 'logMessage', 'modelV2', 'drivingModelData',
+                                            'carState', 'selfdriveState', 'carControl', 'onroadEvents', 'sentinel',
+                                            'gpsLocation', 'gpsLocationExternal', 'radarState', 'carParams')))
+          break
+        except LogDecodeCancelled:
           raise
-        # Count only fully decoded sources. Never use the decodable prefix of a
-        # damaged frame, and never bridge a missing interior segment.
-        omitted_tail = True
+        except LogDecodeError:
+          if not allow_partial or not allowed():
+            raise
+          if full != choices[-1]:
+            continue
+          if index == 0 or index != len(names) - 1:
+            raise
+          omitted_tail = True
+          events = None
+      evidence.append((full, source_evidence))
+      if events is None:
         break
       segment_end = False
       for event in events:
@@ -518,8 +539,9 @@ def analyze_route(root: Path, route: dict, *, permitted: Callable[[], bool], pre
     for index, name in enumerate(names):
       if not allowed():
         raise _Incomplete('Analysis cancelled')
-      with _closed_source(root, name, route['segments'][index]['files'], allowed, inspect_only=True, prefer_rlog=prefer_rlog) as (_, _, current, observed):
-        if evidence[index] != observed or not current():
+      full, original = evidence[index]
+      with _closed_source(root, name, route['segments'][index]['files'], allowed, inspect_only=True, prefer_rlog=full) as (_, _, current, observed):
+        if original != observed or not current():
           raise _Incomplete('Route source changed')
 
     if first_car is None or last_car is None or first_state is None or last_state is None:

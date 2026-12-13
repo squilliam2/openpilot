@@ -21,6 +21,11 @@ from openpilot.starpilot.storage import galaxy_storage_root
 
 SOURCE_LIMITATIONS = frozenset({'Route has no observed duration', 'End of route was not recorded',
                                 'Route has missing segments or logs', 'Route samples are missing or gapped'})
+DISPLAY_FAILURES = SOURCE_LIMITATIONS | {TIME_LIMIT_REASON, 'Route segments changed or are incomplete',
+  'Route has no logged or named wall time', 'Conflicting logged wall clocks', 'Route source changed',
+  'Route log is empty, oversized or unavailable', 'Route source is unavailable', 'One closed qlog or full rlog is required',
+  'corrupt or incomplete compressed segment', 'incomplete or trailing zstd frame', 'incomplete or trailing bzip2 stream',
+  'expanded segment exceeds 64 MiB', 'expanded segment exceeds 128 MiB'}
 
 SCHEMA_VERSION = 1
 MAX_CACHED_ROUTES = 5000
@@ -590,9 +595,17 @@ class DriveStatsOwner:
   def long_auto_tune(self) -> dict:
     with self._lock:
       profile = learned_profile(self._records.values())
+      # These failures come from shared drive history, including drives from
+      # other builds. Never expose arbitrary exception text or device IDs.
+      now = self.clock()
+      failures = [(key, f) for key, f in self._failures.items() if not self._records.get(key, {}).get('ignored')]
+      details = [{'route': key.rsplit('|', 1)[-1], 'reason': f['reason'] if f['reason'] in DISPLAY_FAILURES else 'Recording could not be read',
+                  'retry': not retry_stopped(f, now) or f.get('analysisVersion') != ANALYSIS_VERSION or
+                           f.get('budgetRevision', 1) != ANALYSIS_BUDGET_REVISION}
+                 for key, f in sorted(failures, key=lambda item: item[1]['firstAt'], reverse=True)[:20]]
       return {'profile': profile, 'pending': max(self._pending, int(not self._scanned)),
               'running': self._worker is not None and self._worker.is_alive(),
-              'failed': len(self._failures), 'corrupt': self._corrupt}
+              'failed': len(failures), 'failures': details, 'corrupt': self._corrupt}
 
   def diagnostics(self) -> dict:
     """Existing worker/cache state only; no routes, locations or new instrumentation."""

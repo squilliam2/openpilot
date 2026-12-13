@@ -82,7 +82,15 @@ export const LongAutoTunePage = {
     <GxNotice v-else-if="error" tone="danger">{{ error }}</GxNotice>
     <GxState v-else-if="!report" loading>Loading your profile…</GxState>
     <template v-else>
-      <GxNotice v-if="report.corrupt || report.failed" tone="warn">{{ report.corrupt ? 'Drive history could not be read.' : report.failed + ' recordings could not be analyzed.' }}</GxNotice>
+      <GxNotice v-if="report.corrupt" tone="warn">Drive history could not be read.</GxNotice>
+      <details v-if="report.failed" class="gx-card gx-tuner__section">
+        <summary>{{ report.failed }} {{ report.failed === 1 ? 'recording' : 'recordings' }} unavailable in drive history</summary>
+        <p class="gx-tuner__caption">This includes other builds. Usable drives still count toward your profile.</p>
+        <p v-for="failure in report.failures" :key="failure.route" class="gx-tuner__caption">
+          <strong>{{ failure.route }}</strong> · {{ failure.reason }} · {{ failure.retry ? 'Will retry while parked' : 'Waiting for the recording to change' }}
+        </p>
+        <p v-if="report.failures?.length && report.failed > report.failures.length">Showing the {{ report.failures.length }} most recent failures.</p>
+      </details>
       <GxNotice v-if="report.running || report.pending" :busy="report.running">{{ report.running ? 'Analyzing recordings…' : 'Waiting for parked analysis.' }}</GxNotice>
       <GxState v-if="!profile" title="Waiting for longitudinal data">Your profile starts after Galaxy finds a recorded drive with active speed control and usable braking or lead measurements.</GxState>
       <template v-else>
