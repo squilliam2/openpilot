@@ -1,0 +1,179 @@
+"""Straights reach the slow center-wander check as whole runs, for that symptom only, and its finding reaches the review."""
+import math
+from dataclasses import replace
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from openpilot.starpilot.flm.offroad_analysis import MAX_COHORT_WINDOWS, _spread, cohort
+from openpilot.starpilot.flm.offroad_evidence import RoutePoint, RouteWindow, window_identity
+from openpilot.starpilot.flm.offroad_processor import (CENTER_RUN_MINIMUM, CENTER_RUN_WINDOWS, CompletedAssessment, near_straight,
+                                                     observed_center_runs, observed_selection)
+from openpilot.starpilot.flm.offroad_route import RouteReceipt
+from openpilot.starpilot.flm.offroad_stable_bridge import StableRouteSelector
+from openpilot.starpilot.flm.offroad_stable_policy import FLMSample
+from openpilot.starpilot.flm.offroad_surface import CURVE_NAMES, REVISION
+from openpilot.starpilot.flm.offroad_worker import recorded_recommendations
+from openpilot.starpilot.flm.tests.test_offroad_backend import scope, values
+
+ROUTE = '0000001c--declared'
+SPEED = 20.0  # 45 mph
+WANDER_HZ, LAG = 0.15, 0.3  # route 0000001c: 10 s straights at 16-47 mph delivered 41-82 % of the request
+
+
+def desired_at(t):
+  return 0.08 * math.sin(2 * math.pi * WANDER_HZ * t)
+
+
+def straight(segment, seconds, *, gain=0.6, twitch=False):
+  """One straight: adjacent 2 s windows, cut only by the fixed source-time grid, with the stable-policy samples.
+
+  twitch: what real logs add on top (route 0000001a/1c review): steering-angle sensor noise and steps, jitter in
+  the request and a friction term in the output. On whole straights that fires the fast-twitch (chatter) check.
+  """
+  rng = np.random.default_rng(segment)
+  windows, rows = [], {}
+  for index in range(seconds // 2):
+    points, samples = [], []
+    for tick in range(200):
+      stamp = segment * 100_000_000_000 + (index * 200 + tick) * 10_000_000
+      t = stamp / 1e9
+      desired = desired_at(t) + (rng.normal(0, 0.005) if twitch else 0.0)
+      actual = gain * desired_at(t - LAG) + (rng.normal(0, 0.02) if twitch else 0.0)
+      angle = output = 0.0
+      if twitch:
+        angle = round((gain * desired_at(t - LAG) / SPEED**2 * 2.8 * 14 * 57.3 + rng.normal(0, 0.05)) / 0.1) * 0.1
+        output = desired / 2.5 + 0.03 * math.tanh(20 * math.cos(2 * math.pi * WANDER_HZ * t)) + rng.normal(0, 0.01)
+      points.append(RoutePoint(ROUTE, segment, stamp, 'lateral_acceleration', 'c' * 64, desired, actual, SPEED,
+                               0.1, 0.1, stamp, stamp, True, False, False, True))
+      samples.append(FLMSample(ROUTE, segment, t, SPEED, True, False, False, actual, desired, 0.0, actual - desired, 0.0,
+                               0.0, 0.0, 0.0, 0.0, output, angle, 0.0, 0.0, 0.0, 0.0))
+    window = RouteWindow(window_identity(tuple(points)), tuple(points))
+    windows.append(window)
+    rows[window.identity] = samples
+  return windows, rows
+
+
+def adjacent(windows):
+  """Longest piece of the given windows with no gap between them."""
+  ordered = sorted(windows, key=lambda w: (w.points[0].segment, w.points[0].mono_ns))
+  best = run = 1
+  for a, b in zip(ordered, ordered[1:], strict=False):
+    run = run + 1 if (a.points[0].segment == b.points[0].segment and 0 < b.points[0].mono_ns - a.points[-1].mono_ns <= 50_000_000) else 1
+    best = max(best, run)
+  return best
+
+
+def old_selection(windows):
+  conditions = {}
+  for window in windows:
+    conditions.setdefault(cohort(window) or 'mixed:observed', []).append(window)
+  return [w for condition in sorted(conditions) for w in _spread(conditions[condition], MAX_COHORT_WINDOWS // 2)]
+
+
+def test_a_wandering_straight_is_mostly_gentle_one_sided_windows():
+  # Why runs are chosen by the requested steering, not the center label: slow wander keeps 2 s windows on one side.
+  windows, _ = straight(3, 60)
+  longest = run = 0
+  for label in (cohort(w) for w in windows):
+    run = run + 1 if label == '2:both:center' else 0
+    longest = max(longest, run)
+  assert longest < CENTER_RUN_MINIMUM
+  assert all(near_straight(w) for w in windows)
+
+
+def test_straights_keep_whole_runs_and_the_existing_selection_unchanged():
+  windows = straight(3, 60)[0] + straight(7, 40)[0] + straight(9, 8)[0]  # 30, 20 and 4 adjacent windows
+  old = old_selection(windows)
+  assert adjacent(old) < 5, 'the old even spread never gave the 10 s check one piece'
+  rows, runs = observed_selection(windows)
+  assert [w for _, w, run_only in rows if not run_only] == old, 'the existing selection is kept, in its order, unflagged'
+  assert all(condition == (cohort(w) or 'mixed:observed') for condition, w, _ in rows)
+  assert len(runs) == 2 and all(len(run) == CENTER_RUN_WINDOWS and adjacent(run) == CENTER_RUN_WINDOWS for run in runs)
+  in_runs = {w.identity for run in runs for w in run}
+  assert {w.identity for _, w, run_only in rows if run_only} == in_runs - {w.identity for w in old}
+  assert in_runs <= {w.identity for _, w, _ in rows}
+  assert len({w.identity for _, w, _ in rows}) == len(rows)
+
+
+def test_curves_add_no_runs():
+  windows, _ = straight(3, 60)
+  curve = [RouteWindow(window_identity(points), points) for points in (tuple(replace(p, desired=p.desired + 0.5) for p in w.points) for w in windows)]
+  assert observed_center_runs(curve) == []
+  rows, runs = observed_selection(curve)
+  assert runs == [] and [w for _, w, _ in rows] == old_selection(curve)
+
+
+def selector(windows, rows):
+  metadata = {'domain': 'lateral_acceleration', 'route_values': tuple(values().items()), 'route_revision': REVISION,
+              'controller_mode': 'starpilot', 'route_scope': scope().key()}
+  observed = [{'identity': w.identity, 'route': ROUTE, 'cohort': cohort(w) or 'mixed:observed', 'segment': w.points[0].segment,
+               'start_ns': w.points[0].mono_ns, 'end_ns': w.points[-1].mono_ns} for w in windows]
+  group = {'original_metadata': metadata, 'original_context_sha256': 'f' * 64, 'cohorts': [],
+           'selected_original_windows': [], 'observed_original_windows': observed}
+  cp = SimpleNamespace(brand='hyundai', flags=0, carFingerprint='declared-wander-car', lateralTuning=SimpleNamespace(which=lambda: 'torque'))
+  receipt = RouteReceipt(ROUTE, 'd' * 64, (), 'a' * 64, 1, 2, 3, ())
+  assessment = CompletedAssessment(receipt, (group,), {}, cp, (), {'routeId': ROUTE})
+  reader = StableRouteSelector(assessment, '.', values(), scope(), permitted=lambda: True)
+  reader.rows = {w.identity: rows[w.identity] for w in windows}
+  return reader
+
+
+def findings(reader, proof):
+  assert not proof['automatic_application_allowed']
+  found = {c['parameter'].removeprefix('stable:'): c['delta'] for c in proof['coordinate_candidates']}
+  offered = recorded_recommendations(reader.assessment, values(), {'observed_profile_reports': [proof]})
+  return found, offered
+
+
+def run_findings(windows, rows):
+  _, runs = observed_selection(windows)
+  reader = selector([w for run in runs for w in run], rows)
+  return findings(reader, reader.observe_center_runs(tuple(tuple(w.identity for w in run) for run in runs)))
+
+
+def test_a_wandering_straight_becomes_a_lower_friction_threshold_finding():
+  first, second = straight(3, 60), straight(7, 40)
+  found, offered = run_findings(first[0] + second[0], first[1] | second[1])
+  # 20 m/s sits between the fast (15 m/s) and highway (25 m/s) knots: both are lowered, nothing else moves
+  # (center taper and deadband are already at their lower bound of 0 on a fresh tune).
+  assert set(found) == {'friction_threshold_fast', 'friction_threshold_highway'}
+  assert all(delta < 0 for delta in found.values())
+  rows = {row['parameter']: row for row in offered}
+  assert set(rows) == set(found)
+  assert all(row['target'] < 0 and row['whole_windows'] >= 3 for row in rows.values())
+
+
+def test_the_old_even_spread_found_nothing_on_the_same_drive():
+  first, second = straight(3, 60), straight(7, 40)
+  windows, rows = first[0] + second[0], first[1] | second[1]
+  old = old_selection(windows)
+  reader = selector(old, rows)
+  assert findings(reader, reader.observe(tuple(w.identity for w in old))) == ({}, [])
+
+
+@pytest.mark.parametrize('gain', (0.6, 1.0))
+def test_twitchy_real_signals_on_runs_never_soften_the_center(gain):
+  # On whole straights the fast-twitch check fires on real logs and would raise taper, deadband and friction
+  # threshold. Runs only feed the slow wander check: a weak car gets lower thresholds, a car that tracks gets nothing.
+  first, second = straight(3, 60, gain=gain, twitch=True), straight(7, 40, gain=gain, twitch=True)
+  windows, rows = first[0] + second[0], first[1] | second[1]
+  _, runs = observed_selection(windows)
+  whole = selector([w for run in runs for w in run], rows)
+  everything, _ = findings(whole, whole.observe(tuple(w.identity for run in runs for w in run)))
+  assert any(delta > 0 for delta in everything.values()), 'the twitch check does fire on whole runs (why runs are wander-only)'
+  found, _ = run_findings(windows, rows)
+  assert all(delta < 0 and name in CURVE_NAMES for name, delta in found.items())
+  assert bool(found) is (gain < 0.85)
+
+
+@pytest.mark.parametrize('offset', range(10))
+def test_a_short_run_is_never_split_below_ten_seconds(offset):
+  # Six adjacent windows (12 s) anywhere in the drive still reach the 10 s check in one piece.
+  windows, rows = straight(5, 2 * (offset + CENTER_RUN_MINIMUM))
+  run = windows[offset:]
+  assert len(run) == CENTER_RUN_MINIMUM
+  reader = selector(run, rows)
+  proof = reader.observe_center_runs((tuple(w.identity for w in run),))
+  assert proof['center_wander_events'] >= 1, 'a 12 s run must give the wander check one unbroken 10 s piece'

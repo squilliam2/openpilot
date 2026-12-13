@@ -291,7 +291,7 @@ class StableRouteSelector:
         invalid.add(key)
     self.rows = {key: None if key in invalid else values for key, values in rows.items()}
 
-  def profile(self, windows, cohort, *, observations_only=False):
+  def profile(self, windows, cohort, *, observations_only=False, buckets=None):
     if not (1 if observations_only else 3) <= len(windows) <= 12 or len(set(windows)) != len(windows):
       raise ValueError('Bounded unique original profile windows required')
     if self.rows is None:
@@ -319,7 +319,7 @@ class StableRouteSelector:
       for run in cadenced_runs(values):
         summaries, _ = classify_current_stable(list(run))
         for summary in summaries:
-          if not summary['events']:
+          if not summary['events'] or buckets is not None and summary['bucket'] not in buckets:
             continue
           for event in summary['events']:
             event_samples = run[event['startIdx']:event['endIdx'] + 1]
@@ -394,6 +394,45 @@ class StableRouteSelector:
     return {
       'original_windows': ordered,
       'unavailable_original_windows': [key for key in ordered if key not in available_ids],
+      'coordinate_candidates': (coordinate_candidates(observations, self.previous, offsets=offsets_for(self.scope))
+                                + curve_candidates(profiles, self.previous)),
+      'automatic_application_allowed': False,
+    }
+
+  def observe_center_runs(self, runs):
+    """Slow center wander on whole near-straight runs, each profiled alone and for that symptom only.
+
+    The 10 s wander check needs one unbroken piece, so a run is never split across batches. Its windows keep the
+    isolated even-spread treatment for every other symptom: on whole straights the fast-twitch (center chatter)
+    check also fires and would soften the center, the opposite of what a car that under-delivers near center
+    needs (route 0000001c), so those events are not counted from runs.
+    """
+    from openpilot.starpilot.flm.offroad_coordinate_policy import coordinate_candidates, offsets_for
+    from openpilot.starpilot.flm.offroad_observed import curve_candidates
+
+    keys = [key for run in runs for key in run]
+    if (type(runs) is not tuple or not 1 <= len(runs) <= 64 or any(type(run) is not tuple or not 1 <= len(run) <= 12 for run in runs)
+        or len(set(keys)) != len(keys) or any(key not in self.spans for key in keys)):
+      raise ValueError('Bounded unique original center runs required')
+    if self.rows is None:
+      self._load()
+    assert self.rows is not None
+    observations, profiles, unavailable = [], [], []
+    for run in runs:
+      if not self.permitted():
+        raise ValueError('Parked observation analysis cancelled')
+      available = tuple(key for key in run if self.rows.get(key) is not None)
+      unavailable.extend(key for key in run if key not in available)
+      if not available:
+        continue
+      mapped, proof = self.profile(available, 'observed_center_runs', observations_only=True, buckets=('center_wander',))
+      observations.extend(proof['coordinate_observations'])
+      profiles.append((mapped, proof['coordinate_observations']))
+    return {
+      'original_windows': keys,
+      'unavailable_original_windows': unavailable,
+      'center_runs': [list(run) for run in runs],
+      'center_wander_events': len(observations),
       'coordinate_candidates': (coordinate_candidates(observations, self.previous, offsets=offsets_for(self.scope))
                                 + curve_candidates(profiles, self.previous)),
       'automatic_application_allowed': False,

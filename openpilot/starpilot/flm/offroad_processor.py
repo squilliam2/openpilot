@@ -16,6 +16,54 @@ from openpilot.starpilot.flm.offroad_route import (
 from openpilot.starpilot.flm.runtime_adapter_registry import car_params_digest
 
 
+# Straights: the slow center-wander detector needs one piece of at least 10 s. Evenly spread 2 s windows are
+# almost never adjacent, and slow wander puts most 2 s windows of a straight on one side of center (so they are
+# labelled as gentle steady curves). Near-straight driving therefore also contributes a few whole runs of adjacent
+# windows, chosen by the requested steering and source position only (never by an error or outcome).
+CENTER_RUN_WINDOWS = 12
+CENTER_RUNS = 8  # spread over the drive so every speed band can be covered (route 0000001c: 3 runs reached only 21-35 mph)
+CENTER_RUN_MINIMUM = 6
+
+
+def near_straight(window):
+  limit = 0.3 if window.domain == 'lateral_acceleration' else 3.0  # cohort()'s center limit
+  return max(abs(p.desired) for p in window.points) <= limit
+
+
+def observed_center_runs(windows):
+  ordered = sorted((w for w in windows if near_straight(w)), key=lambda w: (w.points[0].route, w.points[0].segment, w.points[0].mono_ns))
+  runs = []
+  for window in ordered:
+    previous = runs[-1][-1] if runs else None
+    first = window.points[0]
+    if (
+      previous is None or (first.route, first.segment, first.domain) != (previous.points[0].route, previous.points[0].segment, previous.domain)
+      or not 0 < first.mono_ns - previous.points[-1].mono_ns <= MAX_GAP_NS
+    ):
+      runs.append([])
+    runs[-1].append(window)
+  chosen = []
+  for run in _spread([run for run in runs if len(run) >= CENTER_RUN_MINIMUM], CENTER_RUNS):
+    start = (len(run) - min(len(run), CENTER_RUN_WINDOWS)) // 2
+    chosen.append(run[start:start + CENTER_RUN_WINDOWS])
+  return chosen
+
+
+def observed_selection(windows):
+  """The even spread per condition (unchanged), then the whole near-straight runs.
+
+  Returns (rows, runs): rows are (condition, window, run_only) with run-only windows last; only the slow
+  center-wander check reads the runs (StableRouteSelector.observe_center_runs).
+  """
+  conditions = {}
+  for window in windows:
+    conditions.setdefault(cohort(window) or 'mixed:observed', []).append(window)
+  chosen = [(condition, w, False) for condition in sorted(conditions) for w in _spread(conditions[condition], MAX_COHORT_WINDOWS // 2)]
+  ids = {w.identity for _, w, _ in chosen}
+  runs = observed_center_runs(windows)
+  return chosen + [(cohort(w) or 'mixed:observed', w, True) for run in runs for w in run if w.identity not in ids], runs
+
+
 @dataclass(frozen=True)
 class CompletedAssessment:
   receipt: RouteReceipt
@@ -664,15 +712,17 @@ def _assess_inputs(route, collected, previous, *, permitted, sources=None, route
         if w.identity in selected_ids
       ],
     )
-    observed_conditions = {cohort(w) or 'mixed:observed' for w in values}
+    observed_rows, center_runs = observed_selection(values)
     report['observed_original_windows'] = [
       {
         'identity': w.identity, 'route': w.points[0].route, 'cohort': condition,
         'segment': w.points[0].segment, 'start_ns': w.points[0].mono_ns, 'end_ns': w.points[-1].mono_ns,
+        **({'center_run': True} if run_only else {}),
       }
-      for condition in sorted(observed_conditions)
-      for w in _spread([w for w in values if (cohort(w) or 'mixed:observed') == condition], MAX_COHORT_WINDOWS // 2)
+      for condition, w, run_only in observed_rows
     ]
+    if center_runs:
+      report['observed_center_runs'] = [[w.identity for w in run] for run in center_runs]
     if key in comparisons:
       from openpilot.starpilot.flm.offroad_history import bind_original_contexts
 

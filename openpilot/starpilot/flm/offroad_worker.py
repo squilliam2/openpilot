@@ -412,13 +412,18 @@ def observed_profile_reports(assessment, root, current, scope, params, *, select
     baseline = _recorded_values(metadata)
     if baseline is None or recorded_source_contract(assessment.cp, metadata, scope, params) is None:
       continue
-    observed = group.get('observed_original_windows', ())
+    observed = [w for w in group.get('observed_original_windows', ()) if not w.get('center_run')]
+    runs = tuple(tuple(run) for run in group.get('observed_center_runs', ()))
     source_selector = selector
     if baseline != current:
       source_selector = StableRouteSelector(assessment, root, baseline, scope, permitted=permitted)
       source_selector.rows = selector.rows
     if observed:
       proof = source_selector.observe(tuple(w['identity'] for w in observed))
+      selector.rows = source_selector.rows
+      reports.append(dict(proof, source_baseline=baseline))
+    if runs:
+      proof = source_selector.observe_center_runs(runs)
       selector.rows = source_selector.rows
       reports.append(dict(proof, source_baseline=baseline))
   return reports
