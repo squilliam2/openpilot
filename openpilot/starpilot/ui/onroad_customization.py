@@ -145,9 +145,13 @@ for profile, sizes in DM_SIZES.items():
 LEGACY_WIDGETS = {"large": {"current_speed", "cruise_limits", "steering_wheel", "following_distance"},
                   "compact": {"max_speed", "speed_limit", "steering_wheel"}}
 DM_WIDGETS = {profile: keys | {"driver_monitor"} for profile, keys in LEGACY_WIDGETS.items()}
+# Operation Redshift moves the default center by half the former rail without resizing the arc.
+COMPACT_TORQUE_SHIFT = (PROFILES["compact"]["width"] - PROFILES["compact"]["bounds"]["width"]) // 2
 for _profile, _data in PROFILES.items():
   _bounds = _data["bounds"]
   _x, _y, _width, _height = maximum_footprint(_bounds["x"], _bounds["y"], _bounds["width"], _bounds["height"], _data["width"])
+  if _profile == "compact":
+    _x += COMPACT_TORQUE_SHIFT
   _data["widgets"]["torque_bar"] = {
     **_widget("Torque bar", "torque_bar", _width, _height, _x, _y), "layer": "underlay",
     "note": "Torque command or lateral-acceleration demand. Full width reflects the configured display scale."}
@@ -464,7 +468,7 @@ def customization_metadata():
 
 
 def default_document():
-  return {"version": 20, "clock24Hour": False, "reduceMotion": False, "palette": dict(PALETTE), "roadColors": {profile: {} for profile in PROFILES},
+  return {"version": 21, "clock24Hour": False, "reduceMotion": False, "palette": dict(PALETTE), "roadColors": {profile: {} for profile in PROFILES},
           "widgetColors": {profile: {} for profile in PROFILES}, "layouts": {
     profile: {key: {**widget["default"], **({"size": WIDGET_SIZES[key][profile][1]} if key in WIDGET_SIZES else {})}
               for key, widget in data["widgets"].items()}
@@ -571,7 +575,7 @@ def migrate_confirmation_layout(layout, profile, widgets, bounds, *, extra_heigh
 
 
 def validate_document(value):
-  if type(value) is not dict or type(value.get("version")) is not int or value["version"] not in range(1, 21):
+  if type(value) is not dict or type(value.get("version")) is not int or value["version"] not in range(1, 22):
     raise ValueError("Invalid customization version")
   if value["version"] < 16:
     # Version 16 folded the separate speed limit actions widget into the speed limit sign.
@@ -941,8 +945,6 @@ def validate_document(value):
     speed = large['current_speed']
     if result.get('centerSpeedDisplay'):
       speed.update(x=HORIZON_CENTER_SPEED_X, y=HORIZON_SPEED_Y)
-    elif (speed['x'], speed['y']) == (640, 30):
-      speed.update(x=HORIZON_SPEED_X, y=HORIZON_SPEED_Y)
     speed['x'] = max(30, speed['x'])
     sign = large['cruise_limits']
     if (sign['x'], sign['y']) in ((88, 75), (HORIZON_SIGN_X, HORIZON_SIGN_Y)):
@@ -975,6 +977,19 @@ def validate_document(value):
   if value['version'] < 19:
     for layout in result['layouts'].values():
       layout['following_distance']['enabled'] = True
+  if value['version'] < 21:
+    # Operation Redshift: a saved layout includes coordinates even for untouched widgets.
+    speed = result['layouts']['large']['current_speed']
+    if not result.get('centerSpeedDisplay') and (speed['x'], speed['y']) == (640, 30):
+      speed.update(x=HORIZON_SPEED_X, y=HORIZON_SPEED_Y)
+    compact = result['layouts']['compact']
+    torque = compact['torque_bar']
+    widgets = PROFILES['compact']['widgets']
+    default = widgets['torque_bar']['default']
+    if (torque['x'], torque['y']) == (116, 161):
+      updated = {**compact, 'torque_bar': {**torque, 'x': default['x']}}
+      if confirmation_layout_valid(updated, 'compact', widgets, PROFILES['compact']['bounds']):
+        result['layouts']['compact'] = updated
   if len(json.dumps(result, separators=(",", ":")).encode()) > MAX_BYTES:
     raise ValueError("Customization too large")
   return result
