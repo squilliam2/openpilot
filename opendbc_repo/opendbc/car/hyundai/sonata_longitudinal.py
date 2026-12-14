@@ -16,6 +16,18 @@ a soft stop is still rolling and is sent once the car has stood still for
 STOP_REQUEST_DELAY, so the ECU only takes over the hold. On a grade there is no
 reason to wait once the wheels have stopped, so the hold is requested at once and the
 car cannot start to roll back before the ECU holds it.
+
+Route 00000026 showed two more sources of uneven braking:
+- Enhanced Stops handed over to the stopping state at 3 m/s, about 6 m before its line.
+  LongControl then ramps toward stopAccel without regard to the planner, and the car
+  braked at -1.7 m/s^2 against the -0.85 it had been asked for, stopping well short of
+  the line. With no lead ahead, a stop that begins above ENTRY_HOLD_SPEED therefore
+  keeps the braking it began with until the hold table is gentler than that.
+  With a lead ahead the ramp is untouched.
+- Each time the request crossed from braking into drive (12-22 mph), the hybrid
+  driveline shoved: measured acceleration left the request by 1.0-1.7 m/s^2 for a
+  fraction of a second. While moving, a rising request now passes slowly through
+  LASH_LOW..LASH_HIGH. Braking is never delayed by this.
 """
 
 import math
@@ -42,6 +54,15 @@ CRAWL_SPEED = 0.3
 STOP_REQUEST_CRAWL_FRAMES = round(2.0 / DT_CTRL)
 # On a grade (|pitch| from the calibrated pose) StopReq follows standstill without the delay.
 GRADE_HOLD_PITCH = 0.03  # rad, about 3 %
+# A stop that starts faster than this with no lead keeps its entry braking (never weaker than
+# ENTRY_MIN_BRAKE) instead of LongControl's synthetic ramp toward stopAccel.
+ENTRY_HOLD_SPEED = 1.2  # m/s, where the hold table reaches -1.0
+ENTRY_MIN_BRAKE = -0.5
+# Driveline lash: a rising request crosses this band at LASH_RISE while moving faster than LASH_MIN_SPEED.
+LASH_LOW = -0.2
+LASH_HIGH = 0.3
+LASH_RISE = 0.5  # m/s^3
+LASH_MIN_SPEED = 1.0
 
 
 def eligible(cp):
@@ -56,6 +77,7 @@ class SonataSoftStop:
     self.handoff = None
     self.last_request = 0.0
     self.grade = False
+    self.pid_last = None
     self._reset()
 
   def _reset(self):
@@ -65,19 +87,30 @@ class SonataSoftStop:
     self.firm = False
     self.stopped_frames = 0
     self.crawl_frames = 0
+    self.entry_floor = None
 
   def update(self, accel: float, speed: float, standstill: bool, state, active: bool, *,
-             measured_accel: float | None = None, pitch: float | None = None) -> float:
+             measured_accel: float | None = None, pitch: float | None = None, lead_visible: bool | None = None) -> float:
     self.grade = pitch is not None and math.isfinite(pitch) and abs(pitch) >= GRADE_HOLD_PITCH
     previous, self.last_request = self.last_request, accel
     slowing = measured_accel is not None and -1.2 <= measured_accel <= -0.55
     if not active or state != LongCtrlState.stopping:
-      self.pid_entry = accel if active and state == LongCtrlState.pid and not standstill and slowing else None
+      moving = active and state == LongCtrlState.pid and not standstill
+      if moving and speed >= LASH_MIN_SPEED and accel > self.output and self.output < LASH_HIGH:
+        accel = min(accel, max(self.output, LASH_LOW) + LASH_RISE * DT_CTRL)
+      self.pid_entry = accel if moving and slowing else None
+      self.pid_last = accel if moving else None
       self.handoff = None
       self.output = accel
       self._reset()
       return accel
+    if not self.engaged and self.pid_last is not None and speed > ENTRY_HOLD_SPEED:
+      self.entry_floor = min(self.pid_last, ENTRY_MIN_BRAKE)
+    self.pid_last = None
     self.engaged = True
+    # Any lead ahead restores the full stopping ramp for the rest of this stop.
+    if lead_visible is not False:
+      self.entry_floor = None
     self.rolled = self.rolled or not (self.stopped or standstill)
     # Route 23: the synthetic 1 m/s³ hold ramp briefly deepened an already
     # established stop before the rolling table took over. Bridge only that
@@ -106,10 +139,11 @@ class SonataSoftStop:
       # Stopped: return to the planner's hold gently and never weaker than where it is.
       self.output = max(accel, min(self.output, 0.0) - HOLD_RESTORE_STEP)
       return self.output
+    floor = self.entry_floor if self.entry_floor is not None else -math.inf
     if speed > HOLD_SPEED[-1]:
-      self.output = accel
-      return accel
-    target = min(0.0, max(accel, float(np.interp(speed, HOLD_SPEED, HOLD_ACCEL))))
+      self.output = max(accel, floor)
+      return self.output
+    target = min(0.0, max(accel, float(np.interp(speed, HOLD_SPEED, HOLD_ACCEL)), floor))
     # Only smooth the extra release introduced by this policy. Never retain
     # more braking than a new, lighter controller request.
     release_step = float(np.interp(speed, RELAX_SPEED, RELAX_STEP))

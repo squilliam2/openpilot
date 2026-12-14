@@ -4,7 +4,8 @@ import pytest
 from opendbc.can import CANParser
 from opendbc.car import Bus, gen_empty_fingerprint, structs
 from opendbc.car.hyundai.interface import CarInterface
-from opendbc.car.hyundai.sonata_longitudinal import (CRAWL_SPEED, STOP_REQUEST_CRAWL_FRAMES, STOP_REQUEST_DELAY_FRAMES,
+from opendbc.car.hyundai.sonata_longitudinal import (CRAWL_SPEED, ENTRY_HOLD_SPEED, ENTRY_MIN_BRAKE, LASH_HIGH, LASH_LOW, LASH_RISE,
+                                                     STOP_REQUEST_CRAWL_FRAMES, STOP_REQUEST_DELAY_FRAMES,
                                                      SonataSoftStop, LongCtrlState)
 from opendbc.car.hyundai.values import CAR, DBC
 
@@ -374,3 +375,98 @@ def test_classic_can_passes_the_road_pitch_to_the_hold(pitch):
     _, messages = ci.CC.update(cc.as_reader(), ci.CS, frame * 10_000_000)
     parser.update((1_000_000_000 + frame * 10_000_000, messages))
   assert parser.vl["SCC12"]["StopReq"] == int(pitch != 0.0)
+
+
+def stop_from(speed0, entry, lead_visible, frames=400):
+  """PID braking at `entry` down to speed0, then LongControl's stopping ramp toward -2.0 at 1 m/s^3."""
+  policy = SonataSoftStop()
+  policy.update(entry, speed0 + 0.05, False, LongCtrlState.pid, True, lead_visible=lead_visible)
+  ramp, speed, out = entry, speed0, []
+  for _ in range(frames):
+    ramp = max(-2.0, ramp - 0.01)
+    sent = policy.update(ramp, speed, False, LongCtrlState.stopping, True, lead_visible=lead_visible)
+    out.append((speed, ramp, sent))
+    speed = max(0.05, speed + sent * 0.01)
+  return out
+
+
+def test_route_26_stop_without_a_lead_keeps_its_entry_braking():
+  # Route 00000026 segment 4: Enhanced Stops entered the stopping state at 3.05 m/s while braking at -0.85.
+  out = stop_from(3.05, -0.85, False)
+  assert all(sent >= -0.85 - 1e-6 for speed, _, sent in out if speed > ENTRY_HOLD_SPEED)
+  assert all(sent >= ramp for _, ramp, sent in out)
+  assert min(ramp for *_, ramp, _ in out) <= -1.9  # LongControl's ramp would have deepened the stop
+
+
+@pytest.mark.parametrize('lead_visible', [True, None])
+def test_a_lead_or_unknown_lead_state_keeps_the_full_stopping_ramp(lead_visible):
+  out = stop_from(3.05, -0.85, lead_visible)
+  # Above the hold table the full ramp passes through untouched.
+  assert all(sent == ramp for speed, ramp, sent in out if speed > 3.0)
+  assert min(sent for _, _, sent in out) < -1.0
+
+
+def test_a_lead_appearing_during_the_stop_restores_the_ramp_at_once():
+  policy = SonataSoftStop()
+  policy.update(-0.85, 3.5, False, LongCtrlState.pid, True, lead_visible=False)
+  assert policy.update(-0.86, 3.4, False, LongCtrlState.stopping, True, lead_visible=False) == -0.85
+  assert policy.update(-1.4, 3.35, False, LongCtrlState.stopping, True, lead_visible=False) == -0.85
+  assert policy.update(-1.41, 3.3, False, LongCtrlState.stopping, True, lead_visible=True) == -1.41
+  assert policy.update(-1.42, 3.25, False, LongCtrlState.stopping, True, lead_visible=False) == -1.42
+
+
+@pytest.mark.parametrize('entry', [-0.3, 0.2])
+def test_entry_hold_never_brakes_less_than_the_minimum(entry):
+  policy = SonataSoftStop()
+  policy.update(entry, 3.5, False, LongCtrlState.pid, True, lead_visible=False)
+  assert policy.update(-2.0, 3.4, False, LongCtrlState.stopping, True, lead_visible=False) == ENTRY_MIN_BRAKE
+
+
+def test_slow_stop_entries_are_unchanged_by_the_entry_hold():
+  policy, ref = SonataSoftStop(), SonataSoftStop()
+  for p in (policy, ref):
+    p.update(-0.8, ENTRY_HOLD_SPEED - 0.1, False, LongCtrlState.pid, True)
+  ramp, speed = -0.8, ENTRY_HOLD_SPEED - 0.1
+  for _ in range(200):
+    ramp = max(-2.0, ramp - 0.01)
+    assert policy.update(ramp, speed, False, LongCtrlState.stopping, True, lead_visible=False) == \
+      ref.update(ramp, speed, False, LongCtrlState.stopping, True)
+    speed = max(0.05, speed - 0.008)
+
+
+def test_firm_braking_is_never_held_back_by_the_entry_hold():
+  policy = SonataSoftStop()
+  policy.update(-0.85, 3.5, False, LongCtrlState.pid, True, lead_visible=False)
+  assert policy.update(-3.0, 3.4, False, LongCtrlState.stopping, True, lead_visible=False) == -3.0
+
+
+def test_rising_request_crosses_the_lash_band_slowly_while_moving():
+  policy = SonataSoftStop()
+  policy.update(-0.6, 8.0, False, LongCtrlState.pid, True)
+  sent = []
+  for accel in np.linspace(-0.6, 0.6, 61):  # 2 m/s^3; route 26 crossings were 1.2-1.9 m/s^3
+    sent.append(policy.update(float(accel), 8.0, False, LongCtrlState.pid, True))
+  in_band = [(a, b) for a, b in zip(sent, sent[1:], strict=False) if LASH_LOW <= a < LASH_HIGH]
+  assert in_band and all(b - a <= LASH_RISE * 0.01 + 1e-9 for a, b in in_band)
+  assert all(s <= a + 1e-9 for s, a in zip(sent, np.linspace(-0.6, 0.6, 61), strict=True))
+  # Below the band the release is not slowed.
+  assert sent[1] == pytest.approx(-0.58)
+  # The request is reached once it is above the band.
+  for _ in range(200):
+    last = policy.update(0.6, 8.0, False, LongCtrlState.pid, True)
+  assert last == pytest.approx(0.6)
+
+
+@pytest.mark.parametrize('speed, state, active', [(0.5, LongCtrlState.pid, True), (8.0, LongCtrlState.starting, True),
+                                                  (8.0, LongCtrlState.pid, False)])
+def test_lash_band_leaves_takeoffs_and_inactive_requests_alone(speed, state, active):
+  policy = SonataSoftStop()
+  policy.update(-0.4, speed, False, LongCtrlState.pid, True)
+  assert policy.update(0.5, speed, False, state, active) == 0.5
+
+
+def test_braking_is_never_delayed_by_the_lash_band():
+  policy = SonataSoftStop()
+  policy.update(0.5, 8.0, False, LongCtrlState.pid, True)
+  assert policy.update(-0.1, 8.0, False, LongCtrlState.pid, True) == -0.1
+  assert policy.update(-1.5, 8.0, False, LongCtrlState.pid, True) == -1.5

@@ -282,7 +282,8 @@ class CarController(CarControllerBase):
       accel = self.sonata_soft_stop.update(accel, CS.out.vEgo, CS.out.standstill, actuators.longControlState,
                                            CC.enabled and CC.longActive and not CC.cruiseControl.override,
                                            measured_accel=CS.out.aEgo if feedback_ok else None,
-                                           pitch=CC.orientationNED[1] if len(CC.orientationNED) == 3 else None)
+                                           pitch=CC.orientationNED[1] if len(CC.orientationNED) == 3 else None,
+                                           lead_visible=bool(hud_control.leadVisible))
       stopping = self.sonata_soft_stop.stop_request(stopping)
     set_speed_in_units = hud_control.setSpeed * (CV.MS_TO_KPH if CS.is_metric else CV.MS_TO_MPH)
 
