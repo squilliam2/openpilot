@@ -26,6 +26,11 @@ from opendbc.car.structs import CarControl
 LongCtrlState = CarControl.Actuators.LongControlState
 
 HOLD_RESTORE_STEP = 1.0 * DT_CTRL
+# Limit the PID-to-stopping transition to the brief crossover observed on
+# routes 20-23. These bounds apply only to the additional smoothing.
+HANDOFF_TICKS = round(.40 / DT_CTRL)
+HANDOFF_FADE_TICKS = round(.20 / DT_CTRL)
+MAX_HANDOFF_DELTA = .12  # m/s² relative to the ordinary rolling table
 # StopReq after a rolling soft stop: once standstill has lasted this long.
 STOP_REQUEST_DELAY_FRAMES = round(0.3 / DT_CTRL)
 # Fallback if the car crawls without reaching standstill: StopReq after this long below CRAWL_SPEED.
@@ -41,6 +46,9 @@ class SonataSoftStop:
   def __init__(self, stop_accel: float = -2.0):
     self.stop_accel = stop_accel
     self.output = 0.0
+    self.pid_entry = None
+    self.handoff = None
+    self.last_request = 0.0
     self._reset()
 
   def _reset(self):
@@ -51,13 +59,30 @@ class SonataSoftStop:
     self.stopped_frames = 0
     self.crawl_frames = 0
 
-  def update(self, accel: float, speed: float, standstill: bool, state, active: bool) -> float:
+  def update(self, accel: float, speed: float, standstill: bool, state, active: bool, *, measured_accel: float | None = None) -> float:
+    previous, self.last_request = self.last_request, accel
+    slowing = measured_accel is not None and -1.2 <= measured_accel <= -0.55
     if not active or state != LongCtrlState.stopping:
+      self.pid_entry = accel if active and state == LongCtrlState.pid and not standstill and slowing else None
+      self.handoff = None
       self.output = accel
       self._reset()
       return accel
     self.engaged = True
     self.rolled = self.rolled or not (self.stopped or standstill)
+    # Route 23: the synthetic 1 m/s³ hold ramp briefly deepened an already
+    # established stop before the rolling table took over. Bridge only that
+    # crossover. A new demand, loss of deceleration or interrupted PID cancels it.
+    if self.pid_entry is not None:
+      if -1.0 <= self.pid_entry <= -0.65 and 0.8 <= speed <= 1.12:
+        self.handoff = (self.pid_entry, 0)
+      self.pid_entry = None
+    if self.handoff is not None:
+      _, ticks = self.handoff
+      # Only a normal 100 Hz stop ramp qualifies, allowing for float32 rounding.
+      normal_ramp = abs(previous - accel - HOLD_RESTORE_STEP) < 1e-5
+      if standstill or not 0.7 <= speed <= 1.12 or ticks >= HANDOFF_TICKS or not slowing or not normal_ramp:
+        self.handoff = None
     self.stopped = self.stopped or standstill
     self.stopped_frames = self.stopped_frames + 1 if self.stopped else 0
     self.crawl_frames = self.crawl_frames + 1 if abs(speed) < CRAWL_SPEED else 0
@@ -80,6 +105,19 @@ class SonataSoftStop:
     # more braking than a new, lighter controller request.
     release_step = float(np.interp(speed, RELAX_SPEED, RELAX_STEP))
     self.output = max(min(accel, 0.0), min(self.output + release_step, target))
+    if self.handoff is not None and measured_accel is not None:
+      entry, ticks = self.handoff
+      # Do not add a second release ramp. Once the existing taper reaches
+      # the incoming request, it owns the remainder of this stop.
+      if self.output >= entry:
+        self.handoff = None
+      else:
+        self.handoff = (entry, ticks + 1)
+        # Blend back over the last 0.2 s or as feedback approaches the
+        # qualification boundaries. Never ease beyond the incoming request.
+        time_weight = (HANDOFF_TICKS - ticks) / HANDOFF_FADE_TICKS
+        feedback_weight = min(-.55 - measured_accel, measured_accel + 1.2) / .10
+        return min(entry, self.output + MAX_HANDOFF_DELTA * min(1., time_weight, feedback_weight))
     return self.output
 
   def stop_request(self, stopping: bool) -> bool:

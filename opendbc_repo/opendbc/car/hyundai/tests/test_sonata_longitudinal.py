@@ -77,6 +77,102 @@ def test_lighter_controller_request_immediately_bounds_the_stop_ramp():
   assert policy.update(0., .4, False, LongCtrlState.stopping, True) == 0.
 
 
+@pytest.mark.parametrize('speed,entry,measured,old_peak', [
+  (1.101, -.782, -.67, -.892),  # route 23, segment 10
+  (1.003, -.756, -.75, -.845),  # segment 13
+  (1.002, -.813, -.84, -.854),  # segment 24
+])
+def test_established_stop_does_not_reapply_brake_at_pid_handoff(speed, entry, measured, old_peak):
+  baseline, policy = SonataSoftStop(), SonataSoftStop()
+  for p in (baseline, policy):
+    p.update(entry, speed, False, LongCtrlState.pid, True, measured_accel=measured)
+  old, new = [], []
+  for i in range(1, 351):
+    v = max(0., speed + measured * .01 * (i - 1))
+    args = max(-2., entry - .01 * i), v, v < .09, LongCtrlState.stopping, True
+    old.append(baseline.update(*args))
+    new.append(policy.update(*args, measured_accel=measured))
+  assert min(old[:40]) == pytest.approx(old_peak, abs=.012)
+  assert min(new[:40]) == pytest.approx(entry)
+  assert max(np.subtract(new, old)) <= .12 + 1e-9
+  assert new[40:] == old[40:]
+  assert new[-1] == -2.
+
+
+@pytest.mark.parametrize('measured,demand', [(None, -.9), (-.2, -.9), (float('nan'), -.9), (-.7, -1.6), (-.7, -3.)])
+def test_handoff_cancels_immediately_on_invalid_feedback_or_new_demand(measured, demand):
+  original, policy = SonataSoftStop(), SonataSoftStop()
+  for p in (original, policy):
+    p.update(-.8, 1.1, False, LongCtrlState.pid, True, measured_accel=-.7)
+  for i in range(1, 10):
+    args = -.8 - .01*i, 1.08, False, LongCtrlState.stopping, True
+    assert policy.update(*args, measured_accel=-.7) > original.update(*args)
+  args = demand, 1.05, False, LongCtrlState.stopping, True
+  assert policy.update(*args, measured_accel=measured) == original.update(*args)
+  assert policy.handoff is None
+
+
+def test_handoff_cannot_persist_if_speed_stalls():
+  policy = SonataSoftStop()
+  policy.update(-.78, 1.1, False, LongCtrlState.pid, True, measured_accel=-.68)
+  out = [policy.update(-.78 - .01*i, 1.1, False, LongCtrlState.stopping, True, measured_accel=-.68) for i in range(1, 44)]
+  assert out[-1] == pytest.approx(-.9375)
+  assert max(abs(np.diff(out))) <= .01001
+
+
+@pytest.mark.parametrize('prior,step', [(None, .01), (-.1, .01), (-.7, .02), (-.7, 0.), (-.7, .005)])
+def test_requires_continuous_feedback_and_normal_ramp(prior, step):
+  policy = SonataSoftStop()
+  policy.update(-.8, 1.1, False, LongCtrlState.pid, True, measured_accel=prior)
+  assert policy.update(-.8 - step, 1.1, False, LongCtrlState.stopping, True, measured_accel=-.7) == -.8 - step
+  assert policy.handoff is None
+
+
+def test_handoff_fades_near_weak_feedback_and_cannot_rearm_during_stop():
+  p = SonataSoftStop()
+  p.update(-.78, 1.1, False, LongCtrlState.pid, True, measured_accel=-.7)
+  for i in range(1, 11):
+    p.update(-.78 - .01*i, 1.05, False, LongCtrlState.stopping, True, measured_accel=-.7)
+  partial = p.update(-.89, 1.04, False, LongCtrlState.stopping, True, measured_accel=-.6)
+  assert partial == pytest.approx(-.83)
+  assert p.update(-.90, 1.035, False, LongCtrlState.stopping, True, measured_accel=-.54) == p.output
+  assert p.update(-.91, 1.03, False, LongCtrlState.stopping, True, measured_accel=-.7) == p.output
+  assert p.handoff is None
+
+
+@pytest.mark.parametrize('warning', ['none', 'fcw', 'invalid', 'override', 'pedal', 'aeb', 'timeout', 'gas'])
+def test_handoff_on_classic_scc_preserves_stop_request_and_warning_paths(warning):
+  cp = params()
+  ci = CarInterface(cp)
+  ci.update([])
+  parser = CANParser(DBC[CAR.HYUNDAI_SONATA_HYBRID][Bus.pt], [("SCC12", 0)], 0)
+  cc = structs.CarControl(enabled=True, longActive=True)
+  cc.hudControl.setSpeed = 20
+  cc.hudControl.visualAlert = 'fcw' if warning == 'fcw' else 'none'
+  cc.cruiseControl.override = warning == 'override'
+  cs = ci.CS.out
+  cs.canValid = warning != 'invalid'
+  cs.canTimeout = warning == 'timeout'
+  cs.stockAeb = warning == 'aeb'
+  cs.gasPressed = warning == 'gas'
+  cs.brakePressed = warning == 'pedal'
+  cs.standstill = False
+  cs.aEgo = -.67
+  for i in range(16):
+    cc.actuators.longControlState = LongCtrlState.stopping if i >= 2 else LongCtrlState.pid
+    cc.actuators.accel = -.782 - .01 * max(0, i - 1)
+    cs.vEgo = 1.101 - .0067 * max(0, i - 2)
+    applied, messages = ci.CC.update(cc.as_reader(), ci.CS, i * 10_000_000)
+    if i % 2 == 0:
+      parser.update((1_000_000_000 + i * 10_000_000, messages))
+      # Still rolling at about 1 m/s: the factory stop waits for standstill unless the driver overrides.
+      assert parser.vl["SCC12"]["StopReq"] == int(i >= 2 and warning == 'override')
+      if warning == 'none':
+        assert parser.vl["SCC12"]["aReqValue"] == pytest.approx(-.782, abs=.01)
+      elif i == 10:
+        assert applied.accel < -.86
+
+
 @pytest.mark.parametrize('speed', [.4, -.4])
 def test_rolling_again_during_hold_restore_gets_full_requested_braking(speed):
   policy = SonataSoftStop()
