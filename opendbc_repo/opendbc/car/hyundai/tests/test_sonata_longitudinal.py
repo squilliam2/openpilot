@@ -4,7 +4,8 @@ import pytest
 from opendbc.can import CANParser
 from opendbc.car import Bus, gen_empty_fingerprint, structs
 from opendbc.car.hyundai.interface import CarInterface
-from opendbc.car.hyundai.sonata_longitudinal import SonataSoftStop, LongCtrlState
+from opendbc.car.hyundai.sonata_longitudinal import (CRAWL_SPEED, STOP_REQUEST_CRAWL_FRAMES, STOP_REQUEST_DELAY_FRAMES,
+                                                     SonataSoftStop, LongCtrlState)
 from opendbc.car.hyundai.values import CAR, DBC
 
 # Route 00000020 at 1215.5 s, 10 Hz: (vEgo, planner stopping request, standstill). The request reached
@@ -16,6 +17,13 @@ ROUTE_20_STOP = [[1.061, -0.758, 0], [0.994, -0.878, 0], [0.928, -0.958, 0], [0.
                  [0.038, -2.008, 1], [0.036, -2.008, 1], [0.032, -2.008, 1], [0.031, -2.008, 1], [0.029, -2.008, 1],
                  [0.027, -2.008, 1], [0.025, -2.008, 1], [0.021, -2.008, 1], [0.018, -2.008, 1], [0.019, -2.008, 1],
                  [0.019, -2.008, 1], [0.018, -2.008, 1], [0.017, -2.008, 1], [0.017, -2.008, 1]]
+
+# Route 00000023 at 1481.9 s, 10 Hz: (vEgo, planner stopping request, standstill). StopReq went out at
+# 0.93 m/s and the car braked at -0.8 to -0.9 m/s^2 until the wheels stopped, against a request easing to -0.15.
+ROUTE_23_STOP = [[0.93, -0.88, 0], [0.85, -0.98, 0], [0.77, -1.10, 0], [0.69, -1.18, 0], [0.60, -1.28, 0], [0.51, -1.41, 0],
+                 [0.43, -1.49, 0], [0.34, -1.59, 0], [0.25, -1.69, 0], [0.18, -1.79, 0], [0.12, -1.89, 0], [0.09, -1.99, 1],
+                 [0.07, -2.00, 1], [0.06, -2.00, 1], [0.05, -2.00, 1], [0.05, -2.00, 1], [0.04, -2.00, 1], [0.04, -2.00, 1],
+                 [0.04, -2.00, 1], [0.03, -2.00, 1], [0.03, -2.00, 1], [0.03, -2.00, 1], [0.02, -2.00, 1]]
 
 
 def params(car=CAR.HYUNDAI_SONATA_HYBRID, alpha=True, release=False):
@@ -144,7 +152,90 @@ def test_classic_can_sends_the_soft_request_and_panda_accepts_every_frame():
       parser.update((1_000_000_000 + frame * 10_000_000, messages))
       assert parser.vl["SCC12"]["aReqRaw"] == pytest.approx(actuators.accel, abs=0.011)
       assert parser.vl["SCC12"]["aReqValue"] == pytest.approx(actuators.accel, abs=0.011)
-      assert parser.vl["SCC12"]["StopReq"] == (1 if frame < 160 else 0)
+      # The wheels stop at frame 100; the factory stop only takes over the hold 0.3 s later.
+      assert parser.vl["SCC12"]["StopReq"] == (1 if 100 + STOP_REQUEST_DELAY_FRAMES <= frame < 160 else 0), frame
     sent.append((ci.CS.out.vEgo, actuators.accel))
   assert min(accel for speed, accel in sent if 0.0 < speed < 0.5) >= -0.51
   assert sent[-1][1] == pytest.approx(0.5)
+
+
+def stop_requests(rows, steps=10):
+  policy = SonataSoftStop()
+  policy.update(rows[0][1], rows[0][0], False, LongCtrlState.pid, True)
+  assert policy.stop_request(False) is False
+  out = []
+  for (v0, a0, ss), (v1, a1, _) in zip(rows, rows[1:] + rows[-1:], strict=True):
+    for step in range(steps):
+      w = step / steps
+      speed, accel = v0 + (v1 - v0) * w, a0 + (a1 - a0) * w
+      sent = policy.update(accel, speed, bool(ss), LongCtrlState.stopping, True)
+      out.append((speed, bool(ss), accel, sent, policy.stop_request(True)))
+  return policy, out
+
+
+@pytest.mark.parametrize('rows', [ROUTE_20_STOP, ROUTE_23_STOP], ids=['route20', 'route23'])
+def test_rolling_soft_stop_withholds_stop_request_until_the_wheels_have_stopped(rows):
+  _, out = stop_requests(rows)
+  first_still = next(i for i, row in enumerate(out) if row[1])
+  assert first_still > 0
+  # Rolling: the factory stop never takes over, so only the softened request brakes the car.
+  handover = first_still + STOP_REQUEST_DELAY_FRAMES - 1  # the 30th standstill frame
+  assert not any(req for _, _, _, _, req in out[:handover])
+  assert min(sent for speed, ss, _, sent, _ in out if not ss and speed < 0.5) >= -0.51
+  # Stopped for 0.3 s: StopReq comes on and stays on for the hold.
+  assert all(req for _, _, _, _, req in out[handover:])
+
+
+def test_stop_that_begins_at_standstill_requests_the_hold_at_once():
+  policy = SonataSoftStop()
+  policy.update(0.3, 0.0, True, LongCtrlState.pid, True)
+  policy.update(-0.5, 0.0, True, LongCtrlState.stopping, True)
+  assert policy.stop_request(True)
+
+
+@pytest.mark.parametrize('firm', [-2.05, -2.7, -3.5])
+def test_firm_braking_keeps_the_factory_stop_for_the_rest_of_the_stop(firm):
+  policy = SonataSoftStop(stop_accel=-2.0)
+  policy.update(-1.0, 0.9, False, LongCtrlState.stopping, True)
+  assert not policy.stop_request(True)
+  assert policy.update(firm, 0.8, False, LongCtrlState.stopping, True) == firm
+  assert policy.stop_request(True)
+  policy.update(-0.5, 0.6, False, LongCtrlState.stopping, True)
+  assert policy.stop_request(True)
+
+
+def test_rolling_again_after_stopping_requests_the_factory_stop():
+  policy = SonataSoftStop()
+  policy.update(-0.8, 0.5, False, LongCtrlState.stopping, True)
+  policy.update(-0.1, 0.0, True, LongCtrlState.stopping, True)
+  assert not policy.stop_request(True)
+  assert policy.update(-0.2, 0.4, False, LongCtrlState.stopping, True) == -0.2
+  assert policy.stop_request(True)
+
+
+def test_crawling_without_standstill_still_gets_the_stop_request():
+  policy = SonataSoftStop()
+  policy.update(-0.8, 0.9, False, LongCtrlState.stopping, True)
+  for frame in range(STOP_REQUEST_CRAWL_FRAMES):
+    policy.update(-0.1, CRAWL_SPEED - 0.05, False, LongCtrlState.stopping, True)
+    assert policy.stop_request(True) == (frame + 1 >= STOP_REQUEST_CRAWL_FRAMES)
+
+
+@pytest.mark.parametrize('state', [LongCtrlState.pid, LongCtrlState.starting, LongCtrlState.off])
+def test_stop_request_outside_a_soft_stop_is_unchanged(state):
+  policy = SonataSoftStop()
+  policy.update(-0.8, 0.5, False, LongCtrlState.stopping, True)
+  policy.update(-0.8, 0.5, False, state, True)
+  assert policy.stop_request(False) is False
+  assert policy.stop_request(True) is True
+
+
+def test_override_or_inactive_stopping_keeps_the_stop_request():
+  policy = SonataSoftStop()
+  policy.update(-0.8, 0.5, False, LongCtrlState.stopping, True)
+  assert not policy.stop_request(True)
+  policy.update(-0.8, 0.5, False, LongCtrlState.stopping, False)
+  assert policy.stop_request(True)
+  # A new soft stop starts from scratch.
+  policy.update(-0.8, 0.5, False, LongCtrlState.stopping, True)
+  assert not policy.stop_request(True)

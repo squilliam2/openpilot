@@ -279,6 +279,7 @@ class CarController(CarControllerBase):
     if self.sonata_soft_stop is not None:
       accel = self.sonata_soft_stop.update(accel, CS.out.vEgo, CS.out.standstill, actuators.longControlState,
                                            CC.enabled and CC.longActive and not CC.cruiseControl.override)
+      stopping = self.sonata_soft_stop.stop_request(stopping)
     set_speed_in_units = hud_control.setSpeed * (CV.MS_TO_KPH if CS.is_metric else CV.MS_TO_MPH)
 
     can_sends = []
