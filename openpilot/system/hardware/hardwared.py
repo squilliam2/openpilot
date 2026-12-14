@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 from openpilot.starpilot.drive_state.owner import DriveStateOwner
+from openpilot.starpilot.drive_state.tesla_park import TeslaParkOffroad
 from openpilot.starpilot.drive_state.resolver import Mode, effective_onroad, should_start as resolve_start
 from openpilot.starpilot.storage import starpilot_storage_root
 from collections import OrderedDict, namedtuple
@@ -146,9 +147,16 @@ def update_jetlink_alert() -> None:
 
 def read_aggressive_cooling(params) -> bool:
   try:
-    return params.get_bool("AggressiveCoolingEnabled")
+    enabled = params.get_bool("AggressiveCoolingEnabled")
   except (UnknownKeyName, OSError, ValueError):
-    return False
+    enabled = False
+  # Report the loaded value for Galaxy only at startup and physical ignition.
+  # Telemetry failure must never change the fan controller's input.
+  try:
+    params.put_bool("AggressiveCoolingActive", enabled)
+  except (UnknownKeyName, OSError, RuntimeError, ValueError):
+    pass
+  return enabled
 
 def touch_thread(end_event):
   count = 0
@@ -275,7 +283,8 @@ def hardware_thread(end_event, hw_queue, power_telemetry: PowerTelemetry) -> Non
 
   params = Params()
   drive_state = DriveStateOwner(params, starpilot_storage_root() / "drive-state")
-  drive_mode = Mode.AUTO
+  requested_mode = Mode.AUTO
+  tesla_park = TeslaParkOffroad(params)
   physical_ignition_prev = None
   requested_onroad_prev = None
   power_monitor = PowerMonitoring()
@@ -328,7 +337,10 @@ def hardware_thread(end_event, hw_queue, power_telemetry: PowerTelemetry) -> Non
     if physical_ignition_prev is not None or (sm.updated["pandaStates"] and len(pandaStates) > 0):
       physical_ignition_prev = physical_ignition
     if sm.frame % round(SERVICE_LIST['pandaStates'].frequency * DT_HW) == 0:
-      drive_mode = drive_state.snapshot().mode
+      requested_mode = drive_state.snapshot().mode
+      tesla_park.refresh_preference()
+    drive_mode = tesla_park.effective_mode(requested_mode, started=started_ts is not None, ignition=physical_ignition,
+                                           panda_current=sm.updated['pandaStates'] and sm.valid['pandaStates'], pandas=pandaStates)
     requested_onroad = effective_onroad(drive_mode, onroad_conditions)
     request_edge = requested_onroad_prev is not None and requested_onroad != requested_onroad_prev
     requested_onroad_prev = requested_onroad
