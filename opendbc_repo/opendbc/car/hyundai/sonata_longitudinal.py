@@ -13,8 +13,12 @@ SCC12 StopReq went out with the stopping state at about 1 m/s, and the brake ECU
 ran its own stop and braked harder than requested (-0.9 to -1.3 m/s^2 against a
 request easing to -0.3) until the wheels stopped. StopReq is therefore held back while
 a soft stop is still rolling and is sent once the car has stood still for
-STOP_REQUEST_DELAY, so the ECU only takes over the hold.
+STOP_REQUEST_DELAY, so the ECU only takes over the hold. On a grade there is no
+reason to wait once the wheels have stopped, so the hold is requested at once and the
+car cannot start to roll back before the ECU holds it.
 """
+
+import math
 
 import numpy as np
 
@@ -36,6 +40,8 @@ STOP_REQUEST_DELAY_FRAMES = round(0.3 / DT_CTRL)
 # Fallback if the car crawls without reaching standstill: StopReq after this long below CRAWL_SPEED.
 CRAWL_SPEED = 0.3
 STOP_REQUEST_CRAWL_FRAMES = round(2.0 / DT_CTRL)
+# On a grade (|pitch| from the calibrated pose) StopReq follows standstill without the delay.
+GRADE_HOLD_PITCH = 0.03  # rad, about 3 %
 
 
 def eligible(cp):
@@ -49,6 +55,7 @@ class SonataSoftStop:
     self.pid_entry = None
     self.handoff = None
     self.last_request = 0.0
+    self.grade = False
     self._reset()
 
   def _reset(self):
@@ -59,7 +66,9 @@ class SonataSoftStop:
     self.stopped_frames = 0
     self.crawl_frames = 0
 
-  def update(self, accel: float, speed: float, standstill: bool, state, active: bool, *, measured_accel: float | None = None) -> float:
+  def update(self, accel: float, speed: float, standstill: bool, state, active: bool, *,
+             measured_accel: float | None = None, pitch: float | None = None) -> float:
+    self.grade = pitch is not None and math.isfinite(pitch) and abs(pitch) >= GRADE_HOLD_PITCH
     previous, self.last_request = self.last_request, accel
     slowing = measured_accel is not None and -1.2 <= measured_accel <= -0.55
     if not active or state != LongCtrlState.stopping:
@@ -125,6 +134,8 @@ class SonataSoftStop:
     if not stopping or not self.engaged:
       return stopping
     # Firm braking, a stop that began at standstill, or a car that keeps crawling keeps
-    # the factory stop. A rolling soft stop hands over only once the wheels stand still.
-    return (self.firm or not self.rolled or self.stopped_frames >= STOP_REQUEST_DELAY_FRAMES or
+    # the factory stop. A rolling soft stop hands over only once the wheels stand still,
+    # and at once on a grade.
+    delay = 1 if self.grade else STOP_REQUEST_DELAY_FRAMES
+    return (self.firm or not self.rolled or self.stopped_frames >= delay or
             self.crawl_frames >= STOP_REQUEST_CRAWL_FRAMES)

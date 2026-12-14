@@ -335,3 +335,42 @@ def test_override_or_inactive_stopping_keeps_the_stop_request():
   # A new soft stop starts from scratch.
   policy.update(-0.8, 0.5, False, LongCtrlState.stopping, True)
   assert not policy.stop_request(True)
+
+
+@pytest.mark.parametrize('pitch,delay', [(0.06, 1), (-0.06, 1), (0.03, 1), (0.02, STOP_REQUEST_DELAY_FRAMES),
+                                         (None, STOP_REQUEST_DELAY_FRAMES), (float('nan'), STOP_REQUEST_DELAY_FRAMES)])
+def test_on_a_grade_the_hold_is_requested_as_soon_as_the_wheels_stop(pitch, delay):
+  policy = SonataSoftStop()
+  policy.update(-0.8, 0.5, False, LongCtrlState.stopping, True, pitch=pitch)
+  assert not policy.stop_request(True)
+  for frame in range(STOP_REQUEST_DELAY_FRAMES + 1):
+    policy.update(-0.3, 0.0, True, LongCtrlState.stopping, True, pitch=pitch)
+    assert policy.stop_request(True) == (frame + 1 >= delay), frame
+
+
+def test_a_grade_never_sends_the_stop_request_while_still_rolling():
+  policy = SonataSoftStop()
+  for speed in np.linspace(0.9, 0.1, 50):
+    policy.update(-0.8, float(speed), False, LongCtrlState.stopping, True, pitch=0.08)
+    assert not policy.stop_request(True)
+
+
+@pytest.mark.parametrize('pitch', [0.0, 0.06])
+def test_classic_can_passes_the_road_pitch_to_the_hold(pitch):
+  cp = params()
+  ci = CarInterface(cp)
+  ci.update([])
+  parser = CANParser(DBC[CAR.HYUNDAI_SONATA_HYBRID][Bus.pt], [("SCC12", 0)], 0)
+  cc = structs.CarControl(enabled=True, longActive=True)
+  cc.hudControl.setSpeed = 20
+  cc.orientationNED = [0.0, pitch, 0.0]
+  cc.actuators.longControlState = LongCtrlState.stopping
+  cc.actuators.accel = -0.8
+  ci.CS.out.vEgo, ci.CS.out.standstill = 0.4, False
+  ci.CC.update(cc.as_reader(), ci.CS, 0)
+  ci.CS.out.vEgo, ci.CS.out.standstill = 0.0, True
+  # SCC12 goes out every other frame; frame 2 is the first one after the wheels stop.
+  for frame in (1, 2):
+    _, messages = ci.CC.update(cc.as_reader(), ci.CS, frame * 10_000_000)
+    parser.update((1_000_000_000 + frame * 10_000_000, messages))
+  assert parser.vl["SCC12"]["StopReq"] == int(pitch != 0.0)
