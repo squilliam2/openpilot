@@ -148,6 +148,13 @@ class StopConfirmation:
       self._previous_expiry_ns = expiry
     return confirmed
 
+  @property
+  def pending_ns(self) -> int:
+    """Observation time of the latest STOP candidate still waiting for its pairing sample, else 0."""
+    if self.confirmed_ns or self.previous is None or not self.first_seen_ns:
+      return 0
+    return self.previous.observed_ns
+
   def observe(self, sample: StopEvidence | None, *, now_ns: int, expiry_only: bool = False) -> int:
     if expiry_only:
       if sample is not None and sample == self.previous and 0 <= now_ns - sample.observed_ns < STOP_HISTORY_MAX_AGE_NS:

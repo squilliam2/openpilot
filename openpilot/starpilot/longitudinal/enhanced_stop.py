@@ -27,6 +27,12 @@ QUEUE_LEAD_LENGTH_M = 4.5
 QUEUE_CLEAR_M = 5.0
 QUEUE_SIGN_RECENT_NS = 10_000_000_000
 QUEUE_MAX_SPEED_MPS = 6.0
+LIGHT_CLEAR_RELEASE_NS = 500_000_000
+# A model stop cue often fades at a stop sign before the camera has paired two sign samples. A candidate
+# still waiting for its pair may keep that stop up to this long after the cue clears, and a sign confirmed
+# shortly after a release restores the stop.
+SIGN_PENDING_RELEASE_MAX_NS = 2_000_000_000
+SIGN_REACQUIRE_NS = 3_000_000_000
 
 
 @dataclass(frozen=True)
@@ -88,6 +94,8 @@ class StopFrame:
   always_hold: bool = False
   acceleration_ns: int = 0
   sample_ns: int = 0
+  # The camera saw a STOP sign whose confirming sample has not arrived yet.
+  sign_pending: bool = False
 
 
 @dataclass(frozen=True)
@@ -119,6 +127,7 @@ class EnhancedStop:
     self.forcing = False
     self.from_light = False
     self.light_clear_ns = 0
+    self.light_release_ns = 0
     self.override_until_ns = 0
     self.resume_until_ns = 0
     self.entry_speed = None
@@ -300,8 +309,11 @@ class EnhancedStop:
     model_path = frame.light and model_active and permitted and not curved
     plausible = sign_estimate is None or speed * speed <= 2 * SIGN_LONG_PATH_MAX_DECEL * max(sign_estimate, 1.0)
     current_range = frame.vision_distance_m
+    if self.light_release_ns and (self.forcing or now - self.light_release_ns > SIGN_REACQUIRE_NS):
+      self.light_release_ns = 0
+    reacquire = bool(self.light_release_ns) and not self.forcing
     sign_path = (frame.sign and permitted and speed < SIGN_MAX_SPEED_MPS and
-                 (horizon < SIGN_MODEL_AGREE_M or self.forcing and plausible))
+                 (horizon < SIGN_MODEL_AGREE_M or (self.forcing or reacquire) and plausible))
     line_blocked = (self.queue_line is not None and frame.lead_present and
                     frame.lead_distance_m < self.queue_line + QUEUE_CLEAR_M)
     queue_path = rolling_queue_clear or (self.rolling_queue_track is None and self.queue_line is not None and
@@ -357,6 +369,9 @@ class EnhancedStop:
       self.timer = 0
     else:
       self.timer = max(0, self.timer - DT_MDL * .25)
+    if reacquire and sign_path and not frame.standstill:
+      # The released stop was still braking for this sign: resume it now instead of re-confirming from zero.
+      self.timer = max(self.timer, STOP_COMMIT_TIME_S)
     force = self.timer >= STOP_COMMIT_TIME_S or self.forcing and not frame.standstill or held
     light_cleared = (not held and self.forcing and self.from_light and not frame.standstill and not self.sign_confirmed and
                      available and not frame.light and not frame.sign and go_scene)
@@ -365,10 +380,12 @@ class EnhancedStop:
     if light_cleared and not low_speed_hold:
       if not self.light_clear_ns:
         self.light_clear_ns = now
-      elif now - self.light_clear_ns >= 500_000_000:
+      elif (now - self.light_clear_ns >= LIGHT_CLEAR_RELEASE_NS and
+            (not frame.sign_pending or now - self.light_clear_ns >= SIGN_PENDING_RELEASE_MAX_NS)):
         self.forcing = self.from_light = force = False
         self.timer = 0
         self.light_clear_ns = 0
+        self.light_release_ns = now
     else:
       self.light_clear_ns = 0
     if self.forcing and frame.standstill and not force:
