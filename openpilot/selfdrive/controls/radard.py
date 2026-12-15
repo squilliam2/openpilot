@@ -146,7 +146,16 @@ def laplacian_pdf(x: float, mu: float, b: float):
   return math.exp(-abs(x-mu)/b)
 
 
-def match_vision_to_track(v_ego: float, lead: capnp._DynamicStructReader, tracks: dict[int, Track]):
+# Sonata Hybrid, Dec 14 route 27 (right turn at 10 mph): the camera saw a car 12 m ahead driving away at 12-15 mph,
+# and the pairing took a radar return 2-3 m to the side coming toward the car at 1-9 mph, so the plan braked to
+# -1.5 m/s^2 for a lead it believed was approaching. A return moving toward the car is not the camera's lead when
+# the camera sees that lead driving away; the camera's own lead is used instead.
+OPPOSITE_TRACK_SPEED = 1.0   # m/s toward the car
+OPPOSITE_VISION_SPEED = 3.0  # m/s away from the car
+
+
+def match_vision_to_track(v_ego: float, lead: capnp._DynamicStructReader, tracks: dict[int, Track], *,
+                          reject_opposite_direction: bool = False):
   offset_vision_dist = lead.x[0] - RADAR_TO_CAMERA
 
   def prob(c):
@@ -164,6 +173,8 @@ def match_vision_to_track(v_ego: float, lead: capnp._DynamicStructReader, tracks
   dist_sane = abs(track.dRel - offset_vision_dist) < max([(offset_vision_dist)*.25, 5.0])
   vel_sane = (abs(track.vRel + v_ego - lead.v[0]) < 10) or (v_ego + track.vRel > 3)
   if dist_sane and vel_sane:
+    if reject_opposite_direction and track.vLead < -OPPOSITE_TRACK_SPEED and lead.v[0] > OPPOSITE_VISION_SPEED:
+      return None
     return track
   else:
     return None
@@ -188,10 +199,10 @@ def get_RadarState_from_vision(lead_msg: capnp._DynamicStructReader, v_ego: floa
 
 def get_lead(v_ego: float, ready: bool, tracks: dict[int, Track], lead_msg: capnp._DynamicStructReader,
              model_v_ego: float, lead_prob: float, low_speed_override: bool = True,
-             path: tuple[np.ndarray, np.ndarray] | None = None) -> dict[str, Any]:
+             path: tuple[np.ndarray, np.ndarray] | None = None, reject_opposite_direction: bool = False) -> dict[str, Any]:
   # Determine leads, this is where the essential logic happens
   if len(tracks) > 0 and ready and lead_prob > .5:
-    track = match_vision_to_track(v_ego, lead_msg, tracks)
+    track = match_vision_to_track(v_ego, lead_msg, tracks, reject_opposite_direction=reject_opposite_direction)
   else:
     track = None
 
@@ -293,9 +304,10 @@ def model_path(model) -> tuple[np.ndarray, np.ndarray] | None:
 class RadarD:
   def __init__(self, delay: float = 0.0, *, adjacent_enabled: bool = False, radar_available: bool = False,
                clock_pair_fn=None, honda_bosch_a_radar: bool = False, use_voacc: bool = False,
-               path_aware_low_speed: bool = False, ford_raw_radar: bool = False):
+               path_aware_low_speed: bool = False, ford_raw_radar: bool = False, opposite_direction_guard: bool = False):
     self.use_voacc = use_voacc
     self.path_aware_low_speed = path_aware_low_speed
+    self.opposite_direction_guard = opposite_direction_guard
     self.tracks: dict[int, Track] = {}
     self.ford_raw_radar = ford_raw_radar
     self.raw_tracks: dict[int, Track] = {}
@@ -463,9 +475,11 @@ class RadarD:
       else:
         lead_one = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[0], model_v_ego, self.lead_prob_filters[0].x,
                             low_speed_override=True,
-                            path=model_path(sm['modelV2']) if self.path_aware_low_speed else None)
+                            path=model_path(sm['modelV2']) if self.path_aware_low_speed else None,
+                            reject_opposite_direction=self.opposite_direction_guard)
         lead_two = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[1], model_v_ego,
-                            self.lead_prob_filters[1].x, low_speed_override=False)
+                            self.lead_prob_filters[1].x, low_speed_override=False,
+                            reject_opposite_direction=self.opposite_direction_guard)
         if self.ford_raw_radar:
           self.ford_lead_memory[0].update(lead_one)
           self.ford_lead_memory[1].update(lead_two)
@@ -514,6 +528,15 @@ class RadarD:
     pm.send('starpilotRadarState', adjacent_msg)
 
 
+def sonata_hybrid(CP) -> bool:
+  try:
+    from openpilot.starpilot.lateral.controller_selection import policy_for
+    return policy_for(CP) == 'sonata_hybrid'
+  except Exception:
+    cloudlog.exception("radard: Sonata Hybrid check failed")
+    return False
+
+
 # fuses camera and radar data for best lead detection
 def main() -> None:
   config_realtime_process(5, Priority.CTRL_LOW)
@@ -533,7 +556,8 @@ def main() -> None:
   honda_bosch_a = CP.brand == "honda" and CP.carFingerprint in VERIFIED_BOSCH_A_CARS and not CP.radarUnavailable
   RD = RadarD(CP.radarDelay, adjacent_enabled=adjacent_enabled, radar_available=not CP.radarUnavailable,
               honda_bosch_a_radar=honda_bosch_a, use_voacc=voacc_selected(params, CP),
-              path_aware_low_speed=corolla_eligible(CP), ford_raw_radar=CP.brand == "ford" and raw_radar_enabled(CP))
+              path_aware_low_speed=corolla_eligible(CP), ford_raw_radar=CP.brand == "ford" and raw_radar_enabled(CP),
+              opposite_direction_guard=sonata_hybrid(CP))
   set_core_affinity([3, 5])
 
   while 1:

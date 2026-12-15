@@ -1094,3 +1094,37 @@ forward under the original drive's name, and the newest copy won the vote.
 - The Sonata refusal message now names the side and what to lower, like the older message.
 - Tests: the owner's exported 35-value tune takes both full findings (8.7% and 4.75%) inside the per-frame 25% limit;
   reviews recorded under the old check are recreated with the real code and restore 8.7%.
+
+Routes 26-28 (Dec 13-14), the owner's report: lane wandering, a pulsing brake feel or very late/no response to red
+lights and cars, and left turns that start too early (across the double yellow, toward curbs). Automatic Turn
+Initiation and TurnAssist stay on: the owner turned them on because without them the car does not start a turn.
+
+Fixed: a brake jab while turning (route 27, 357.1-358.3 s, right turn at 10.7 mph). The camera saw a car 12 m ahead
+driving away at 12-15 mph; radard paired it with a radar return 2-3 m to the side that was coming toward the car at
+1-9 mph (the pairing allows a 10 m/s speed disagreement), and the plan braked to -1.5 m/s^2. For the Sonata Hybrid,
+radard no longer pairs a camera lead driving away faster than 3 m/s with a return coming toward the car faster than
+1 m/s; the camera's own lead is used. Replaying radard over all three drives (99% frame-for-frame agreement with the
+logged leads when off) changes the lead in exactly those 12 frames and the second lead nowhere; the return it unpairs
+passed 2.0 m to the side. Replaying the planner, the request there goes from -0.6..-1.5 to -0.1..+0.5 m/s^2 for
+357.1-357.7 s and from -2.4 to -0.7 at 358.2 s. A dip at 357.8-358.1 s stays: it comes from the low-speed
+close-object rule, and excluding approaching returns from that rule also changed a moment on route 26 (620.5 s) where
+the return came to 0 m almost straight ahead, so that rule is unchanged. Upstream's path-aware version of that rule
+(Corolla only) was checked too and not enabled: it would have dropped objects the car really stopped behind (4 m
+ahead at a stop on route 28, 1.7 m ahead on route 27 at 703 s).
+
+Not fixed, with the reason:
+- Early left turns: below 20 mph Automatic Turn Initiation tells the model to turn as soon as the blinker is on; the
+  model starts steering 2.7-4.3 s later (12-15 mph, roughly 15-25 m), and the steering command matches the model's own
+  path (turn assist adds nothing). This path is identical to upstream. No model output marks where the corner opens:
+  the turn-side lane line's confidence fell below 50% within 0.5 s of the wheel starting in the two bad turns, and the
+  road edges are drawn straight ahead so every turn, good or bad, crosses them 15-30 m out. The model's own turn
+  forecast rises only once it is already turning (600.4 s on route 28), so gating on it would not move the turn.
+- Red lights at night in rain (route 27): the plan followed the driving model, which never predicted the stop; besttest
+  has no traffic-light detector apart from the model (the sign reader reads speed limits and STOP signs).
+- The one driver brake with a car ahead (route 28, 247.8 s): radar kept the lead on an object 25 m ahead whose gap was
+  opening while the camera saw the lead slowing and closer; it switched 0.5 s after the driver braked. Upstream code.
+- Brake feel: while braking, measured deceleration wobbles +/-0.11 (route 26) to +/-0.18 (route 27) m/s^2 at about
+  1 Hz around a smooth request; the request sent equals the plan. How the car carries out a request cannot be
+  checked from the logs, so the CAN braking request (comma's standard jerk limits) is unchanged.
+- Lane position: the steering follows the requested curvature closely; on route 27 in the rain the model's own path
+  10 m ahead moved 23 cm (standard deviation).
