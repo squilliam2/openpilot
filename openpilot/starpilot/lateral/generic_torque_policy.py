@@ -6,6 +6,7 @@ from numpy import interp
 
 from opendbc.car.chrysler.values import CAR as CHRYSLER
 from opendbc.car.hyundai.values import CAR, HyundaiFlags
+from opendbc.car.subaru.values import crosstrek_oscillation_eps
 from opendbc.car.toyota import legacy_advert_filter
 from opendbc.car.toyota.values import CAR as TOYOTA
 
@@ -29,6 +30,9 @@ class GenericTorquePolicy(HKGShapedTorquePolicy):
                              cp.flags & HyundaiFlags.CANFD_CAMERA_SCC and not cp.flags & HyundaiFlags.CANFD_LKA_STEER_MSG)
     self.santa_fe_hybrid = cp.brand == 'hyundai' and cp.carFingerprint == CAR.HYUNDAI_SANTA_FE_HEV_2022
     self.santa_fe_demand = None
+    self.crosstrek_city = bool(cp.pcmCruise and not cp.openpilotLongitudinalControl and
+                               crosstrek_oscillation_eps(cp.carFingerprint, cp.carFw))
+    self.crosstrek_demand = None
     self.sportage_demand = 0.0
     self.sportage_driver_steering = False
     self.feedback_scale = 1.0
@@ -46,6 +50,10 @@ class GenericTorquePolicy(HKGShapedTorquePolicy):
     self.prius_center_weight = 0.
 
   def update(self, active, cs, vm, params, safety_limited, curvature, curvature_limited, delay):
+    if self.crosstrek_city:
+      hands_off = not (cs.steeringPressed or self.previous_pressed or cs.leftBlinker or cs.rightBlinker)
+      self.crosstrek_demand = abs(curvature) * cs.vEgo ** 2 if (
+        active and hands_off and not (safety_limited or curvature_limited or cs.brakePressed)) else None
     if self.santa_fe_hybrid:
       hands_off = not (cs.steeringPressed or self.previous_pressed or cs.leftBlinker or cs.rightBlinker)
       self.santa_fe_demand = abs(curvature) * cs.vEgo ** 2 if active and hands_off and not curvature_limited else None
@@ -60,6 +68,7 @@ class GenericTorquePolicy(HKGShapedTorquePolicy):
       self.sportage_shallow_highway = (active and not curvature_limited and
                                       not (self.sportage_driver_steering or cs.leftBlinker or cs.rightBlinker) and cs.vEgo > 27.5)
       if not self.sportage_shallow_highway:
+        assert self.sportage_feedforward is not None
         self.sportage_feedforward.initialized = False
       if not active or safety_limited or curvature_limited:
         self.sportage_excess_time = 0.0
@@ -82,6 +91,12 @@ class GenericTorquePolicy(HKGShapedTorquePolicy):
   def friction_context(self, setpoint, jerk, measurement, speed):
     threshold, scale = self.friction(setpoint, jerk, speed)
     self.feedback_scale = 1.0
+    if self.crosstrek_demand is not None:
+      demand = max(abs(setpoint), self.crosstrek_demand)
+      weight = interp(speed, (3., 4.5, 8.5, 11.), (0., 1., 1., 0.)) * interp(demand, (.18, .40), (1., 0.))
+      self.feedback_scale = 1. - .20 * weight
+      # The amplified low-speed angle error can saturate the friction term on each reversal.
+      return threshold, scale * (1. - .45 * weight)
     if self.santa_fe_demand is not None:
       demand = max(abs(setpoint), self.santa_fe_demand)
       crawl = interp(speed, (.3, 1., 8., 13.), (0., 1., 1., 0.)) * interp(demand, (.15, .5), (1., 0.))
@@ -119,6 +134,7 @@ class GenericTorquePolicy(HKGShapedTorquePolicy):
     weight *= interp(abs(setpoint - measurement), (.20, .45), (1., 0.))
     self.prius_center_weight = weight
     path = self.prius_path
+    assert path is not None
     if weight == 0.:
       path.initialized = False
       return value
@@ -136,6 +152,7 @@ class GenericTorquePolicy(HKGShapedTorquePolicy):
     speed_weight = interp(speed, (27.5, 30.), (0., 1.))
     curve_weight = interp(max(abs(setpoint), abs(self.sportage_demand)), (.35, .65), (1., 0.))
     smoother = self.sportage_feedforward
+    assert smoother is not None
     if curve_weight == 0:
       smoother.initialized = False
       return value

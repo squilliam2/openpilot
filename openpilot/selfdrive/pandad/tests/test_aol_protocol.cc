@@ -274,7 +274,8 @@ int main() {
   }
   for (uint32_t word = 0U; word <= 65535U; word++) {
     assert(mazda_aol_param(static_cast<uint16_t>(word)) == (word == 0U));
-    const bool preap_expected = (word == 0U) || (word == 1U) || (word == 2U) || (word == 3U) || (word == 6U) || (word == 7U);
+    const bool preap_expected = (word == 0U) || (word == 1U) || (word == 2U) || (word == 3U) || (word == 6U) || (word == 7U) ||
+                                 (word == 8U) || (word == 10U) || (word == 14U) || (word == 18U) || (word == 19U);
     assert(tesla_preap_aol_param(static_cast<uint16_t>(word)) == preap_expected);
     auto preap = status();
     preap.safety_mode = 39U;
@@ -379,7 +380,7 @@ int main() {
     assert(aol_capable(legacy, HYUNDAI_LEGACY_AOL_PROFILE.mode, VEHICLE_REGISTRY) ==
            (word == 0xE902U || word == 0xE903U || word == 0xE912U || word == 0xE913U ||
             (scc_expected && ((word & 8U) == 0U))));
-    bool long_expected = false;
+    bool long_expected = word == 0x840CU || word == 0x840EU || word == 0x8C0CU || word == 0x8C0EU;
     for (const uint16_t gas : {0U, 1U, 2U}) {
       for (const uint16_t limits : {0U, 64U}) {
         for (const uint16_t lda : {0U, 2048U}) {
