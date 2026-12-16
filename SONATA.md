@@ -1128,3 +1128,71 @@ Not fixed, with the reason:
   checked from the logs, so the CAN braking request (comma's standard jerk limits) is unchanged.
 - Lane position: the steering follows the requested curvature closely; on route 27 in the rain the model's own path
   10 m ahead moved 23 cm (standard deviation).
+
+## Dec 16: route 29, checked against routes 20-28 (169 more segments)
+
+Fixed: the pulse in the last few feet of a stop. Under 1 m/s the soft stop eased its request toward the G90 hold table,
+down to -0.18 m/s^2 at 0.16 m/s. There the hybrid's creep torque can win. The device accelerometer shows the car going
+from -0.4 to +0.7 m/s^2 at 396.3-396.7 s (request -0.18 to -0.23) and from -0.4 to +0.24 to -0.37 m/s^2 at 546 s
+(request about -0.3). On route 26 the car crawled at 0.3 m/s for 2 s with -0.30 requested. Requests of -0.43 to
+-0.53 at 0.4-0.55 m/s braked cleanly on routes 26 and 29. While the wheels still roll, the soft stop now never eases
+below -0.45 (`ROLLING_HOLD_MIN`). It still never brakes harder than the planner asks, and once stopped the hold
+returns to the planner's at 1 m/s^3 as before. Replaying old and new code over all 8 routes (1.1M frames):
+- 5,610 frames change, all in the stopping state below 0.8 m/s.
+- None brakes harder than the planner, and none eases braking.
+- StopReq is identical in every frame.
+
+Checked and not changed, with the reasons:
+- **Lane wander.** The Sonata controller was active on all 8 routes, and replaying it reproduces the logged torque
+  (route 29: RMS 0.0031, 98.9% of frames within 0.01).
+  - Across 77 clean minutes, lane position wanders 0.14-0.22 m (std), mostly slowly (periods over 10 s).
+  - The car reaches the model's planned position 1 s ahead within 0.05-0.13 m with no bias. The model's own path
+    10 m ahead carries 72-108% of the car's offset.
+  - Steering tracking error explains only 3-13% of the lane-offset change over 2 s.
+  - A closed-loop simulation (stick-slip column, checked against held-out routes 20, 22 and 23) puts StarPilot's
+    controller within about 5% of the Sonata controller, and the sign of the difference changes between routes. That is
+    inside the simulator's own error.
+  - Lowering the friction threshold or removing the centre tapers helped route 29 but not the held-out routes.
+  - The column has stick-slip friction near centre: breakaway about 0.08 of max torque, plus a +0.054 bias.
+  - So the wander comes from the model's path, not the controller, and no controller change is supported.
+- **Takeoff from a stop.** The wheel-speed accel spike of 2-2.7 m/s^2 just after the car starts is a sensor artefact.
+  The wheel speeds read 0 until about 0.3 m/s, and the accelerometer shows a smooth 1.4-1.7 m/s^2 starting
+  0.3-0.4 s earlier. What remains is the planner's own request (0.8-2.0 m/s^2 over 19 takeoffs) when a lead pulls away (Experimental
+  mode allows up to 2.0). The StarPilot setting "Selected Acceleration Profile: Eco" caps it at 1.29-1.44 m/s^2
+  between 5 and 13 mph, and the cap reaches both the lead-following MPC and the cruise limit. That is a setting, not a
+  code change.
+- **SET at low speed jumps to 25 mph** (engaging at about 13 mph on route 29). This is upstream's 40 km/h initial floor. The
+  StarPilot setting "Low-Speed Cruise Start" (off on this drive) sets the current speed instead.
+- **Speed under the set speed.**
+  - Route 29 spent 106 s more than 2 mph under the set speed:
+    - 32 s following a lead inside the needed gap;
+    - 8 s behind a lead 40-60 m ahead (3.7-4.8 s), just inside Converge To Set Speed's 60 m distant-lead floor;
+    - the rest accelerating toward a new set speed, or slowing for stops and curves.
+  - Behind a slower lead the car cannot hold the set speed anyway; lowering the floor would only shorten the gap.
+  - Uphill, the car delivers what is requested. Delivered minus requested accel (median, request delayed by the
+    best-fitting 0-0.3 s lag):
+    - grades of 2-4%: -0.01 to -0.04 m/s^2 on 7 routes, +0.06 on route 28;
+    - grades over 4%: -0.01 to -0.04 on 6 routes, -0.14 on route 26 (16 s).
+  - The steady 1.5-2.5 mph shortfalls uphill with no lead (route 27 at 206-212 s, 293-298 s and 572-576 s, scan time
+    minus 23 s) come from Experimental Mode. The plan source is e2e: the driving model holds about 30 mph against a
+    32.6 mph set speed while the cruise plan would accelerate.
+  - Converge To Set Speed (on, Standard personality, boost strength 50%) is upstream's correction for this. By design
+    it starts only once the car is 0.75-1.0 m/s (1.7-2.2 mph) under the set speed. Its strength is the setting to
+    change, not besttest code.
+- **Downhill engagement after releasing the gas.** For 0.8-1.8 s the car over-delivers by about 0.3 x g sin(grade)
+  (12 downhill engagements; median overshoot +0.47 m/s^2 downhill against +0.19 on flat road). It is not changed: it
+  follows only the driver's own gas release, and a fixed grade correction could not be verified from logs.
+- **AEB/FCW with openpilot longitudinal.**
+  - When alpha long is on, the front radar (0x7D0) is silenced at startup with UDS CommunicationControl 0x28; route 29
+    shows this at 8.29 s.
+  - With it go SCC11/12/13/14, FCA11, FCA12 and FRT_RADAR11, and with them factory AEB and FCW. openpilot sends FCA
+    "disabled".
+  - The corner radars (blind spot, rear cross traffic) keep working.
+  - The radar shares bus 0 with the ESC, so its messages cannot be rerouted through the harness. UDS cannot silence
+    only some of its messages, and copying an AEB request would need the panda's AEB blocks loosened. So there is no
+    software-only way.
+  - Ways to keep AEB:
+    - stock SCC (alpha long off);
+    - a harness that puts the radar on the camera side, using the existing CAMERA_SCC path, which tightens the panda
+      tx list;
+    - an ESCC-style interceptor board.
