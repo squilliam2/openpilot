@@ -1,13 +1,12 @@
 """Dec 5 fixes, from the owner's Dec 4 drives (SONATA.md, "Dec 5"). The owner's ask: lane changes and turns start
-exactly as with the StarPilot controller; the Sonata controller only steers them.
+as with StarPilot, except for driver-confirmed left turns following the December 16 review.
 
 1. Lane changes never started with the Sonata controller. modeld (20 Hz) gated them on SubMaster.all_checks() for
    carState/carControl, whose frequency check expects 100 Hz and can never pass there; and the near-field free-lane
    check it also required passed on 0-5 % of frames. modeld, DesireHelper and the free-lane check are StarPilot's again.
 2. The controller fought the driver in turns, asking for up to full torque against them. It now yields torque that
    pushes against a pressing driver below 20 mph (none from 30 mph).
-3. Turns: the Sonata-only start rule (model forecast or a driver-started turn, Dec 2-4) is gone; with Automatic Turn
-   Initiation on, the signal starts the turn below 20 mph exactly as StarPilot does on every other car.
+3. Lane changes and right turns stay as before. The Sonata requires driver initiation for the extra left-turn cue.
 4. A 0.16 s EPS dropout while the driver was turning the car chimed (StarPilot's Always On Lateral raises the alert on
    Hyundai even while the driver steers). The banner stays; the chime only sounds when the driver is not steering.
 """
@@ -205,9 +204,10 @@ def _drive(intent, schedule):
     for _ in range(round(seconds / .05)):
       now += 50_000_000
       cs = SimpleNamespace(canValid=True, canTimeout=False, gearShifter="drive", vEgo=mph * MPH, standstill=mph == 0,
+                           brakePressed=False, steerFaultTemporary=False, steerFaultPermanent=False,
                            leftBlinker=left, rightBlinker=right, leftBlindspot=False, rightBlindspot=False,
                            steeringPressed=abs(torque) >= 150, steeringTorque=torque, steeringAngleDeg=0.)
-      data = dict(carState=cs, carControl=SimpleNamespace(latActive=True),
+      data = dict(carState=cs, carControl=SimpleNamespace(latActive=True, currentCurvature=-.01 if torque > 0 else 0.),
                   deviceState=SimpleNamespace(started=True, startedMonoTime=1),
                   longitudinalPlan=SimpleNamespace(shouldStop=False, modelMonoTime=now))
       sm = type("SM", (dict,), {})(data)
@@ -227,17 +227,24 @@ DRIVES = {
 
 
 @pytest.mark.parametrize("drive", DRIVES)
-def test_sonata_turns_start_exactly_as_on_any_starpilot_car(tmp_path, drive):
+def test_only_the_extra_left_turn_cue_changes(tmp_path, drive):
   sonata = interfaces[CAR.HYUNDAI_SONATA_HYBRID].get_non_essential_params(CAR.HYUNDAI_SONATA_HYBRID)
   other = interfaces[TOYOTA.TOYOTA_COROLLA_TSS2].get_non_essential_params(TOYOTA.TOYOTA_COROLLA_TSS2)
-  assert _drive(_intent(tmp_path / "s", sonata), DRIVES[drive]) == _drive(_intent(tmp_path / "o", other), DRIVES[drive])
+  ours = _drive(_intent(tmp_path / "s", sonata), DRIVES[drive])
+  theirs = _drive(_intent(tmp_path / "o", other), DRIVES[drive])
+  assert [d for d in ours if d == log.Desire.turnRight] == [d for d in theirs if d == log.Desire.turnRight]
+  if drive == "left turn at 12 mph":
+    assert ours[80] == log.Desire.turnLeft and ours.count(log.Desire.turnLeft) == 1
+    assert theirs[22] == log.Desire.turnLeft
+  else:
+    assert ours == [log.Desire.none if d == log.Desire.turnLeft else d for d in theirs]
 
 
-def test_the_signal_starts_a_slow_turn_at_once(tmp_path):
+def test_signal_alone_does_not_start_a_sonata_left_turn(tmp_path):
   sonata = interfaces[CAR.HYUNDAI_SONATA_HYBRID].get_non_essential_params(CAR.HYUNDAI_SONATA_HYBRID)
   out = _drive(_intent(tmp_path, sonata), [(1, 12, False, False, 0), (2, 12, True, False, 0)])
   assert set(out[:20]) == {log.Desire.none}
-  assert set(out[22:]) == {log.Desire.turnLeft}  # within 0.1 s of the signal, no wheel input needed
+  assert set(out[20:]) == {log.Desire.none}
 
 
 # 4. The steering-unavailable chime ------------------------------------------------------------------------------

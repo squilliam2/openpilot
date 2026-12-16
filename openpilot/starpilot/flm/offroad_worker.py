@@ -411,6 +411,9 @@ def observed_profile_reports(assessment, root, current, scope, params, *, select
     runs = group.get('tracking_center_runs')
     if not runs or scope.controller_mode != 'sonata':
       continue
+    if 'tracking_center_scope' in group and (
+        group['tracking_center_scope'] != scope.key() or dict(group['tracking_center_values']) != current):
+      continue
     reader = StableRouteSelector(assessment, root, current, scope, permitted=permitted)
     reader.spans, reader.contexts = {}, {}
     reader.include_observations(group['original_tracking_context_sha256'], [w for run in runs for w in run])

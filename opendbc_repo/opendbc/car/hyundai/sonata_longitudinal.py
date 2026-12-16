@@ -74,6 +74,10 @@ LASH_RISE = 0.5  # m/s^3
 LASH_MIN_SPEED = 1.0
 # A rolling soft stop never eases below this (route 29: creep torque won at the G90 table's lightest values).
 ROLLING_HOLD_MIN = -0.45
+# Bound the positive rise after the lash band and on moving lead departures.
+# Ramp less aggressively near walking speed. Preserve the existing hill launch.
+LAUNCH_RISE = .35  # m/s^3
+HANDOVER_RISE = 1.0  # m/s^3
 
 
 def eligible(cp):
@@ -98,6 +102,9 @@ class SonataSoftStop:
     self.firm = False
     self.stopped_frames = 0
     self.crawl_frames = 0
+    self.crawl_reference = None
+    self.no_progress_frames = 0
+    self.hold_requested = False
     self.entry_floor = None
 
   def update(self, accel: float, speed: float, standstill: bool, state, active: bool, *,
@@ -109,6 +116,17 @@ class SonataSoftStop:
       moving = active and state == LongCtrlState.pid and not standstill
       if moving and speed >= LASH_MIN_SPEED and accel > self.output and self.output < LASH_HIGH:
         accel = min(accel, max(self.output, LASH_LOW) + LASH_RISE * DT_CTRL)
+      # Route 29/4: the first enabled frame can still report 'off' while carrying
+      # the next positive target. Do not transmit it or seed the ramp with it.
+      if active and state == LongCtrlState.off and not standstill and speed > .1 and accel > 0.0:
+        accel = 0.0
+      # The ordinary crossover can finish with a backlog, then jump to the
+      # target in one tick. Limit only growing, positive demand once rolling.
+      if (moving and speed > 0. and measured_accel is not None and math.isfinite(measured_accel) and
+          pitch is not None and math.isfinite(pitch) and pitch < GRADE_HOLD_PITCH and
+          accel > max(0.0, self.output)):
+        rise = LAUNCH_RISE + (HANDOVER_RISE - LAUNCH_RISE) * min(1., speed / 6.)
+        accel = min(accel, max(0.0, self.output) + rise * DT_CTRL)
       self.pid_entry = accel if moving and slowing else None
       self.pid_last = accel if moving else None
       self.handoff = None
@@ -138,7 +156,17 @@ class SonataSoftStop:
         self.handoff = None
     self.stopped = self.stopped or standstill
     self.stopped_frames = self.stopped_frames + 1 if self.stopped else 0
-    self.crawl_frames = self.crawl_frames + 1 if abs(speed) < CRAWL_SPEED else 0
+    # Route 29/6 crossed the crawl boundary again before standstill. Do not
+    # let a speed rebound restart the timeout or withdraw an asserted hold.
+    if abs(speed) < CRAWL_SPEED or self.crawl_frames:
+      self.crawl_frames += 1
+    if not self.stopped and (abs(speed) <= .5 or self.crawl_reference is not None):
+      if self.crawl_reference is None or abs(speed) <= self.crawl_reference - .025:
+        self.crawl_reference = abs(speed)
+        self.no_progress_frames = 0
+      self.no_progress_frames += 1
+      if (abs(speed) >= self.crawl_reference + .05 or self.no_progress_frames >= round(.35 / DT_CTRL)) and accel <= -.5:
+        self.hold_requested = True
     # LongControl's ordinary hold ramp can overshoot stopAccel by one 100 Hz step.
     # Stronger requests are not part of that ramp. Keep them intact, including
     # while the hold is building or the car has started to roll again.
@@ -182,5 +210,6 @@ class SonataSoftStop:
     # the factory stop. A rolling soft stop hands over only once the wheels stand still,
     # and at once on a grade.
     delay = 1 if self.grade else STOP_REQUEST_DELAY_FRAMES
-    return (self.firm or not self.rolled or self.stopped_frames >= delay or
-            self.crawl_frames >= STOP_REQUEST_CRAWL_FRAMES)
+    self.hold_requested |= (self.firm or not self.rolled or self.stopped_frames >= delay or
+                            self.crawl_frames >= STOP_REQUEST_CRAWL_FRAMES)
+    return self.hold_requested

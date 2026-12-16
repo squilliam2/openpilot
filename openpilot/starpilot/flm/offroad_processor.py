@@ -327,12 +327,13 @@ class RecordedInputs:
   counts: dict
   quality_stops: list
   observed_sources: dict = field(default_factory=dict)
+  center_sources: dict = field(default_factory=dict)
 
 
 def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segments=False, on_progress=None):
   from openpilot.starpilot.flm.offroad_control_metadata import read_control_metadata as read_control
 
-  # calibrated: None until the log reports a calibration status, then the latest liveCalibration status.
+  # None until the recording reports a calibration state, including legacy logs.
   state = {'cp': None, 'cp_sha': None, 'context': None, 'calibrated': None}
   windows = {}
   stable_windows = {}
@@ -341,6 +342,7 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
   raw_windows = {}
   context_metadata = {}
   observed = {}
+  center_sources = {}
   counts = {
     'recorded_lateral_request_rows': 0,
     'active_lateral_request_rows': 0,
@@ -434,9 +436,9 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
           if len(quality_stops) >= 8:
             raise ValueError('Route quality marker bound')
           quality_stops.append({'original_ns': int(event.logMonoTime), 'reason': reason})
-      elif kind == 'liveCalibration':
+      elif kind in ('extrinsicsCalibration', 'liveCalibration'):
         try:
-          state['calibrated'] = str(event.liveCalibration.calStatus) == 'calibrated'
+          state['calibrated'] = bool(event.valid and str(getattr(event, kind).calStatus) == 'calibrated')
         except (AttributeError, TypeError, ValueError):
           state['calibrated'] = False
       elif kind == 'controlsState':
@@ -479,9 +481,11 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
       for points in groups:
         raw = whole_windows(tuple(points))
         raw_windows.setdefault(key, []).extend(raw)
-        from openpilot.starpilot.flm.offroad_observed import observed_sources
+        from openpilot.starpilot.flm.offroad_observed import observed_sources, sonata_center_sources
 
         observed.setdefault(key, []).extend(observed_sources(raw, timeline, metadata_for))
+        if raw and str(state['cp'].carFingerprint) == 'HYUNDAI_SONATA_HYBRID':
+          center_sources.update(sonata_center_sources(raw, timeline, metadata_for))
         for metadata, window, stamps in baseline_windows(tuple(points), timeline, metadata_for):
           context = hashlib.sha256(repr(metadata).encode()).hexdigest()
           context_metadata[context] = metadata
@@ -546,7 +550,7 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
   receipt = (walk_completed_route if walker is None else walker)(root, route, permitted=permitted, consume=consume, **progress)
   counts['original_segments_reviewed'] = len(getattr(receipt, 'decoded_segments', receipt.segments))
   counts['original_segments_available'] = len(receipt.segments)
-  return RecordedInputs(receipt, state, windows, stable_windows, baseline_tracking, bookends, raw_windows, context_metadata, counts, quality_stops, observed)
+  return RecordedInputs(receipt, state, windows, stable_windows, baseline_tracking, bookends, raw_windows, context_metadata, counts, quality_stops, observed, center_sources)
 
 
 def collect_latest_steering_inputs(params, root, *, permitted, selected_route=None, on_progress=None):
@@ -799,13 +803,25 @@ def _assess_inputs(route, collected, previous, *, permitted, sources=None, route
       continue
     # Without a controller envelope these spans can only describe observed response.
     runs = ()
+    center_setup = {}
     if (str(state['cp'].carFingerprint) == 'HYUNDAI_SONATA_HYBRID' and values[0].domain == 'lateral_acceleration'
-        and not counts.get('original_control_metadata_rows') and not counts.get('invalid_control_metadata')
+        and not counts.get('invalid_control_metadata')
         and counts.get('omitted_control_metadata') and not quality_stops):
-      runs = observed_center_runs(values)
+      if not counts.get('original_control_metadata_rows'):
+        runs = observed_center_runs(values)
+      elif not reports and not collected.observed_sources.get(key):
+        # A changing live torque baseline can prevent even one fixed-baseline
+        # 2 s window. Only use this route's own verified, single-setup straights.
+        available = [w for w in values if w.identity in collected.center_sources]
+        if available:
+          setup = collected.center_sources[available[0].identity]
+          if all(collected.center_sources[w.identity] == setup for w in available):
+            runs = observed_center_runs(available)
+            center_setup = {'tracking_center_scope': setup['route_scope'], 'tracking_center_values': setup['route_values']}
     diagnostic.append(
       {
         'original_tracking_context_sha256': key,
+        **(center_setup if runs else {}),
         **({'tracking_center_runs': [
           [{'identity': w.identity, 'route': w.points[0].route, 'segment': w.points[0].segment,
             'start_ns': w.points[0].mono_ns, 'end_ns': w.points[-1].mono_ns} for w in run] for run in runs

@@ -503,7 +503,9 @@ class EnhancedStop:
     current_range = frame.vision_distance_m
     if self.light_release_ns and (self.forcing or now - self.light_release_ns > SIGN_REACQUIRE_NS):
       self.light_release_ns = 0
-    reacquire = bool(self.light_release_ns) and not self.forcing
+    # The upstream departing-lead exception applies to ordinary sign acquisition.
+    # Never use it to revive a previously released stop behind a tracked vehicle.
+    reacquire = bool(self.light_release_ns) and not (self.forcing or frame.lead_present or frame.tracking_lead)
     sign_path = (frame.sign and permitted and speed < SIGN_MAX_SPEED_MPS and
                  (horizon < SIGN_MODEL_AGREE_M or (self.forcing or reacquire) and plausible))
     line_blocked = (self.queue_line is not None and frame.lead_present and

@@ -83,6 +83,44 @@ def test_a_wandering_straight_is_mostly_gentle_one_sided_windows():
   assert all(near_straight(w) for w in windows)
 
 
+def test_sonata_live_estimates_can_move_but_the_controller_tune_and_freshness_must_hold():
+  from openpilot.starpilot.flm.offroad_observed import sonata_center_sources
+
+  windows, _ = straight(3, 12)
+  tune = tuple(values(0.02).items())
+  timeline = []
+  for window in windows:
+    for i, point in enumerate(window.points):
+      stamp = point.mono_ns
+      factor = 2.9 + i / 5000
+      row = SimpleNamespace(control_ns=stamp, state_ns=stamp, source_receipt_ns=stamp, native_required=False,
+                            enabled=True, active=True, valid=True, manual=False, override=False, fault=False,
+                            saturated=False, limited=i % 9 == 0, controller_mode='sonata',
+                            baseline=(1., factor, i / 10000, 0.1, 0., -factor, factor, 3.),
+                            route_applied_coordinates=tune)
+      timeline.append((stamp, row if i % 4 else None))
+
+  def metadata(row, domain):
+    return dict(domain=domain, baseline_values=row.baseline, route_scope=scope().key(), route_revision=REVISION,
+                route_values=row.route_applied_coordinates)
+
+  def accepted():
+    return sonata_center_sources(windows, timeline, metadata)
+
+  result = accepted()
+  assert len(result) == len(windows) and all(setup == result[windows[0].identity] for setup in result.values())
+  timeline[1][1].baseline = (1., 3., 0., 0.1, 0., -3., 3., 4.)  # changed PID
+  timeline[201][1].controller_mode = 'starpilot'
+  timeline[401][1].route_applied_coordinates = tuple(values(0.05).items())
+  timeline[601][1].override = True
+  for _, row in timeline[850:875]:
+    if row:
+      row.limited = True
+  for i in range(1050, 1075):
+    timeline[i] = timeline[i][0], None
+  assert accepted() == {}
+
+
 def test_straights_keep_whole_runs_and_the_existing_selection_unchanged():
   windows = straight(3, 60)[0] + straight(7, 40)[0] + straight(9, 8)[0]  # 30, 20 and 4 adjacent windows
   old = old_selection(windows)
@@ -182,6 +220,11 @@ def test_no_envelope_straights_supply_only_manual_review(monkeypatch):
   findings = recorded_recommendations(assessment, values(), {'observed_profile_reports': reports})
   assert findings and all(f['reason'] == TRACKING_ONLY for f in findings)
   assert not observed_profile_reports(assessment, '.', values(), scope(), None, selector=reader, raw_observed=[], permitted=lambda: True)
+  sonata = replace(scope(), controller_mode='sonata')
+  diagnostic.update(tracking_center_scope=sonata.key(), tracking_center_values=tuple(values().items()))
+  assert observed_profile_reports(assessment, '.', values(), sonata, None, selector=reader, raw_observed=[], permitted=lambda: True)
+  for tune, owner in ((values(0.1), sonata), (values(), replace(sonata, controller_revision='different'))):
+    assert not observed_profile_reports(assessment, '.', tune, owner, None, selector=reader, raw_observed=[], permitted=lambda: True)
 
 
 @pytest.mark.parametrize('gain', (0.6, 1.0))

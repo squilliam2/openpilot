@@ -20,6 +20,8 @@ RETAIN = frozenset(
     'carState',
     'carControl',
     'carOutput',
+    'extrinsicsCalibration',
+    'liveCalibration',
     'controlsState',
     'starpilotLateralState',
     'starpilotCarState',

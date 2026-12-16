@@ -8,7 +8,7 @@ from openpilot.starpilot.flm.offroad_evidence import RoutePoint
 from openpilot.starpilot.flm.offroad_route import RouteReceipt
 
 
-def collect(calibration_by_segment, samples=(600, 600)):
+def collect(calibration_by_segment, samples=(600, 600), *, service='liveCalibration', valid=True):
   route = {'routeId': 'calibration-fixture'}
   receipt = RouteReceipt(route['routeId'], 'd' * 64, (), 'a' * 64, 1, 2, 3, ())
   cp = structs.CarParams.new_message().as_reader()
@@ -41,7 +41,9 @@ def collect(calibration_by_segment, samples=(600, 600)):
         if callable(status):
           status = status(i)
         if status is not None and i % 25 == 0:
-          events.append(event('liveCalibration', stamp, SimpleNamespace(calStatus=status)))
+          row = event(service, stamp, SimpleNamespace(calStatus=status))
+          row.valid = valid
+          events.append(row)
         events.extend((event('starpilotLateralState', stamp, metadata), event('controlsState', stamp, lateral)))
       consume(segment, events)
     return receipt
@@ -69,6 +71,17 @@ def test_fresh_install_calibration_produces_no_evidence():
   inputs = collect(('uncalibrated', 'uncalibrated'))
   assert windows(inputs) == []
   assert inputs.counts['uncalibrated_tracking_rows'] == 1200
+
+
+def test_actual_logged_calibration_is_retained_and_excludes_recalibration_and_invalid_status():
+  from openpilot.starpilot.flm.offroad_route import RETAIN
+
+  assert {'extrinsicsCalibration', 'liveCalibration'} <= RETAIN
+  inputs = collect(('recalibrating', 'calibrated'), service='extrinsicsCalibration')
+  assert windows(inputs) and {w.points[0].segment for w in windows(inputs)} == {1}
+  assert inputs.counts['uncalibrated_tracking_rows'] == 600
+  invalid = collect(('calibrated', 'calibrated'), service='extrinsicsCalibration', valid=False)
+  assert windows(invalid) == []
 
 
 def test_only_calibrated_part_of_a_drive_is_used_and_windows_never_span_the_gap():
