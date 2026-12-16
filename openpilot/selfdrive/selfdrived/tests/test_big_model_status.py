@@ -3,14 +3,11 @@ import unittest
 from unittest.mock import Mock, patch
 from types import SimpleNamespace
 
-from openpilot.cereal import log, messaging
-from opendbc.car.structs import car
+from openpilot.cereal import messaging
 from jetlink.openpilot.hooks import Hooks
 from openpilot.common.realtime import DT_CTRL
 from openpilot.selfdrive.selfdrived.events import Events, ET, EventName
-from openpilot.selfdrive.selfdrived.helpers import (JETLINK_ABSENT_AFTER_S, JETLINK_ABSENT_ALERT, JETLINK_ABSENT_SHOW_S, jetlink_absent_alert,
-                                                    jetlink_in_control, jetlink_lost_alert, update_jetlink_absent,
-                                                    update_jetlink_swaps)
+from openpilot.selfdrive.selfdrived.helpers import jetlink_in_control, update_jetlink_swaps
 from openpilot.selfdrive.selfdrived.selfdrived import SelfdriveD
 from openpilot.starpilot.aol.runtime import AxisDecision
 from openpilot.starpilot.models import jetlink_adapter
@@ -232,98 +229,6 @@ def jetlink_drive(chestnut=None, intent=None, axes=None):
 def no_record(drive):
   """modeld's runtime record unreadable or stale: the tracker's own read of it finds none."""
   drive.jetlink_hooks.runtime = lambda: None
-
-
-class TestJetlinkAbsent(unittest.TestCase):
-  """Jetlink on and the big model never joined: one notice, so a whole drive on the small model is not silent."""
-  def run_ticks(self, drive, seconds, state, big=False, engaged=True, visible=True):
-    # visible: the alert manager really puts the offered notice on screen (nothing outranks it, warnings shown)
-    drive.enabled = drive.active = engaged
-    drive.sm['modelV2'].big = big
-    drive.jetlink_hooks.runtime = (lambda: None) if state is None else (lambda: SimpleNamespace(state=state, active=big))
-    shown = []
-    for _ in range(round(seconds / DT_CTRL)):
-      control = jetlink_in_control(drive)
-      update_jetlink_swaps(drive, control)
-      shown.append(update_jetlink_absent(drive, control))
-      drive.AM = SimpleNamespace(current_alert=SimpleNamespace(alert_type=JETLINK_ABSENT_ALERT if shown[-1] and visible else 'other'))
-    return shown
-
-  def test_time_hidden_behind_another_alert_does_not_use_up_the_notice(self):
-    drive = jetlink_drive()
-    hidden = self.run_ticks(drive, JETLINK_ABSENT_AFTER_S + 30., 'retrying', visible=False)
-    self.assertTrue(all(hidden[round((JETLINK_ABSENT_AFTER_S + 1.) / DT_CTRL):]))  # still offered, never displayed
-    shown = self.run_ticks(drive, 20., 'retrying')
-    self.assertAlmostEqual(sum(shown) * DT_CTRL, JETLINK_ABSENT_SHOW_S, delta=.1)
-    self.assertFalse(any(self.run_ticks(drive, 30., 'retrying')))
-
-  def test_notice_cannot_displace_a_driving_alert_or_silence_the_departure_chime(self):
-    from openpilot.selfdrive.selfdrived.alertmanager import AlertManager
-    from openpilot.selfdrive.selfdrived.events import EVENTS, Alert, Priority
-    from openpilot.starpilot.audio.departure_alert import ALERT_TYPES, protect_safety_alerts
-    absent = jetlink_absent_alert()
-    self.assertLess(absent.priority, Priority.LOW)
-    self.assertEqual(absent.audible_alert, log.SelfdriveState.AudibleAlert.none)
-    for kinds in EVENTS.values():
-      for kind in kinds.values():
-        if isinstance(kind, Alert) and kind.alert_text_1.upper().startswith('TAKE CONTROL'):
-          self.assertGreater(kind.priority, absent.priority)
-    departure = jetlink_absent_alert()
-    departure.alert_type = next(iter(ALERT_TYPES))
-    self.assertEqual(protect_safety_alerts([departure, absent]), [departure, absent])
-    # an older same-frame driving alert at the lowest driving priority still wins the screen
-    manager, driving = AlertManager(), jetlink_absent_alert()
-    driving.alert_type, driving.priority = 'steerSaturated/warning', Priority.LOW
-    manager.add_many(0, [driving])
-    for now in range(1, 30):
-      manager.add_many(now, [driving, absent])
-      manager.process_alerts(now, set())
-      self.assertEqual(manager.current_alert.alert_type, 'steerSaturated/warning')
-
-  def test_never_joined_shows_once_after_the_wait(self):
-    for state in ('joining', 'retrying', 'unavailable'):
-      drive = jetlink_drive()
-      shown = self.run_ticks(drive, JETLINK_ABSENT_AFTER_S + JETLINK_ABSENT_SHOW_S + 60., state)
-      first = shown.index(True)
-      self.assertAlmostEqual(first * DT_CTRL, JETLINK_ABSENT_AFTER_S, delta=.5)
-      self.assertAlmostEqual(sum(shown) * DT_CTRL, JETLINK_ABSENT_SHOW_S, delta=.1)
-      self.assertFalse(any(shown[first + round((JETLINK_ABSENT_SHOW_S + 1.) / DT_CTRL):]))  # once, not again
-      self.assertFalse(any(self.run_ticks(drive, 5., state, engaged=False)))
-      self.assertFalse(any(self.run_ticks(drive, 30., state)))  # nor after re-engaging
-
-  def test_silent_when_the_link_is_off_or_the_big_model_drives(self):
-    for state, big in ((None, False), ('running', True), ('ready', False)):
-      drive = jetlink_drive()
-      self.assertFalse(any(self.run_ticks(drive, JETLINK_ABSENT_AFTER_S + 20., state, big)), (state, big))
-
-  def test_only_time_in_control_counts(self):
-    drive = jetlink_drive()
-    self.assertFalse(any(self.run_ticks(drive, JETLINK_ABSENT_AFTER_S + 30., 'retrying', engaged=False)))
-    shown = self.run_ticks(drive, JETLINK_ABSENT_AFTER_S + 1., 'retrying')
-    self.assertAlmostEqual(shown.index(True) * DT_CTRL, JETLINK_ABSENT_AFTER_S, delta=.5)
-
-  def test_a_join_before_the_wait_cancels_it_for_the_drive(self):
-    drive = jetlink_drive()
-    self.assertFalse(any(self.run_ticks(drive, JETLINK_ABSENT_AFTER_S - 5., 'joining')))
-    self.assertFalse(any(self.run_ticks(drive, 10., 'running', True)))
-    # the big model leaves later: that is the existing "Big Model Lost" alert's case, not this one
-    self.assertFalse(any(self.run_ticks(drive, JETLINK_ABSENT_AFTER_S + 30., 'retrying')))
-
-  def test_notice_is_informational_and_never_outranks_a_lost_link(self):
-    absent, lost = jetlink_absent_alert(), jetlink_lost_alert()
-    self.assertEqual((absent.alert_text_1, absent.alert_text_2), ("Big Model Not Connected", "Using small model"))
-    self.assertEqual(absent.alert_status, log.SelfdriveState.AlertStatus.normal)
-    self.assertEqual(absent.visual_alert, car.CarControl.HUDControl.VisualAlert.none)
-    self.assertLess(absent.priority, lost.priority)
-    self.assertNotEqual(absent.alert_type, lost.alert_type)
-
-  def test_notice_changes_no_event_and_no_engagement_state(self):
-    drive = jetlink_drive()
-    self.run_ticks(drive, JETLINK_ABSENT_AFTER_S + 1., 'retrying')
-    self.assertTrue(drive.jetlink_absent)
-    self.assertEqual(list(drive.events.names), [])
-    self.assertTrue(drive.enabled and drive.active)
-    self.assertFalse(drive.jetlink_link_lost or drive.jetlink_settling)
 
 
 class TestJetlinkSwaps(unittest.TestCase):

@@ -1322,7 +1322,7 @@ by the data.
 - What differs is which model drove. Jetlink (iPhone) was on for every fork drive, but the phone's big model drove
   on only two of nine: route 21 (72% of frames) and route 23 (87%). On routes 0a, 0e, 22 and 26-29 it never joined
   ("no phone dialed in"; on route 22 "the model index does not know" the phone's model), so the comma's small
-  model drove the whole way with nothing on the screen saying so.
+  model drove the whole way. The owner confirms this is by choice: the phone is only connected occasionally.
 - Side-to-side movement against the nearest lane line or road edge (20 s windows, 0.03-1 Hz):
 
   | Speed | StarPilot (Nov) | Fork, phone's big model | Fork, small model |
@@ -1335,11 +1335,9 @@ by the data.
   worse (p < 0.0001 at 18-30 mph), and the model's own steering request is twice as busy there.
 - The StarPilot drives in November used an older small model (`spz_polaris_vega2`) that is no longer in the
   catalog; the current default is `ch3`. Model and Jetlink code on besttest are identical to StarPilot's.
-- Change made: when Jetlink is on and the big model has still not joined after 45 s in control, the road screen
-  shows "Big Model Not Connected / Using small model" for 6 s, once per drive (`update_jetlink_absent` in
-  `selfdrived/helpers.py`). It is silent and has the lowest alert priority, so it cannot replace "Take Control",
-  a driver-monitoring prompt or a lane-change prompt, and it does not stand down the lead-departure chime. Time
-  hidden behind another alert does not use it up. It changes no engagement state.
+- No change shipped for this. A "Big Model Not Connected" road-screen notice was built and then removed again
+  the same day (the owner knows which model is driving), so `selfdrived` is as it was. The wander on the small
+  model is still open.
 
 ### Pre-push review of this change and of the StarPilot 35008390bd merge
 - Upstream 3d45f7247f ("Follow the model through zero-offset Enhanced Stops") leaves the last metres of a light
@@ -1347,8 +1345,6 @@ by the data.
   not know about besttest's pending STOP sign: a stop kept for a sign awaiting its second sample would have been
   dropped. The condition now excludes `sign_pending` (`test_pending_sign_is_not_handed_to_the_model`, which fails
   without the fix).
-- The notice was first built at the lowest driving-alert priority with a chime; it could have covered an older
-  "Take Control" and silenced the departure chime. Fixed as described above.
 - The first version of the set-speed tune also lowered the gap at which a deeper model coast is overridden. That is
   back at the stock value.
 
