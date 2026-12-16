@@ -5,7 +5,8 @@ from opendbc.can import CANParser
 from opendbc.car import Bus, gen_empty_fingerprint, structs
 from opendbc.car.hyundai.interface import CarInterface
 from opendbc.car.hyundai.sonata_longitudinal import (CRAWL_SPEED, ENTRY_HOLD_SPEED, ENTRY_MIN_BRAKE, LASH_HIGH, LASH_LOW, LASH_RISE,
-                                                     LAUNCH_ACCEL, LAUNCH_RISE, LAUNCH_SPEED, LAUNCH_STEP, SonataLaunch,
+                                                     LAUNCH_ACCEL, LAUNCH_CREEP_END, LAUNCH_RISE, LAUNCH_SPEED, LAUNCH_STALL_ACCEL,
+                                                     LAUNCH_STALL_MIN_ACCEL, LAUNCH_STALL_SECONDS, LAUNCH_STEP, SonataLaunch,
                                                      ROLLING_HOLD_MIN,
                                                      STOP_REQUEST_CRAWL_FRAMES, STOP_REQUEST_DELAY_FRAMES,
                                                      SonataSoftStop, LongCtrlState)
@@ -255,7 +256,8 @@ def test_classic_can_sends_the_soft_request_and_panda_accepts_every_frame():
       assert parser.vl["SCC12"]["StopReq"] == (1 if 100 + STOP_REQUEST_DELAY_FRAMES <= frame < 160 else 0), frame
     sent.append((ci.CS.out.vEgo, actuators.accel))
   assert min(accel for speed, accel in sent if 0.0 < speed < 0.5) >= -0.51
-  assert sent[-1][1] == pytest.approx(0.5)
+  # a positive request at rest is bounded by the launch ceiling until the car has had time to move, then released
+  assert 0.0 < sent[-1][1] <= 0.5
 
 
 def stop_requests(rows, steps=10):
@@ -524,29 +526,95 @@ def test_rolling_floor_does_not_change_the_hold_after_the_wheels_stop():
 ROUTE_29_LAUNCH = [0.37, 0.71, 1.32, 1.58, 1.78, 1.83, 1.80, 1.71, 1.65, 1.61, 1.57, 1.46, 1.32, 1.24]
 
 
-def launch(requests, speed0=0.0, state=LongCtrlState.pid, frames_per_row=50):
-  """The limiter on a request profile, with the car following what it is sent (as the route 29 car did)."""
-  policy, speed, sent = SonataLaunch(), speed0, []
+def hybrid_accel(request, speed, moving_s):
+  """What the car does with a positive request: measured on 13 no-pedal takeoffs, routes 00000021-00000029.
+  Electric creep adds to the request below 3 m/s; the car needs about 0.5 s before the wheels turn."""
+  if speed <= 0.0 and moving_s < 0.5:
+    return 0.0
+  # measured band centres: +0.81 at 0.3 m/s, +0.51 at 1.05, +0.09 at 2.25, none from 3
+  return request + float(np.interp(speed, (0.3, 1.05, 2.25, 3.0), (0.81, 0.51, 0.09, 0.0)))
+
+
+def launch(requests, speed0=0.0, state=LongCtrlState.pid, frames_per_row=50, limited=True, grade_accel=0.0):
+  """The limiter on a request profile driving the measured hybrid. Rows are (speed, request sent, actual accel)."""
+  policy, speed, sent, waited, actual = SonataLaunch(), speed0, [], 0.0, 0.0
   for a0, a1 in zip(requests, requests[1:] + requests[-1:], strict=True):
     for frame in range(frames_per_row):
-      out = policy.update(a0 + (a1 - a0) * frame / frames_per_row, speed, True, state)
-      sent.append((speed, out))
-      speed += out * 0.01
+      request = a0 + (a1 - a0) * frame / frames_per_row
+      out = policy.update(request, speed, True, state, actual) if limited else request
+      waited += 0.01 if out > 0.0 else 0.0
+      actual = hybrid_accel(out, speed, waited) + (grade_accel if speed > 0.0 or waited >= 0.5 else 0.0)
+      if speed <= 0.0:
+        actual = max(actual, 0.0)  # held by the brake or the kerb: it does not roll back in this model
+      sent.append((speed, out, actual))
+      speed = max(0.0, speed + actual * 0.01)
   return sent
 
 
 def test_route_29_launch_builds_gradually_and_stays_under_the_ceiling():
   sent = launch(ROUTE_29_LAUNCH)
-  accels = [accel for _, accel in sent]
-  for speed, accel in sent:
+  accels = [accel for _, accel, _ in sent]
+  for speed, accel, _ in sent:
     assert accel <= np.interp(speed, LAUNCH_SPEED, LAUNCH_ACCEL) + 1e-9
   # no step into the launch: after the first frame the request rises by at most LAUNCH_RISE
   assert max(b - a for a, b in zip(accels, accels[1:], strict=False)) <= LAUNCH_RISE * 0.01 + 1e-9
   assert accels[0] <= LAUNCH_STEP + LAUNCH_RISE * 0.01 + 1e-9
-  # the unlimited request put the car at 11.8 mph three seconds after it moved off; now about 8 mph
-  speed_3s = sent[349][0] * 2.237
-  assert 7.0 < speed_3s < 9.0
   assert max(accels) < 1.45
+
+
+def moved(sent):
+  return next(index for index, row in enumerate(sent) if row[0] > 0.0)
+
+
+def test_hybrid_model_reproduces_the_recorded_hard_launch():
+  # Unlimited, the measured car model gives what route 29 recorded: 1.4-2.7 m/s^2 in the first half second of
+  # motion and 9.5-12 mph three seconds after moving off.
+  sent = launch(ROUTE_29_LAUNCH, limited=False)
+  start = moved(sent)
+  assert 1.4 < max(actual for _, _, actual in sent[start:start + 50]) < 2.7
+  assert 9.5 < sent[start + 300][0] * 2.237 < 12.5
+
+
+def test_launch_cancels_the_electric_creep_surplus():
+  sent = launch(ROUTE_29_LAUNCH)
+  start = moved(sent)
+  actual = [row[2] for row in sent[start:start + 300]]
+  # what the car really does: no more than 1.3 m/s^2 anywhere in the launch (was 1.4-2.7 in the first half second)
+  assert max(actual) < 1.3
+  assert max(actual[:100]) < 1.3
+  assert min(actual[:100]) > 0.9  # and it does not bog: still a prompt takeoff
+  # about 8 mph three seconds after moving off (was 9.5-12)
+  assert 7.0 < sent[start + 300][0] * 2.237 < 9.0
+  # the car moves off no later than it did: the wait never depended on the size of the request
+  assert start == moved(launch(ROUTE_29_LAUNCH, limited=False))
+
+
+@pytest.mark.parametrize('grade_accel', [-0.5, -1.0, -1.6, -2.2])
+def test_a_car_that_is_not_pulling_away_gets_the_ceiling_back(grade_accel):
+  # A steep hill or a kerb eats the creep surplus: the low-speed ceiling must not hold the car back.
+  sent = launch([1.8] * 16, grade_accel=grade_accel)
+  unlimited = launch([1.8] * 16, grade_accel=grade_accel, limited=False)
+  assert sent[-1][0] > min(LAUNCH_CREEP_END, 0.5 * unlimited[-1][0]) and sent[-1][0] > 1.0
+  # from LAUNCH_STALL_SECONDS + 2 s on, the car pulls at the lesser of what an unlimited request would give
+  # and LAUNCH_STALL_MIN_ACCEL, until it leaves the creep range
+  for index in range(round((LAUNCH_STALL_SECONDS + 2.5) * 100), len(sent)):
+    speed, request, actual = sent[index]
+    if speed < LAUNCH_CREEP_END:
+      assert actual >= min(LAUNCH_STALL_MIN_ACCEL, unlimited[index][2]) - 0.05, (index, sent[index])
+    assert request <= LAUNCH_STALL_ACCEL + 1e-9 and request <= 1.8
+
+
+def test_the_stall_allowance_never_acts_on_a_normal_launch():
+  for requests in (ROUTE_29_LAUNCH, [1.8] * 16, [0.6] * 16):
+    policy_rows = launch(requests)
+    for speed, request, _ in policy_rows:
+      assert request <= np.interp(speed, LAUNCH_SPEED, LAUNCH_ACCEL) + 1e-9
+  # with no measurement at all the ceiling can only rise, never fall below the table
+  policy = SonataLaunch()
+  outs = [policy.update(1.8, 0.0, True, LongCtrlState.pid, float('nan')) for _ in range(500)]
+  assert outs[100] == pytest.approx(LAUNCH_ACCEL[0])
+  assert outs[-1] == pytest.approx(1.8)
+  assert all(b >= a for a, b in zip(outs, outs[1:], strict=False))
 
 
 def test_launch_never_raises_a_request_and_leaves_gentle_ones_alone():
@@ -637,6 +705,6 @@ def test_classic_can_sends_the_limited_launch_and_panda_accepts_every_frame():
       assert parser.vl["SCC12"]["aReqRaw"] == pytest.approx(actuators.accel, abs=0.011)
     sent.append((ci.CS.out.vEgo, actuators.accel))
   for speed, accel in sent[:200]:
-    assert 0.0 < accel <= np.interp(speed, LAUNCH_SPEED, LAUNCH_ACCEL) + 1e-6
-  assert sent[0][1] == pytest.approx(LAUNCH_STEP + LAUNCH_RISE * 0.01, abs=1e-6)
+    assert 0.0 < accel <= min(1.8, max(np.interp(speed, LAUNCH_SPEED, LAUNCH_ACCEL), LAUNCH_STALL_ACCEL if speed < LAUNCH_CREEP_END else 0.0)) + 1e-6
+  assert sent[0][1] == pytest.approx(min(LAUNCH_ACCEL[0], LAUNCH_STEP + LAUNCH_RISE * 0.01), abs=1e-6)
   assert all(accel == pytest.approx(-1.5) for _, accel in sent[200:])

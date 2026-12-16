@@ -906,7 +906,8 @@ def sonata():
   return params
 
 
-def hold_speed(params, start_gap, *, seconds=60., interruptions=False, model_accel=-.03, set_speed=14.75, change=None):
+def hold_speed(params, start_gap, *, seconds=60., interruptions=False, model_accel=-.03, set_speed=14.75, change=None,
+               yaw_rate=0.):
   """Closed loop on a clear road: the car follows the plan with a 0.4 s lag while the model is content to coast
   slightly under the set speed, as on routes 00000022-00000029. Returns (gap under set, plan, boost) per cycle."""
   owner, speed, accel, rows = Encouragement(), set_speed - start_gap, 0., []
@@ -914,9 +915,10 @@ def hold_speed(params, start_gap, *, seconds=60., interruptions=False, model_acc
     sm, now = frame(tick)
     sm['carState'].vEgo, sm['carState'].aEgo = speed, accel
     sm['modelV2'].velocity.x = [speed] * 33
-    sm['modelV2'].orientationRate.z = [0.] * 33
+    sm['modelV2'].orientationRate.z = [yaw_rate] * 33
     args = dict(now_ns=now, drive_id=1, dt=.05, target_speed=set_speed, model_accel=model_accel, mpc_accel=.8,
-                cruise_accel=.8, lateral_accel=0., blocked=interruptions and tick % 120 == 119, converge=True, uncapped=True)
+                cruise_accel=.8, lateral_accel=yaw_rate * speed, blocked=interruptions and tick % 120 == 119,
+                converge=True, uncapped=True)
     if change is not None:
       change(tick, sm, args)
     plan = owner.update(sm, params, **args)
@@ -927,7 +929,7 @@ def hold_speed(params, start_gap, *, seconds=60., interruptions=False, model_acc
 
 
 def test_sonata_tune_is_scoped_to_the_sonata_hybrid_with_convergence_on():
-  assert DEFAULT_TUNE == (MIN_STEADY_HESITATION_GAP, MIN_HESITATION_GAP, SETTLE_SECONDS, STEADY_TAPER_RANGE, 1.8, BOOST_RATE)
+  assert DEFAULT_TUNE == (MIN_STEADY_HESITATION_GAP, SETTLE_SECONDS, STEADY_TAPER_RANGE, BOOST_RATE)
   assert converge_tune(sonata(), True) is SONATA_HYBRID_TUNE
   assert converge_tune(sonata(), False) is DEFAULT_TUNE
   for factory, car in ((HondaInterface, HONDA.HONDA_CIVIC), (HyundaiInterface, HYUNDAI.HYUNDAI_IONIQ_6),
@@ -935,16 +937,20 @@ def test_sonata_tune_is_scoped_to_the_sonata_hybrid_with_convergence_on():
     assert converge_tune(factory.get_non_essential_params(car), True) is DEFAULT_TUNE
   assert converge_tune(object(), True) is DEFAULT_TUNE
   # earlier and firmer, never a larger boost: strength stays MAX_BOOST times the owner's Boost Strength
-  assert all(new < old for new, old in zip(SONATA_HYBRID_TUNE[:5], DEFAULT_TUNE[:5], strict=True))
+  assert all(new < old for new, old in zip(SONATA_HYBRID_TUNE[:3], DEFAULT_TUNE[:3], strict=True))
   assert SONATA_HYBRID_TUNE.rate > DEFAULT_TUNE.rate
-  assert SONATA_HYBRID_TUNE.steady_gap > .2 and SONATA_HYBRID_TUNE.gap > .2
+  assert SONATA_HYBRID_TUNE.steady_gap > .2
 
 
+# 18, 33, 60, 75 and 90 mph; a straight and a gentle curve (0.5 m/s^2). Under 10 mph no car is helped (existing rule).
+@pytest.mark.parametrize('set_speed', [8., 14.75, 26.8, 33.5, 40.2])
+@pytest.mark.parametrize('lateral', [0., .5])
 @pytest.mark.parametrize('start_gap', [.6, .9, 1.3, 1.8])
 @pytest.mark.parametrize('interruptions', [False, True])
-def test_sonata_holds_closer_to_the_set_speed_without_overshoot(start_gap, interruptions):
-  other = hold_speed(cp(), start_gap, interruptions=interruptions)
-  tuned = hold_speed(sonata(), start_gap, interruptions=interruptions)
+def test_sonata_holds_closer_to_the_set_speed_without_overshoot(start_gap, interruptions, lateral, set_speed):
+  yaw = lateral / set_speed
+  other = hold_speed(cp(), start_gap, interruptions=interruptions, set_speed=set_speed, yaw_rate=yaw)
+  tuned = hold_speed(sonata(), start_gap, interruptions=interruptions, set_speed=set_speed, yaw_rate=yaw)
   mean = lambda rows: sum(row[0] for row in rows) / len(rows)
   late = lambda rows: sum(row[0] for row in rows[-400:]) / 400
   # brief interruptions (one cycle every 6 s, as the logs show) cost every other car 1.4 mph; the Sonata about 0.7
@@ -961,6 +967,25 @@ def test_sonata_holds_closer_to_the_set_speed_without_overshoot(start_gap, inter
     inside = next(index for index, row in enumerate(tuned) if row[0] < .45)
     assert all(row[0] < .45 for row in tuned[inside:])
     assert all(abs(b[1] - a[1]) <= SONATA_HYBRID_TUNE.rate * .05 + 1e-9 for a, b in zip(tuned, tuned[1:], strict=False) if b[1] > a[1])
+
+
+# tight curve, sharp curve, the edge of the turning limit, and a forecast slowdown ahead: stock behaviour exactly
+@pytest.mark.parametrize('set_speed', [8., 14.75, 26.8, 40.2])
+@pytest.mark.parametrize('road', ['tight', 'sharp', 'limit', 'turn', 'slowing'])
+@pytest.mark.parametrize('start_gap', [.6, 1.3, 2.5])
+def test_sonata_in_tight_curves_turns_and_slowdowns_matches_every_other_car_exactly(start_gap, road, set_speed):
+  lateral = {'tight': 1.3, 'sharp': 1.9, 'limit': 1.99, 'turn': 2.6, 'slowing': 0.}[road]
+  def change(tick, sm, args):
+    speed = sm['carState'].vEgo
+    if road == 'slowing':
+      sm['modelV2'].velocity.x = [speed - min(i / 20, 1.) * 1.5 for i in range(33)]
+    # the curve keeps its lateral acceleration whatever the car's speed
+    sm['modelV2'].orientationRate.z = [lateral / speed] * 33
+    args['lateral_accel'] = lateral
+  runs = [hold_speed(params, start_gap, seconds=30., set_speed=set_speed, change=change) for params in (sonata(), cp())]
+  assert runs[0] == runs[1]
+  if road == 'turn':
+    assert all(row[2] == 0. for row in runs[0])
 
 
 def test_sonata_without_convergence_matches_every_other_car_exactly():

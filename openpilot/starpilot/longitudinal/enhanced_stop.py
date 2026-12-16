@@ -691,8 +691,9 @@ class EnhancedStop:
                              (self.distance + offset + tune.distance_bias_m) * .93))
     should_stop = self.stop_requested if tune.distance_control else bool(self.forcing and ceiling is not None and ceiling <= .5)
     if (should_stop and frame.follow_model_stop and self.from_light and not held and not frame.standstill and
-        not frame.sign and not self.sign_confirmed and self.queue_line is None):
+        not frame.sign and not frame.sign_pending and not self.sign_confirmed and self.queue_line is None):
       # A distance handoff must not replace the model's final approach with an early stop.
+      # Not while a STOP sign awaits its confirming sample: that stop is kept after the model's cue has gone.
       self.stop_requested = should_stop = False
       self.ceiling_out = ceiling = obstacle = None
     if tune.distance_handoff and should_stop and not frame.standstill:

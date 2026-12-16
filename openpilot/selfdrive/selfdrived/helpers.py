@@ -147,13 +147,16 @@ def update_jetlink_swaps(owner, in_control, state=None):
 # Jetlink on, in control this long, and the big model has not driven yet: say so once.
 JETLINK_ABSENT_AFTER_S = 45.
 JETLINK_ABSENT_SHOW_S = 6.
+JETLINK_ABSENT_ALERT = 'jetlinkAbsent/warning'
 
 
 def update_jetlink_absent(owner, in_control) -> bool:
   """Jetlink is on but the small model is the one driving. Nothing on the road screen said so: on routes
   00000022 and 00000026-00000029 the phone never joined and the whole drive ran on the small model unannounced.
-  Counts time in control while modeld's runtime record says the big model is not running; shows once per drive.
-  After call update_jetlink_swaps(), whose runtime poll this reads."""
+  Counts time in control while modeld's runtime record says the big model is not running, then offers the notice
+  until it has really been on screen for JETLINK_ABSENT_SHOW_S: time hidden behind any other alert, or while
+  openpilot is not showing warnings, does not count. Once per drive.
+  Call after update_jetlink_swaps(), whose runtime poll this reads."""
   runtime = getattr(owner, '_jetlink_runtime', None)
   big = getattr(owner, '_jetlink_last_model_big', False)
   on = bool(getattr(owner, '_jetlink_runtime_valid', False) and runtime is not None)
@@ -163,17 +166,24 @@ def update_jetlink_absent(owner, in_control) -> bool:
              runtime.state in ('joining', 'retrying', 'unavailable') and not getattr(owner, '_jetlink_joined', False))
   seconds = getattr(owner, '_jetlink_absent_s', 0.) + (DT_CTRL if waiting else 0.)
   owner._jetlink_absent_s = seconds
-  owner.jetlink_absent = bool(waiting and JETLINK_ABSENT_AFTER_S <= seconds < JETLINK_ABSENT_AFTER_S + JETLINK_ABSENT_SHOW_S)
+  shown = getattr(owner, '_jetlink_absent_shown_s', 0.)
+  current = getattr(getattr(owner, 'AM', None), 'current_alert', None)
+  if getattr(owner, 'jetlink_absent', False) and getattr(current, 'alert_type', None) == JETLINK_ABSENT_ALERT:
+    shown += DT_CTRL
+  owner._jetlink_absent_shown_s = shown
+  owner.jetlink_absent = bool(waiting and seconds >= JETLINK_ABSENT_AFTER_S and shown < JETLINK_ABSENT_SHOW_S)
   return owner.jetlink_absent
 
 
 def jetlink_absent_alert():
-  """Jetlink is on and the big model never joined: the small model is driving. Information, not a takeover request."""
+  """Jetlink is on and the big model never joined: the small model is driving. Information, not a takeover request.
+  Silent and below every driving alert (those are Priority.LOW or higher), so it can never replace "Take Control",
+  a driver-monitoring prompt or a lane-change prompt, and it does not make the lead-departure chime stand down."""
   from openpilot.selfdrive.selfdrived.events import ET, Alert, Priority
   alert = Alert("Big Model Not Connected", "Using small model", log.SelfdriveState.AlertStatus.normal,
-                log.SelfdriveState.AlertSize.mid, Priority.LOW, car.CarControl.HUDControl.VisualAlert.none,
-                log.SelfdriveState.AudibleAlert.prompt, .2)
-  alert.alert_type, alert.event_type = 'jetlinkAbsent/warning', ET.WARNING
+                log.SelfdriveState.AlertSize.mid, Priority.LOWER, car.CarControl.HUDControl.VisualAlert.none,
+                log.SelfdriveState.AudibleAlert.none, .2)
+  alert.alert_type, alert.event_type = JETLINK_ABSENT_ALERT, ET.WARNING
   return alert
 
 

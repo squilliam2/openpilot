@@ -1219,39 +1219,93 @@ besttest's camera sign path. A review of the merge found two bugs where the two 
 Full suites were run on three trees: this merge, origin/besttest and official/testing. Every failure here also fails
 on one of the other two.
 
-## Dec 16 (later): launches, holding the set speed, and what the lane wander is
+## Dec 16 (later): launches, holding the set speed, the hybrid's creep, and what the lane wander is
 
-Data: fork routes 0a, 0e, 21-29 and StarPilot routes 22, 27, 28 (Nov), all downloaded, analysed and deleted.
+Data: fork routes 0a, 0e, 21-29 and StarPilot routes 22, 27, 28 (Nov), plus samples of routes 0b, 0d and 16.
+All downloaded, analysed and deleted.
+
+### How this car follows an acceleration request (measured, 3,900 s with openpilot in control and no pedal)
+The Sonata Hybrid runs with no longitudinal feedback gain (kp = ki = 0): the request goes to the car as it is.
+- Rolling above about 7 mph the car delivers it: actual = 0.98 x request, 0.15 s later, with a steady error
+  under 0.03 m/s^2 from 10 to 60 mph on straights, gentle curves, tight curves, sharp curves and turns alike.
+  It holds the request on grades too (error -0.04 on 5-12% uphill, +0.01 downhill), so no hill or gain
+  correction is needed. Regen-range braking and firmer braking both follow within 0.15-0.20 s.
+- **Below 3 m/s the electric creep adds to the request** (13 no-pedal takeoffs, acceleration from wheel speed):
+
+  | Speed | Actual acceleration |
+  |---|---|
+  | 0-0.6 m/s | 1.06 x request + 0.81 |
+  | 0.6-1.5 m/s | 0.95 x request + 0.51 |
+  | 1.5-3 m/s | 0.98 x request + 0.09 |
+
+  A request of 0.4-0.6 as the wheels began to turn gave 1.4-1.9 m/s^2 (peaks to 2.7) at 7-17 m/s^3. This is
+  the hard launch. The car also waits 0.5-0.9 s after the first positive request before it moves, and that
+  wait did not depend on how large the request was (r = 0.2).
+- No drive on record has openpilot controlling speed above 61 mph (highway drives were steering-only), so
+  nothing above that is measured. Nothing added here changes the request above 33 mph except the set-speed
+  tune, which is simulated from 18 to 90 mph.
 
 ### Launches (`SonataLaunch` in `sonata_longitudinal.py`, wired in `carcontroller.py`)
-From a stop with no pedal the request reached 1.3 m/s^2 within 0.5 s and 1.6-1.8 by 2 s (routes 22 and 29), and the
-car followed: 9.5-12 mph three seconds after it began to move. The Sonata now has a ceiling on positive
-acceleration below 15 m/s (1.15 at rest, 1.25 at 3 m/s, 1.4 at 7, 1.6 at 11, 2.0 at 15) and a rise limit of
-1.2 m/s^3. It can only lower a positive request. Braking, stopping, the driver's pedal and every other car are not
-touched. The route 29 launch replays to about 8 mph at 3 s with a peak under 1.45.
+A ceiling on positive requests below 15 m/s, and a rise limit of 1.2 m/s^3. Below 3 m/s the ceiling is the
+wanted 1.1-1.25 m/s^2 minus the creep surplus (0.30 at rest, 0.45 at 0.6 m/s, 0.85 at 1.5, 1.05 at 2, 1.25 at
+3), then 1.4 at 7 m/s, 1.6 at 11, 2.0 at 15. It can only lower a positive request; braking, stopping, the
+driver's pedal and every other car are untouched. On the route 29 launch, with the measured car model:
+
+| | Before | Now |
+|---|---|---|
+| Actual acceleration, first second | 1.5-1.9 m/s^2 | 1.1-1.2 |
+| Speed 1 / 2 / 3 s after moving off | 4.1 / 8.1 / 12.1 mph | 2.6 / 5.3 / 8.1 mph |
+| Time until the car moves | unchanged | unchanged |
+
+The surplus was measured on level and gently graded launches. If the car is still under 3 m/s and accelerating at
+less than 0.6 m/s^2 more than 1.2 s after a positive request began (a steep hill, a kerb), the ceiling rises at
+0.8 m/s^3, up to 2.0, until it does, so the car is never held back. Tested on simulated grades to 22%.
 
 ### Holding the set speed (`SONATA_HYBRID_TUNE` in `starpilot/longitudinal/encouragement.py`)
 On a clear road in Experimental Mode the car sat 1-3 mph under the set speed for about a third of the time.
-Converge To Set Speed only began helping 1.7-2.2 mph under, waited 1.5 s, built at 0.25 m/s^3, and started over
-after every brief interruption. For the Sonata Hybrid with Converge To Set Speed on, help now begins about 0.9 mph
-under (1.2 mph where the road ahead is not steady), waits 1.0 s, builds at 0.4 m/s^3 and tapers over a shorter
-range. The largest boost and Boost Strength are unchanged, as are all lead, curve, stop, pedal and plan ceilings.
-Every other car, and the Sonata with the setting off, behaves exactly as before.
+Converge To Set Speed only began helping 1.7 mph under, waited 1.5 s, built at 0.25 m/s^3, and started over
+after every brief interruption. For the Sonata Hybrid with Converge To Set Speed on, **on a straight or a gentle
+curve with no slowdown forecast**, help now begins about 0.9 mph under, waits 1.0 s, builds at 0.4 m/s^3 and
+tapers over a shorter range. In tight curves, turns and where the model forecasts slowing, the stock values apply.
+The largest boost and Boost Strength are unchanged, as are all lead, stop, pedal and plan ceilings. Every other
+car, and the Sonata with the setting off, behaves exactly as before.
 
-Planner replay (real solver, default-tune replay matches the logged plan at r = 0.98-0.997) on a clear road:
+Planner replay (real solver; the default-tune replay matches the logged plan at r = 0.98-0.997), clear road:
 
 | Under set by | Route 26 | Route 27 | Route 29 |
 |---|---|---|---|
 | 0.9-1.7 mph | +0.04 -> +0.08 | +0.05 -> +0.11 | +0.05 -> +0.09 |
-| 1.7-2.2 mph | +0.09 -> +0.16 | +0.11 -> +0.22 | +0.11 -> +0.17 |
+| 1.7-2.2 mph | +0.09 -> +0.14 | +0.11 -> +0.21 | +0.11 -> +0.17 |
 | 2.2-4.0 mph | +0.07 -> +0.13 | +0.10 -> +0.21 | +0.11 -> +0.12 |
 
 (planned acceleration in m/s^2, old -> new). Closed loop with a one-cycle interruption every 6 s, the default tune
-settles 1.4 mph under and the Sonata tune 0.7 mph under; neither goes over the set speed.
+settles 1.4 mph under and the Sonata tune 0.7 mph under, at 18, 33, 60, 75 and 90 mph, on a straight and on a
+0.5 m/s^2 curve; neither goes over the set speed. At 1.3, 1.9, 2.0 and 2.6 m/s^2 of lateral acceleration, and with
+a slowdown forecast, the Sonata's output equals every other car's, cycle for cycle.
 
 What the tune does not change: on route 29, 28% of the time spent more than 1.7 mph under, the driving model itself
 was saying "no throttle" (`allowThrottle` off), and 10% it was braking. Those are the model's decisions and are
 left alone.
+
+### Steering by speed and road type (no change made)
+Car lateral acceleration against the request, steering active, hands off:
+
+| | Straight | Gentle curve (0.3-1) | Tight curve (1-2) | Sharp (2+) | Turn |
+|---|---|---|---|---|---|
+| 10-20 mph | rms 0.05 | 0.74, rms 0.23 | little data | - | 0.82, torque at its cap 20% |
+| 20-30 mph | rms 0.05 | 0.95, rms 0.08 | 0.89 | 0.85, cap 32% | 0.74 |
+| 30-45 mph | rms 0.05 | 0.98, rms 0.07 | 0.96, rms 0.10 | little data | - |
+| 45-60 mph | rms 0.07 | 0.99, rms 0.06 | 0.97, rms 0.08 | 0.89 | - |
+| 60-75 mph (StarPilot drives) | rms 0.07 | 0.95, rms 0.07 | - | - | - |
+| 75+ mph (StarPilot drives) | rms 0.08 | 1.00, rms 0.08 | - | - | - |
+
+From 20 mph up the car delivers 95-100% of the request in gentle and tight curves. In 30 episodes asking for
+1.5 m/s^2 or more it delivered 91% overall; the shortfall is on tight ramps at 22-30 mph asking for 2.7-3.6 m/s^2,
+where steering torque is at the car's cap. That cap is a safety limit and is not changed. The model chose those
+speeds (plan source e2e); Curve Speed Controller is a setting that slows for such curves.
+Tyres: stiffness, steer ratio (learned 13.9-14.1 against a nominal 15.26), friction and lateral gain are learned
+live per car and persist, so the CrossClimate 2s are already in the learned values. No steering change is supported
+by the data.
 
 ### Lane wander: it is the driving model, not the steering controller
 - The car follows the model's steering request equally well on both builds (gain 0.8-1.2), and nothing between the
@@ -1276,5 +1330,18 @@ left alone.
 - The StarPilot drives in November used an older small model (`spz_polaris_vega2`) that is no longer in the
   catalog; the current default is `ch3`. Model and Jetlink code on besttest are identical to StarPilot's.
 - Change made: when Jetlink is on and the big model has still not joined after 45 s in control, the road screen
-  shows "Big Model Not Connected / Using small model" once, with a chime (`update_jetlink_absent` in
-  `selfdrived/helpers.py`). It changes no engagement state and never outranks the existing "Big Model Lost" alert.
+  shows "Big Model Not Connected / Using small model" for 6 s, once per drive (`update_jetlink_absent` in
+  `selfdrived/helpers.py`). It is silent and ranks below every driving alert, so it cannot replace "Take Control",
+  a driver-monitoring prompt or a lane-change prompt, and it does not stand down the lead-departure chime. Time
+  hidden behind another alert does not use it up. It changes no engagement state.
+
+### Pre-push review of this change and of the StarPilot 35008390bd merge
+- Upstream 3d45f7247f ("Follow the model through zero-offset Enhanced Stops") leaves the last metres of a light
+  stop to the model in Experimental Mode with no stop offset, which is this car's configuration. Its condition did
+  not know about besttest's pending STOP sign: a stop kept for a sign awaiting its second sample would have been
+  dropped. The condition now excludes `sign_pending` (`test_pending_sign_is_not_handed_to_the_model`, which fails
+  without the fix).
+- The notice was first built at the lowest driving-alert priority with a chime; it could have covered an older
+  "Take Control" and silenced the departure chime. Fixed as described above.
+- The first version of the set-speed tune also lowered the gap at which a deeper model coast is overridden. That is
+  back at the stock value.

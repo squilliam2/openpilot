@@ -44,6 +44,20 @@ half a second after the wheels moved and held 1.6-1.8 m/s^2 to 15 mph, and the c
 to the planner's value. SonataLaunch bounds positive requests below LAUNCH_SPEED[-1]: a ceiling that
 rises with speed, and a rise limit so acceleration builds instead of stepping in. It only ever lowers
 a positive request, so braking is never weakened or delayed.
+
+The hybrid's electric creep (13 takeoffs with no pedal on routes 00000021-00000029, acceleration taken from
+wheel speed): while rolling above about 3 m/s the car delivers the request (0.98 x request, 0.15 s late, on
+any grade). Below that it delivers the request plus its own creep torque:
+  0-0.6 m/s    actual = 1.06 x request + 0.81
+  0.6-1.5 m/s  actual = 0.95 x request + 0.51
+  1.5-3 m/s    actual = 0.98 x request + 0.09
+So a request of only 0.4-0.6 as the wheels began to turn already gave 1.4-1.9 m/s^2, at 7-17 m/s^3. The
+ceiling below LAUNCH_CREEP_END is therefore the wanted acceleration minus that surplus. How long the car
+takes to move off (0.5-0.9 s after the first positive request) did not depend on the size of the request.
+The surplus was measured on level and gently graded launches. On a steep hill or against a kerb it may not
+be there, so the low-speed ceiling is checked against what the car does: if, LAUNCH_STALL_SECONDS after a
+positive request began, the car is still below LAUNCH_CREEP_END and accelerating at less than
+LAUNCH_STALL_MIN_ACCEL, the ceiling rises (up to LAUNCH_STALL_ACCEL) until it does. The car is never held back.
 """
 
 import math
@@ -82,8 +96,15 @@ LASH_MIN_SPEED = 1.0
 # A rolling soft stop never eases below this (route 29: creep torque won at the G90 table's lightest values).
 ROLLING_HOLD_MIN = -0.45
 # Launch: ceiling on positive requests by speed (no ceiling from LAUNCH_SPEED[-1] up).
-LAUNCH_SPEED = (0.0, 3.0, 7.0, 11.0, 15.0)  # m/s
-LAUNCH_ACCEL = (1.15, 1.25, 1.4, 1.6, 2.0)  # m/s^2
+# Up to LAUNCH_CREEP_END the values are the wanted 1.1-1.25 m/s^2 less the measured creep surplus.
+LAUNCH_SPEED = (0.0, 0.6, 1.5, 2.0, 3.0, 7.0, 11.0, 15.0)  # m/s
+LAUNCH_ACCEL = (0.30, 0.45, 0.85, 1.05, 1.25, 1.4, 1.6, 2.0)  # m/s^2
+LAUNCH_CREEP_END = 3.0  # m/s
+# Below LAUNCH_CREEP_END for this long with a positive request and the car is not pulling away: raise the ceiling.
+LAUNCH_STALL_SECONDS = 1.2
+LAUNCH_STALL_MIN_ACCEL = 0.6  # m/s^2
+LAUNCH_STALL_RISE = 0.8  # m/s^3
+LAUNCH_STALL_ACCEL = 2.0  # m/s^2
 # A positive request below LAUNCH_SPEED[-1] rises at most this fast, from LAUNCH_STEP (available at once).
 LAUNCH_RISE = 1.2  # m/s^3
 LAUNCH_STEP = 0.35
@@ -98,14 +119,27 @@ class SonataLaunch:
 
   def __init__(self):
     self.output = 0.0
+    self.stalled = 0.0
+    self.stall_extra = 0.0
 
-  def update(self, accel: float, speed: float, active: bool, state) -> float:
+  def update(self, accel: float, speed: float, active: bool, state, measured: float = 0.0) -> float:
     if (not active or state not in (LongCtrlState.pid, LongCtrlState.starting) or not math.isfinite(accel) or
         not math.isfinite(speed) or accel <= 0.0 or speed >= LAUNCH_SPEED[-1]):
       # Passing through keeps the last value, so the rise limit continues from it; zero or braking clears it.
       self.output = max(accel, 0.0) if active and math.isfinite(accel) else 0.0
+      self.stalled = self.stall_extra = 0.0
       return accel
     ceiling = float(np.interp(max(speed, 0.0), LAUNCH_SPEED, LAUNCH_ACCEL))
+    if speed < LAUNCH_CREEP_END:
+      self.stalled += DT_CTRL
+      # an unreadable measurement counts as not pulling away: the ceiling then only ever rises
+      weak = not math.isfinite(measured) or measured < LAUNCH_STALL_MIN_ACCEL
+      if self.stalled > LAUNCH_STALL_SECONDS and weak:
+        self.stall_extra = min(self.stall_extra + LAUNCH_STALL_RISE * DT_CTRL, LAUNCH_STALL_ACCEL)
+    else:
+      self.stalled = 0.0
+      self.stall_extra = max(0.0, self.stall_extra - LAUNCH_RISE * DT_CTRL)
+    ceiling = max(ceiling, min(ceiling + self.stall_extra, LAUNCH_STALL_ACCEL))
     self.output = min(accel, ceiling, max(self.output, LAUNCH_STEP) + LAUNCH_RISE * DT_CTRL)
     return self.output
 

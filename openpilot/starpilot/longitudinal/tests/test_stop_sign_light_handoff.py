@@ -64,6 +64,22 @@ class LightStopAtSignTests(unittest.TestCase):
     for tick in range(tick + 1, tick + 60):
       self.assertTrue(owner.step(replace(sign(tick), sign=False, vision_distance_m=None, vision_source_ns=0), TUNE).forcing)
 
+  def test_pending_sign_is_not_handed_to_the_model(self):
+    # Upstream 3d45f7247f leaves a light stop's last metres to the model in Experimental Mode with no offset.
+    # A STOP sign awaiting its second sample is not that case: the model's cue has gone, so the stop must stay.
+    def run(follow, pending):
+      owner, plans = EnhancedStop(), []
+      for tick in range(45):
+        plans.append(owner.step(frame(tick, speed_mps=1.8, horizon_m=5., follow_model_stop=follow, sign_pending=pending), TUNE))
+      return plans
+    kept, plain = run(True, True), run(False, True)
+    self.assertEqual(kept, plain)
+    self.assertTrue(kept[-1].should_stop and kept[-1].forcing)
+    handed = run(True, False)[-1]  # upstream's behaviour without a pending sign is unchanged
+    self.assertTrue(handed.forcing)
+    self.assertFalse(handed.should_stop)
+    self.assertIsNone(handed.obstacle_m)
+
   def test_pending_sign_hold_is_capped(self):
     owner = self.committed()
     cap = 20 + self.clear_ticks(SIGN_PENDING_RELEASE_MAX_NS)
