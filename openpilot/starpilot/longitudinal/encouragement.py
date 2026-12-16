@@ -52,8 +52,9 @@ DISTANT_LEAD_LOOKAHEAD = 10.0
 class ConvergeTune(NamedTuple):
   """When Converge To Set Speed starts helping on a steady road, and how quickly. A steady road is a straight or a
   gentle curve with no slowing forecast (steady_road_forecast). Everywhere else (tight curves, turns, a forecast
-  slowdown) the stock values apply to every car, as do all lead, curve, stop, pedal and plan-ceiling checks and
-  the gap at which a deeper model coast (below MIN_STEADY_MODEL_ACCEL) may be overridden."""
+  slowdown) a tuned car gets exactly the stock answer (Encouragement.update), as it does for all lead, curve, stop,
+  pedal and plan-ceiling checks and the gap at which a deeper model coast (below MIN_STEADY_MODEL_ACCEL) may be
+  overridden."""
   steady_gap: float = MIN_STEADY_HESITATION_GAP
   settle: float = SETTLE_SECONDS
   steady_taper: float = STEADY_TAPER_RANGE
@@ -139,14 +140,28 @@ class Encouragement:
     self.converging = False
     self.hesitation_accel: float | None = None
     self.coast_seconds = 0.
+    self.stock: Encouragement | None = None
 
-  def update(self, sm, cp, *, now_ns, drive_id, dt, target_speed, model_accel, mpc_accel, cruise_accel,
-             lateral_accel, blocked, scale=1.0, converge=False, follow_seconds=None, uncapped=False, slc_limited=False):
+  def update(self, sm, cp, *, converge=False, **inputs):
+    tune = converge_tune(cp, converge)
+    accel, steady_road = self._update(sm, cp, tune, converge=converge, **inputs)
+    if tune is DEFAULT_TUNE:
+      self.stock = None
+      return accel
+    # A car with its own tune: the tune is for steady roads only. Everywhere else the answer is the stock
+    # calculation, kept running on the same inputs, so help that built up sooner on a straight is not carried
+    # into a curve, a turn or a forecast slowdown.
+    if self.stock is None:
+      self.stock = Encouragement()
+    stock_accel, _ = self.stock._update(sm, cp, DEFAULT_TUNE, converge=converge, **inputs)
+    return accel if steady_road else stock_accel
+
+  def _update(self, sm, cp, tune, *, now_ns, drive_id, dt, target_speed, model_accel, mpc_accel, cruise_accel,
+              lateral_accel, blocked, scale=1.0, converge=False, follow_seconds=None, uncapped=False, slc_limited=False):
     eligible = False
     model_ns = 0
     steady_road = False
     recovery_road = False
-    tune = converge_tune(cp, converge)
     try:
       car = sm['carState']
       model = sm['modelV2']
@@ -223,7 +238,7 @@ class Encouragement:
       self.clear_seconds = self.boost = 0.
       self.hesitation_accel = None
       self.coast_seconds = 0.
-      return model_accel
+      return model_accel, steady_road
     if model_accel < 0. and not steady_road:
       # Keep the clear-road timer briefly, while yielding the full model deceleration.
       self.boost = 0.
@@ -231,7 +246,7 @@ class Encouragement:
       if self.coast_seconds > MAX_BRIEF_COAST_SECONDS + 1e-9:
         self.clear_seconds = 0.
         self.hesitation_accel = None
-      return model_accel
+      return model_accel, steady_road
     self.coast_seconds = 0.
     if self.hesitation_accel is None:
       self.hesitation_accel = car.aEgo
@@ -246,7 +261,7 @@ class Encouragement:
     if self.boost == 0. and (speed_gap < hesitation_gap or
                             car.aEgo >= RECOVERY_ACCEL + extra_accel or self.hesitation_accel > hesitation_limit):
       self.clear_seconds = 0.
-      return model_accel
+      return model_accel, steady_road
     self.clear_seconds += dt
     settle = LARGE_STEADY_SETTLE_SECONDS if (steady_road or recovery_road) and speed_gap >= LARGE_STEADY_SPEED_GAP else (tune.settle if steady_road else SETTLE_SECONDS)
     if (self.clear_seconds > settle and car.aEgo < RECOVERY_ACCEL + extra_accel and
@@ -257,7 +272,7 @@ class Encouragement:
     gap_scale = min(1., max(0., (speed_gap - .2) / taper_range))
     turn_scale = min(1., (CONVERGENCE_MAX_LATERAL_ACCEL - abs(lateral_accel)) / .25) if converge else 1.
     bonus = max(0.0, self.boost * gap_scale * turn_scale - max(0., model_accel))
-    return min(model_accel + scale * bonus, mpc_accel, cruise_accel)
+    return min(model_accel + scale * bonus, mpc_accel, cruise_accel), steady_road
 
 
 class NudgePreferences:

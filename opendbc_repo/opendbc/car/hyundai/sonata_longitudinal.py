@@ -55,9 +55,14 @@ So a request of only 0.4-0.6 as the wheels began to turn already gave 1.4-1.9 m/
 ceiling below LAUNCH_CREEP_END is therefore the wanted acceleration minus that surplus. How long the car
 takes to move off (0.5-0.9 s after the first positive request) did not depend on the size of the request.
 The surplus was measured on level and gently graded launches. On a steep hill or against a kerb it may not
-be there, so the low-speed ceiling is checked against what the car does: if, LAUNCH_STALL_SECONDS after a
-positive request began, the car is still below LAUNCH_CREEP_END and accelerating at less than
+be there, so the low-speed ceiling is checked against what the car does: if the ceiling has been holding a
+request down for LAUNCH_STALL_SECONDS below LAUNCH_CREEP_END and the car is accelerating at less than
 LAUNCH_STALL_MIN_ACCEL, the ceiling rises (up to LAUNCH_STALL_ACCEL) until it does. The car is never held back.
+Time spent on a request the ceiling is not limiting (creeping behind a lead) does not count, and the allowance
+is withdrawn as soon as the ceiling stops limiting. Wheel-speed acceleration cannot tell rolling back from
+pulling away, so on a climb steeper than LAUNCH_STEEP_PITCH the car is treated as not pulling away.
+Faster Lead Takeoff asks the planner for more below 5-10 m/s; on this car that request is bounded by the same
+ceiling.
 """
 
 import math
@@ -100,11 +105,13 @@ ROLLING_HOLD_MIN = -0.45
 LAUNCH_SPEED = (0.0, 0.6, 1.5, 2.0, 3.0, 7.0, 11.0, 15.0)  # m/s
 LAUNCH_ACCEL = (0.30, 0.45, 0.85, 1.05, 1.25, 1.4, 1.6, 2.0)  # m/s^2
 LAUNCH_CREEP_END = 3.0  # m/s
-# Below LAUNCH_CREEP_END for this long with a positive request and the car is not pulling away: raise the ceiling.
-LAUNCH_STALL_SECONDS = 1.2
+# The ceiling has limited the request below LAUNCH_CREEP_END for this long and the car is not pulling away:
+# raise the ceiling. The longest recorded wait before the wheels turned was 0.9 s.
+LAUNCH_STALL_SECONDS = 1.5
 LAUNCH_STALL_MIN_ACCEL = 0.6  # m/s^2
 LAUNCH_STALL_RISE = 0.8  # m/s^3
 LAUNCH_STALL_ACCEL = 2.0  # m/s^2
+LAUNCH_STEEP_PITCH = 0.15  # rad, about a 15 % climb
 # A positive request below LAUNCH_SPEED[-1] rises at most this fast, from LAUNCH_STEP (available at once).
 LAUNCH_RISE = 1.2  # m/s^3
 LAUNCH_STEP = 0.35
@@ -122,24 +129,27 @@ class SonataLaunch:
     self.stalled = 0.0
     self.stall_extra = 0.0
 
-  def update(self, accel: float, speed: float, active: bool, state, measured: float = 0.0) -> float:
+  def update(self, accel: float, speed: float, active: bool, state, measured: float = 0.0,
+             pitch: float | None = None) -> float:
     if (not active or state not in (LongCtrlState.pid, LongCtrlState.starting) or not math.isfinite(accel) or
         not math.isfinite(speed) or accel <= 0.0 or speed >= LAUNCH_SPEED[-1]):
       # Passing through keeps the last value, so the rise limit continues from it; zero or braking clears it.
       self.output = max(accel, 0.0) if active and math.isfinite(accel) else 0.0
       self.stalled = self.stall_extra = 0.0
       return accel
-    ceiling = float(np.interp(max(speed, 0.0), LAUNCH_SPEED, LAUNCH_ACCEL))
-    if speed < LAUNCH_CREEP_END:
+    table = float(np.interp(max(speed, 0.0), LAUNCH_SPEED, LAUNCH_ACCEL))
+    if speed < LAUNCH_CREEP_END and accel > table:
+      # The table is what holds this request down: check that the car is in fact pulling away. An unreadable
+      # measurement counts as not pulling away (the ceiling then only rises), and so does a steep climb.
       self.stalled += DT_CTRL
-      # an unreadable measurement counts as not pulling away: the ceiling then only ever rises
-      weak = not math.isfinite(measured) or measured < LAUNCH_STALL_MIN_ACCEL
+      weak = (not math.isfinite(measured) or measured < LAUNCH_STALL_MIN_ACCEL or
+              (pitch is not None and math.isfinite(pitch) and pitch > LAUNCH_STEEP_PITCH))
       if self.stalled > LAUNCH_STALL_SECONDS and weak:
         self.stall_extra = min(self.stall_extra + LAUNCH_STALL_RISE * DT_CTRL, LAUNCH_STALL_ACCEL)
     else:
       self.stalled = 0.0
       self.stall_extra = max(0.0, self.stall_extra - LAUNCH_RISE * DT_CTRL)
-    ceiling = max(ceiling, min(ceiling + self.stall_extra, LAUNCH_STALL_ACCEL))
+    ceiling = max(table, min(table + self.stall_extra, LAUNCH_STALL_ACCEL))
     self.output = min(accel, ceiling, max(self.output, LAUNCH_STEP) + LAUNCH_RISE * DT_CTRL)
     return self.output
 

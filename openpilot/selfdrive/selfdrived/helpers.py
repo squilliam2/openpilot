@@ -181,7 +181,7 @@ def jetlink_absent_alert():
   a driver-monitoring prompt or a lane-change prompt, and it does not make the lead-departure chime stand down."""
   from openpilot.selfdrive.selfdrived.events import ET, Alert, Priority
   alert = Alert("Big Model Not Connected", "Using small model", log.SelfdriveState.AlertStatus.normal,
-                log.SelfdriveState.AlertSize.mid, Priority.LOWER, car.CarControl.HUDControl.VisualAlert.none,
+                log.SelfdriveState.AlertSize.mid, Priority.LOWEST, car.CarControl.HUDControl.VisualAlert.none,
                 log.SelfdriveState.AudibleAlert.none, .2)
   alert.alert_type, alert.event_type = JETLINK_ABSENT_ALERT, ET.WARNING
   return alert

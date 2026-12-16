@@ -988,6 +988,29 @@ def test_sonata_in_tight_curves_turns_and_slowdowns_matches_every_other_car_exac
     assert all(row[2] == 0. for row in runs[0])
 
 
+@pytest.mark.parametrize('road', ['tight', 'slowing'])
+@pytest.mark.parametrize('gap', [.5, .6, .9, 1.5])
+def test_help_built_on_a_straight_is_not_carried_into_a_curve_or_slowdown(gap, road):
+  # Both cars get identical inputs: ten seconds on a straight, where the Sonata helps sooner, then a tight
+  # curve or a forecast slowdown. From there on the Sonata's answer is every other car's, cycle for cycle.
+  def run(params):
+    owner, rows, speed = Encouragement(), [], 14.75 - gap
+    for tick in range(400):
+      sm, now = frame(tick)
+      changed = tick >= 200
+      lateral = 1.3 if changed and road == 'tight' else 0.
+      sm['carState'].vEgo, sm['carState'].aEgo = speed, 0.
+      sm['modelV2'].velocity.x = [speed - (min(i / 20, 1.) * 1.5 if changed and road == 'slowing' else 0.) for i in range(33)]
+      sm['modelV2'].orientationRate.z = [lateral / speed] * 33
+      rows.append(owner.update(sm, params, now_ns=now, drive_id=1, dt=.05, target_speed=14.75, model_accel=.02,
+                               mpc_accel=.8, cruise_accel=.8, lateral_accel=lateral, blocked=False,
+                               converge=True, uncapped=True))
+    return rows
+  tuned, other = run(sonata()), run(cp())
+  assert max(tuned[:200]) > max(other[:200]) + .02  # the Sonata was helping more on the straight
+  assert tuned[200:] == other[200:]
+
+
 def test_sonata_without_convergence_matches_every_other_car_exactly():
   def off(tick, sm, args):
     args['converge'] = False

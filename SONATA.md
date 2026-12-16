@@ -1257,16 +1257,21 @@ driver's pedal and every other car are untouched. On the route 29 launch, with t
 | Speed 1 / 2 / 3 s after moving off | 4.1 / 8.1 / 12.1 mph | 2.6 / 5.3 / 8.1 mph |
 | Time until the car moves | unchanged | unchanged |
 
-The surplus was measured on level and gently graded launches. If the car is still under 3 m/s and accelerating at
-less than 0.6 m/s^2 more than 1.2 s after a positive request began (a steep hill, a kerb), the ceiling rises at
-0.8 m/s^3, up to 2.0, until it does, so the car is never held back. Tested on simulated grades to 22%.
+The surplus was measured on level and gently graded launches. If the ceiling has been holding a request down for
+1.5 s under 3 m/s and the car is accelerating at less than 0.6 m/s^2 (a steep hill, a kerb), the ceiling rises at
+0.8 m/s^3, up to 2.0, until it does, so the car is never held back. Tested on simulated grades to 22%. Creeping
+behind a lead on a small request does not count towards the 1.5 s, and the allowance is withdrawn as soon as the
+ceiling stops limiting. On a climb steeper than about 15% the car is always treated as not pulling away, because
+wheel speed cannot tell rolling back from moving off. Faster Lead Takeoff is bounded by the same ceiling on this car.
 
 ### Holding the set speed (`SONATA_HYBRID_TUNE` in `starpilot/longitudinal/encouragement.py`)
 On a clear road in Experimental Mode the car sat 1-3 mph under the set speed for about a third of the time.
 Converge To Set Speed only began helping 1.7 mph under, waited 1.5 s, built at 0.25 m/s^3, and started over
 after every brief interruption. For the Sonata Hybrid with Converge To Set Speed on, **on a straight or a gentle
 curve with no slowdown forecast**, help now begins about 0.9 mph under, waits 1.0 s, builds at 0.4 m/s^3 and
-tapers over a shorter range. In tight curves, turns and where the model forecasts slowing, the stock values apply.
+tapers over a shorter range. In tight curves, turns and where the model forecasts slowing, the Sonata gets exactly
+the stock answer: the stock calculation runs alongside on the same inputs and is what is used off a steady road, so
+help that built up sooner on a straight is not carried into a curve.
 The largest boost and Boost Strength are unchanged, as are all lead, stop, pedal and plan ceilings. Every other
 car, and the Sonata with the setting off, behaves exactly as before.
 
@@ -1281,7 +1286,8 @@ Planner replay (real solver; the default-tune replay matches the logged plan at 
 (planned acceleration in m/s^2, old -> new). Closed loop with a one-cycle interruption every 6 s, the default tune
 settles 1.4 mph under and the Sonata tune 0.7 mph under, at 18, 33, 60, 75 and 90 mph, on a straight and on a
 0.5 m/s^2 curve; neither goes over the set speed. At 1.3, 1.9, 2.0 and 2.6 m/s^2 of lateral acceleration, and with
-a slowdown forecast, the Sonata's output equals every other car's, cycle for cycle.
+a slowdown forecast, the Sonata's output equals every other car's, cycle for cycle, including when the curve or
+slowdown begins after ten seconds of help on a straight.
 
 What the tune does not change: on route 29, 28% of the time spent more than 1.7 mph under, the driving model itself
 was saying "no throttle" (`allowThrottle` off), and 10% it was braking. Those are the model's decisions and are
@@ -1331,7 +1337,7 @@ by the data.
   catalog; the current default is `ch3`. Model and Jetlink code on besttest are identical to StarPilot's.
 - Change made: when Jetlink is on and the big model has still not joined after 45 s in control, the road screen
   shows "Big Model Not Connected / Using small model" for 6 s, once per drive (`update_jetlink_absent` in
-  `selfdrived/helpers.py`). It is silent and ranks below every driving alert, so it cannot replace "Take Control",
+  `selfdrived/helpers.py`). It is silent and has the lowest alert priority, so it cannot replace "Take Control",
   a driver-monitoring prompt or a lane-change prompt, and it does not stand down the lead-departure chime. Time
   hidden behind another alert does not use it up. It changes no engagement state.
 
@@ -1345,3 +1351,16 @@ by the data.
   "Take Control" and silenced the departure chime. Fixed as described above.
 - The first version of the set-speed tune also lowered the gap at which a deeper model coast is overridden. That is
   back at the stock value.
+
+A second review, of the creep compensation and of the StarPilot 6a465ef769 merge, found:
+- The hill allowance timed every moment under 3 m/s, so five seconds of creeping behind a lead on a small request
+  left the launch ceiling switched off when the lead pulled away. It now runs only while the ceiling is limiting
+  the request (`test_creeping_behind_a_lead_does_not_arm_the_stall_allowance`).
+- The CAN-level launch test never fed the limiter a measured acceleration, so it would have passed with the ceiling
+  removed. It now drives the measured car model and checks the frames against the table.
+- Help built on a straight could carry into a curve (up to about 0.13 m/s^2 more than stock). Fixed as described
+  under "Holding the set speed" (`test_help_built_on_a_straight_is_not_carried_into_a_curve_or_slowdown`, which
+  fails without the fix).
+- The 6a465ef769 merge changes GM safety code only. Panda firmware was rebuilt from the merged source: upstream's
+  own binaries reproduce byte for byte with the same compiler, the merged build is deterministic, and its only
+  source difference from upstream is the `hyundai_daw.h` coffee-break fix.
