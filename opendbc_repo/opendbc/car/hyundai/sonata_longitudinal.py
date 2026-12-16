@@ -28,6 +28,15 @@ Route 00000026 showed two more sources of uneven braking:
   driveline shoved: measured acceleration left the request by 1.0-1.7 m/s^2 for a
   fraction of a second. While moving, a rising request now passes slowly through
   LASH_LOW..LASH_HIGH. Braking is never delayed by this.
+
+Route 00000029, checked against the seven besttest routes before it (169 segments), showed that
+the end of a rolling soft stop eased the request too far. Following the G90 table (-0.18 at
+0.16 m/s), the hybrid's creep torque can win: at 396.3-396.7 s the car surged from -0.4 to
++0.7 m/s^2 (device accelerometer) while -0.18 to -0.23 was requested, and at 546 s it swung from
+-0.4 to +0.24 to -0.37 m/s^2 at -0.3. On route 26 it crawled at 0.3 m/s for 2 s with -0.30
+requested. Requests of -0.43 to -0.53 at 0.4-0.55 m/s gave clean deceleration on routes 26 and 29.
+While the wheels still roll, the soft stop therefore never eases below ROLLING_HOLD_MIN. It never
+brakes harder than the planner asks.
 """
 
 import math
@@ -63,6 +72,8 @@ LASH_LOW = -0.2
 LASH_HIGH = 0.3
 LASH_RISE = 0.5  # m/s^3
 LASH_MIN_SPEED = 1.0
+# A rolling soft stop never eases below this (route 29: creep torque won at the G90 table's lightest values).
+ROLLING_HOLD_MIN = -0.45
 
 
 def eligible(cp):
@@ -143,7 +154,7 @@ class SonataSoftStop:
     if speed > HOLD_SPEED[-1]:
       self.output = max(accel, floor)
       return self.output
-    target = min(0.0, max(accel, float(np.interp(speed, HOLD_SPEED, HOLD_ACCEL)), floor))
+    target = min(0.0, max(accel, min(float(np.interp(speed, HOLD_SPEED, HOLD_ACCEL)), ROLLING_HOLD_MIN), floor))
     # Only smooth the extra release introduced by this policy. Never retain
     # more braking than a new, lighter controller request.
     release_step = float(np.interp(speed, RELAX_SPEED, RELAX_STEP))

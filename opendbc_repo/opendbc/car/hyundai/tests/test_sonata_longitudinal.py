@@ -5,6 +5,7 @@ from opendbc.can import CANParser
 from opendbc.car import Bus, gen_empty_fingerprint, structs
 from opendbc.car.hyundai.interface import CarInterface
 from opendbc.car.hyundai.sonata_longitudinal import (CRAWL_SPEED, ENTRY_HOLD_SPEED, ENTRY_MIN_BRAKE, LASH_HIGH, LASH_LOW, LASH_RISE,
+                                                     ROLLING_HOLD_MIN,
                                                      STOP_REQUEST_CRAWL_FRAMES, STOP_REQUEST_DELAY_FRAMES,
                                                      SonataSoftStop, LongCtrlState)
 from opendbc.car.hyundai.values import CAR, DBC
@@ -470,3 +471,48 @@ def test_braking_is_never_delayed_by_the_lash_band():
   policy.update(0.5, 8.0, False, LongCtrlState.pid, True)
   assert policy.update(-0.1, 8.0, False, LongCtrlState.pid, True) == -0.1
   assert policy.update(-1.5, 8.0, False, LongCtrlState.pid, True) == -1.5
+
+
+# Route 00000029 at 394.5 s, 10 Hz: (vEgo, planner stopping request, standstill). The soft stop eased to
+# -0.18 at 0.16 m/s, the hybrid's creep torque won and the car surged from 0.16 to 0.43 m/s
+# (device accelerometer: -0.4 to +0.7 m/s^2) before it stopped.
+ROUTE_29_STOP = [[0.987, -0.529, 0], [0.939, -0.503, 0], [0.894, -0.487, 0], [0.849, -0.469, 0], [0.799, -0.445, 0],
+                 [0.760, -0.535, 0], [0.710, -0.635, 0], [0.656, -0.735, 0], [0.588, -0.835, 0], [0.530, -0.935, 0],
+                 [0.465, -1.035, 0], [0.423, -1.125, 0], [0.373, -1.235, 0], [0.330, -1.335, 0], [0.291, -1.435, 0],
+                 [0.253, -1.535, 0], [0.215, -1.635, 0], [0.187, -1.735, 0], [0.168, -1.835, 0], [0.164, -1.935, 0],
+                 [0.185, -2.005, 0], [0.266, -2.005, 0], [0.361, -2.005, 0], [0.417, -2.005, 0], [0.425, -2.005, 0],
+                 [0.407, -2.005, 0], [0.389, -2.005, 0], [0.300, -2.005, 0], [0.242, -2.005, 0], [0.184, -2.005, 0],
+                 [0.131, -2.005, 0], [0.091, -2.005, 1], [0.071, -2.005, 1], [0.060, -2.005, 1], [0.054, -2.005, 1],
+                 [0.047, -2.005, 1], [0.041, -2.005, 1], [0.039, -2.005, 1], [0.037, -2.005, 1], [0.033, -2.005, 1],
+                 [0.029, -2.005, 1], [0.026, -2.005, 1]]
+
+
+@pytest.mark.parametrize('rows', [ROUTE_20_STOP, ROUTE_23_STOP, ROUTE_29_STOP])
+def test_rolling_soft_stop_never_eases_to_where_creep_wins(rows):
+  _, out = replay(rows)
+  rolling = [(planner, sent) for _, ss, planner, sent in out if not ss]
+  # The planner asked for more than the floor throughout; the request never eased past it while rolling.
+  assert all(sent <= ROLLING_HOLD_MIN + 1e-9 for planner, sent in rolling if planner <= ROLLING_HOLD_MIN)
+  # Still softer than the planner's ramp toward stopAccel, and never harder than the planner.
+  assert any(sent > planner + 0.5 for planner, sent in rolling)
+  assert all(sent >= planner - 1e-9 for _, _, planner, sent in out)
+
+
+@pytest.mark.parametrize('speed', [0.05, 0.16, 0.3, 0.5])
+def test_lighter_planner_request_at_the_end_of_a_stop_is_never_strengthened(speed):
+  policy = SonataSoftStop()
+  policy.update(-0.3, 1.0, False, LongCtrlState.pid, True)
+  for _ in range(50):
+    sent = policy.update(-0.2, speed, False, LongCtrlState.stopping, True)
+  assert sent == pytest.approx(-0.2)
+
+
+def test_rolling_floor_does_not_change_the_hold_after_the_wheels_stop():
+  policy, out = replay(ROUTE_29_STOP)
+  held = [sent for _, ss, _, sent in out if ss]
+  # Once stopped the request goes back toward the planner's full hold at 1 m/s^3, as before.
+  assert all(b <= a + 1e-9 for a, b in zip(held, held[1:], strict=False))
+  assert max(a - b for a, b in zip(held, held[1:], strict=False)) <= 0.01 + 1e-9
+  for _ in range(300):
+    policy.update(-2.005, 0.0, True, LongCtrlState.stopping, True)
+  assert policy.output == pytest.approx(-2.005)
