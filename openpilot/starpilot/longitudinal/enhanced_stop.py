@@ -46,6 +46,8 @@ PROFILE_TAIL_DECEL = .76
 LIGHTNING_HORIZON_BIAS_M = 8.
 HORIZON_BIAS_FADE_M = (20., 50.)
 CEILING_SAFETY_DECEL = 2.
+WAYPOINT_FIELDS = ('waypoint_sign_ns', 'waypoint_distance', 'waypoint_holding', 'waypoint_episode_ns', 'waypoint_accel',
+                   'waypoint_stopping')
 
 
 @dataclass(frozen=True)
@@ -202,6 +204,7 @@ class EnhancedStop:
     self.waypoint_episode_ns = 0
     self.waypoint_accel = 0.
     self.waypoint_stopping = False
+    self.waypoint_lead_yield = False
     self._clear_sign_estimate()
 
   def _clear_sign_estimate(self):
@@ -291,6 +294,14 @@ class EnhancedStop:
       return frame.lead_speed_mps >= speed - .5
     return frame.sign and frame.lead_speed_mps >= max(speed, 0.0) + SIGN_DEPARTING_LEAD_MPS
 
+  def _clear_waypoint(self):
+    self.waypoint_sign_ns = 0
+    self.waypoint_distance = None
+    self.waypoint_holding = False
+    self.waypoint_episode_ns = 0
+    self.waypoint_accel = 0.
+    self.waypoint_stopping = False
+
   def _clear_standstill(self):
     self.standstill_since_ns = 0
     self.standstill_clear_ns = 0
@@ -301,6 +312,7 @@ class EnhancedStop:
     return self.timer + SIGN_CONFIRM_STEP_S >= STOP_COMMIT_TIME_S
 
   def _waypoint_stop(self, frame: StopFrame, now: int, dt: float) -> StopPlan | None:
+    self.waypoint_lead_yield = False
     speed = max(0., frame.speed_mps)
     was_holding = self.waypoint_holding
     if frame.pedal_override or frame.resume_requested:
@@ -319,6 +331,11 @@ class EnhancedStop:
     if not self.waypoint_sign_ns:
       return None
     if not was_holding and now - self.waypoint_sign_ns > QUEUE_SIGN_RECENT_NS:
+      if self.forcing or self.standstill_reason is not None:
+        # The sign path owns this stop because the model gave no waypoint. The waypoint's sign memory
+        # stops refreshing once the car stands, so its expiry must not take the sign path's hold away.
+        self._clear_waypoint()
+        return None
       self.reset()
       self.last_model_ns = now
       return None
@@ -343,6 +360,7 @@ class EnhancedStop:
         self.waypoint_episode_ns = 0
         self.waypoint_accel = 0.
         self.waypoint_stopping = self.waypoint_holding = False
+        self.waypoint_lead_yield = True
         return StopPlan(model_ns=now)
     if (projected is not None and speed < SIGN_MAX_SPEED_MPS and not self.waypoint_stopping and
         not (frame.blinker and abs(frame.steering_angle_deg) >= 25.)):
@@ -413,10 +431,22 @@ class EnhancedStop:
     if frame.model_sign_waypoint:
       plan = self._waypoint_stop(frame, now, dt)
       if plan is not None:
+        if self.waypoint_lead_yield:
+          # The waypoint path answers this lead with no stop. The sign path still sees the frame, so it
+          # applies its own lead rules and keeps counting its distances down instead of freezing them.
+          waypoint = tuple(getattr(self, name) for name in WAYPOINT_FIELDS)
+          self._sign_path(frame, tune, offset_ft, now, dt, speed, horizon, curvature)
+          for name, value in zip(WAYPOINT_FIELDS, waypoint):
+            setattr(self, name, value)
+          self.last_model_ns = now
         return plan
     elif self.waypoint_sign_ns:
       self.reset()
       self.last_model_ns = now
+    return self._sign_path(frame, tune, offset_ft, now, dt, speed, horizon, curvature)
+
+  def _sign_path(self, frame: StopFrame, tune: StopTune, offset_ft: int, now: int, dt: float, speed: float,
+                 horizon: float, curvature: float) -> StopPlan:
     available = frame.perception_available
     if (tune.distance_control and self.forcing and self.from_light and not self.sign_confirmed and
         frame.dashboard_sign and frame.vision_distance_m is None and self.dash_distance is not None and

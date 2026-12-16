@@ -96,7 +96,8 @@ class LightStopAtSignTests(unittest.TestCase):
 
   def test_reacquire_needs_a_normal_stop_no_lead_and_no_override(self):
     for name, changes in (('too fast for the range', {'speed_mps': 15., 'distance': 11.4}),
-                          ('lead ahead', {'lead_present': True, 'lead_distance_m': 30.}),
+                          # A queued car blocks the stop. A car pulling away does not (upstream 3488f1ecdc).
+                          ('lead ahead', {'lead_present': True, 'lead_distance_m': 30., 'lead_speed_mps': 0.}),
                           ('driver gas', {'pedal_override': True})):
       with self.subTest(name):
         owner, tick = self.released()
@@ -104,6 +105,11 @@ class LightStopAtSignTests(unittest.TestCase):
         if changes.get('pedal_override'):
           owner.step(frame(tick + 1, light=False, horizon_m=67., pedal_override=True), TUNE)
         self.assertFalse(owner.step(sign(tick + 2, distance, **changes), TUNE).forcing)
+
+
+  def test_a_departing_lead_does_not_block_the_reacquired_stop(self):
+    owner, tick = self.released()
+    self.assertTrue(owner.step(sign(tick + 2, lead_present=True, lead_distance_m=30., lead_speed_mps=8.), TUNE).forcing)
 
 
 class PendingStopSignTests(unittest.TestCase):

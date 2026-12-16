@@ -1196,3 +1196,25 @@ Checked and not changed, with the reasons:
     - a harness that puts the radar on the camera side, using the existing CAMERA_SCC path, which tightens the panda
       tx list;
     - an ESCC-style interceptor board.
+
+## Dec 16: pre-push review of the StarPilot merge
+
+Upstream 988a8df257 turned on the model-waypoint sign stop for every car, the Sonata included, alongside
+besttest's camera sign path. A review of the merge found two bugs where the two paths meet. Both are fixed in
+`enhanced_stop.py`, with tests in `test_waypoint_sign_path.py`:
+- **The waypoint's 10 s sign memory erased the sign path's hold.** When the model gives no slow point, the sign path
+  stops the car. The waypoint's memory stops refreshing while the car stands, and after 10 s its expiry called
+  `reset()`, releasing the hold. Upstream's own `test_vision_stop` fails this way on official/testing.
+  Now the expiry clears only the waypoint state while the sign path is forcing or holding.
+- **A lead froze the sign path.** When a lead is present, the waypoint path answers "no stop" and returned before the
+  sign path ran. So a slow lead no longer cancelled the sign stop, and its distances stopped counting down. In
+  simulation the stop resumed about 5 m past the line.
+  Now the sign path still sees those frames, applying its own lead rules and bookkeeping, and the waypoint's answer is
+  returned unchanged. With no model waypoint, the sign path's output and state now match the sign path running alone,
+  frame for frame (slow lead, departing lead, a 15 s hold).
+- `test_stop_sign_light_handoff`: upstream 3488f1ecdc lets a lead that is already driving away no longer cancel a
+  stop. The "lead ahead" case now uses a queued (stopped) lead, and a new case checks that a departing lead does not
+  block the stop.
+
+Full suites were run on three trees: this merge, origin/besttest and official/testing. Every failure here also fails
+on one of the other two.
