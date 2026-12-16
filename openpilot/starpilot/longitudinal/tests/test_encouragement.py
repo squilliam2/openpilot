@@ -13,8 +13,10 @@ from opendbc.car.toyota.interface import CarInterface as ToyotaInterface
 from opendbc.car.toyota.values import CAR as TOYOTA
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
 from openpilot.starpilot.longitudinal.cruise_ceiling import CruiseCeiling, CurveCeiling
-from openpilot.starpilot.longitudinal.encouragement import (BOOST_RATE, Encouragement, MAX_BOOST, SOURCES,
-                                                           NudgePreferences, SETTLE_SECONDS, lead_recovery_speed)
+from openpilot.starpilot.longitudinal.encouragement import (BOOST_RATE, DEFAULT_TUNE, Encouragement, MAX_BOOST,
+                                                           MIN_HESITATION_GAP, MIN_STEADY_HESITATION_GAP, SOURCES,
+                                                           SONATA_HYBRID_TUNE, STEADY_TAPER_RANGE,
+                                                           NudgePreferences, SETTLE_SECONDS, converge_tune, lead_recovery_speed)
 from openpilot.starpilot.longitudinal.tests.test_conditional_handoff import Frame, NOW
 from openpilot.starpilot.longitudinal.tests.test_cruise_ceiling import ACTIVE
 
@@ -895,3 +897,152 @@ def test_extra_boost_recovers_verified_clear_road_drift(restriction):
                           blocked=False, converge=restriction != 'off', uncapped=restriction != 'navigation')
     assert output <= .18
   assert output == pytest.approx(.18 if restriction is None else coast)
+
+
+def sonata():
+  params = HyundaiInterface.get_non_essential_params(HYUNDAI.HYUNDAI_SONATA_HYBRID)
+  params.openpilotLongitudinalControl = True  # the owner's car runs openpilot longitudinal (alpha)
+  params.dashcamOnly = False
+  return params
+
+
+def hold_speed(params, start_gap, *, seconds=60., interruptions=False, model_accel=-.03, set_speed=14.75, change=None):
+  """Closed loop on a clear road: the car follows the plan with a 0.4 s lag while the model is content to coast
+  slightly under the set speed, as on routes 00000022-00000029. Returns (gap under set, plan, boost) per cycle."""
+  owner, speed, accel, rows = Encouragement(), set_speed - start_gap, 0., []
+  for tick in range(round(seconds / .05)):
+    sm, now = frame(tick)
+    sm['carState'].vEgo, sm['carState'].aEgo = speed, accel
+    sm['modelV2'].velocity.x = [speed] * 33
+    sm['modelV2'].orientationRate.z = [0.] * 33
+    args = dict(now_ns=now, drive_id=1, dt=.05, target_speed=set_speed, model_accel=model_accel, mpc_accel=.8,
+                cruise_accel=.8, lateral_accel=0., blocked=interruptions and tick % 120 == 119, converge=True, uncapped=True)
+    if change is not None:
+      change(tick, sm, args)
+    plan = owner.update(sm, params, **args)
+    rows.append((set_speed - speed, plan, owner.boost))
+    accel += .05 / .4 * (plan - accel)
+    speed += accel * .05
+  return rows
+
+
+def test_sonata_tune_is_scoped_to_the_sonata_hybrid_with_convergence_on():
+  assert DEFAULT_TUNE == (MIN_STEADY_HESITATION_GAP, MIN_HESITATION_GAP, SETTLE_SECONDS, STEADY_TAPER_RANGE, 1.8, BOOST_RATE)
+  assert converge_tune(sonata(), True) is SONATA_HYBRID_TUNE
+  assert converge_tune(sonata(), False) is DEFAULT_TUNE
+  for factory, car in ((HondaInterface, HONDA.HONDA_CIVIC), (HyundaiInterface, HYUNDAI.HYUNDAI_IONIQ_6),
+                       (HyundaiInterface, HYUNDAI.HYUNDAI_SONATA), (ToyotaInterface, TOYOTA.TOYOTA_RAV4_TSS2)):
+    assert converge_tune(factory.get_non_essential_params(car), True) is DEFAULT_TUNE
+  assert converge_tune(object(), True) is DEFAULT_TUNE
+  # earlier and firmer, never a larger boost: strength stays MAX_BOOST times the owner's Boost Strength
+  assert all(new < old for new, old in zip(SONATA_HYBRID_TUNE[:5], DEFAULT_TUNE[:5], strict=True))
+  assert SONATA_HYBRID_TUNE.rate > DEFAULT_TUNE.rate
+  assert SONATA_HYBRID_TUNE.steady_gap > .2 and SONATA_HYBRID_TUNE.gap > .2
+
+
+@pytest.mark.parametrize('start_gap', [.6, .9, 1.3, 1.8])
+@pytest.mark.parametrize('interruptions', [False, True])
+def test_sonata_holds_closer_to_the_set_speed_without_overshoot(start_gap, interruptions):
+  other = hold_speed(cp(), start_gap, interruptions=interruptions)
+  tuned = hold_speed(sonata(), start_gap, interruptions=interruptions)
+  mean = lambda rows: sum(row[0] for row in rows) / len(rows)
+  late = lambda rows: sum(row[0] for row in rows[-400:]) / 400
+  # brief interruptions (one cycle every 6 s, as the logs show) cost every other car 1.4 mph; the Sonata about 0.7
+  assert mean(tuned) < mean(other) - (.2 if interruptions else .03)
+  assert late(tuned) < .45  # within 1 mph of the set speed
+  assert late(tuned) < late(other)
+  if interruptions:
+    assert late(other) > .55
+  assert min(row[0] for row in tuned) > 0.  # never above the set speed
+  assert max(row[1] for row in tuned) <= MAX_BOOST + 1e-9
+  assert max(row[2] for row in tuned) <= MAX_BOOST + 1e-9
+  # no hunting: once inside 1 mph it stays there until an interruption withdraws the help
+  if not interruptions:
+    inside = next(index for index, row in enumerate(tuned) if row[0] < .45)
+    assert all(row[0] < .45 for row in tuned[inside:])
+    assert all(abs(b[1] - a[1]) <= SONATA_HYBRID_TUNE.rate * .05 + 1e-9 for a, b in zip(tuned, tuned[1:], strict=False) if b[1] > a[1])
+
+
+def test_sonata_without_convergence_matches_every_other_car_exactly():
+  def off(tick, sm, args):
+    args['converge'] = False
+    args['model_accel'] = 0.
+  for gap in (.6, 1.3, 2.5):
+    assert hold_speed(sonata(), gap, change=off) == hold_speed(cp(), gap, change=off)
+
+
+@pytest.mark.parametrize('field', ['blocked', 'lead', 'stop', 'brake', 'gas', 'force', 'off', 'standard', 'standstill',
+                                   'braking', 'curve', 'stale', 'radar_fault', 'ceiling'])
+def test_sonata_help_withdraws_at_once_for_every_existing_reason(field):
+  def change(tick, sm, args):
+    if tick < 200:
+      return
+    if field == 'blocked':
+      args['blocked'] = True
+    if field == 'lead':
+      lead = sm['radarState'].leadOne
+      lead.present, lead.dRel, lead.vLead, lead.vLeadK, lead.vRel = True, 20., 11., 11., -3.
+    if field == 'stop':
+      sm['modelV2'].action.shouldStop = True
+    if field == 'brake':
+      sm['carState'].brakePressed = True
+    if field == 'gas':
+      sm['carState'].gasPressed = True
+    if field == 'force':
+      sm['controlsState'].forceDecel = True
+    if field == 'off':
+      sm['carControl'].longActive = False
+    if field == 'standard':
+      sm['selfdriveState'].experimentalMode = False
+    if field == 'standstill':
+      sm['carState'].standstill = True
+    if field == 'braking':
+      args['model_accel'] = -.4
+    if field == 'curve':
+      args['lateral_accel'] = 2.1
+    if field == 'stale':
+      sm.logMonoTime['modelV2'] = args['now_ns'] - 250_000_001
+    if field == 'radar_fault':
+      sm['radarState'].radarErrors.radarFault = True
+    if field == 'ceiling':
+      args['mpc_accel'] = -.2
+  rows = hold_speed(sonata(), 1.3, seconds=10.5, model_accel=0., change=change)
+  assert rows[199][2] > 0. and rows[199][1] > 0.
+  expected = -.4 if field == 'braking' else 0.
+  assert all(row[1] == expected and row[2] == 0. for row in rows[200:]) if field != 'ceiling' else all(row[1] <= 0. for row in rows[200:])
+
+
+@pytest.mark.parametrize('scale', [0., .5, 1., 2.])
+def test_sonata_help_still_scales_with_the_owners_boost_strength_and_plan_ceilings(scale):
+  def change(tick, sm, args):
+    args['scale'] = scale
+    args['model_accel'] = 0.
+    args['mpc_accel'], args['cruise_accel'] = .45, .5
+  rows = hold_speed(sonata(), 1.8, seconds=12., change=change)
+  peak = max(row[1] for row in rows)
+  assert peak <= min(.45, scale * MAX_BOOST) + 1e-9
+  assert (peak > 0.) is (scale > 0.)
+
+
+def test_native_planner_sonata_recovers_a_small_gap_sooner_and_stays_under_every_ceiling():
+  def run(car):
+    params = HyundaiInterface.get_non_essential_params(car)
+    params.openpilotLongitudinalControl = True
+    planner = LongitudinalPlanner(params, init_v=20.)
+    outputs = []
+    for tick in range(120):
+      sm, now = frame(tick)
+      sm['carState'].vEgo, sm['carState'].aEgo = 20., 0.
+      sm['carState'].vCruise = 20.6 * 3.6  # 1.3 mph under
+      sm['modelV2'].velocity.x = [20.] * 33
+      sm['modelV2'].orientationRate.z = [0.] * 33
+      planner.update(sm, now_ns=now, experimental_speed_nudge=True)
+      assert planner.mpc.solution_status == 0
+      assert planner.output_a_target <= planner.a_cruise + 1e-6
+      assert planner.encouragement.boost <= MAX_BOOST + 1e-9
+      assert not planner.output_should_stop
+      outputs.append(planner.output_a_target)
+    return outputs
+  tuned, other = run(HYUNDAI.HYUNDAI_SONATA_HYBRID), run(HYUNDAI.HYUNDAI_IONIQ_6)
+  assert max(other) == pytest.approx(0., abs=.02)  # 1.3 mph under is below every other car's start gap
+  assert tuned[-1] > .1

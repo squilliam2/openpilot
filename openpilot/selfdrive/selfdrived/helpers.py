@@ -144,6 +144,39 @@ def update_jetlink_swaps(owner, in_control, state=None):
   return swap
 
 
+# Jetlink on, in control this long, and the big model has not driven yet: say so once.
+JETLINK_ABSENT_AFTER_S = 45.
+JETLINK_ABSENT_SHOW_S = 6.
+
+
+def update_jetlink_absent(owner, in_control) -> bool:
+  """Jetlink is on but the small model is the one driving. Nothing on the road screen said so: on routes
+  00000022 and 00000026-00000029 the phone never joined and the whole drive ran on the small model unannounced.
+  Counts time in control while modeld's runtime record says the big model is not running; shows once per drive.
+  After call update_jetlink_swaps(), whose runtime poll this reads."""
+  runtime = getattr(owner, '_jetlink_runtime', None)
+  big = getattr(owner, '_jetlink_last_model_big', False)
+  on = bool(getattr(owner, '_jetlink_runtime_valid', False) and runtime is not None)
+  if big or (on and (runtime.active or runtime.state == 'running')):
+    owner._jetlink_joined = True
+  waiting = (on and in_control and not big and not runtime.active and
+             runtime.state in ('joining', 'retrying', 'unavailable') and not getattr(owner, '_jetlink_joined', False))
+  seconds = getattr(owner, '_jetlink_absent_s', 0.) + (DT_CTRL if waiting else 0.)
+  owner._jetlink_absent_s = seconds
+  owner.jetlink_absent = bool(waiting and JETLINK_ABSENT_AFTER_S <= seconds < JETLINK_ABSENT_AFTER_S + JETLINK_ABSENT_SHOW_S)
+  return owner.jetlink_absent
+
+
+def jetlink_absent_alert():
+  """Jetlink is on and the big model never joined: the small model is driving. Information, not a takeover request."""
+  from openpilot.selfdrive.selfdrived.events import ET, Alert, Priority
+  alert = Alert("Big Model Not Connected", "Using small model", log.SelfdriveState.AlertStatus.normal,
+                log.SelfdriveState.AlertSize.mid, Priority.LOW, car.CarControl.HUDControl.VisualAlert.none,
+                log.SelfdriveState.AudibleAlert.prompt, .2)
+  alert.alert_type, alert.event_type = 'jetlinkAbsent/warning', ET.WARNING
+  return alert
+
+
 def jetlink_lost_alert():
   """The Jetlink big model left while in control: the small model drives on and nothing disengages."""
   from openpilot.selfdrive.selfdrived.events import ET, Alert, Priority

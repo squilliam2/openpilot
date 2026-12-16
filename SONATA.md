@@ -1218,3 +1218,63 @@ besttest's camera sign path. A review of the merge found two bugs where the two 
 
 Full suites were run on three trees: this merge, origin/besttest and official/testing. Every failure here also fails
 on one of the other two.
+
+## Dec 16 (later): launches, holding the set speed, and what the lane wander is
+
+Data: fork routes 0a, 0e, 21-29 and StarPilot routes 22, 27, 28 (Nov), all downloaded, analysed and deleted.
+
+### Launches (`SonataLaunch` in `sonata_longitudinal.py`, wired in `carcontroller.py`)
+From a stop with no pedal the request reached 1.3 m/s^2 within 0.5 s and 1.6-1.8 by 2 s (routes 22 and 29), and the
+car followed: 9.5-12 mph three seconds after it began to move. The Sonata now has a ceiling on positive
+acceleration below 15 m/s (1.15 at rest, 1.25 at 3 m/s, 1.4 at 7, 1.6 at 11, 2.0 at 15) and a rise limit of
+1.2 m/s^3. It can only lower a positive request. Braking, stopping, the driver's pedal and every other car are not
+touched. The route 29 launch replays to about 8 mph at 3 s with a peak under 1.45.
+
+### Holding the set speed (`SONATA_HYBRID_TUNE` in `starpilot/longitudinal/encouragement.py`)
+On a clear road in Experimental Mode the car sat 1-3 mph under the set speed for about a third of the time.
+Converge To Set Speed only began helping 1.7-2.2 mph under, waited 1.5 s, built at 0.25 m/s^3, and started over
+after every brief interruption. For the Sonata Hybrid with Converge To Set Speed on, help now begins about 0.9 mph
+under (1.2 mph where the road ahead is not steady), waits 1.0 s, builds at 0.4 m/s^3 and tapers over a shorter
+range. The largest boost and Boost Strength are unchanged, as are all lead, curve, stop, pedal and plan ceilings.
+Every other car, and the Sonata with the setting off, behaves exactly as before.
+
+Planner replay (real solver, default-tune replay matches the logged plan at r = 0.98-0.997) on a clear road:
+
+| Under set by | Route 26 | Route 27 | Route 29 |
+|---|---|---|---|
+| 0.9-1.7 mph | +0.04 -> +0.08 | +0.05 -> +0.11 | +0.05 -> +0.09 |
+| 1.7-2.2 mph | +0.09 -> +0.16 | +0.11 -> +0.22 | +0.11 -> +0.17 |
+| 2.2-4.0 mph | +0.07 -> +0.13 | +0.10 -> +0.21 | +0.11 -> +0.12 |
+
+(planned acceleration in m/s^2, old -> new). Closed loop with a one-cycle interruption every 6 s, the default tune
+settles 1.4 mph under and the Sonata tune 0.7 mph under; neither goes over the set speed.
+
+What the tune does not change: on route 29, 28% of the time spent more than 1.7 mph under, the driving model itself
+was saying "no throttle" (`allowThrottle` off), and 10% it was braking. Those are the model's decisions and are
+left alone.
+
+### Lane wander: it is the driving model, not the steering controller
+- The car follows the model's steering request equally well on both builds (gain 0.8-1.2), and nothing between the
+  model and the controller alters the request. Replaying each controller on the other's drives reproduces the
+  logged torque (r = 0.97-0.99).
+- On Dec 5 the StarPilot controller and the Sonata controller were driven back to back on the fork: same wander
+  (0.101 m vs 0.099 m).
+- What differs is which model drove. Jetlink (iPhone) was on for every fork drive, but the phone's big model drove
+  on only two of nine: route 21 (72% of frames) and route 23 (87%). On routes 0a, 0e, 22 and 26-29 it never joined
+  ("no phone dialed in"; on route 22 "the model index does not know" the phone's model), so the comma's small
+  model drove the whole way with nothing on the screen saying so.
+- Side-to-side movement against the nearest lane line or road edge (20 s windows, 0.03-1 Hz):
+
+  | Speed | StarPilot (Nov) | Fork, phone's big model | Fork, small model |
+  |---|---|---|---|
+  | 18-30 mph | 0.060 m | 0.052 m | 0.093 m |
+  | 30-45 mph | 0.064 m | 0.060 m | 0.086 m |
+  | 45-60 mph | 0.054 m | 0.060 m | 0.093 m |
+
+  With the big model driving, the fork matches StarPilot (p = 0.4-0.9). With the small model it is 1.4-1.8 times
+  worse (p < 0.0001 at 18-30 mph), and the model's own steering request is twice as busy there.
+- The StarPilot drives in November used an older small model (`spz_polaris_vega2`) that is no longer in the
+  catalog; the current default is `ch3`. Model and Jetlink code on besttest are identical to StarPilot's.
+- Change made: when Jetlink is on and the big model has still not joined after 45 s in control, the road screen
+  shows "Big Model Not Connected / Using small model" once, with a chime (`update_jetlink_absent` in
+  `selfdrived/helpers.py`). It changes no engagement state and never outranks the existing "Big Model Lost" alert.

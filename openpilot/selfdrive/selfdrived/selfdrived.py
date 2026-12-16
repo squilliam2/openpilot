@@ -32,8 +32,8 @@ from openpilot.selfdrive.selfdrived.events import Events, ET, Alert, EngagementA
 from openpilot.selfdrive.selfdrived.bookmarks import BookmarkCounter
 from openpilot.starpilot.bookmark_state import BookmarkCheckpoint
 from openpilot.starpilot.longitudinal.enhanced_stop_alert import HoldAlertState, EVENT_TYPE as FORCE_STOP_HOLD
-from openpilot.selfdrive.selfdrived.helpers import (ExcessiveActuationCheck, jetlink_in_control, jetlink_lost_alert,
-                                                    update_big_model_status, update_jetlink_swaps)
+from openpilot.selfdrive.selfdrived.helpers import (ExcessiveActuationCheck, jetlink_absent_alert, jetlink_in_control, jetlink_lost_alert,
+                                                    update_big_model_status, update_jetlink_absent, update_jetlink_swaps)
 from openpilot.starpilot.models import jetlink_adapter
 from openpilot.system.manager.process_health import driving_process_failures
 from openpilot.selfdrive.selfdrived.state import StateMachine
@@ -182,6 +182,7 @@ class SelfdriveD:
     self.jetlink_hooks = jetlink_adapter.hooks()
     self.jetlink_swaps = self.jetlink_hooks.swap_events(DT_CTRL)
     self.jetlink_settling = self.jetlink_link_lost = False
+    self.jetlink_absent = False
 
     # Setup sockets
     self.pm = messaging.PubMaster(['selfdriveState', 'onroadEvents'] +
@@ -489,7 +490,9 @@ class SelfdriveD:
       self.events.add(EventName.bigModelLoading)
 
     if self.jetlink_swaps is not None:
-      update_jetlink_swaps(self, jetlink_in_control(self))
+      jetlink_control = jetlink_in_control(self)
+      update_jetlink_swaps(self, jetlink_control)
+      update_jetlink_absent(self, jetlink_control)
     big_failed = self.update_big_model_status()
 
     if self.sm.recv_frame['lateralManeuverPlan'] > 0:
@@ -1465,6 +1468,8 @@ class SelfdriveD:
       alerts.append(speed_alert)
     if getattr(self, 'jetlink_link_lost', False):
       alerts.append(jetlink_lost_alert())
+    elif getattr(self, 'jetlink_absent', False):
+      alerts.append(jetlink_absent_alert())
     if (self.CP.brand == 'ford' or getattr(self, 'hkg_angle_steering', False)) and CS.steeringPressed:
       # Saturation is already ignored during override; retire its held presentation too.
       alerts = [alert for alert in alerts if alert.alert_type != 'steerSaturated/warning']

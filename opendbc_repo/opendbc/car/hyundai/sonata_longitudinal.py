@@ -37,6 +37,13 @@ the end of a rolling soft stop eased the request too far. Following the G90 tabl
 requested. Requests of -0.43 to -0.53 at 0.4-0.55 m/s gave clean deceleration on routes 26 and 29.
 While the wheels still roll, the soft stop therefore never eases below ROLLING_HOLD_MIN. It never
 brakes harder than the planner asks.
+
+Launches (routes 00000022 and 00000029, every takeoff with no pedal): the request reached 1.3 m/s^2
+half a second after the wheels moved and held 1.6-1.8 m/s^2 to 15 mph, and the car followed it
+(12 mph three seconds after moving off). After the driver's brake the request also stepped straight
+to the planner's value. SonataLaunch bounds positive requests below LAUNCH_SPEED[-1]: a ceiling that
+rises with speed, and a rise limit so acceleration builds instead of stepping in. It only ever lowers
+a positive request, so braking is never weakened or delayed.
 """
 
 import math
@@ -74,10 +81,33 @@ LASH_RISE = 0.5  # m/s^3
 LASH_MIN_SPEED = 1.0
 # A rolling soft stop never eases below this (route 29: creep torque won at the G90 table's lightest values).
 ROLLING_HOLD_MIN = -0.45
+# Launch: ceiling on positive requests by speed (no ceiling from LAUNCH_SPEED[-1] up).
+LAUNCH_SPEED = (0.0, 3.0, 7.0, 11.0, 15.0)  # m/s
+LAUNCH_ACCEL = (1.15, 1.25, 1.4, 1.6, 2.0)  # m/s^2
+# A positive request below LAUNCH_SPEED[-1] rises at most this fast, from LAUNCH_STEP (available at once).
+LAUNCH_RISE = 1.2  # m/s^3
+LAUNCH_STEP = 0.35
 
 
 def eligible(cp):
   return bool(cp.carFingerprint == CAR.HYUNDAI_SONATA_HYBRID and cp.openpilotLongitudinalControl and not is_blended(cp))
+
+
+class SonataLaunch:
+  """Upper bound on positive acceleration requests at low speed. Never changes a request at or below zero."""
+
+  def __init__(self):
+    self.output = 0.0
+
+  def update(self, accel: float, speed: float, active: bool, state) -> float:
+    if (not active or state not in (LongCtrlState.pid, LongCtrlState.starting) or not math.isfinite(accel) or
+        not math.isfinite(speed) or accel <= 0.0 or speed >= LAUNCH_SPEED[-1]):
+      # Passing through keeps the last value, so the rise limit continues from it; zero or braking clears it.
+      self.output = max(accel, 0.0) if active and math.isfinite(accel) else 0.0
+      return accel
+    ceiling = float(np.interp(max(speed, 0.0), LAUNCH_SPEED, LAUNCH_ACCEL))
+    self.output = min(accel, ceiling, max(self.output, LAUNCH_STEP) + LAUNCH_RISE * DT_CTRL)
+    return self.output
 
 
 class SonataSoftStop:

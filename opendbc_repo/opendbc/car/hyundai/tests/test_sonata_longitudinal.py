@@ -5,6 +5,7 @@ from opendbc.can import CANParser
 from opendbc.car import Bus, gen_empty_fingerprint, structs
 from opendbc.car.hyundai.interface import CarInterface
 from opendbc.car.hyundai.sonata_longitudinal import (CRAWL_SPEED, ENTRY_HOLD_SPEED, ENTRY_MIN_BRAKE, LASH_HIGH, LASH_LOW, LASH_RISE,
+                                                     LAUNCH_ACCEL, LAUNCH_RISE, LAUNCH_SPEED, LAUNCH_STEP, SonataLaunch,
                                                      ROLLING_HOLD_MIN,
                                                      STOP_REQUEST_CRAWL_FRAMES, STOP_REQUEST_DELAY_FRAMES,
                                                      SonataSoftStop, LongCtrlState)
@@ -516,3 +517,126 @@ def test_rolling_floor_does_not_change_the_hold_after_the_wheels_stop():
   for _ in range(300):
     policy.update(-2.005, 0.0, True, LongCtrlState.stopping, True)
   assert policy.output == pytest.approx(-2.005)
+
+
+# Route 00000029 at 557 s, every 0.5 s from 0.5 s before the wheels moved: the planner's request on a takeoff
+# behind a lead (set speed 43 mph). The car followed it: 11.8 mph three seconds after moving off.
+ROUTE_29_LAUNCH = [0.37, 0.71, 1.32, 1.58, 1.78, 1.83, 1.80, 1.71, 1.65, 1.61, 1.57, 1.46, 1.32, 1.24]
+
+
+def launch(requests, speed0=0.0, state=LongCtrlState.pid, frames_per_row=50):
+  """The limiter on a request profile, with the car following what it is sent (as the route 29 car did)."""
+  policy, speed, sent = SonataLaunch(), speed0, []
+  for a0, a1 in zip(requests, requests[1:] + requests[-1:], strict=True):
+    for frame in range(frames_per_row):
+      out = policy.update(a0 + (a1 - a0) * frame / frames_per_row, speed, True, state)
+      sent.append((speed, out))
+      speed += out * 0.01
+  return sent
+
+
+def test_route_29_launch_builds_gradually_and_stays_under_the_ceiling():
+  sent = launch(ROUTE_29_LAUNCH)
+  accels = [accel for _, accel in sent]
+  for speed, accel in sent:
+    assert accel <= np.interp(speed, LAUNCH_SPEED, LAUNCH_ACCEL) + 1e-9
+  # no step into the launch: after the first frame the request rises by at most LAUNCH_RISE
+  assert max(b - a for a, b in zip(accels, accels[1:], strict=False)) <= LAUNCH_RISE * 0.01 + 1e-9
+  assert accels[0] <= LAUNCH_STEP + LAUNCH_RISE * 0.01 + 1e-9
+  # the unlimited request put the car at 11.8 mph three seconds after it moved off; now about 8 mph
+  speed_3s = sent[349][0] * 2.237
+  assert 7.0 < speed_3s < 9.0
+  assert max(accels) < 1.45
+
+
+def test_launch_never_raises_a_request_and_leaves_gentle_ones_alone():
+  policy = SonataLaunch()
+  for frame in range(300):
+    request = 0.3 + 0.2 * np.sin(frame / 30)
+    assert policy.update(request, 4.0, True, LongCtrlState.pid) == pytest.approx(request)
+  for speed in np.linspace(0.0, 14.9, 60):
+    for request in np.linspace(0.01, 2.0, 40):
+      out = SonataLaunch().update(float(request), float(speed), True, LongCtrlState.pid)
+      assert 0.0 < out <= request
+
+
+@pytest.mark.parametrize('speed', [0.0, 0.4, 3.0, 9.0, 14.9, 25.0])
+@pytest.mark.parametrize('state', [LongCtrlState.pid, LongCtrlState.stopping, LongCtrlState.starting, LongCtrlState.off])
+def test_launch_never_changes_or_delays_braking(speed, state):
+  policy = SonataLaunch()
+  for frame in range(100):
+    policy.update(2.0, speed, True, LongCtrlState.pid)
+  # straight from a limited launch into braking: every braking and zero request passes through at once
+  for request in (-0.01, -0.5, -2.0, -3.5, 0.0, -1.2):
+    assert policy.update(request, speed, True, state) == request
+
+
+def test_launch_ceiling_ends_at_the_top_speed_and_inactive_requests_pass():
+  policy = SonataLaunch()
+  assert policy.update(2.0, LAUNCH_SPEED[-1], True, LongCtrlState.pid) == 2.0
+  assert policy.update(2.0, 30.0, True, LongCtrlState.pid) == 2.0
+  # coming back under the top speed continues from what was being sent instead of dropping to the step
+  assert policy.update(2.0, LAUNCH_SPEED[-1] - 0.01, True, LongCtrlState.pid) == pytest.approx(
+    np.interp(LAUNCH_SPEED[-1] - 0.01, LAUNCH_SPEED, LAUNCH_ACCEL))
+  for request in (1.8, -1.0, float('nan')):
+    out = SonataLaunch().update(request, 2.0, False, LongCtrlState.pid)
+    assert out == request or (np.isnan(out) and np.isnan(request))
+  assert SonataLaunch().update(1.8, float('nan'), True, LongCtrlState.pid) == 1.8
+
+
+def test_after_the_drivers_brake_or_gas_the_request_builds_again_from_the_step():
+  policy = SonataLaunch()
+  for frame in range(200):
+    policy.update(1.4, 8.0, True, LongCtrlState.pid)
+  assert policy.output == pytest.approx(1.4)
+  policy.update(1.4, 8.0, False, LongCtrlState.pid)  # driver braking or pressing the accelerator
+  first = policy.update(1.4, 8.0, True, LongCtrlState.pid)
+  assert first == pytest.approx(LAUNCH_STEP + LAUNCH_RISE * 0.01)
+  values = [policy.update(1.4, 8.0, True, LongCtrlState.pid) for frame in range(100)]
+  assert values[-1] == pytest.approx(1.4)
+  assert max(b - a for a, b in zip([first] + values, values, strict=False)) <= LAUNCH_RISE * 0.01 + 1e-9
+
+
+@pytest.mark.parametrize('car', [CAR.HYUNDAI_SONATA_HYBRID, CAR.HYUNDAI_SONATA, CAR.GENESIS_G90])
+@pytest.mark.parametrize('alpha', [False, True])
+def test_only_the_sonata_hybrid_with_openpilot_longitudinal_limits_launches(car, alpha):
+  cp = params(car, alpha)
+  ci = CarInterface(cp)
+  assert (ci.CC.sonata_launch is not None) == (car == CAR.HYUNDAI_SONATA_HYBRID and cp.openpilotLongitudinalControl)
+
+
+def test_classic_can_sends_the_limited_launch_and_panda_accepts_every_frame():
+  from opendbc.safety.tests.libsafety import libsafety_py
+  from opendbc.safety.tests.libsafety.libsafety_py import make_CANPacket
+
+  cp = params()
+  native = libsafety_py.libsafety
+  assert native.set_safety_hooks(cp.safetyConfigs[-1].safetyModel.raw, cp.safetyConfigs[-1].safetyParam) == 0
+  native.init_tests()
+  native.set_controls_allowed(True)
+  ci = CarInterface(cp)
+  ci.update([])
+  parser = CANParser(DBC[CAR.HYUNDAI_SONATA_HYBRID][Bus.pt], [("SCC12", 0)], 0)
+  command = structs.CarControl(enabled=True, longActive=True)
+  command.hudControl.setSpeed = 20
+  command.actuators.longControlState = LongCtrlState.pid
+  command.actuators.accel = 1.8
+  sent = []
+  for frame in range(300):
+    # braking request for the last second: it must go out unchanged on the very next frame
+    if frame == 200:
+      command.actuators.accel = -1.5
+    ci.CS.out.vEgo = 0.0 if not sent else max(0.0, sent[-1][0] + sent[-1][1] * 0.01)
+    ci.CS.out.standstill = ci.CS.out.vEgo == 0.0
+    native.set_timer(frame * 10_000)
+    actuators, messages = ci.CC.update(command.as_reader(), ci.CS, frame * 10_000_000)
+    for address, data, bus in messages:
+      assert native.safety_tx_hook(make_CANPacket(address, bus, data)), (frame, address, data)
+    if frame % 2 == 0:
+      parser.update((1_000_000_000 + frame * 10_000_000, messages))
+      assert parser.vl["SCC12"]["aReqRaw"] == pytest.approx(actuators.accel, abs=0.011)
+    sent.append((ci.CS.out.vEgo, actuators.accel))
+  for speed, accel in sent[:200]:
+    assert 0.0 < accel <= np.interp(speed, LAUNCH_SPEED, LAUNCH_ACCEL) + 1e-6
+  assert sent[0][1] == pytest.approx(LAUNCH_STEP + LAUNCH_RISE * 0.01, abs=1e-6)
+  assert all(accel == pytest.approx(-1.5) for _, accel in sent[200:])
