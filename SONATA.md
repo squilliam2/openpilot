@@ -1333,8 +1333,40 @@ by the data.
 
   With the big model driving, the fork matches StarPilot (p = 0.4-0.9). With the small model it is 1.4-1.8 times
   worse (p < 0.0001 at 18-30 mph), and the model's own steering request is twice as busy there.
-- The StarPilot drives in November used an older small model (`spz_polaris_vega2`) that is no longer in the
-  catalog; the current default is `ch3`. Model and Jetlink code on besttest are identical to StarPilot's.
+- **That table hides the lighting, and lighting is most of it** (second pass, same day). Every small-model fork
+  drive was at night; four of the five StarPilot drives were in daylight. Regrouped (10 s windows, 0.1-1 Hz):
+
+  | 18-30 mph | Light | Position | Model request |
+  |---|---|---|---|
+  | StarPilot, `spz_polaris_vega2` | day | 0.026 m | 0.018 m/s^2 |
+  | StarPilot, `spz_polaris_vega2` (route 28, Nov 29) | night | 0.057 m | 0.065 |
+  | Fork, `ch3` | night | 0.056 m | 0.052 |
+  | Fork, `chronos` (Dec 5) | night | 0.049 m | 0.069 |
+  | Fork, phone's big model (route 21) | night | 0.040 m | 0.042 |
+
+  On the same roads at night, fork + `ch3` against StarPilot + Polaris: position 1.08 (95% CI 0.95-1.30), request
+  1.03, steering-angle activity 0.82, over 33 matched windows. Same StarPilot build and model, night against day
+  at 18-30 mph: 2.3 times the movement. The night excess is a 5-10 s sway (0.10-0.20 Hz, peak 0.15 Hz at every
+  speed) that is in `modelV2.action.desiredCurvature` itself and is not a reaction to position (coherence
+  0.02-0.17 at night, 0.47-0.65 in daylight). Lane-line uncertainty from the model is 0.04-0.05 m by day and
+  0.11-0.15 m on these roads at night.
+- Nothing between the model and the steering request alters it (gain 0.999-1.004, lag 0.02-0.03 s), and the delay
+  the software assumes (0.30-0.34 s) matches what the car does (0.31-0.37 s) on both builds.
+- Models: the November StarPilot drives used `spz_polaris_vega2` ("Polaris Vega 2"). The fork drives used `chronos`
+  on Dec 5 and `ch3` (the shipped default) from Dec 12. Polaris Vega 2 is not in the bundled catalog but is in the
+  online one (manifest v29) and still downloads; it can be chosen again in the model manager. Model, camera and
+  modeld code on besttest are identical to StarPilot's.
+- Not known: whether `ch3` is worse than Polaris on the highway at night (route 22 at 45-60 mph is 1.7-1.9 times
+  the daytime groups, with no night comparison at that speed), and how `ch3` does by day (19 s of data).
+- Auto Tune cannot see or fix this. On all nine fork drives no analysis window qualified, so center chatter, center
+  wander and tracking oscillation never ran: the review cannot record the Sonata controller's state
+  (`SonataTorquePolicy.predictor`, reason `snapshot_unavailable` on every frame), and it requires the live-learned
+  torque values to be identical across a window while they change four times a second (this second gate is
+  upstream's and also empties StarPilot routes 27b, 27c and 28). With the gates bypassed, center wander fires at
+  its current 0.85 gate on every drive, as often on big-model and StarPilot driving as on the small model, so no
+  gate value separates them; its remedy (friction threshold -0.6% to -2.4% a review) moves the command by under
+  1%. Center chatter requires a calm request by design, so a slow sway in the request is excluded. Auto Tune does
+  not read `modelV2`. Nothing was changed in Auto Tune.
 - No change shipped for this. A "Big Model Not Connected" road-screen notice was built and then removed again
   the same day (the owner knows which model is driving), so `selfdrived` is as it was. The wander on the small
   model is still open.
