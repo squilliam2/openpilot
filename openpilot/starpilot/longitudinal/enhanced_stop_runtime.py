@@ -255,7 +255,10 @@ class EnhancedStopRuntime:
                         vision_source_ns=int(vision_sign) if vision_fresh else 0,
                         acceleration_ns=int(sm.logMonoTime['carState']), sample_ns=now_ns,
                         sign_pending=sign_pending,
-                        follow_model_stop=bool(state.experimentalMode and self.offset == 0),
+                        # Keep the existing distance handoff on the Sonata. On
+                        # route 26/4 the model stop flag arrived 3.4 s later.
+                        follow_model_stop=bool(state.experimentalMode and self.offset == 0 and
+                                               cp.carFingerprint != 'HYUNDAI_SONATA_HYBRID'),
                         moving_preview=bool(perception_available and not model.action.shouldStop and
                                             len(model.velocity.x) == len(model.position.x) and
                                             math.isfinite(model.velocity.x[-1])))

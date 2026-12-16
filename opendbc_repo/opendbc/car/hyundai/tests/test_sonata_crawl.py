@@ -3,7 +3,7 @@ import pytest
 from opendbc.car.hyundai.sonata_longitudinal import LongCtrlState, SonataSoftStop
 
 
-@pytest.mark.parametrize("speeds", [[.31] * 36, [.29, .31] * 20, [.19, .21, .25]])
+@pytest.mark.parametrize("speeds", [[.31] * 56, [.29, .31] * 30, [.19, .21, .25]])
 def test_route29_stall_or_rebound_retains_hold_until_exit(speeds):
   policy = SonataSoftStop()
   for speed in speeds:

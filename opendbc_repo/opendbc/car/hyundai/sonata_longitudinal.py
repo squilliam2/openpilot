@@ -165,7 +165,7 @@ class SonataSoftStop:
         self.crawl_reference = abs(speed)
         self.no_progress_frames = 0
       self.no_progress_frames += 1
-      if (abs(speed) >= self.crawl_reference + .05 or self.no_progress_frames >= round(.35 / DT_CTRL)) and accel <= -.5:
+      if (abs(speed) >= self.crawl_reference + .05 or self.no_progress_frames >= round(.55 / DT_CTRL)) and accel <= -.5:
         self.hold_requested = True
     # LongControl's ordinary hold ramp can overshoot stopAccel by one 100 Hz step.
     # Stronger requests are not part of that ramp. Keep them intact, including
