@@ -234,6 +234,14 @@ def starpilot_main():
   longitudinal_planner = LongitudinalPlanner(CP, developer_tuning=read_tuning(params, CP),
                                              navigation_slowdown_percent=navigation_slowdown_percent)
   downhill_request_ns = -1_000_000_000
+  # Remembered speed humps: one car only, never in a replay, and off when its settings file says so.
+  bump_runtime = None
+  if downhill_available:
+    try:
+      from openpilot.starpilot.longitudinal.bump_runtime import start as start_bump_memory
+      bump_runtime = start_bump_memory(CP, os.environ, cloudlog.event)
+    except Exception:
+      bump_runtime = None
   if downhill_available and 'REPLAY' in os.environ:
     longitudinal_planner.downhill_surplus_mps = read_surplus(params)
   nudge_preferences = NudgePreferences(params)
@@ -295,6 +303,10 @@ def starpilot_main():
   if downhill_available:
     subscribed_services.append('deviceMotion')
     optional_conditional.append('deviceMotion')
+  if bump_runtime is not None:
+    for name in bump_runtime.services(subscribed_services):
+      subscribed_services.append(name)
+      optional_conditional.append(name)
   sm = messaging.SubMaster(subscribed_services, poll='modelV2',
                            ignore_alive=optional_conditional, ignore_valid=optional_conditional,
                            ignore_avg_freq=optional_conditional)
@@ -441,6 +453,7 @@ def starpilot_main():
                                               drive_id=current_start_ns, follow_seconds=follow_seconds,
                                               traffic_mode=traffic_mode, takeoff_enabled=faster_lead_takeoff)
         speed_nudge = nudge_preferences.sample(now_ns)
+        longitudinal_planner.bump_ceiling_mps = bump_runtime.sample(sm) if bump_runtime is not None else None
         longitudinal_planner.gentle_curve_slowdown = nudge_preferences.gentle_curve_slowdown
         personality = "traffic" if traffic_mode is True else str(sm["selfdriveState"].personality)
         longitudinal_planner.personality_boost_scale = nudge_preferences.boost_scales.get(personality, 1.0)
@@ -491,6 +504,8 @@ def starpilot_main():
         pm.send('driverAssistance', msg)
 
   finally:
+    if bump_runtime is not None:
+      bump_runtime.flush()
     if curve_preferences is not None:
       curve_preferences.close()
 

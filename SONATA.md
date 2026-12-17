@@ -1433,3 +1433,130 @@ A second review, of the creep compensation and of the StarPilot 6a465ef769 merge
   legacy Volt brake routing, a Honda Odyssey EPS firmware id). Merged, firmware rebuilt the same way (upstream
   reproduces byte for byte, merged build deterministic). Full suites rerun on the merged tree and on upstream's:
   the one test that fails here and not there needs the real planner solver, and passes with it (407 passed).
+
+## Dec 16 (night): speed humps the camera does not see in the dark
+
+The complaint: on dark roads the car slows late for speed humps or not at all.
+
+### What the drives show (nine drives, 214 minutes, 45 hump crossings at 9 places, 42 of them at night)
+
+- With openpilot controlling speed and no pedal (16 crossings): the model's speed forecast first dips a median 2.7 s
+  (about 24 m) before the hump, the car sheds 2.5 mph in the last 3 s and crosses at a median 18.9 mph with a
+  4.2 m/s^2 vertical hit. Four crossings had no slowing at all (19-25 mph, hits of 3.9-6.2 m/s^2).
+- The owner crosses the tall humps at 11.8 mph (3.9 m/s^2) and the standard ones at 19.4 mph (3.1 m/s^2).
+- The model's planned pitch one second ahead carries 0.30 of the real pitch excursion by day and 0.07 at night.
+- The camera is not out of range at night: gain sits at a median 1.12x of a possible 8.5x, with the exposure time at
+  or near its maximum 64% of the time. There is no user exposure control in camerad and no fork has a vision fix;
+  the ones that slow for humps do it from map or navigation data, which mapd here does not carry (it drops node tags).
+- So nothing was changed in the camera or the model. What the data supports is remembering where the humps are.
+
+### What was added (`starpilot/longitudinal/bump_memory.py`, `bump_runtime.py`, a hook in the planner and plannerd)
+
+- **Feel.** A hump is a nose-up pitch followed 4.3-6.2 m later by a nose-down one, 3.5-6.1 degrees peak to peak, the
+  same at 7 and at 25 mph. The detector reads the 20 Hz pose (`deviceMotion`) against distance travelled and rejects
+  dips and potholes (they start nose-down), one-wheel events (roll), braking and launching (too slow), rough road
+  and hard steering. On the nine drives: 43 of the 45 crossings found, none reported anywhere else.
+- **Remember.** Each hump is filed by GPS position and direction of travel in `bumps/bumps.json` under the StarPilot
+  data folder on the device (owner-only file and folder). It is never uploaded and the drive log lines carry no
+  coordinates. A hump felt twice (at least a minute apart) becomes active. Four clean passes in a row without
+  feeling it, or more misses than hits, drop it. A pass only counts as a miss when the detector could have felt a
+  hump and weighed nothing at all there: pose arriving and valid, 7-35 mph, inside the hump's own lane, and no
+  candidate it turned down within 15 m (braking over a hump, or rough road, is not proof the hump is gone).
+  Nothing is ever dropped because of the date. 300 at most.
+- **Where it applies.** Only on the hump's own line of travel: within 6 m to the side, heading the same way within
+  35 degrees, and only as far back as the car is known to run straight at it (remembered per hump from the last
+  five approaches, up to 200 m; a hump just round a corner is only slowed for after the corner). Two more things
+  are learned from passes that started on that line and did not meet the hump:
+  - *A fork.* The car left the line with distance to go (a bend, a turn-off, a road that parts at a small angle).
+    From then on nothing is asked before the place where the roads part, and after it only inside the hump's lane.
+    One pass is enough. Four crossings in a row with no turning off in between forget it. Where the roads part at
+    least 50 m before the hump, each further time the car turns off there adds four more (8 after the second, 12
+    after the third, 16 at most), so a road taken now and then stays known instead of being learned and forgotten in
+    turn; the hump's street is still slowed in full after such a fork from 25 mph. A nearer fork is always forgotten
+    after four: keeping it would cost the hump's street its slowdown (from 25 mph, 14 mph on the hump for a fork 40 m
+    out, 17 for 30, 20 for 20), and a car turning off that close to a hump slows for the turn anyway. A turn more
+    than 15 m nearer the hump than the remembered fork counts as a new place, seen once.
+  - *A road alongside.* The car went by 6-12 m to the side of the hump and nothing was there. The hump's lane then
+    ends half way to that road (never narrower than 3 m). A hump felt out on that road gives the side back.
+  An approach ends when three fixes in a row, over at least a second, are more than 12 m off the line or heading
+  another way, or when the car is 12 m past the hump. A fork needs 20 m on the line first, or 8 m when the car
+  plainly turned away (heading), so a turn-off soon after the approach starts is still seen. A road alongside is
+  only learned on a pass where the detector could have felt the hump (pose arriving and valid); rough road does not
+  stop it. Neither is written straight away: only 10 s later, if the car was seen to be somewhere else (15 m off the
+  line, 20 m back along it, or past the hump to the side), no hump was felt, and the car did not come back onto the
+  line. A hump felt but not placed (GPS gap) cancels whatever is waiting. If the hump is felt within 30 s after
+  all, it is taken back. So a burst of bad GPS fixes, one stray fix, or a stop before the hump teaches nothing.
+- **Slow.** From the third pass on, the planner gets a speed ceiling that comes down at 0.8 m/s^2 to the comfort
+  speed 10 m before the stored point: 10.9 mph for the tall humps, 17.9 mph for the standard ones (the speeds at which
+  the measured hit is 3.6 and 3.2 m/s^2). It is read 1.15 s ahead of the car, because the planner's cruise law
+  follows a falling ceiling a second behind and the car answers 0.15 s after that. The ceiling is never more than
+  1 m/s under the car's speed (or, with the car above the set speed, a quarter m/s under the set speed), so one
+  that shows up late (after a corner, GPS back, engaging close to the hump, a set speed above 38 mph) asks for at
+  most 1 m/s^2 and does what it can instead of braking hard. It holds until the hump is felt or the car is 12 m
+  past. Where no other road is known for a hump it rides out GPS wander up to 12 m to the side.
+- **Limits.** The planner works out its ordinary cruise request untouched, then the same cruise law aimed at the
+  ceiling with the braking capacity of a navigation approach (1.0 m/s^2), and keeps the lower of the two. So on any
+  frame the request with a ceiling is never higher than without one, and nothing else in the planner changes.
+  Nothing is issued unless openpilot is controlling speed with no pedal pressed and the car moving. The gas pedal
+  cancels it at once, and pressing it while the car is being held back for a hump leaves every hump being
+  approached alone for the rest of that pass (it does not count against them). Sonata Hybrid only: the thresholds
+  and the comfort speeds are this car's. Learning runs whether or not openpilot is driving. Without a believable
+  date (GPS date or device clock inside the range the rest of the system accepts) nothing new is learned, and
+  known humps are still slowed for.
+- **Off switch.** `bumps/settings.json` next to the memory, read when a drive starts. No file means on. A file that
+  says `{"enabled": true}` means on. A file that says anything else, `{"enabled": false}` included, or that
+  cannot be read, means off. The drive log says which (`bump_memory_start`). There is no Galaxy switch yet: a new
+  params key needs the prebuilt binaries rebuilt, which is not possible from here.
+
+### Checks
+
+- Four independent reviews, each attacking the version before it. The first found six things (a hump on a
+  parallel road slowed for and never unlearned; passes the detector could not feel counted against real humps; a
+  late ceiling braking at the brake limit; a side-street hump slowing the through road; one wrong date emptying
+  the memory; the off switch failing open). The second found that a through road forking away at a small angle
+  was slowed on every pass, that GPS wander switched the ceiling on and off, that a car above the set speed got no
+  ceiling, that braking over a real hump counted against it, and that the planner hook could on some frames ask
+  for more than without it. The third confirmed the planner side (1,500 random scenarios with the real solver, no
+  frame where the request was higher or below -1.0), the floor, the miss logic and the noise handling, and found
+  the fork logic still slowed the through road and could switch a real hump off. The fork and road-alongside
+  handling described above is the rewrite that came out of that; the third reviewer's own scripts were rerun
+  against it (through road: 0 slowing cycles from the second pass on for forks 60-200 m before the hump at
+  3-20 degrees, the hump's own street still slowed; random-input fuzz of 215,681 cycles: no exception, no
+  ceiling outside its bounds). The fourth attacked that rewrite and found: a road parting late beside the hump
+  learned as neither a fork nor a road alongside; a short approach at a roundabout teaching nothing; an old
+  approach giving a false fork; rough road stopping a road alongside from ever being learned; a fork on a road used
+  now and then learned and forgotten in turn; and a hump felt but not placed leaving a waiting leaving to be
+  written. All six are fixed as described above, and its scripts were rerun against the fix: the nine drives give
+  the same 43/45, no extra, and the same ceiling frames; random input over 1.8 million cycles and 1,200 damaged
+  memory files gave no exception, no non-finite value and no ceiling outside its bounds. It then found that a single
+  turn much nearer the hump inherited the long memory a regular turn-off farther out had earned (the hump's street
+  then taken at 19.5 mph for 16 crossings), and measured what keeping a near fork longer costs, which is why longer
+  memory is now only for forks 50 m or more out. Its 29 new tests are in; of 45 deliberate mutations of the code
+  (each rule broken in turn, each fix undone), the tests catch every one.
+- Tests: 664 in the two files (520 memory, 144 runtime and planner), passing with the real solver.
+- Replay of the nine drives in order through the real adapter, empty memory at the start: 43/45 detected, 0 extra,
+  14 entries (7 places, both directions), all at real humps, no fork, no road alongside and no miss recorded. A
+  ceiling below the car's speed was produced on 1,716 frames, every one of them on an approach to a hump that was
+  then crossed; none anywhere else. The remembered straight runs are 73-200 m, except one tall hump 10 m after a
+  corner, which is therefore not slowed for (the car is at 7-10 mph there anyway).
+- Routes 26, 27 and 29 again, this time the logged messages themselves through the adapter and the real planner
+  (once without the ceiling, once with): every hump found (14, 2, 9). Before the first ceiling of each drive the two
+  planners are identical to the last digit. With a ceiling the plan was never higher than without and never below
+  -1.00 m/s^2. Example, route 27 at 104 s: 48 m out at 18.7 mph, plan without +0.07, with -0.90 on average over
+  the approach.
+- Closed loop through the real planner, set speeds of 25 and 35 mph, chill and experimental: on the hump at
+  11.0 mph for a 10.9 target and 18.0 for 17.9, peak braking 0.80-0.81 m/s^2, jerk at most 1.4 m/s^3. GPS back only
+  40 m before a tall hump at 30 mph: 1.0 m/s^2 and no more, crossing at 23.6 mph.
+- Not measured: anything on the road. The first slowed pass at any hump is the third one. The two humps that were
+  missed are the only two off the main streets, so other hump shapes may be found less often than 43 of 45. A
+  hump reached by a curving road is only slowed for on its last straight stretch. A hump within about 25 m after
+  a fork is not slowed for while both branches are in use (the two roads cannot be told apart in time). A road
+  alongside within about 10 m can still get a brief, small slowdown when GPS is poor (in simulation with 1.5 m of
+  wander: under 2 s and 1-3 mph on some passes; the first pass on such a road can be slowed like the hump's own
+  street). A removed hump on a road rough enough that the detector keeps weighing things there is not forgotten.
+  With 1.5 m of GPS wander a pass on the hump's own street is, rarely, taken for a fork (4 of 128 simulated
+  passes); until four crossings forget it, that hump is slowed for only from the fork point on (later, never
+  harder than 1 m/s^2). Where a road alongside has narrowed a hump's lane, a day with GPS steadily 2-4 m off toward
+  that road can leave the car outside the lane, and the hump is then crossed with little or no slowing (in
+  simulation at a 24.6 mph set speed: on average 14-23 mph, at worst the set speed). Humps with no other road known,
+  which is all of them on the nine drives, are not affected (11.0-11.3 mph with the same GPS errors).

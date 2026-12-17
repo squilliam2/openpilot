@@ -36,6 +36,7 @@ from openpilot.starpilot.longitudinal.profile_runtime import (AppliedProfile, Pr
                                                              TRAFFIC_CRUISE_BRAKE_MAGNITUDE)
 from openpilot.starpilot.longitudinal.slc_coast import braking_lead_relevant
 from openpilot.starpilot.longitudinal.downhill_coast import speed_error as downhill_speed_error
+from openpilot.starpilot.longitudinal.bump_memory import valid_ceiling as valid_bump_ceiling
 from openpilot.starpilot.conditional_mode.ui_action import current_authority, fresh_service
 from openpilot.starpilot.longitudinal.throttle_gate import ModelThrottleGate
 from openpilot.starpilot.longitudinal.ioniq6_start import eligible as ioniq6_long_eligible
@@ -160,6 +161,9 @@ class LongitudinalPlanner:
     self.accel_boost = AccelBoost()
     self.curve_speed = CurveSpeed(dt)
     self.gentle_curve_slowdown = True
+    # Speed ceiling for a remembered speed hump ahead (bump_runtime), set by plannerd every frame; None when there is none.
+    self.bump_ceiling_mps: float | None = None
+    self.bump_ceiling_applied = False
     self.personality_accel_boost = PersonalityAccelBoost(dt)
     self.personality_boost_scale = 1.0
     self.encouragement = Encouragement()
@@ -570,6 +574,17 @@ class LongitudinalPlanner:
                      any(lead.present for lead in (sm['radarState'].leadOne, sm['radarState'].leadTwo))))
       if button_target is not None:
         self.a_cruise = button_target
+    # A remembered speed hump can only take away. The same cruise law is aimed at the hump's ceiling with the braking
+    # capacity of a navigation approach, and the lower of the two requests is kept; nothing else above changes for it.
+    self.bump_ceiling_applied = False
+    if (profile_eligible and not reset_state and valid_bump_ceiling(self.bump_ceiling_mps) and
+        not (sm['carState'].gasPressed or sm['carState'].brakePressed or sm['carState'].standstill) and
+        self.bump_ceiling_mps + .25 <= v_cruise + 1e-6):
+      hump_accel = get_cruise_accel(sm['selfdriveState'].experimentalMode, self.bump_ceiling_mps, v_ego, cruise_seed,
+                                    steer_angle_without_offset, self.CP, self.dt, accel_coast, self.allow_throttle,
+                                    base_brake_floor=-NAVIGATION_BRAKE_MAGNITUDE, a_target_prev=self.output_a_target)
+      if hump_accel < self.a_cruise:
+        self.a_cruise, self.bump_ceiling_applied = hump_accel, True
     cruise_should_stop = should_stop(v_ego, self.a_cruise, self.stop_speed)
 
     e2e_active = sm['selfdriveState'].experimentalMode
