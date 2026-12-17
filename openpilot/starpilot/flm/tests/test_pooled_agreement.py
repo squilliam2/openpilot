@@ -142,6 +142,7 @@ class TestPooledAgreementWorker(unittest.TestCase):
         def observations(*args, delta=delta, **kwargs):
           return [{'original_windows': list('abcdef'), 'source_baseline': values(),
                    'center_runs': [list('abcdef')], 'center_chatter_events': 0, 'center_wander_events': 3,
+                   'center_run_speeds': [12.0] * 30, 'center_wander_speeds': [12.0] * 3,
                    'coordinate_candidates': [{'values': dict(values(), friction_threshold_mid=delta),
                                               'symptoms': [['center_wander', 'center']]}]}]
 
@@ -164,8 +165,9 @@ class TestPooledAgreementWorker(unittest.TestCase):
     return results, saved
 
   def test_verified_wander_votes_require_independent_center_checks(self):
-    for guard, checks, expected in [('2:both:center', True, True), ('2:both:center', False, False),
-                                    ('2:left:steady', True, False)]:
+    # friction_threshold_mid acts from 5 to 15 m/s: only a straight cohort in that speed band (1) can validate its vote.
+    for guard, checks, expected in [('1:both:center', True, True), ('1:both:center', False, False),
+                                    ('1:left:steady', True, False), ('2:both:center', True, False)]:
       results, (raw, _) = self.run_drives([-.005, -.005], checks_pass=checks, wander=True, guard=guard)
       assert not results[0]['configuration_changed']
       assert results[1]['configuration_changed'] == expected, results[1]['reason']

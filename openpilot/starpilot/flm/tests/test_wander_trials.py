@@ -1,0 +1,208 @@
+"""Wander trials (a pooled center-wander vote on the Sonata controller) stay judged, bounded and reversible.
+
+A wander trial is kept only when a later drive's own wander rate dropped clearly. It is validated only on a straight
+cohort in the voted speed band, walks at most two steps from the value before its first step, returns to its before
+value when no drive can judge it, and its whole walk can be rolled back. Declared drives through the real worker, as
+in test_pooled_agreement.py; nothing here is a native qualification claim.
+"""
+from dataclasses import replace
+import hashlib
+from pathlib import Path
+from types import SimpleNamespace
+import tempfile
+from unittest.mock import patch
+
+import pytest
+
+from openpilot.common.params import Params
+from openpilot.starpilot.flm.learned_lifecycle import decode
+from openpilot.starpilot.flm.offroad_store import KEY, MAX_BYTES, NAMESPACE, RouteStorage
+from openpilot.starpilot.flm.offroad_surface import REVISION, ROUTE_NAMES, STOP_REASONS, stop_marker
+from openpilot.starpilot.flm.offroad_worker import (WANDER_OPEN_MPS, wander_ledger, wander_measure, wander_reduced,
+                                                    wander_rollback_values, wander_speeds)
+from openpilot.starpilot.flm.tests import test_offroad_coordinate_policy as policy_tests
+from openpilot.starpilot.flm.tests.test_offroad_backend import scope
+from openpilot.starpilot.saved_source import read_saved
+
+OWNER = replace(scope(), controller_mode='sonata')
+OTHER = replace(OWNER, cp_sha256='b' * 64)  # the same car and controller under another CarParams digest
+NAME, STEP = 'friction_threshold_mid', -.005  # acts from 5 to 15 m/s: straight cohort band 1
+WANDER = (('center_wander', 'center'),)
+MIXED = (('center_wander', 'center'), ('low_speed_unwillingness', 'left'))
+LOUD, QUIET, ABSENT = {'events': 6}, {'events': 0}, {'events': 0, 'tracking': 'absent'}
+
+
+def sha(text):
+  return hashlib.sha256(text.encode()).hexdigest()
+
+
+def saved_rows(params):
+  raw, readable = read_saved(params, KEY, MAX_BYTES)
+  assert readable
+  return {} if raw is None else decode(raw)[NAMESPACE]
+
+
+def assessment(index, current, tracking, guard, owner, withdrawn):
+  from openpilot.starpilot.flm.offroad_processor import CompletedAssessment
+  from openpilot.starpilot.flm.offroad_route import RouteReceipt
+
+  route_id = f'{0x40 + index:08x}--{index:010x}'
+  ids = [sha(f'window-{index}-{n}') for n in range(6)]
+  residual = policy_tests.TestComparableNextDriveOutcomes.residual
+  roles = {role: residual(part, improved=tracking == 'better', cohort=guard) for role, part in (('training', ids[:3]), ('heldout', ids[3:]))}
+  if tracking == 'worse':
+    roles['heldout']['error_reversal_hz'] = 2.0
+  baseline = [{'identity': i, 'metrics': {'rmse': .1, 'error_reversal_hz': .5},
+               'demand': {'goal_rms': .2, 'speed_low': 12., 'speed_high': 13., 'duration_ns': 2_000_000_000, 'goal_shape': [0.] * 8}} for i in ids]
+  metadata = {'route_values': tuple((n, current[n]) for n in ROUTE_NAMES), 'route_revision': REVISION, 'controller_mode': 'sonata',
+              'route_scope': owner.key(), 'domain': 'lateral_acceleration', 'cp_sha256': owner.cp_sha256,
+              'controller_revision': owner.controller_revision, 'baseline_revision': owner.baseline_revision,
+              'baseline_values': [1., .05, 1.2], 'sonata_live_torque': True, 'vehicle_model_anchor': [14.66, 178034.5, 187624.2]}
+  cohorts = [] if tracking == 'absent' else [dict(roles, cohort=guard, whole_windows=6, proposal=None, qualification_roles=roles)]
+  group = {'original_metadata': metadata, 'original_context_sha256': 'f' * 64, 'cohorts': cohorts,
+           'qualification_original_windows': baseline, 'selected_original_windows': baseline, 'tracking_source_grade': 'declared-unit-only'}
+  cp = SimpleNamespace(carFingerprint='declared-torque-unit', brand='hyundai', flags=0, lateralTuning=SimpleNamespace(which=lambda: 'torque'))
+  receipt = RouteReceipt(route_id, sha(f'drive-{index}'), ((str(index), sha(f'segment-{index}'), 1),), 'a' * 64, 1, 2, 100 + index, ())
+  markers = ({'reason': stop_marker(owner.key(), current, STOP_REASONS[0])},) if withdrawn else ()
+  return replace(CompletedAssessment(receipt, (group,), {}, cp, (), {'routeId': route_id}), stable_groups=(group,),
+                 diagnostic_groups=({'tracking_center_runs': [[{}]], 'cohorts': []},), quality_stop_markers=markers)
+
+
+def run(plan, *, guard='1:both:center', symptoms=WANDER, turn_proposal=False, after=None):
+  """One declared drive per step: its own wander events on 30 straight-run windows at 12 m/s (two or more also vote)."""
+  def declared_checks(actual, original, ids, trial_values, root, *, permitted):
+    # Declared protocol responses only, not a native qualification claim.
+    return [{'window': wid, 'qualified': True, 'numerical': {'qualified': True, 'changed_frames': 1},
+             'registered_encoder': {'qualified': True, 'candidate_changed_emissions': 1}} for wid in ids]
+
+  history = []
+  with tempfile.TemporaryDirectory() as directory:
+    params = Params(directory)
+    from openpilot.starpilot.flm.offroad_worker import OffroadWorker
+    for index, step in enumerate(plan, 1):
+      events, owner = step['events'], step.get('owner', OWNER)
+      row = saved_rows(params).get(owner.key())
+      current = dict.fromkeys(ROUTE_NAMES, 0.) if row is None else dict(row['values'])
+      made = assessment(index, current, step.get('tracking', 'same'), guard, owner, step.get('withdrawn', False))
+      if turn_proposal and index == len(plan):  # the turn cohort's own (unpooled) finding makes it an ordinary guard
+        made.groups[0]['cohorts'][0]['proposal'] = {'values': dict(current, turn_in_boost_left=.005), 'parameter': 'turn_in_boost_left', 'delta': .005}
+
+      def observations(*args, current=current, events=events, **kwargs):
+        vote = [{'values': dict(current, **{NAME: current[NAME] + STEP}), 'symptoms': [list(s) for s in symptoms]}] if events > 1 else []
+        return [{'original_windows': list('abcdef'), 'source_baseline': dict(current), 'center_runs': [list('abcdef')],
+                 'center_chatter_events': 0, 'center_wander_events': events, 'coordinate_candidates': vote,
+                 'center_run_speeds': [12.] * 30, 'center_wander_speeds': [12.] * events}]
+
+      def assessed(params, root, previous, *, permitted, made=made):
+        previous(made.cp)
+        return made
+
+      with (
+        patch('openpilot.starpilot.flm.offroad_worker.latest_route', return_value={'routeId': made.receipt.route_id}),
+        patch('openpilot.starpilot.flm.offroad_checks._original_results', new=declared_checks),
+        patch('openpilot.starpilot.flm.offroad_checks.fit_training_step', new=lambda *a, **k: (None, {'declared_training_refusal': True})),
+        patch('openpilot.starpilot.flm.offroad_stable_bridge.StableRouteSelector.propose', return_value=(None, {})),
+        patch('openpilot.starpilot.flm.offroad_worker.observed_profile_reports', new=observations),
+        patch('openpilot.starpilot.flm.runtime_adapter_registry.car_params_digest', return_value=owner.cp_sha256),
+      ):
+        worker = OffroadWorker(params, directory, Path(directory) / 'cache', permitted=lambda: True,
+                               assessor=assessed, scope_for=lambda cp, params, owner=owner: owner)
+        result = worker.run_once()
+      row = saved_rows(params).get(owner.key())
+      history.append((result['status'], result['reason'], None if row is None else row['values'][NAME]))
+      if row is not None and row['state'] == 'ready_for_next_drive':
+        worker.cache.claim_trial(row['analysis_sha256'], f'{index:032x}')  # the car starts the next drive with the trial values
+    if after is not None:
+      after(params, worker.cache)
+    return history, saved_rows(params)
+
+
+def test_a_drive_without_less_wander_rolls_the_trial_back_and_the_vote_is_not_repeated():
+  history, rows = run([LOUD] * 6)
+  assert history[1] == ('ready_for_next_drive', 'pooled_agreement_trial_configured_for_next_drive', STEP)
+  assert history[2] == ('rolled_back', 'wander_not_reduced_after_drive', 0)  # straights tracked the same: neutral never retains
+  assert all(status == 'collecting' and value == 0 for status, _, value in history[3:])
+  assert rows[OWNER.key()]['state'] == 'rolled_back' and rows[OWNER.key()]['sequence'] == 1
+
+
+def test_a_clear_drop_keeps_the_step_and_the_walk_stops_two_steps_from_its_start():
+  def explicit_rollback(params, cache):
+    row = saved_rows(params)[OWNER.key()]
+    ledger, before_walk = wander_ledger(cache, row), wander_rollback_values(cache, row)
+    assert ledger['baseline'] == {NAME: 0} and ledger['steps'] == {NAME: 2} and row['state'] == 'accepted_after_drive'
+    raw = read_saved(params, KEY, MAX_BYTES)[0]
+    store = RouteStorage(params)
+    assert not store.rollback(scope=OWNER, expected=raw, authorized=lambda: True)  # unchanged without the recorded values
+    assert not store.rollback(scope=OWNER, expected=raw, authorized=lambda: True, baseline=dict(before_walk, **{NAME: .1}))
+    assert store.rollback(scope=OWNER, expected=raw, authorized=lambda: True, baseline=before_walk)
+    row = saved_rows(params)[OWNER.key()]
+    assert row['state'] == 'rolled_back' and row['values'] == row['previous'] == dict.fromkeys(ROUTE_NAMES, 0.)
+    assert wander_rollback_values(cache, row) is None and [vote[:2] for vote in wander_ledger(cache, row)['rejected']] == [[NAME, -1]]
+
+  history, _ = run([LOUD, LOUD, QUIET, LOUD, LOUD, QUIET, LOUD, LOUD, LOUD], after=explicit_rollback)
+  assert [value for *_, value in history] == [None, *[pytest.approx(STEP)] * 3, *[pytest.approx(2 * STEP)] * 5]
+  assert history[2][:2] == history[5][:2] == ('accepted_after_drive', 'wander_reduced_after_drive')
+  assert all(status == 'collecting' for status, *_ in history[6:])  # two more agreeing drives: no third step
+
+
+def test_three_counted_drives_without_a_verdict_return_the_before_value():
+  history, rows = run([LOUD, LOUD, ABSENT, ABSENT, ABSENT, LOUD, LOUD])
+  assert [reason for _, reason, _ in history[2:5]] == ['trial_started_waiting_for_comparable_drive'] * 2 + ['trial_inconclusive_drive_limit']
+  assert [value for *_, value in history[1:]] == [STEP, STEP, STEP, 0, 0, 0]
+  assert rows[OWNER.key()]['state'] == 'rolled_back'
+
+
+def test_a_trial_saved_for_another_carparams_digest_returns_to_its_before_value():
+  history, rows = run([LOUD, LOUD, dict(LOUD, owner=OTHER), LOUD, LOUD])
+  assert history[1][2] == STEP and history[2][2] is None  # the drive under the other digest has no saved row of its own
+  assert rows[OWNER.key()]['state'] == 'rolled_back' and rows[OWNER.key()]['values'][NAME] == 0 and OTHER.key() not in rows
+  assert all(status == 'collecting' for status, *_ in history[3:])
+
+
+def test_only_a_straight_cohort_in_the_voted_speed_band_validates_a_wander_vote():
+  for guard, symptoms, expected in [('1:both:center', WANDER, True), ('2:both:center', WANDER, False),
+                                    ('1:left:steady', MIXED, False), ('1:both:center', MIXED, True)]:
+    history, rows = run([LOUD, LOUD], guard=guard, symptoms=symptoms, turn_proposal=guard.endswith('steady'))
+    assert (history[1][2] == STEP) == expected, (guard, symptoms, history[1])
+    assert bool(rows) == expected
+
+
+def test_the_cars_quality_guard_returns_the_whole_walk():
+  history, rows = run([LOUD, LOUD, QUIET, LOUD, LOUD, dict(QUIET, withdrawn=True)])
+  assert history[4][2] == pytest.approx(2 * STEP)
+  assert history[5] == ('rolled_back', 'onroad_quality_guard_withdrew_map', 0)
+  assert rows[OWNER.key()]['values'] == rows[OWNER.key()]['previous']
+
+
+def test_worse_straight_tracking_still_rolls_a_wander_trial_back():
+  history, _ = run([LOUD, LOUD, dict(QUIET, tracking='worse')])
+  assert history[2] == ('rolled_back', 'next_drive_observed_tracking_worse', 0)
+
+
+def test_better_straight_tracking_alone_does_not_keep_a_wander_trial():
+  history, _ = run([LOUD, LOUD, dict(LOUD, tracking='better')])
+  assert history[2] == ('rolled_back', 'wander_not_reduced_after_drive', 0)
+  history, _ = run([LOUD, LOUD, dict(QUIET, tracking='better')])
+  assert history[2] == ('accepted_after_drive', 'wander_reduced_after_drive', STEP)
+
+
+def test_a_clear_drop_needs_enough_straights_and_at_most_half_the_rate():
+  assert wander_reduced([4, 30], [0, 10]) is None  # even no event at all would not be clear
+  assert wander_reduced([4, 30], [1, 30]) is True
+  assert wander_reduced([4, 30], [2, 30]) is False
+  assert wander_reduced([40, 300], [21, 300]) is False  # unlikely by chance, but more than half the rate
+  assert wander_reduced([40, 300], [20, 300]) is True
+
+
+def test_speed_zones_and_measurement_follow_the_recorded_tune():
+  assert wander_speeds('friction_threshold_crawl') == (0, 5) and wander_speeds('friction_threshold_mid') == (5, 15)
+  assert wander_speeds('friction_threshold_highway') == wander_speeds('center_deadband_highway_deg') == (15, WANDER_OPEN_MPS)
+  assert wander_speeds('center_taper_max') == (0, 25) and wander_speeds('highway_center_taper_max') == (25, WANDER_OPEN_MPS)
+  assert wander_speeds('ff_gain_left') is None
+  tune = {'friction_threshold_mid': -.024}
+  proofs = [{'source_baseline': tune, 'center_run_speeds': [9., 11., 14., 16., 21.], 'center_wander_speeds': [12., 19., 25.]},
+            {'source_baseline': {'friction_threshold_mid': 0.}, 'center_run_speeds': [12.] * 9, 'center_wander_speeds': [12.] * 9},
+            {'source_baseline': tune, 'unknown_recorded_tune': True, 'center_run_speeds': [12.] * 9, 'center_wander_speeds': [12.] * 9}]
+  assert wander_measure({'observed_profile_reports': proofs}, tune, [10, 15]) == (1, 2)
+  assert wander_measure({'observed_profile_reports': proofs}, tune, [20, WANDER_OPEN_MPS]) == (1, 1)
+  assert wander_measure({}, tune, [10, 15]) == (0, 0)

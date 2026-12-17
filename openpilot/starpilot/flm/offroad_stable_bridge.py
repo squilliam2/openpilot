@@ -448,7 +448,7 @@ class StableRouteSelector:
       wander += proof['center_wander_events']
       observations.extend(proof['coordinate_observations'])
       profiles.append((mapped, proof['coordinate_observations']))
-    return {
+    report = {
       'original_windows': keys,
       'unavailable_original_windows': unavailable,
       'center_runs': [list(run) for run in runs],
@@ -458,6 +458,12 @@ class StableRouteSelector:
                                 + curve_candidates(profiles, self.previous)),
       'automatic_application_allowed': False,
     }
+    if getattr(self.scope, 'controller_mode', None) == 'sonata':
+      # A wander trial is judged on the drive's own wander rate inside one speed zone (offroad_worker.wander_measure):
+      # the mean speed of every available straight-run window and of every counted (non-overlapping) wander event.
+      report.update(center_run_speeds=[round(fmean(sample.v_ego for sample in self.rows[key]), 2) for key in keys if key not in unavailable],
+                    center_wander_speeds=[round(row['speed_mps'], 2) for _, row in observations if row['bucket'] == 'center_wander'])
+    return report
 
   def propose(self, group, cohort):
     ids = {role: tuple(cohort[role]['windows']) for role in ('training', 'heldout')}

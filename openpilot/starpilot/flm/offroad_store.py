@@ -210,15 +210,22 @@ class RouteStorage:
     result = commit_exact(self.params, key=KEY, max_bytes=MAX_BYTES, raw=desired, expected=expected, authorized=permitted, temp_prefix='.route-steering-')
     return result.committed and result.verified
 
-  def rollback(self, *, scope, expected, authorized):
+  def rollback(self, *, scope, expected, authorized, baseline=None):
     from openpilot.starpilot.flm.learned_lifecycle import decode, encode
 
     doc = decode(expected)
     row = doc.get(NAMESPACE, {}).get(scope.key())
-    if row is None or validate_row(row) != scope or row['state'] not in ('ready_for_next_drive', 'retained_after_drive'):
+    states = ('ready_for_next_drive', 'retained_after_drive') + (() if baseline is None else ('accepted_after_drive', 'rolled_back'))
+    if row is None or validate_row(row) != scope or row['state'] not in states:
       return False
     # Exact prior accepted map; no fit or synthetic new route is performed.
     previous = dict(row['previous'])
+    if baseline is not None:
+      # A wander walk: the worker recorded the values before its first step (offroad_worker.wander_rollback_values).
+      # Return to exactly those, from any state, never further than the walk's own bound.
+      previous = dict(_coordinates(dict(baseline), scope))
+      if previous == row['values'] or any(abs(previous[n] - row['values'][n]) > 2 * MAX_ROUTE_STEP + 1e-12 for n in previous):
+        return False
     row.update(values=previous, previous=dict(previous), state='rolled_back')
     desired = encode(doc)
 

@@ -1607,3 +1607,28 @@ Limits: not driven. The replay is open-loop and how the model answers a later re
 behave as before (13 of the 27 turns stay early). A remembered corner further on can hold the request past a nearer
 opening not yet learned; the driver's push or the distance and time limits end the hold. Turn Assist's low-speed lead
 is active for left turns again, as before Codex's change.
+
+## Dec 17: Auto Tune wander trials are judged by the wander itself, bounded, and undone when they cannot be judged
+
+Codex's wander trials (a pooled center-wander vote on the Sonata controller tried for one drive) are kept, with four
+changes (`flm/offroad_worker.py`, `offroad_store.py`, `offroad_stable_bridge.py`; Sonata controller and wander trials
+only, ordinary trials and other cars unchanged, still 16 routes, no new Params key):
+- **Kept only for less wander.** The drive after the step must show its own wander rate (wander events per straight-run
+  window, inside the speed zone where the voted setting acts, from runs driven with the trial values) at most half the
+  rate of the drive that voted, and so low that chance alone would give it less than 1 time in 10. A rate that is not
+  lower rolls it back. Straights tracked the same (neutral drives) never keep it, and better straight tracking alone
+  does not either. Before, two neutral drives kept a step, and steps could walk on to -0.24.
+- **Bounded.** Each setting walks at most 2 steps and 0.048 from its value before the first wander step. A vote that was
+  rolled back is not tried again while the tune is unchanged. The car's own quality guard returns the whole walk.
+- **Undone when it cannot be judged.** A wander trial still waiting after 3 counted drives returns to its before value,
+  and so does one saved for other software or another car setup as soon as a newer drive is reviewed. Before, a waiting
+  trial waited for good.
+- **Validated in its own speed band.** Only a straight cohort in the band where the voted setting acts can validate the
+  vote, and the vote's own symptoms decide whether it is a wander vote (so a vote that shares its setting with another
+  symptom is still validated on straights only).
+
+Checks: the 9 drives give the same result as before the change (all collecting, tune unchanged). Lifecycle runs through
+the real worker cover each rule above. Auto Tune and Galaxy tests: no new failure against the baselines, 19 in the two
+wander test files. Limits: the before rate comes from the drive that voted, which tends to be a worse drive than usual,
+so a kept step can be partly luck (bounded by the 2 steps). A trial is only judged when two drives in a row run the same
+steering software and car setup; on these nine drives that never happened, because the software changed between drives.
