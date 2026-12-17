@@ -1626,8 +1626,9 @@ changes (`flm/offroad_worker.py`, `offroad_store.py`, `offroad_stable_bridge.py`
 only, ordinary trials and other cars unchanged, still 16 routes, no new Params key):
 - **Kept only for less wander.** The drive after the step must show its own wander rate (wander events per straight-run
   window, inside the speed zone where the voted setting acts, from runs driven with the trial values) at most half the
-  rate of the drive that voted, and so low that chance alone would give it less than 1 time in 10 (made true by the
-  review below; the first version reached 1 in 5, and 1 in 3 with its band choice). A rate that is not
+  rate of the drive that voted, and so low that chance alone would give it less than 1 time in 10 (made true for a
+  fairly sampled voting drive by the review below; the first version reached 1 in 5, and 1 in 3 with its band choice).
+  A rate that is not
   lower rolls it back. Straights tracked the same (neutral drives) never keep it, and better straight tracking alone
   does not either. Before, two neutral drives kept a step, and steps could walk on to -0.24.
 - **Bounded.** Each setting walks at most 2 steps and 0.048 from its value before the first wander step. A vote that was
@@ -1679,13 +1680,16 @@ Fixed here (Sonata only; other cars, right turns, Params keys, modeld.py and the
   caught (one survived Codex's version); route 23 ceilings and pull-away speeds are unchanged.
 - **Humps: an off switch that is not a plain file.** A FIFO named `bumps/settings.json` made plannerd wait forever at
   start (openpilot could not engage). It is now opened without waiting, and anything but a plain file means off.
-- **Wander trials: "less than 1 time in 10" is now true.** The verdict took the voting drive's few events as the true
+- **Wander trials: "less than 1 time in 10" now holds.** The verdict took the voting drive's few events as the true
   rate, looked up to three times at the full 1 in 10, and judged the band that happened to show the most events: a step
-  that changes nothing was kept 16-34% of the time (up to 98% when the voting drive had a single event). Now it is a
-  conditional test on all events before and after (0.08 per look) over the setting's whole speed zone; the band only
-  picks the guarding straights. Exact enumeration with the real code: at most 0.086 for a step that changes nothing.
-  The price: a step that truly halves the wander is kept 17-63% of the time instead of 50-67%; one that ends it,
-  57-100%.
+  that changes nothing was kept 16-34% of the time at typical rates (up to 98% when the voting drive had a single
+  event). Now it is a conditional test on all events before and after (0.08 per look) over the setting's whole speed
+  zone; the band only picks the guarding straights. Exact enumeration with the real code, a step that changes nothing:
+  at most 0.098 with 5 or more straight windows before (919 cases; drives of uneven length at most 0.087), and in no
+  case of 644 more often than the old verdict (mean 0.07 against 0.27). The price: a step that truly halves the wander
+  is kept 17-63% of the time instead of 50-67%; one that ends it, 57-100%. What remains, under both verdicts: the trial
+  starts because the voting drive showed wander, so with very few straights in the zone or very rare wander that drive
+  overstates the rate and a kept step can be luck; the 2 steps / 0.048 bound it.
 - **Wander moves the tune only through wander trials.** A straight stable cohort could still turn center wander into an
   ordinary trial (no 0.048 / 2-step bound, no wander verdict, kept by two neutral drives). On the Sonata, center wander
   is now counted from whole center runs only.

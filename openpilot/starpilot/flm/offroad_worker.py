@@ -396,7 +396,10 @@ def neutral_native_review(outcome, checks):
 WANDER_MAX_STEPS = 2        # steps one setting may walk from its value before the first wander trial ...
 WANDER_PENDING_DRIVES = 3   # counted drives a wander trial may stay without a verdict
 WANDER_CHANCE = 0.1         # a step that changes nothing is kept less than 1 time in 10, over all its looks: ...
-WANDER_LOOK_CHANCE = 0.08   # ... each of up to WANDER_PENDING_DRIVES looks at 0.08 (exact enumeration: at most 0.086)
+WANDER_LOOK_CHANCE = 0.08   # ... each of up to WANDER_PENDING_DRIVES looks at 0.08 (exact: at most 0.098 with 5 or more judged
+                            # windows before). The trial exists because the voting drive showed wander, so with very few
+                            # straights or very rare wander that drive overstates the rate and a kept step can be luck (the
+                            # walk's 2 steps / WANDER_MAX_OFFSET bound it).
 WANDER_RATIO = 0.5          # ... and the rate is at most half the before-rate
 WANDER_OPEN_MPS = 1000.0
 COHORT_BANDS = ((0.0, 10.0), (10.0, 20.0), (20.0, WANDER_OPEN_MPS))  # offroad_evidence.cohort
