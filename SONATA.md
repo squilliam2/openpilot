@@ -1597,7 +1597,9 @@ Now, on the Sonata Hybrid only (starpilot/navigation/turn_corners.py, called fro
   No known corner or no reliable GPS fix means no extra wait. Driver input can end the wait early. The timing
   limit is the planned travel plus 15 m or 20 s of eligible driving. A steering fault blocks the signal request.
   A temporary interruption after the request cannot send another pulse on the same signal. A confirmed stop
-  or a fresh reading with both signals off can rearm it.
+  with active lateral control or a fresh reading with both signals off can rearm it. With lateral control
+  inactive at a verified stop, a pending hold can clear without rearming a request already sent. The car must
+  be moving again with lateral control active and the stop request clear before an unsent request can go out.
 - A request does not guarantee that the model will steer, choose the right opening or complete a turn.
   The separate low-speed Turn Assist feature requires a qualifying sample at or below 2 mph with the signal on.
   Driver braking, stop requests, steering intervention and blind spots still inhibit that assistance.

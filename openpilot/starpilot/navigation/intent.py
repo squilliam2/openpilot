@@ -179,7 +179,7 @@ class TurnIntent:
       cs, cc, device, plan = (sm[name] for name in ('carState', 'carControl', 'deviceState', 'longitudinalPlan'))
       signaling = bool(cs.leftBlinker or cs.rightBlinker)
       if (not supported or not self.steering_capable or not self.automatic_turn_enabled or
-          current_desire != log.Desire.none or not cc.latActive or
+          current_desire != log.Desire.none or
           not cs.canValid or cs.canTimeout or str(cs.gearShifter) != 'drive' or
           not math.isfinite(cs.vEgo) or (cs.vEgo >= 20 * CV.MPH_TO_MS and
             (cs.steeringPressed or not self.signal_model.current(sm, now_ns))) or
@@ -192,6 +192,14 @@ class TurnIntent:
             not 0 < device.startedMonoTime <= stamp <= now_ns <= stamp + age):
           return current_desire
       if not device.startedMonoTime <= plan.modelMonoTime <= sm.logMonoTime['longitudinalPlan']:
+        return current_desire
+      if not cc.latActive:
+        # The Sonata normally drops lateral authority at rest. Clear an unserved stop hold,
+        # but do not rearm a cue already sent. A queue may stop and creep several times.
+        if (self.left_timing is not None and cs.leftBlinker and not cs.rightBlinker and cs.standstill and
+            0. <= cs.vEgo <= 0.1 and not cs.steerFaultTemporary and not cs.steerFaultPermanent):
+          self.signal_stop_hold = False
+          self.signal_stop_completed = True
         return current_desire
       if not signaling:
         self.signal_stop_hold = self.signal_stop_completed = False

@@ -230,6 +230,38 @@ def test_a_real_stop_can_restart_the_signal_turn_without_driver_torque(tmp_path,
   assert [i for i, value in enumerate(out) if value == log.Desire.turnLeft] == [1, 5]
 
 
+@pytest.mark.parametrize("first_cue", [False, True])
+def test_sonata_acknowledges_a_stop_with_lateral_inactive_and_waits_for_authority(tmp_path, monkeypatch, first_cue):
+  from openpilot.starpilot.aol.runtime import ordinary_lateral_requested
+  stopped = SimpleNamespace(standstill=True, vEgo=0., steerFaultTemporary=False, steerFaultPermanent=False)
+  active = ordinary_lateral_requested(True, stopped, SONATA)
+  assert not active
+  intent = _intent(tmp_path, SONATA, monkeypatch)
+  schedule = [{'left': False}, {'plan_stop': not first_cue}, {'plan_stop': True},
+              {'stop': True, 'speed': 0., 'active': active}, {'active': False}, {'plan_stop': True}, {}]
+  out = [_signal_frame(intent, tick=i, **kw) for i, kw in enumerate(schedule)]
+  assert [i for i, value in enumerate(out) if value == log.Desire.turnLeft] == ([1] if first_cue else [6])
+
+
+def test_sonata_creeping_in_a_queue_cannot_keep_pulsing_a_held_signal(tmp_path, monkeypatch):
+  intent = _intent(tmp_path, SONATA, monkeypatch)
+  # Route 28, two stationary intervals on one signal. The first departure was still under braking.
+  stop = {'stop': True, 'speed': 0., 'active': False}
+  schedule = [{'left': False}, {}, stop, stop, {'brake': True, 'speed': .32}, stop, stop,
+              {'speed': .45}, {}, {'left': False}, {}]
+  out = [_signal_frame(intent, tick=i, **kw) for i, kw in enumerate(schedule)]
+  assert [i for i, value in enumerate(out) if value == log.Desire.turnLeft] == [1, 10]
+
+
+@pytest.mark.parametrize("failure", [{"valid": False}, {"fault": True}, {"speed": 5.}, {"stop": False}])
+def test_inactive_or_unreliable_stop_cannot_clear_a_planner_hold(tmp_path, monkeypatch, failure):
+  intent = _intent(tmp_path, SONATA, monkeypatch)
+  assert _signal_frame(intent, tick=0, plan_stop=True) == log.Desire.none
+  stopped = {"stop": True, "speed": 0., "active": False, **failure}
+  assert _signal_frame(intent, tick=1, **stopped) == log.Desire.none
+  assert _signal_frame(intent, tick=2) == log.Desire.none
+
+
 @pytest.mark.parametrize("valid", [False, True])
 def test_cancel_at_speed_closes_the_old_signal_stop_hold_only_with_fresh_data(tmp_path, monkeypatch, valid):
   intent = _intent(tmp_path, SONATA, monkeypatch)
