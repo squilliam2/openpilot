@@ -46,7 +46,7 @@ class TestSonataTurnAssistRuntime(unittest.TestCase):
     return Controls()
 
   def test_controls_enable_model_turn_assist_for_each_controller_and_leave_turn_initiation_as_saved(self):
-    # Owner, Dec 6: "i dont want auto turn initation on at all, it should respect the galaxy toggle (currently off)".
+    # Respect the Galaxy toggle when automatic turn initiation is off.
     # Starting controls never writes Automatic Turn Initiation, whatever the controller and whichever way it is saved.
     from openpilot.selfdrive.controls.controlsd import Controls
     for mode in (ControllerMode.SONATA, ControllerMode.STARPILOT, ControllerMode.STANDARD):

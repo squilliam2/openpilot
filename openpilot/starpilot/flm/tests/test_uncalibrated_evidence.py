@@ -88,9 +88,9 @@ def test_only_calibrated_part_of_a_drive_is_used_and_windows_never_span_the_gap(
   inputs = collect(('uncalibrated', 'calibrated'))
   kept = windows(inputs)
   assert kept and {w.points[0].segment for w in kept} == {1}
-  recal = collect(('calibrated', lambda i: 'recalibrating' if 200 <= i < 300 else 'calibrated'), samples=(0, 600))
-  assert recal.counts['uncalibrated_tracking_rows'] == 100
-  kept = windows(recal)
+  recalibrating_drive = collect(('calibrated', lambda i: 'recalibrating' if 200 <= i < 300 else 'calibrated'), samples=(0, 600))
+  assert recalibrating_drive.counts['uncalibrated_tracking_rows'] == 100
+  kept = windows(recalibrating_drive)
   assert any(w.points[-1].mono_ns < 13_000_000_000 for w in kept) and any(w.points[0].mono_ns >= 14_000_000_000 for w in kept)
   for window in kept:
     stamps = [p.mono_ns for p in window.points]

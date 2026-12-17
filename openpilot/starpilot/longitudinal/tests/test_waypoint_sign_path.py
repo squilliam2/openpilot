@@ -51,7 +51,7 @@ class WaypointLeavesSignPathAloneTests(unittest.TestCase):
     self.assertFalse(legacy_plans[39].forcing)
     self.assertEqual(state(owner), state(legacy))
     # While the lead is there the waypoint path's answer (no stop) is unchanged.
-    self.assertTrue(all(p == StopPlan(model_ns=f.model_ns) for p, f in zip(plans[20:40], frames[20:40])))
+    self.assertTrue(all(p == StopPlan(model_ns=f.model_ns) for p, f in zip(plans[20:40], frames[20:40], strict=False)))
     self.assertEqual(plans[40:], legacy_plans[40:])
 
   def test_departing_lead_keeps_counting_the_sign_stop_down(self):

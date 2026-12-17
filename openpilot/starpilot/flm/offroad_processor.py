@@ -18,7 +18,7 @@ from openpilot.starpilot.flm.runtime_adapter_registry import car_params_digest
 
 # Straights: the slow center-wander detector needs one piece of at least 10 s. Evenly spread 2 s windows are
 # almost never adjacent, and slow wander puts most 2 s windows of a straight on one side of center (so they are
-# labelled as gentle steady curves). Near-straight driving therefore also contributes a few whole runs of adjacent
+# labeled as gentle steady curves). Near-straight driving therefore also contributes a few whole runs of adjacent
 # windows, chosen by the requested steering and source position only (never by an error or outcome).
 CENTER_RUN_WINDOWS = 12
 CENTER_RUNS = 8  # spread over the drive so every speed band can be covered (route 0000001c: 3 runs reached only 21-35 mph)
@@ -28,6 +28,14 @@ CENTER_RUN_MINIMUM = 6
 def near_straight(window):
   limit = 0.3 if window.domain == 'lateral_acceleration' else 3.0  # cohort()'s center limit
   return max(abs(p.desired) for p in window.points) <= limit
+
+
+def unobserved_center_windows(windows, sources, reports, observed):
+  # An unrelated turn or replayable straight must not hide the rest of the drive.
+  # Separate by segment because raw and replay identities can differ on the same road.
+  used = {(w['route'], w['segment']) for report in reports for w in report.get('observed_original_windows', ())}
+  used.update((w['route'], w['segment']) for source in observed for w in source['windows'])
+  return [w for w in windows if w.identity in sources and (w.points[0].route, w.points[0].segment) not in used]
 
 
 def observed_center_runs(windows):
@@ -550,7 +558,8 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
   receipt = (walk_completed_route if walker is None else walker)(root, route, permitted=permitted, consume=consume, **progress)
   counts['original_segments_reviewed'] = len(getattr(receipt, 'decoded_segments', receipt.segments))
   counts['original_segments_available'] = len(receipt.segments)
-  return RecordedInputs(receipt, state, windows, stable_windows, baseline_tracking, bookends, raw_windows, context_metadata, counts, quality_stops, observed, center_sources)
+  return RecordedInputs(receipt, state, windows, stable_windows, baseline_tracking, bookends, raw_windows, context_metadata, counts,
+                        quality_stops, observed, center_sources)
 
 
 def collect_latest_steering_inputs(params, root, *, permitted, selected_route=None, on_progress=None):
@@ -809,10 +818,10 @@ def _assess_inputs(route, collected, previous, *, permitted, sources=None, route
         and counts.get('omitted_control_metadata') and not quality_stops):
       if not counts.get('original_control_metadata_rows'):
         runs = observed_center_runs(values)
-      elif not reports and not collected.observed_sources.get(key):
+      else:
         # A changing live torque baseline can prevent even one fixed-baseline
         # 2 s window. Only use this route's own verified, single-setup straights.
-        available = [w for w in values if w.identity in collected.center_sources]
+        available = unobserved_center_windows(values, collected.center_sources, reports, collected.observed_sources.get(key, ()))
         if available:
           setup = collected.center_sources[available[0].identity]
           if all(collected.center_sources[w.identity] == setup for w in available):

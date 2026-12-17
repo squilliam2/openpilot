@@ -1,4 +1,4 @@
-"""Sonata controller: StarPilot torque control specialised for the Sonata Hybrid.
+"""Sonata controller: StarPilot torque control specialized for the Sonata Hybrid.
 
 Built on the StarPilot HKG torque policy (predictive setpoint, low-speed error
 scaling, unwind integrator freeze, roll-offset fade and center chatter

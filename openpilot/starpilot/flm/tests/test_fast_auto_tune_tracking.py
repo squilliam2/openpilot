@@ -20,7 +20,8 @@ def test_ladder():
 
 
 def test_off_is_upstreams_single_step(monkeypatch):
-  monkeypatch.setenv('FAST_AUTO_TUNE', '0'); fast_tune.invalidate()
+  monkeypatch.setenv('FAST_AUTO_TUNE', '0')
+  fast_tune.invalidate()
   assert suggest(observed(), PREVIOUS, side='left', phase='steady')['delta'] == pytest.approx(0.005)
   over = suggest(observed(gain=(1.2, 1.3)), PREVIOUS, side='left', phase='steady')
   assert over['delta'] == pytest.approx(-0.005)
@@ -40,7 +41,7 @@ def test_on_sizes_steps_from_evidence_within_the_ceiling():
   # Turn-in lag 400 ms (lower bound) -> 0.02; unwind lag 150 ms -> 0.005.
   assert suggest(observed(lag_ns=(400_000_000, 600_000_000), gain=(0.9, 1.0)), PREVIOUS, side='left', phase='turn_in')['delta'] == pytest.approx(0.02)
   assert suggest(observed(lag_ns=(150_000_000, 200_000_000), gain=(0.9, 1.0)), PREVIOUS, side='left', phase='unwind')['delta'] == pytest.approx(0.005)
-  # A cap from the independent replication is honoured, and coordinate bounds still apply.
+  # A cap from the independent replication is honored, and coordinate bounds still apply.
   assert suggest(observed(), PREVIOUS, side='left', phase='steady', max_step=0.01)['delta'] == pytest.approx(0.01)
   for gain in ((0.1, 0.2), (0.5, 0.6), (0.9, 0.97)):
     assert 0 < suggest(observed(gain=gain), PREVIOUS, side='left', phase='steady')['delta'] <= fast_tune.MAX_ROUTE_STEP_ANY + 1e-12

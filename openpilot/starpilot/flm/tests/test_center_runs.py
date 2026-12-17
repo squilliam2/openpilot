@@ -101,8 +101,8 @@ def test_sonata_live_estimates_can_move_but_the_controller_tune_and_freshness_mu
       timeline.append((stamp, row if i % 4 else None))
 
   def metadata(row, domain):
-    return dict(domain=domain, baseline_values=row.baseline, route_scope=scope().key(), route_revision=REVISION,
-                route_values=row.route_applied_coordinates)
+    return {'domain': domain, 'baseline_values': row.baseline, 'route_scope': scope().key(), 'route_revision': REVISION,
+            'route_values': row.route_applied_coordinates}
 
   def accepted():
     return sonata_center_sources(windows, timeline, metadata)
@@ -119,6 +119,17 @@ def test_sonata_live_estimates_can_move_but_the_controller_tune_and_freshness_mu
   for i in range(1050, 1075):
     timeline[i] = timeline[i][0], None
   assert accepted() == {}
+
+
+def test_replay_windows_allow_recovery_on_other_segments_without_double_counting():
+  from openpilot.starpilot.flm.offroad_processor import unobserved_center_windows
+
+  windows = straight(1, 12)[0] + straight(2, 12)[0] + straight(3, 12)[0]
+  reports = [{'observed_original_windows': [{'route': ROUTE, 'segment': 1}]}]
+  observed = [{'windows': [{'route': ROUTE, 'segment': 2}]}]
+  recovered = unobserved_center_windows(windows, {w.identity for w in windows}, reports, observed)
+  assert recovered == windows[12:]
+  assert len(observed_center_runs(recovered)) == 1
 
 
 def test_straights_keep_whole_runs_and_the_existing_selection_unchanged():
@@ -191,14 +202,14 @@ def test_the_old_even_spread_found_nothing_on_the_same_drive():
   assert findings(reader, reader.observe(tuple(w.identity for w in old))) == ({}, [])
 
 
-def test_overlapping_flags_are_not_independent_and_signalled_windows_are_excluded():
+def test_overlapping_flags_are_not_independent_and_signaled_windows_are_excluded():
   windows, rows = straight(3, 24)
   reader = selector(windows, rows)
   keys = tuple(w.identity for w in windows)
   proof = reader.observe_center_runs((keys,))
   assert proof['center_wander_events'] > 2
   assert all(len(c['original_windows']) <= 2 for c in proof['coordinate_candidates'])
-  reader.signalled.update(keys[4:8])
+  reader.signaled.update(keys[4:8])
   blocked = reader.observe_center_runs((keys,))
   assert blocked['unavailable_original_windows'] == list(keys[4:8])
   assert not blocked['center_wander_events'] and not blocked['coordinate_candidates']
@@ -222,7 +233,11 @@ def test_no_envelope_straights_supply_only_manual_review(monkeypatch):
   assert not observed_profile_reports(assessment, '.', values(), scope(), None, selector=reader, raw_observed=[], permitted=lambda: True)
   sonata = replace(scope(), controller_mode='sonata')
   diagnostic.update(tracking_center_scope=sonata.key(), tracking_center_values=tuple(values().items()))
-  assert observed_profile_reports(assessment, '.', values(), sonata, None, selector=reader, raw_observed=[], permitted=lambda: True)
+  verified = observed_profile_reports(assessment, '.', values(), sonata, None, selector=reader, raw_observed=[], permitted=lambda: True)
+  assert verified[0]['source_baseline'] == values()
+  assert not verified[0]['automatic_application_allowed']
+  votes = recorded_recommendations(assessment, values(), {'observed_profile_reports': verified})
+  assert votes and all(v['reason'] == 'observed_center_wander_center' for v in votes)
   for tune, owner in ((values(0.1), sonata), (values(), replace(sonata, controller_revision='different'))):
     assert not observed_profile_reports(assessment, '.', tune, owner, None, selector=reader, raw_observed=[], permitted=lambda: True)
 

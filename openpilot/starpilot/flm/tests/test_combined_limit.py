@@ -158,7 +158,7 @@ def test_sonata_has_no_composed_ff_cap_but_other_controllers_keep_it(values):
 
 
 def sweep(source, base=1.0):
-  frames = product([x * .5 for x in range(0, 91)], (-4, -1, -.2, .2, 1, 4), (-10, -1, 0, 1, 10))
+  frames = product([x * .5 for x in range(91)], (-4, -1, -.2, .2, 1, 4), (-10, -1, 0, 1, 10))
   for tick, (speed, setpoint, jerk) in enumerate(frames, 1):
     source.begin_frame(tick)
     yield source.selected_stage(StageFrame(speed, setpoint, jerk, base, .2, True, False, False), original_anchor=source.original_effect_anchor)
@@ -228,7 +228,7 @@ def test_the_owners_exported_tune_takes_both_full_findings_on_sonata_inside_the_
   assert within_combined_limit(OWNER_TUNE, 'turn_in_boost_left', .087, controller_mode='sonata') == .087
   assert within_combined_limit(OWNER_TUNE | {'turn_in_boost_left': .087}, 'unwind_taper_left', .0475, controller_mode='sonata') == .0475
   source = RouteSurfaceEffects({'ff_gain_left': both['ff_gain_left']}, 'a' * 64, accumulated=both, controller_mode='sonata')
-  speeds = [x * .5 for x in range(0, 91)]
+  speeds = [x * .5 for x in range(91)]
   for tick, (speed, setpoint, jerk) in enumerate(product(speeds, (-4, -1, -.2, .2, 1, 4), (-10, -1, 0, 1, 10)), 1):
     source.begin_frame(tick)
     ff, _ = source.selected_stage(StageFrame(speed, setpoint, jerk, 1.0, .2, True, False, False), original_anchor=source.original_effect_anchor)

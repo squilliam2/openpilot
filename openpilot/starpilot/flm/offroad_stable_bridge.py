@@ -146,7 +146,7 @@ class StableRouteSelector:
     # No old platform preset or invented baseline/friction curve is installed.
     self.policy = StablePolicy(self.catalog, {self.family: factors})
     self.rows: dict[str, list[FLMSample] | None] | None = None
-    self.signalled = set()
+    self.signaled = set()
     self.spans: dict[str, dict] = {}
     self.contexts: dict[str, str] = {}
     for group, ids in groups:
@@ -249,7 +249,7 @@ class StableRouteSelector:
             continue
           cs = companions['carState'].carState
           if cs.leftBlinker or cs.rightBlinker:
-            self.signalled.update(members)
+            self.signaled.update(members)
           # These are original observed fields; no derivative interpolation,
           # zero replacement for a consumed field, or nearest-valid metadata.
           sample = FLMSample(
@@ -439,7 +439,7 @@ class StableRouteSelector:
     for run in runs:
       if not self.permitted():
         raise ValueError('Parked observation analysis cancelled')
-      available = tuple(key for key in run if self.rows.get(key) is not None and key not in getattr(self, 'signalled', ()))
+      available = tuple(key for key in run if self.rows.get(key) is not None and key not in getattr(self, 'signaled', ()))
       unavailable.extend(key for key in run if key not in available)
       if not available:
         continue

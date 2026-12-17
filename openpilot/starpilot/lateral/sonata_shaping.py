@@ -27,7 +27,7 @@ from openpilot.starpilot.lateral.torque_shaping import get_standard_friction_thr
 
 SONATA_BASE_LAT_ACCEL_FACTOR_MULT = 1.07455
 
-# Round 5 tune (Dec 1). Every value below comes from a joint optimisation in the simulator built on the
+# Round 5 tune (Dec 1). Every value below comes from a joint optimization in the simulator built on the
 # identified Sonata Hybrid plant (SONATA.md), scored worst-area-first against the owner's StarPilot setup
 # (with its learned Auto Learn values) over 1-90 mph, straights, curves, S-bends, weaving roads, intersection
 # turns and road crown, on four plant variants; validated on ten more (+-30 % gain, +0.08 s delay, slow path
@@ -89,7 +89,7 @@ SONATA_PRESS_RESET_S = 0.3
 # Yielding to the driver. Below 20 mph the low-speed error boost turns any gap between the model's path and the
 # car's path into near-full torque, so when the driver steered a turn the model did not know about yet (or tighter
 # than its path), the controller pushed back at up to 100 % (Dec 4 drives: against the driver for 0.7-5.8 s in every
-# signalled turn, and a 1.2 s full-torque fight in a 10 mph left turn ended in a temporary EPS fault and a chime).
+# signaled turn, and a 1.2 s full-torque fight in a 10 mph left turn ended in a temporary EPS fault and a chime).
 # While the driver is pressing the wheel, torque against the driver's push fades out over SONATA_YIELD_ENGAGE_S and
 # comes back over SONATA_YIELD_RELEASE_S after the driver lets go. Torque in the driver's direction is untouched.
 # Full yield up to 20 mph, none from 30 mph (lane keeping at speed is unchanged).
@@ -126,14 +126,14 @@ SONATA_CHATTER_THRESHOLD_BUMP = [0.02090102, 0.04, 0.0176, 0.016659999999999998,
 SONATA_CHATTER_THRESHOLD_CENTER = 0.04803
 SONATA_CHATTER_THRESHOLD_CENTER_WIDTH = 0.05
 
-# Request smoothing near center. Off: with the car's real response modelled, any smoothing lag made
+# Request smoothing near center. Off: with the car's real response modeled, any smoothing lag made
 # the model's lane-keeping loop overshoot more (highway ping-pong +12 % at 0.28 s). The mechanism stays
 # for experiments; keep Highway Smoothing at 0 % with this controller.
 SONATA_REQUEST_TAU_SPEEDS = [12.0, 20.0, 28.0]
 SONATA_REQUEST_TAU = [0.0, 0.0030533240639999994, 0.0013584254249999997]
 SONATA_REQUEST_CENTER_LAT = [0.3833, 0.4033]
 SONATA_REQUEST_JERK = [0.452978, 0.5401]
-# A real manoeuvre moves the request away from its smoothed value much faster
+# A real maneuver moves the request away from its smoothed value much faster
 # than model jitter (~0.02 m/s^2 RMS); bypass the filter for those.
 SONATA_REQUEST_DEVIATION = [0.03, 0.08]
 
@@ -142,7 +142,7 @@ SONATA_REQUEST_DEVIATION = [0.03, 0.08]
 # feedback kept pushing for response that was already on its way, then overshot: slow wander and wobble.
 # The feedback now sees the measured lateral accel plus what the identified plant says is still coming from
 # torque already sent. Strongest below 10 mph; round 5 also uses a light weight around 27-45 mph. Weights
-# come from the round-5 optimisation (see above); weight 0 disables it.
+# come from the round-5 optimization (see above); weight 0 disables it.
 SONATA_PREDICTOR_SPEEDS = [1.0, 4.5, 7.0, 12.0, 20.0, 30.0]
 SONATA_PREDICTOR_WEIGHT = [0.47950434, 0.5168233999999999, 0.041694624, 0.000563776410229344, 0.0, 0.0]
 # Identified torque -> lateral-accel plant (frequency-response fit, 23 logged segments, Nov 30):

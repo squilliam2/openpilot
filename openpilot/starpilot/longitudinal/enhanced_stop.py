@@ -437,7 +437,7 @@ class EnhancedStop:
           # applies its own lead rules and keeps counting its distances down instead of freezing them.
           waypoint = tuple(getattr(self, name) for name in WAYPOINT_FIELDS)
           self._sign_path(frame, tune, offset_ft, now, dt, speed, horizon, curvature)
-          for name, value in zip(WAYPOINT_FIELDS, waypoint):
+          for name, value in zip(WAYPOINT_FIELDS, waypoint, strict=False):
             setattr(self, name, value)
           self.last_model_ns = now
         return plan

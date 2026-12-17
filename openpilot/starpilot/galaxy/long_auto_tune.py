@@ -81,7 +81,7 @@ class LongDriveLearner:
       self._motion(t, car.vEgo, max(0., -car.aEgo), car.standstill)
 
   def _motion(self, t, speed, decel, stopped):
-    # Separate sustained braking at speed from the final metre per second.
+    # Separate sustained braking at speed from the final meter per second.
     if speed >= 3 and decel >= .6:
       start, peak = self.braking or (t, 0.)
       if self.lead and abs(t - self.lead[0]) <= .55 and self.lead[2] < speed - .5:

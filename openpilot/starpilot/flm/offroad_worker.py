@@ -418,7 +418,12 @@ def observed_profile_reports(assessment, root, current, scope, params, *, select
     reader.spans, reader.contexts = {}, {}
     reader.include_observations(group['original_tracking_context_sha256'], [w for run in runs for w in run])
     proof = reader.observe_center_runs(tuple(tuple(w['identity'] for w in run) for run in runs))
-    reports.append(dict(proof, diagnostic_tracking_only=True, unknown_recorded_tune=True))
+    if 'tracking_center_scope' in group:
+      # Verified fixed setup, variable live estimate. These spans supply a
+      # symptom vote only. They never substitute for controller replay.
+      reports.append(dict(proof, diagnostic_tracking_only=True, source_baseline=dict(current)))
+    else:
+      reports.append(dict(proof, diagnostic_tracking_only=True, unknown_recorded_tune=True))
   for group in assessment.groups:
     metadata = group['original_metadata']
     baseline = _recorded_values(metadata)
@@ -430,7 +435,7 @@ def observed_profile_reports(assessment, root, current, scope, params, *, select
     if baseline != current:
       source_selector = StableRouteSelector(assessment, root, baseline, scope, permitted=permitted)
       source_selector.rows = selector.rows
-      source_selector.signalled = selector.signalled
+      source_selector.signaled = selector.signaled
     if observed:
       proof = source_selector.observe(tuple(w['identity'] for w in observed))
       selector.rows = source_selector.rows
@@ -1340,6 +1345,7 @@ class OffroadWorker:
       return result  # No fit, persistent evidence, trial resolution, profile load or Params write.
 
     choices = []
+    center_guards = []
     for group in assessment.groups:
       metadata = group['original_metadata']
       if _recorded_values(metadata) != current or metadata['controller_mode'] != scope.controller_mode:
@@ -1351,6 +1357,10 @@ class OffroadWorker:
       for cohort in group['cohorts']:
         if 'qualification_roles' in cohort and any(len(cohort['qualification_roles'][role]['windows']) < 3 for role in ('training', 'heldout')):
           continue
+        if (scope.controller_mode == 'sonata' and scope.controller_domain == 'torque'
+            and cohort['cohort'].endswith(':both:center')
+            and all(3 <= len(cohort.get(role, {}).get('windows', ())) <= 12 for role in ('training', 'heldout'))):
+          center_guards.append((group, cohort))
         proposal = cohort.get('proposal')
         if proposal is not None:
           proposal = dict(proposal, values=dict(current, **proposal['values']))
@@ -1771,7 +1781,7 @@ class OffroadWorker:
                      for name, _ in qualification_summary(checked)['refusals']):
                 report['refused_parameters'] = [name for name in NAMES if proposal['values'][name] != current[name]]
             break
-      if not saved and status == 'collecting' and choices:
+      if not saved and status == 'collecting' and (choices or center_guards):
         # Overall review: when two or more independent drives (this one included) agree on a change and none
         # disagrees, try it automatically. It still needs the controller/encoder checks on this drive's windows,
         # and the next drive compares the same windows and rolls it back if tracking got worse.
@@ -1790,7 +1800,13 @@ class OffroadWorker:
           if (rejected_trial_change(self.cache, row, proposal)
               or newer_original_refusal(self.cache, assessment.receipt, scope, proposal['values']) is not None):
             continue
-          for group, cohort in guards[:POOLED_MAX_GUARD_COHORTS]:
+          # A good straight can validate a pooled wander proposal without
+          # independently proposing a change. Never validate it on a turn.
+          name = proposal['parameter'].removeprefix('stable:')
+          wander = any(r['parameter'] == name and r['reason'] == 'observed_center_wander_center'
+                       for r in display['recommendations'])
+          eligible_guards = center_guards if wander and scope.controller_mode == 'sonata' else guards
+          for group, cohort in eligible_guards[:POOLED_MAX_GUARD_COHORTS]:
             checked = self.checker(assessment, group, cohort, proposal['values'], self.root, permitted=self.permitted)
             if not checked['qualified']:
               continue

@@ -5,7 +5,6 @@ from pathlib import Path
 import tempfile
 from unittest.mock import patch
 
-import pytest
 
 from openpilot.common.params import Params
 from openpilot.starpilot.flm import fast_tune

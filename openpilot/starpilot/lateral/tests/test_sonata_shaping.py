@@ -51,7 +51,7 @@ def test_request_smoothing_gates_when_enabled(monkeypatch):
   assert shaping.request_tau(30.0, 0.0, 0.0) > 0.1
   assert shaping.request_tau(30.0, 1.0, 0.0) == 0.0  # curve
   assert shaping.request_tau(30.0, 0.0, 1.0) == 0.0  # turn-in / unwind
-  assert shaping.request_tau(30.0, 0.0, 0.0, 0.2) == 0.0  # real manoeuvre
+  assert shaping.request_tau(30.0, 0.0, 0.0, 0.2) == 0.0  # real maneuver
 
 
 def test_gains_are_bounded_schedules():

@@ -207,9 +207,9 @@ def _drive(intent, schedule):
                            brakePressed=False, steerFaultTemporary=False, steerFaultPermanent=False,
                            leftBlinker=left, rightBlinker=right, leftBlindspot=False, rightBlindspot=False,
                            steeringPressed=abs(torque) >= 150, steeringTorque=torque, steeringAngleDeg=0.)
-      data = dict(carState=cs, carControl=SimpleNamespace(latActive=True, currentCurvature=-.01 if torque > 0 else 0.),
-                  deviceState=SimpleNamespace(started=True, startedMonoTime=1),
-                  longitudinalPlan=SimpleNamespace(shouldStop=False, modelMonoTime=now))
+      data = {"carState": cs, "carControl": SimpleNamespace(latActive=True, currentCurvature=-.01 if torque > 0 else 0.),
+                  "deviceState": SimpleNamespace(started=True, startedMonoTime=1),
+                  "longitudinalPlan": SimpleNamespace(shouldStop=False, modelMonoTime=now)}
       sm = type("SM", (dict,), {})(data)
       sm.valid = dict.fromkeys(SERVICES, True)
       sm.alive = dict.fromkeys(SERVICES, True)

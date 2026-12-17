@@ -4,6 +4,7 @@ It still has to pass the controller/encoder checks on the newest drive's own win
 next-drive trial (compared and rolled back if tracking gets worse). One drive, or any disagreeing drive, is
 never enough.
 """
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 import tempfile
@@ -113,7 +114,7 @@ class TestPooledAgreementWorker(unittest.TestCase):
     receipt = RouteReceipt(route_id, source, (), 'a' * 64, 1, 2, completed, ())
     return CompletedAssessment(receipt, (group,), {}, cp, (), {'routeId': route_id})
 
-  def run_drives(self, deltas, *, checks_pass=True):
+  def run_drives(self, deltas, *, checks_pass=True, wander=False, guard='2:both:center'):
     def declared_checks(actual, original, ids, trial_values, root, *, permitted):
       # Declared protocol responses only, not a native qualification claim.
       return [{'window': wid, 'qualified': checks_pass, 'numerical': {'qualified': checks_pass, 'changed_frames': 1},
@@ -123,11 +124,26 @@ class TestPooledAgreementWorker(unittest.TestCase):
       return None, {'declared_training_refusal': True}
 
     results = []
+    owner = replace(scope(), controller_mode='sonata') if wander else scope()
     with tempfile.TemporaryDirectory() as directory:
       params = Params(directory)
       from openpilot.starpilot.flm.offroad_worker import OffroadWorker
       for index, delta in enumerate(deltas):
         assessment = self.assessment(f'declared-drive-{index}', '%x' % (index + 10) * 64, 10 + index, delta)
+        if wander:
+          assessment.cp.brand = 'hyundai'
+          assessment.cp.flags = 0
+          assessment.cp.lateralTuning = SimpleNamespace(which=lambda: 'torque')
+          group = assessment.groups[0]
+          group['original_metadata'].update(domain='lateral_acceleration', controller_mode='sonata', route_scope=owner.key())
+          group['cohorts'][0].update(proposal=None, cohort=guard)
+          assessment = replace(assessment, diagnostic_groups=({'tracking_center_runs': [[{}]], 'cohorts': []},))
+
+        def observations(*args, delta=delta, **kwargs):
+          return [{'original_windows': list('abcdef'), 'source_baseline': values(),
+                   'center_runs': [list('abcdef')], 'center_chatter_events': 0, 'center_wander_events': 3,
+                   'coordinate_candidates': [{'values': dict(values(), friction_threshold_mid=delta),
+                                              'symptoms': [['center_wander', 'center']]}]}]
 
         def assessed(params, root, previous, *, permitted, assessment=assessment):
           previous(assessment.cp)
@@ -137,13 +153,28 @@ class TestPooledAgreementWorker(unittest.TestCase):
           patch('openpilot.starpilot.flm.offroad_worker.latest_route', return_value={'routeId': assessment.receipt.route_id}),
           patch('openpilot.starpilot.flm.offroad_checks._original_results', new=declared_checks),
           patch('openpilot.starpilot.flm.offroad_checks.fit_training_step', new=refuse_training),
+          patch('openpilot.starpilot.flm.offroad_stable_bridge.StableRouteSelector.propose', return_value=(None, {})),
+          patch('openpilot.starpilot.flm.offroad_worker.observed_profile_reports', new=observations),
           patch('openpilot.starpilot.flm.runtime_adapter_registry.car_params_digest', return_value='a' * 64),
         ):
           worker = OffroadWorker(params, directory, Path(directory) / 'cache', permitted=lambda: True,
-                                 assessor=assessed, scope_for=lambda cp, params: scope())
+                                 assessor=assessed, scope_for=lambda cp, params: owner)
           results.append(worker.run_once())
       saved = read_saved(params, KEY, MAX_BYTES)
     return results, saved
+
+  def test_verified_wander_votes_require_independent_center_checks(self):
+    for guard, checks, expected in [('2:both:center', True, True), ('2:both:center', False, False),
+                                    ('2:left:steady', True, False)]:
+      results, (raw, _) = self.run_drives([-.005, -.005], checks_pass=checks, wander=True, guard=guard)
+      assert not results[0]['configuration_changed']
+      assert results[1]['configuration_changed'] == expected, results[1]['reason']
+      if expected:
+        row = decode(raw)[NAMESPACE][replace(scope(), controller_mode='sonata').key()]
+        assert row['state'] == 'ready_for_next_drive'
+        assert row['values']['friction_threshold_mid'] == -.005
+      else:
+        assert raw is None
 
   def test_second_agreeing_drive_saves_a_next_drive_trial(self):
     results, (raw, readable) = self.run_drives([0.005, 0.005])

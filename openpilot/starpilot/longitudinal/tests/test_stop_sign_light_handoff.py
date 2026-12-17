@@ -61,8 +61,8 @@ class LightStopAtSignTests(unittest.TestCase):
     self.assertLess(plan.obstacle_m, 11.4)
     self.assertLess(plan.speed_ceiling_mps, 3.5)
     # Confirmed: the stop no longer depends on the light cue and is never light-released.
-    for tick in range(tick + 1, tick + 60):
-      self.assertTrue(owner.step(replace(sign(tick), sign=False, vision_distance_m=None, vision_source_ns=0), TUNE).forcing)
+    for step_tick in range(tick + 1, tick + 60):
+      self.assertTrue(owner.step(replace(sign(step_tick), sign=False, vision_distance_m=None, vision_source_ns=0), TUNE).forcing)
 
   def test_pending_sign_hold_is_capped(self):
     owner = self.committed()
