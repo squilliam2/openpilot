@@ -898,9 +898,10 @@ def test_fork_is_learned_in_one_pass_and_the_through_road_left_alone(car, before
   assert entry['fork'] is None and issued(car.drive())[0][0] > 150
 
 
-@pytest.mark.parametrize('crawl', [2.0, 2.5, 2.9, 5.0])
+@pytest.mark.parametrize('crawl', [1.5, 2.0, 2.5, 2.9, 5.0])
 def test_turn_off_taken_slowly_is_remembered_too(car, crawl):
-  # Into a driveway, or round a tight corner: down to a crawl 60 m before the hump, the turn 40 m before it.
+  # Into a driveway, or round a tight corner: down to a crawl 60 m before the hump, the turn 40 m before it. Under 2 m/s the
+  # GPS gives no course: the approach is still followed by position.
   entry, = car.learn()
   slow_from = (HUMP_AT - 60.0) / 8.0
   how = {'path': turn_off(40.0), 'humps': (), 'speed': lambda t: 8.0 if t < slow_from else crawl, 'distance': 300.0}
@@ -931,6 +932,64 @@ def test_pulling_over_beside_the_road_before_the_hump_is_not_a_fork(car):
   assert entry['fork'] is None and len(car.memory._pending) == 1          # noted, and not believed
   assert issued(car.drive())[0][0] > 150
   assert entry['fork'] is None and car.memory._pending == {}                # nor a minute and more later
+
+
+def _aisle(before=40.0, side=10.0):
+  """Off the line `before` m ahead of the hump, `side` m across, then on along a parking aisle parallel to the road."""
+  turn = HUMP_AT - before
+  corner = move(*ORIGIN, 90.0, turn)
+  def path(s):
+    if s < turn:
+      return (*move(*ORIGIN, 90.0, s), 90.0)
+    if s < turn + side:
+      return (*move(*corner, 0.0, s - turn), 0.0)
+    return (*move(*move(*corner, 0.0, side), 90.0, s - turn - side), 90.0)
+  return path
+
+
+def test_rolling_along_an_aisle_beside_the_road_before_the_hump_is_not_a_fork(car):
+  # As above with the GPS course alive (2.5 m/s): the leaving is waited on and settled, and not believed, because the car was
+  # never seen elsewhere: never 15 m off the line, never 20 m back, never past the hump.
+  entry, = car.learn()
+  turn = (HUMP_AT - 40.0) / 8.0
+  car.drive(path=_aisle(), humps=(), distance=HUMP_AT - 40.0 + 10.0 + 28.0, speed=lambda t: 8.0 if t < turn else 2.5)
+  assert entry['fork'] is None and len(car.memory._pending) == 1
+  assert issued(car.drive())[0][0] > 150
+  assert entry['fork'] is None and car.memory._pending == {}
+
+
+def _ramp(points):
+  """speed(t) through (t, v) points, linear in between, the last value after."""
+  def speed(t):
+    for (t0, v0), (t1, v1) in zip(points, points[1:], strict=False):
+      if t0 <= t < t1:
+        return v0 + (v1 - v0) * (t - t0) / (t1 - t0)
+    return points[-1][1]
+  return speed
+
+
+AT_TURN = (HUMP_AT - 40.0) / 8.0     # the car reaches a turn 40 m before the hump at 8 m/s
+
+
+def test_turn_off_after_a_stop_sign_is_remembered(car):
+  # A stop sign where the roads part, 40 m before the hump: 5 s stopped (no GPS course), then the turn.
+  entry, = car.learn()
+  how = {'path': turn_off(40.0), 'humps': (), 'distance': 260.0,
+         'speed': _ramp([(0, 8.0), (AT_TURN - 1.0, 8.0), (AT_TURN + 1.0, 0.0), (AT_TURN + 6.0, 0.0), (AT_TURN + 9.0, 6.0)])}
+  car.drive(**how)
+  assert entry['fork'] == pytest.approx(30.0, abs=4.0)
+  assert [d for d, _ in issued(car.drive(**how)) if d > 32.0] == []
+
+
+def test_turn_off_then_a_long_red_light_is_remembered(car):
+  # Off the line 40 m before the hump, 30 m along the other road, then 70 s at a red light: the leaving is settled while the
+  # car stands, before it would expire.
+  entry, = car.learn()
+  how = {'path': turn_off(40.0), 'humps': (), 'distance': 260.0,
+         'speed': _ramp([(0, 8.0), (AT_TURN + 3.0, 8.0), (AT_TURN + 4.5, 0.0), (AT_TURN + 74.5, 0.0), (AT_TURN + 76.5, 8.0)])}
+  car.drive(**how)
+  assert entry['fork'] == pytest.approx(32.0, abs=4.0)
+  assert issued(car.drive(**how)) == []
 
 
 def roundabout(radius, before):

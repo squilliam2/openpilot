@@ -181,17 +181,19 @@ def test_signal_given_inside_the_release_distance_goes_at_once(tmp_path, monkeyp
 
 
 def _signal_frame(intent, *, tick, left=True, active=True, blocked=False, valid=True, stop=False, speed=SPEED,
-                  brake=False, fault=False, plan_stop=False):
+                  brake=False, fault=False, plan_stop=False, lead=True, right=False, angle=0.):
   now = 20_000_000_000 + tick * 50_000_000
   sm = SM(carState=SimpleNamespace(canValid=True, canTimeout=False, gearShifter="drive", vEgo=speed,
-                                   standstill=stop, brakePressed=brake, leftBlinker=left, rightBlinker=False,
+                                   standstill=stop, brakePressed=brake, leftBlinker=left, rightBlinker=right,
                                    leftBlindspot=blocked, rightBlindspot=False, steeringPressed=False,
-                                   steeringTorque=0., steerFaultTemporary=fault, steerFaultPermanent=False),
+                                   steeringTorque=0., steerFaultTemporary=fault, steerFaultPermanent=False,
+                                   steeringAngleDeg=angle),
           carControl=SimpleNamespace(latActive=active, currentCurvature=0.),
           deviceState=SimpleNamespace(started=True, startedMonoTime=1),
-          longitudinalPlan=SimpleNamespace(shouldStop=plan_stop, modelMonoTime=now))
-  sm.logMonoTime = dict.fromkeys(SERVICES, now)
-  sm.valid = dict.fromkeys(SERVICES, True)
+          longitudinalPlan=SimpleNamespace(shouldStop=plan_stop, modelMonoTime=now, hasLead=lead),
+          radarState=SimpleNamespace(leadOne=SimpleNamespace(present=lead, dRel=4.0, vLead=0.)))   # stopped 4 m ahead
+  sm.logMonoTime = dict.fromkeys((*SERVICES, "radarState"), now)
+  sm.valid = dict.fromkeys((*SERVICES, "radarState"), True)
   sm.valid['carState'] = valid
   sm.alive = dict.fromkeys(SERVICES, True)
   intent.left_timing.corners.gps = sm
@@ -230,17 +232,21 @@ def test_a_real_stop_can_restart_the_signal_turn_without_driver_torque(tmp_path,
   assert [i for i, value in enumerate(out) if value == log.Desire.turnLeft] == [1, 5]
 
 
+@pytest.mark.parametrize("lead", [True, False])
 @pytest.mark.parametrize("first_cue", [False, True])
-def test_sonata_acknowledges_a_stop_with_lateral_inactive_and_waits_for_authority(tmp_path, monkeypatch, first_cue):
+def test_sonata_acknowledges_a_stop_with_lateral_inactive_and_waits_for_authority(tmp_path, monkeypatch, first_cue, lead):
   from openpilot.starpilot.aol.runtime import ordinary_lateral_requested
   stopped = SimpleNamespace(standstill=True, vEgo=0., steerFaultTemporary=False, steerFaultPermanent=False)
   active = ordinary_lateral_requested(True, stopped, SONATA)
   assert not active
   intent = _intent(tmp_path, SONATA, monkeypatch)
   schedule = [{'left': False}, {'plan_stop': not first_cue}, {'plan_stop': True},
-              {'stop': True, 'speed': 0., 'active': active}, {'active': False}, {'plan_stop': True}, {}]
+              {'stop': True, 'speed': 0., 'active': active, 'lead': lead}, {'active': False}, {'plan_stop': True}, {}]
   out = [_signal_frame(intent, tick=i, **kw) for i, kw in enumerate(schedule)]
-  assert [i for i, value in enumerate(out) if value == log.Desire.turnLeft] == ([1] if first_cue else [6])
+  # A cue held through the stop goes when the stop request clears. One sent before the stop (the model forgets it
+  # within seconds) goes once more as lateral returns, but only first in line: in a queue the single cue stands.
+  expected = [6] if not first_cue else [1] if lead else [1, 6]
+  assert [i for i, value in enumerate(out) if value == log.Desire.turnLeft] == expected
 
 
 def test_sonata_creeping_in_a_queue_cannot_keep_pulsing_a_held_signal(tmp_path, monkeypatch):

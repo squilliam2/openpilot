@@ -395,7 +395,8 @@ def neutral_native_review(outcome, checks):
 # Wander trials: a pooled center-wander vote on the Sonata controller. Everything here applies to those trials only.
 WANDER_MAX_STEPS = 2        # steps one setting may walk from its value before the first wander trial ...
 WANDER_PENDING_DRIVES = 3   # counted drives a wander trial may stay without a verdict
-WANDER_CHANCE = 0.1         # a drop is clear when chance alone gives so few events less than 1 time in 10 ...
+WANDER_CHANCE = 0.1         # a step that changes nothing is kept less than 1 time in 10, over all its looks: ...
+WANDER_LOOK_CHANCE = 0.08   # ... each of up to WANDER_PENDING_DRIVES looks at 0.08 (exact enumeration: at most 0.086)
 WANDER_RATIO = 0.5          # ... and the rate is at most half the before-rate
 WANDER_OPEN_MPS = 1000.0
 COHORT_BANDS = ((0.0, 10.0), (10.0, 20.0), (20.0, WANDER_OPEN_MPS))  # offroad_evidence.cohort
@@ -427,16 +428,22 @@ def wander_measure(report, values, zone):
 
 
 def wander_reduced(before, after):
-  """True for a clear drop of the wander rate, False for none, None while the judged straights are too few to tell."""
+  """True for a clear drop of the wander rate, False for none, None while the judged straights are too few to tell.
+
+  The before count is a few events from one drive, not the true rate, so it is not taken as one. With the rate unchanged,
+  each of all the events seen before and after falls after the step with the after share of the windows; the drop is
+  clear when so few after-events or fewer happen that way at most WANDER_LOOK_CHANCE of the time."""
   (events, windows), (seen, exposure) = before, after
-  expected = events / windows * exposure
-  chance = term = math.exp(-expected)
-  if term > WANDER_CHANCE:
+  if windows <= 0 or exposure <= 0:
+    return None
+  total, share = events + seen, exposure / (windows + exposure)
+  chance = term = (1 - share) ** total
+  if term > WANDER_LOOK_CHANCE:
     return None  # Even a drive without one event would not be a clear drop.
   for count in range(1, seen + 1):
-    term *= expected / count
+    term *= (total - count + 1) / count * share / (1 - share)
     chance += term
-  return chance <= WANDER_CHANCE and seen * windows <= WANDER_RATIO * events * exposure
+  return chance <= WANDER_LOOK_CHANCE and seen * windows <= WANDER_RATIO * events * exposure
 
 
 def wander_ledger(cache, row):
@@ -477,13 +484,19 @@ def wander_plan(cache, row, report, current, proposal):
       or ledger['steps'].get(name, 0) >= WANDER_MAX_STEPS
       or abs(target - ledger['baseline'].get(name, current[name])) > WANDER_MAX_OFFSET + 1e-12):
     return None
-  tag = None
+  # The rate is judged over the setting's whole zone. Judging the band with the most events before would test the
+  # largest of two noisy counts, and keep a step that changes nothing about 1 time in 3. The band only picks the guard.
+  zone = list(speeds)
+  before = wander_measure(report, current, zone)
+  cohort, most = None, None
   for band, (low, high) in enumerate(COHORT_BANDS):
-    zone = [max(low, speeds[0]), min(high, speeds[1])]
-    before = wander_measure(report, current, zone) if zone[0] < zone[1] else (0, 0)
-    if all(before) and (tag is None or before > tuple(tag['before'])):
-      tag = {'parameter': name, 'cohort': str(band) + ':both:center', 'zone': zone, 'before': list(before)}
-  return None if tag is None else (tag, ledger)
+    part = [max(low, speeds[0]), min(high, speeds[1])]
+    count = wander_measure(report, current, part) if part[0] < part[1] else (0, 0)
+    if all(count) and (most is None or count > most):
+      cohort, most = str(band) + ':both:center', count
+  if cohort is None or not all(before):
+    return None
+  return {'parameter': name, 'cohort': cohort, 'zone': zone, 'before': list(before)}, ledger
 
 
 def wander_outcome(tag, outcome, checks, previous_review, report, values, attempts):

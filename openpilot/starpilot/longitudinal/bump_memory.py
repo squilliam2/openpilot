@@ -847,14 +847,17 @@ class BumpMemory:
     return east * math.sin(course) + north * math.cos(course) - travelled, east * math.cos(course) - north * math.sin(course)
 
   def _ceiling(self, mono: float, v_ego, cruise_mps) -> float | None:
-    if not self._fixes or self._heading is None or not finite(v_ego) or v_ego < 0:
+    if not self._fixes or not finite(v_ego) or v_ego < 0:
       self._approach.clear()
       return None
     t, lat, lon, _, _ = self._fixes[-1]
     age = mono - t
-    if not 0 <= age <= FIX_MAX_AGE or not 0 <= mono - self._heading_t <= FIX_MAX_AGE:
+    if not 0 <= age <= FIX_MAX_AGE:
       self._approach.clear()
       return None
+    # A course from before a stop or a crawl neither slows the car nor starts an approach. Position alone still follows the
+    # approaches under way (a turn-off taken at a crawl or after a stop is seen) and settles the leavings.
+    course = self._heading if self._heading is not None and 0 <= mono - self._heading_t <= FIX_MAX_AGE else None
     travelled = v_ego * age
     if self._pending:
       self._settle(mono, lat, lon, travelled)
@@ -874,7 +877,7 @@ class BumpMemory:
         self._approach.pop(key, None)
         continue
       along, across = self._relative(entry, lat, lon, travelled)
-      turned = heading_gap(entry['heading'], self._heading) > MERGE_HEADING
+      turned = course is not None and heading_gap(entry['heading'], course) > MERGE_HEADING
       low, high = lateral_limits(entry)
       within = not turned and low <= across <= high
       state = self._approach.get(key)
@@ -882,7 +885,7 @@ class BumpMemory:
         # An approach starts inside the corridor, heading the hump's way, no farther out than the car is known to run
         # straight at it. It is followed from there even where a remembered fork keeps the ceiling back, so that turning
         # off at the fork again is seen.
-        if not within or not 0 < along <= straight_run(entry):
+        if course is None or not within or not 0 < along <= straight_run(entry):
           continue
         state = self._approach[key] = Approach(entry, along)
         self._pending.pop(key, None)     # back on the line: whatever looked like leaving it was not
@@ -919,7 +922,7 @@ class BumpMemory:
         continue
       # Where no other road is known the ceiling rides out GPS wander for as long as the approach lasts; where one is,
       # only inside the hump's own lane, give or take a stray fix. Past the stored point, only there in either case.
-      if not (within or state.away < AWAY_FIXES or (along > 0 and not other_road_known(entry))):
+      if course is None or not (within or state.away < AWAY_FIXES or (along > 0 and not other_road_known(entry))):
         continue
       limit = reach(entry)
       if along > limit or limit < REACH_MIN or mono - self._declined.get(key, -math.inf) < DECLINE_S:

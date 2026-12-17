@@ -296,3 +296,45 @@ def test_a_short_run_is_never_split_below_ten_seconds(offset):
   reader = selector(run, rows)
   proof = reader.observe_center_runs((tuple(w.identity for w in run),))
   assert proof['center_wander_events'] >= 1, 'a 12 s run must give the wander check one unbroken 10 s piece'
+
+
+@pytest.mark.fast_auto_tune
+@pytest.mark.parametrize(('speed', 'gain', 'before'), [
+  (20., .82, []),
+  (14.3, .6, [('stable:friction_threshold_fast', -0.024, 3), ('stable:friction_threshold_highway', -0.024, 2)]),
+])
+def test_other_cars_keep_their_center_run_wander_count(speed, gain, before):
+  # The Sonata counts independent wander slices across every speed summary of a run; other cars keep the earlier count
+  # (these are its findings, device rate).
+  windows, rows = straight(3, 24, gain=gain)
+  reader = selector(windows, rows)
+  assert reader.scope.controller_mode != 'sonata'
+  keys = tuple(w.identity for w in windows)
+  for index, key in enumerate(keys):
+    reader.rows[key] = [replace(sample, v_ego=speed + index * .25) for sample in rows[key]]
+  proof = reader.observe_center_runs((keys,))
+  assert sorted((c['parameter'], round(c['delta'], 4), len(c['original_windows'])) for c in proof['coordinate_candidates']) == before
+
+
+def _stable_straights(gain, controller_mode):
+  first, second = straight(3, 12, gain=gain), straight(7, 12, gain=gain)
+  reader = selector(first[0] + second[0], first[1] | second[1])
+  reader.scope = replace(reader.scope, controller_mode=controller_mode)
+  cohort = {'cohort': '2:both:center', 'training': {'windows': [w.identity for w in first[0]]},
+            'heldout': {'windows': [w.identity for w in second[0]]}}
+  return reader, cohort
+
+
+@pytest.mark.parametrize('controller_mode', ['sonata', 'starpilot'])
+def test_sonata_wander_moves_the_tune_only_through_wander_trials(controller_mode):
+  # 12 s of slow wander the car under-delivers in each role of a straight stable cohort. On the Sonata this symptom moves the
+  # tune only through a tagged, bounded wander trial, never an ordinary stable trial; other cars keep their stable proposal.
+  reader, cohort = _stable_straights(1.0, controller_mode)
+  assert reader.propose(reader.assessment.groups[0], cohort)[0] is None
+  reader, cohort = _stable_straights(0.6, controller_mode)
+  proposal, proof = reader.propose(reader.assessment.groups[0], cohort)
+  if controller_mode == 'sonata':
+    assert proposal is None
+    assert not any(c['parameter'].removeprefix('stable:').startswith('friction_threshold') for c in proof.get('coordinate_candidates', ()))
+  else:
+    assert proposal is not None and all(proposal['values'][name] < 0 for name in CURVE_NAMES)

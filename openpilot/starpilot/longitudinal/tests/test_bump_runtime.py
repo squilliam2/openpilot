@@ -1,5 +1,7 @@
 import json
 import math
+import os
+import threading
 from collections import deque
 from types import SimpleNamespace as NS
 
@@ -135,6 +137,25 @@ def test_settings_must_be_read_in_full(tmp_path):
   assert switched_on(tmp_path)
   path.write_text(prefix + 'invalid')
   assert not switched_on(tmp_path)
+
+
+def test_a_settings_fifo_or_folder_cannot_hang_plannerd_start_and_means_off(tmp_path):
+  # start() runs before plannerd's loop: open() on a FIFO would wait for a writer, and openpilot could not engage.
+  (tmp_path / 'folder').mkdir()
+  (tmp_path / 'folder' / 'settings.json').mkdir()
+  assert not switched_on(tmp_path / 'folder')
+  fifo = tmp_path / 'settings.json'
+  os.mkfifo(fifo)
+  result = []
+  reader = threading.Thread(target=lambda: result.append(switched_on(tmp_path)), daemon=True)
+  reader.start()
+  reader.join(2.0)
+  blocked = reader.is_alive()
+  if blocked:     # let a stuck reader go so the test process can end
+    os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+    reader.join(2.0)
+  assert not blocked
+  assert result == [False]
 
 
 def test_start_gives_a_runtime_only_to_this_car_outside_a_replay_and_says_so(tmp_path, monkeypatch):

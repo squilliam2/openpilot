@@ -261,10 +261,14 @@ class RouteStorage:
       # The original comparison, history update and full withdrawal must be one conditional write.
       if scope.controller_mode != 'sonata' or outcome != 'rolled_back':
         return False
-      previous = _coordinates(dict(row['previous'], **wander_baseline), scope)
-      if any(abs(previous[n] - row['values'][n]) > WANDER_MAX_OFFSET + 1e-12 for n in previous):
-        return False
-      row['previous'] = previous
+      try:
+        previous = _coordinates(dict(row['previous'], **wander_baseline), scope)
+      except ValueError:
+        previous = None
+      # The restored walk was never itself a saved profile: a setting changed in between can make it invalid. Then only
+      # this step is undone (row['previous'] was saved and checked), so the withdrawal always completes.
+      if previous is not None and all(abs(previous[n] - row['values'][n]) <= WANDER_MAX_OFFSET + 1e-12 for n in previous):
+        row['previous'] = previous
     if outcome == 'rolled_back':
       row['values'] = dict(row['previous'])
       row['previous'] = dict(row['previous'])

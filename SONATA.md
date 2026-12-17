@@ -1597,9 +1597,12 @@ Now, on the Sonata Hybrid only (starpilot/navigation/turn_corners.py, called fro
   No known corner or no reliable GPS fix means no extra wait. Driver input can end the wait early. The timing
   limit is the planned travel plus 15 m or 20 s of eligible driving. A steering fault blocks the signal request.
   A temporary interruption after the request cannot send another pulse on the same signal. A confirmed stop
-  with active lateral control or a fresh reading with both signals off can rearm it. With lateral control
-  inactive at a verified stop, a pending hold can clear without rearming a request already sent. The car must
-  be moving again with lateral control active and the stop request clear before an unsent request can go out.
+  with active lateral control or a fresh reading with both signals off can rearm it. This car drops lateral control
+  below about 0.3 m/s (route 23: at all 7,196 stopped frames), so such a stop is judged when lateral control comes
+  back (see "review of Codex's Dec 17 fixes" below): at a red light the request goes again at the green, as on any
+  StarPilot car; creeping in a queue behind a car ahead it does not. A signal switched to the right ends the left
+  episode. The car must be moving again with lateral control active and the stop request clear before an unsent
+  request can go out.
 - A request does not guarantee that the model will steer, choose the right opening or complete a turn.
   The separate low-speed Turn Assist feature requires a qualifying sample at or below 2 mph with the signal on.
   Driver braking, stop requests, steering intervention and blind spots still inhibit that assistance.
@@ -1623,7 +1626,8 @@ changes (`flm/offroad_worker.py`, `offroad_store.py`, `offroad_stable_bridge.py`
 only, ordinary trials and other cars unchanged, still 16 routes, no new Params key):
 - **Kept only for less wander.** The drive after the step must show its own wander rate (wander events per straight-run
   window, inside the speed zone where the voted setting acts, from runs driven with the trial values) at most half the
-  rate of the drive that voted, and so low that chance alone would give it less than 1 time in 10. A rate that is not
+  rate of the drive that voted, and so low that chance alone would give it less than 1 time in 10 (made true by the
+  review below; the first version reached 1 in 5, and 1 in 3 with its band choice). A rate that is not
   lower rolls it back. Straights tracked the same (neutral drives) never keep it, and better straight tracking alone
   does not either. Before, two neutral drives kept a step, and steps could walk on to -0.24.
 - **Bounded.** Each setting walks at most 2 steps and 0.048 from its value before the first wander step. A vote that was
@@ -1640,3 +1644,58 @@ the real worker cover each rule above. Auto Tune and Galaxy tests: no new failur
 wander test files. Limits: the before rate comes from the drive that voted, which tends to be a worse drive than usual,
 so a kept step can be partly luck (bounded by the 2 steps). A trial is only judged when two drives in a row run the same
 steering software and car setup; on these nine drives that never happened, because the software changed between drives.
+
+## Dec 17 (later): review of Codex's Dec 17 fixes
+
+Codex reviewed the branch and pushed six commits (StarPilot merge 35de4a3463, then 76967194d3, 838727366e, ab6372c22a,
+741f7cfbf8, 16435060dd). Each was checked again here with three separate reviews (left turns, wander trials, humps),
+the route 23 drive (32 segments) and the full test suites. What Codex fixed holds:
+- **Left cues** (76967194d3, 838727366e): an interruption cannot send a second pulse, only fresh readings count, and a
+  stop with lateral control off clears a waiting request. The last was a real bug in the earlier left-turn change: after
+  the planner held the car at a stop, the request never went out.
+- **Wander trials** (ab6372c22a): independent wander slices across a whole run, only checked windows as exposure, a
+  replaced setting leaves the walk, the guard's withdrawal of a walk in one write.
+- **Humps** (741f7cfbf8): a negative speed, a stale course (2.5 s), messages more than 100 ms from the model frame, CAN
+  not valid, or an oversized off switch file give no ceiling. On route 23 only 2-3 of 37,605 frames are over 100 ms
+  (worst 131 ms) and CAN is never invalid; the ceilings are frame for frame the same as before.
+- **Galaxy** (16435060dd): the preview's "ACC" label matches the onroad screen.
+
+Fixed here (Sonata only; other cars, right turns, Params keys, modeld.py and the 16 routes unchanged):
+- **Left turns after a stop with lateral control off.** This car drops lateral control below about 0.3 m/s, at every
+  stop (route 23: 7,196 stopped frames, none with it on), so Codex's stop rule never let a request go again: at a red
+  light the turn was not started at the green, where StarPilot starts it. Now the stop is judged when lateral control
+  returns (within 2 s of the last slow frame): the request goes again, unless the car was creeping in a queue (radar lead
+  within 10 m and not oncoming, on 20 or half of the slow frames; stale or invalid radar counts as a queue) or had
+  already swung 90 degrees into the turn. A request still held for a remembered corner restarts its time and distance
+  limits when the car moves off; one with no corner ahead is released. A signal switched to the right ends the left
+  episode. turn_corners' own SubMaster now also reads radarState. Route 23 replayed through the real TurnIntent: 6 of 6
+  left and 6 of 6 right requests at the same moments as StarPilot, including a re-request after waiting for an oncoming
+  car (radar 27 m at -8 m/s). Not driven: the queue rule and the 90-degree limit.
+- **Humps: turn-offs at a crawl or after a stop are learned again.** Codex's stale-course rule also dropped every
+  approach and skipped settling a leaving, so a turn into a driveway at 3.4 mph, a stop sign at the turn, a long light
+  after it or parking after it was never learned, and that road was slowed from 198 m out on every later trip (4 of 6
+  turn-off cases). Now position alone still follows an approach and settles a leaving; a stale course still starts no
+  approach and gives no ceiling. Existing tests, Codex's included, pass; all 45 of 45 deliberate code mutations are
+  caught (one survived Codex's version); route 23 ceilings and pull-away speeds are unchanged.
+- **Humps: an off switch that is not a plain file.** A FIFO named `bumps/settings.json` made plannerd wait forever at
+  start (openpilot could not engage). It is now opened without waiting, and anything but a plain file means off.
+- **Wander trials: "less than 1 time in 10" is now true.** The verdict took the voting drive's few events as the true
+  rate, looked up to three times at the full 1 in 10, and judged the band that happened to show the most events: a step
+  that changes nothing was kept 16-34% of the time (up to 98% when the voting drive had a single event). Now it is a
+  conditional test on all events before and after (0.08 per look) over the setting's whole speed zone; the band only
+  picks the guarding straights. Exact enumeration with the real code: at most 0.086 for a step that changes nothing.
+  The price: a step that truly halves the wander is kept 17-63% of the time instead of 50-67%; one that ends it,
+  57-100%.
+- **Wander moves the tune only through wander trials.** A straight stable cohort could still turn center wander into an
+  ordinary trial (no 0.048 / 2-step bound, no wander verdict, kept by two neutral drives). On the Sonata, center wander
+  is now counted from whole center runs only.
+- **The guard's withdrawal of a walk always completes.** Restoring the walk on top of a setting changed in between
+  could break StarPilot's 25% envelope, and the review then failed on every drive in that scope. It now undoes the last
+  step instead (a saved, checked profile).
+- **Other cars unchanged.** Codex's new wander count also changed center-run findings on every other car; it now
+  applies to the Sonata only (other cars give exactly the findings they gave before).
+
+Checks: the new tests that show each bug fail on Codex's version and pass here (4 hump, 17 wander, 12 left-turn; the
+others pin what already worked, such as right turns and queues); a new aisle test catches the mutation that survived.
+Route 23 hump replay: 0 frames differ from Codex's version in 3 passes. Left-turn, hump, wander and Auto Tune suites
+pass; lint clean.

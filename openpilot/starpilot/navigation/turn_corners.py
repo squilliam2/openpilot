@@ -51,20 +51,29 @@ FIX_MAX_AGE_NS = 1_000_000_000
 FIX_MAX_ACCURACY = 5.0        # m
 MIN_BEARING_SPEED = 2.0       # m/s
 BEARING_HOLD_NS = 5_000_000_000
+BEARING_HOLD_M = 60.0         # or, below MIN_BEARING_SPEED, for this much travel by GPS speed (time stopped adds nothing)
 MAX_STEP_M = 60.0             # a jump between fixes larger than this starts the track over
 MAX_FIX_GAP_NS = 3_000_000_000
 HISTORY_S = 90.0
 HOLD_MAX_S = 20.0             # of driving, not counting time stopped
 HOLD_SLACK_M = 15.0
 FRAME_CAP_S = 0.2
+DEPART_MAX_NS = 2_000_000_000  # lateral authority must return this soon after the stop for it to count (route 23: 50 ms)
+QUEUE_LEAD_M = 10.0           # a lead this close (route 23 queues: 1.0-7.2 m) ...
+QUEUE_LEAD_MIN_V = -1.0       # ... and not coming the other way (m/s) ...
+QUEUE_FRAMES = 20             # ... for 1 s of the stop, or for at least half of it, means the car is in a queue
+QUEUE_SHARE = 0.5
+RADAR_MAX_AGE_NS = 200_000_000
+SWUNG_DEG = 90.0              # steering wheel angle to the left: the car is already in the turn
 VERSION = 1
 GPS_SERVICES = {'gpsLocationExternal': 'ublox', 'gpsLocation': 'qcomdiag'}
 
 
 def gps_source():
-  """The device GPS, read here alone: modeld does not subscribe to it (its source is pinned by the FLM producer contract)."""
+  """The device GPS and the lead ahead, read here alone: modeld does not subscribe to them (its source is pinned by the
+  FLM producer contract)."""
   from openpilot.cereal import messaging
-  return messaging.SubMaster(list(GPS_SERVICES))
+  return messaging.SubMaster([*GPS_SERVICES, 'radarState'])
 
 
 def storage_dir() -> Path:
@@ -148,6 +157,7 @@ class TurnCorners:
     self.gps = None                           # opened on first use
     self._clear()
     self.last_bearing = None                  # (mono_ns, bearing)
+    self.no_bearing_m = 0.0                   # travel by GPS speed since the last fix with a bearing
     self.learned_until = 0                    # fixes up to this mono_ns have been decided on
     self.failed = False
 
@@ -250,9 +260,14 @@ class TurnCorners:
           self.last_bearing = None
         else:
           self.travel += step
+          if bearing is None:
+            # GPS gives no course below MIN_BEARING_SPEED. Count the slow travel by its speed, not by
+            # position steps, so a wait in a queue keeps the course the car stopped on.
+            self.no_bearing_m += speed * (stamp - self.t[-1]) * 1e-9
       self.last_fix_ns = stamp
       if bearing is not None:
         self.last_bearing = (stamp, bearing)
+        self.no_bearing_m = 0.0
       self._append(stamp, lat, lon, math.nan if bearing is None else bearing, speed, self.travel, bool(signalled))
       self._trim(stamp)
       self._learn()
@@ -348,7 +363,8 @@ class TurnCorners:
       if f is None:
         return None
       lat, lon, bearing, _, _ = f
-      if bearing is None and self.last_bearing is not None and 0 <= now_ns - self.last_bearing[0] <= BEARING_HOLD_NS:
+      if (bearing is None and self.last_bearing is not None and
+          (0 <= now_ns - self.last_bearing[0] <= BEARING_HOLD_NS or self.no_bearing_m <= BEARING_HOLD_M)):
         bearing = self.last_bearing[1]
       if bearing is None:
         return None
@@ -381,6 +397,22 @@ class TurnCorners:
       return None
 
 
+  def queue_lead(self, now_ns: int) -> bool:
+    """A car close ahead that is not coming the other way, or no fresh radar to say there is none."""
+    try:
+      sm = self.gps
+      stamp = int(sm.logMonoTime['radarState'])
+      if not sm.valid['radarState'] or not 0 < stamp <= now_ns <= stamp + RADAR_MAX_AGE_NS:
+        return True
+      lead = sm['radarState'].leadOne
+      if not lead.present:
+        return False
+      d, v = float(lead.dRel), float(lead.vLead)
+      return not _finite(d, v) or (d <= QUEUE_LEAD_M and v >= QUEUE_LEAD_MIN_V)
+    except Exception:
+      return True
+
+
 def release_distance(angle_deg: float, speed: float, same: bool) -> float:
   angle = min(max(angle_deg, MIN_LEFT), MAX_LEFT)
   return TURN_RADIUS * math.tan(math.radians(angle) / 2.0) + max(speed, 0.0) * PULSE_LEAD_S + (0.0 if same else CROSS_MARGIN_M)
@@ -396,6 +428,10 @@ class LeftTurnTiming:
     self.requesting = self.interrupted = False
     self.held_s = self.held_m = self.budget_m = 0.0
     self.last_ns = 0
+    self.swung = False        # the wheel went past SWUNG_DEG to the left on this signal: the turn is under way
+    self.slow_seen = False    # a lateral-off stop or crawl with the left signal since lateral authority was last seen
+    self.slow_ns = 0          # the last frame of it
+    self.slow_frames = self.queue_frames = 0   # its frames, and those with a car close ahead (TurnCorners.queue_lead)
 
   def observe(self, sm, now_ns: int) -> bool:
     """Return true only on a trusted observation of both signals off."""
@@ -421,13 +457,58 @@ class LeftTurnTiming:
     self.corners.observe(now_ns, fresh and cs.leftBlinker != cs.rightBlinker and str(getattr(cs, 'gearShifter', '')) == 'drive')
     if fresh and not signalled:
       self.reset_signal()
+      self.swung = False
       return True
+    if fresh and cs.rightBlinker and not cs.leftBlinker:
+      # The left signal has ended without a neutral reading (Hyundai's lamp-based blinker shows both
+      # on while the stalk changes side). A later left signal is a new turn.
+      self.reset_signal()
+      self.swung = False
+    if fresh and left:
+      angle = getattr(cs, 'steeringAngleDeg', 0.)
+      if _finite(angle) and angle > SWUNG_DEG:
+        self.swung = True
     if fresh and left and not self.episode:
       self.episode, self.released, self.holding = True, False, False
     return False
 
   def reset_signal(self):
-    self.episode = self.released = self.holding = self.interrupted = self.requesting = False
+    self.episode = self.released = self.holding = self.interrupted = self.requesting = self.slow_seen = False
+
+  def slow(self, now_ns: int):
+    """TurnIntent: a stop or crawl with the left signal on and lateral authority off."""
+    if not self.slow_seen:
+      self.slow_frames = self.queue_frames = 0
+    self.slow_seen, self.slow_ns = True, now_ns
+    self.slow_frames += 1
+    if self.corners.queue_lead(now_ns):
+      self.queue_frames += 1
+
+  def depart(self, sm, now_ns: int):
+    """TurnIntent: lateral authority is back. The model forgets a cue within seconds (route 23: desireState fell from
+    1 to 0 in under 7 s), so a cue sent before a lateral-off stop or crawl may go once more: when the car was first in
+    line, or where a learned corner times it through hold(). In a queue (a car within QUEUE_LEAD_M ahead for
+    QUEUE_FRAMES or half the stop; route 23: 1.0-7.2 m at every queued stop) with no learned corner the single cue
+    stands, so creeping cannot turn the car early. A car yielded to (oncoming, or crossing past) is not a queue.
+    Never once the car has swung into the turn, and only as lateral authority returns (route 23: the next frame,
+    at 0.32-0.4 m/s). A cue still held for a learned corner restarts its limits from here instead: HOLD_MAX_S of
+    creeping in a stop-and-go queue would otherwise run out tens of metres before the corner."""
+    if not self.slow_seen:
+      return
+    self.slow_seen = False
+    try:
+      cs = sm['carState']
+      if self.swung or not cs.leftBlinker or cs.rightBlinker or not 0 <= now_ns - self.slow_ns <= DEPART_MAX_NS:
+        return
+      if not self.released:
+        if self.holding and self.corners.left_corner(now_ns) is not None:
+          self.holding = False
+        return
+      queued = self.queue_frames >= QUEUE_FRAMES or self.queue_frames >= QUEUE_SHARE * self.slow_frames
+      if not queued or self.corners.left_corner(now_ns) is not None:
+        self.episode, self.released, self.holding, self.interrupted, self.requesting = True, False, False, False, False
+    except Exception:
+      return
 
   def request(self, sm, now_ns: int) -> bool:
     cs = sm['carState']

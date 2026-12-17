@@ -320,6 +320,10 @@ class StableRouteSelector:
     checked_windows: set[str] = set()
     from openpilot.starpilot.flm.offroad_coordinate_policy import coordinate_candidates, recorded_observation
 
+    # On the Sonata, center wander moves the tune only through tagged, bounded wander trials, so it is counted from whole
+    # center runs alone (buckets ('center_wander',)), never from a stable cohort, where it would become an ordinary trial.
+    # Other cars keep the earlier count and paths.
+    sonata = getattr(self.scope, 'controller_mode', None) == 'sonata'
     sections, owners = profile_sections(windows, rows, self.contexts)
     for values in sections:
       for run in cadenced_runs(values):
@@ -343,13 +347,21 @@ class StableRouteSelector:
             chatter += len(summary['events'])
           if not summary['events'] or buckets is not None and summary['bucket'] not in buckets:
             continue
+          if sonata and buckets is None and summary['bucket'] == 'center_wander':
+            continue
+          last_end = -1
           for event in summary['events']:
             if buckets == ('center_wander',):
               # The detector advances 2.5 s each time it tests 10 s. Count
               # all flags for display, but overlapping slices are one vote.
               wander += 1
-              if event['startIdx'] not in independent:
-                continue
+              if sonata:
+                if event['startIdx'] not in independent:
+                  continue
+              else:
+                if event['startIdx'] <= last_end:
+                  continue
+                last_end = event['endIdx']
             event_samples = run[event['startIdx']:event['endIdx'] + 1]
             sample = event_samples[0]
             key = owners[(sample.route, sample.segment, sample.t)]

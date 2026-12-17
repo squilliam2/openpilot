@@ -194,13 +194,18 @@ class TurnIntent:
       if not device.startedMonoTime <= plan.modelMonoTime <= sm.logMonoTime['longitudinalPlan']:
         return current_desire
       if not cc.latActive:
-        # The Sonata normally drops lateral authority at rest. Clear an unserved stop hold,
-        # but do not rearm a cue already sent. A queue may stop and creep several times.
-        if (self.left_timing is not None and cs.leftBlinker and not cs.rightBlinker and cs.standstill and
-            0. <= cs.vEgo <= 0.1 and not cs.steerFaultTemporary and not cs.steerFaultPermanent):
-          self.signal_stop_hold = False
-          self.signal_stop_completed = True
+        # The Sonata drops lateral authority below about 0.3 m/s (route 23: at every standstill). Clear an unserved
+        # stop hold at a verified standstill. Whether a cue sent before this stop may go again is decided when
+        # lateral authority returns (LeftTurnTiming.depart): a queue may stop and creep several times.
+        if (self.left_timing is not None and cs.leftBlinker and not cs.rightBlinker and 0. <= cs.vEgo <= 0.3 and
+            not cs.steerFaultTemporary and not cs.steerFaultPermanent):
+          if cs.standstill and cs.vEgo <= 0.1:
+            self.signal_stop_hold = False
+            self.signal_stop_completed = True
+          self.left_timing.slow(now_ns)
         return current_desire
+      if self.left_timing is not None:
+        self.left_timing.depart(sm, now_ns)
       if not signaling:
         self.signal_stop_hold = self.signal_stop_completed = False
       elif cs.standstill:

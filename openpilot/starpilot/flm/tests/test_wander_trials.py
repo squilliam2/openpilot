@@ -7,6 +7,7 @@ in test_pooled_agreement.py; nothing here is a native qualification claim.
 """
 from dataclasses import replace
 import hashlib
+import math
 from pathlib import Path
 from types import SimpleNamespace
 import tempfile
@@ -15,11 +16,11 @@ from unittest.mock import patch
 import pytest
 
 from openpilot.common.params import Params
-from openpilot.starpilot.flm.learned_lifecycle import decode
+from openpilot.starpilot.flm.learned_lifecycle import decode, encode
 from openpilot.starpilot.flm.offroad_store import KEY, MAX_BYTES, NAMESPACE, RouteStorage
 from openpilot.starpilot.flm.offroad_surface import REVISION, ROUTE_NAMES, STOP_REASONS, stop_marker
-from openpilot.starpilot.flm.offroad_worker import (WANDER_OPEN_MPS, wander_ledger, wander_measure, wander_reduced,
-                                                    wander_rollback_values, wander_speeds)
+from openpilot.starpilot.flm.offroad_worker import (WANDER_CHANCE, WANDER_OPEN_MPS, WANDER_PENDING_DRIVES, wander_ledger, wander_measure,
+                                                    wander_plan, wander_reduced, wander_rollback_values, wander_speeds)
 from openpilot.starpilot.flm.tests import test_offroad_coordinate_policy as policy_tests
 from openpilot.starpilot.flm.tests.test_offroad_backend import scope
 from openpilot.starpilot.saved_source import read_saved
@@ -200,10 +201,89 @@ def test_better_straight_tracking_alone_does_not_keep_a_wander_trial():
 
 def test_a_clear_drop_needs_enough_straights_and_at_most_half_the_rate():
   assert wander_reduced([4, 30], [0, 10]) is None  # even no event at all would not be clear
-  assert wander_reduced([4, 30], [1, 30]) is True
+  assert wander_reduced([4, 30], [0, 30]) is True
+  # 4 then 1 on the same straights happens 6 times in 32 (0.19) with the rate unchanged: not a clear drop.
+  assert wander_reduced([4, 30], [1, 30]) is False
+  assert wander_reduced([8, 30], [1, 30]) is True
   assert wander_reduced([4, 30], [2, 30]) is False
   assert wander_reduced([40, 300], [21, 300]) is False  # unlikely by chance, but more than half the rate
   assert wander_reduced([40, 300], [20, 300]) is True
+  assert wander_reduced([1, 10], [0, 30]) is None  # one event before needs far more straights after (here 1 in 4 by chance)
+  assert wander_reduced([4, 30], [0, 0]) is None and wander_reduced([4, 0], [0, 30]) is None
+
+
+def _poisson(mu, k):
+  return math.exp(-mu + k * math.log(mu) - math.lgamma(k + 1)) if mu > 0 else float(k == 0)
+
+
+def keep_probability(rate, before_windows, after_windows, ratio=1.0):
+  """P(keep) by the real rule (wander_reduced in wander_outcome's order: up to 3 counted drives, cumulative), exact.
+
+  The voting drive saw at least one event in the zone (wander_plan); the step multiplies the true rate by `ratio`."""
+  mu1, mu2 = rate * before_windows, rate * ratio * after_windows
+  top1, top2 = int(mu1 + 12 * math.sqrt(mu1) + 15), int(mu2 + 12 * math.sqrt(mu2) + 15)
+  kept = total = 0.0
+  for before in range(1, top1):
+    pb = _poisson(mu1, before)
+    total += pb
+    pending, keep = {0: 1.0}, 0.0
+    for look in range(1, WANDER_PENDING_DRIVES + 1):
+      following = {}
+      for seen, p in pending.items():
+        for new in range(top2):
+          pa, count = _poisson(mu2, new), seen + new
+          reduced = wander_reduced([before, before_windows], [count, after_windows * look])
+          if reduced:
+            keep += p * pa
+          elif not (reduced is False and count * before_windows >= before * after_windows * look):
+            following[count] = following.get(count, 0.0) + p * pa  # pending; rolled back after the last look
+      pending = following
+    kept += pb * keep
+  return kept / total
+
+
+@pytest.mark.parametrize(('rate', 'before_windows', 'after_windows'), [
+  (0.01, 10, 20), (0.02, 20, 40), (0.05, 30, 30), (0.1, 30, 30), (0.05, 60, 60), (0.1, 60, 60), (0.05, 96, 96),
+  (0.2, 60, 30), (0.3, 30, 15), (0.3, 20, 10), (0.5, 20, 10), (0.15, 96, 96),
+])
+def test_a_step_that_changes_nothing_is_kept_less_than_one_time_in_ten(rate, before_windows, after_windows):
+  # The before count is noisy and the verdict looks up to three times: both are inside the 1 in 10.
+  assert keep_probability(rate, before_windows, after_windows) < WANDER_CHANCE
+
+
+def test_a_step_that_ends_the_wander_is_kept():
+  assert keep_probability(0.2, 30, 30, ratio=0.) > 0.95   # LOUD (6 of 30) and then none
+  assert keep_probability(0.1, 60, 60, ratio=0.25) > 0.7
+
+
+def test_the_rate_is_judged_over_the_setting_zone_and_the_band_only_picks_the_guard():
+  # friction_threshold_mid acts from 5 to 15 m/s, across cohort bands 0 and 1: 1 event in one, 3 in the other. Judging the
+  # band that happened to show more would test the larger of two noisy counts.
+  current = dict.fromkeys(ROUTE_NAMES, 0.)
+  report = {'observed_profile_reports': [{'source_baseline': current, 'center_run_speeds': [7.] * 30 + [12.] * 30 + [17.] * 30,
+                                          'center_wander_speeds': [7.] + [12.] * 3 + [17.] * 5}]}
+  proposal = {'parameter': 'stable:' + NAME, 'values': dict(current, **{NAME: STEP})}
+  tag, _ = wander_plan(None, None, report, current, proposal)
+  assert tag == {'parameter': NAME, 'cohort': '1:both:center', 'zone': [5, 15], 'before': [4, 60]}
+
+
+def test_the_guard_withdrawal_of_a_walk_always_completes():
+  # The walk restored on top of a setting changed in between was never itself a saved profile: here 1.07 x 1.18 is past the
+  # 25 % envelope. The withdrawal then undoes this step (a saved, checked profile) and never raises out of the review.
+  base = dict.fromkeys(ROUTE_NAMES, 0.) | {'unwind_threshold_increase_left': .18}
+  previous, values = base | {NAME: .046}, base | {NAME: .022}
+  with tempfile.TemporaryDirectory() as directory:
+    params = Params(directory)
+    row = {'scope': OWNER.document(), 'values': values, 'previous': previous, 'route_sha256s': [sha('drive-1')],
+           'source_start_ns': 1, 'source_end_ns': 2, 'analysis_sha256': sha('trial'), 'completed_wall_ns': 100,
+           'sequence': 3, 'state': 'ready_for_next_drive'}
+    params.put(KEY, encode({'version': 3, 'profiles': {}, 'fullSurfaces': {}, NAMESPACE: {OWNER.key(): row}}), block=True)
+    raw = read_saved(params, KEY, MAX_BYTES)[0]
+    assert RouteStorage(params).resolve(scope=OWNER, expected=raw, outcome='rolled_back', route_sha256=sha('drive-2'),
+                                        completed_wall_ns=200, analysis_sha256=sha('outcome'), authorized=lambda: True,
+                                        wander_baseline={NAME: .07})
+    row = saved_rows(params)[OWNER.key()]
+    assert row['state'] == 'rolled_back' and row['values'] == row['previous'] == previous
 
 
 def test_speed_zones_and_measurement_follow_the_recorded_tune():

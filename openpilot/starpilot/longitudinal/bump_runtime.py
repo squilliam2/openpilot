@@ -6,6 +6,8 @@ one more upper bound on the cruise speed, exactly like a navigation turn approac
 """
 import json
 import math
+import os
+import stat
 import time
 
 from opendbc.car.hyundai.values import CAR as HYUNDAI_CAR
@@ -37,8 +39,14 @@ def switched_on(directory) -> bool:
   """On when there is no settings.json next to the memory, or it says {"enabled": true}. A file that is there and says
   anything else (false, a typo, half a file) means off: someone put it there to turn this off. Read once when plannerd starts."""
   try:
-    with (directory / 'settings.json').open('rb') as source:
-      raw = source.read(SETTINGS_BYTES + 1)
+    # Non-blocking and regular files only: open() on a FIFO would wait for a writer before plannerd's loop starts.
+    fd = os.open(directory / 'settings.json', os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0))
+    try:
+      if not stat.S_ISREG(os.fstat(fd).st_mode):
+        return False
+      raw = os.read(fd, SETTINGS_BYTES + 1)
+    finally:
+      os.close(fd)
   except FileNotFoundError:
     return True
   except OSError:
