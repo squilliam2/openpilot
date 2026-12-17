@@ -38,10 +38,12 @@ def switched_on(directory) -> bool:
   anything else (false, a typo, half a file) means off: someone put it there to turn this off. Read once when plannerd starts."""
   try:
     with (directory / 'settings.json').open('rb') as source:
-      raw = source.read(SETTINGS_BYTES)
+      raw = source.read(SETTINGS_BYTES + 1)
   except FileNotFoundError:
     return True
   except OSError:
+    return False
+  if len(raw) > SETTINGS_BYTES:
     return False
   try:
     value = json.loads(raw)
@@ -107,24 +109,33 @@ class BumpRuntime:
   def _sample(self, sm) -> float | None:
     stamps = sm.logMonoTime
     cs, cc = sm['carState'], sm['carControl']
-    car_ok = bool(sm.alive['carState'] and sm.valid['carState'])
+    model_ns = mono_ns = int(stamps['modelV2'])
+    # SubMaster liveness measures reception. Queued messages can arrive together after a delay.
+    # Keep the same 100 ms source alignment used by navigation's optional cruise ceiling.
+    car_ok = bool(sm.alive['carState'] and sm.valid['carState'] and cs.canValid and not cs.canTimeout and
+                  stamps['carState'] > 0 and abs(stamps['carState'] - mono_ns) <= 100_000_000)
+    control_ok = (car_ok and sm.alive['carControl'] and sm.valid['carControl'] and sm.alive['modelV2'] and
+                  sm.valid['modelV2'] and mono_ns > 0 and stamps['carControl'] > 0 and
+                  abs(stamps['carControl'] - mono_ns) <= 100_000_000)
     v_ego = float(cs.vEgo) if car_ok else math.nan
-    mono_ns = int(stamps['modelV2'])
 
     pose_t = pitch_rate = roll_rate = vertical = None
     if POSE_SERVICE in stamps and int(stamps[POSE_SERVICE]) > 0:
       pose, pose_ns = sm[POSE_SERVICE], int(stamps[POSE_SERVICE])
-      mono_ns = max(mono_ns, pose_ns)
-      pose_t = pose_ns * 1e-9
+      aligned = abs(pose_ns - model_ns) <= 100_000_000
+      if aligned:
+        mono_ns = max(mono_ns, pose_ns)
+        pose_t = pose_ns * 1e-9
       rates = pose.angularVelocityDevice
-      if sm.valid[POSE_SERVICE] and rates.valid:
+      if aligned and sm.valid[POSE_SERVICE] and rates.valid:
         pitch_rate, roll_rate, vertical = float(rates.y), float(rates.x), -float(pose.accelerationDevice.z)
       else:
         pitch_rate = roll_rate = vertical = math.nan   # the detector drops its history on a bad sample
 
     fix, fix_ns = None, 0
     for name in GPS_SERVICES:
-      if name not in stamps or int(stamps[name]) <= fix_ns or not sm.valid[name]:
+      # A location message far ahead of the model must not advance the age or place of a crossing.
+      if name not in stamps or not fix_ns < int(stamps[name]) <= model_ns + 100_000_000 or not sm.valid[name]:
         continue
       gps = sm[name]
       if gps.hasFix and str(gps.source) == GPS_SOURCES[name]:
@@ -147,7 +158,7 @@ class BumpRuntime:
     memory = self.memory
     ceiling = memory.update(
       now=wall, mono=mono_ns * 1e-9, fix=fix, v_ego=v_ego, steering_deg=float(cs.steeringAngleDeg),
-      pitch_rate=pitch_rate, roll_rate=roll_rate, vertical_accel=vertical, long_active=bool(cc.longActive) if car_ok else None,
+      pitch_rate=pitch_rate, roll_rate=roll_rate, vertical_accel=vertical, long_active=bool(cc.longActive) if control_ok else None,
       gas_pressed=bool(cs.gasPressed), brake_pressed=bool(cs.brakePressed), standstill=bool(cs.standstill),
       cruise_mps=cruise if math.isfinite(cruise) and cruise > 0 else math.nan, pose_t=pose_t)
     if ceiling is not None and not (valid_ceiling(ceiling) and ceiling <= cruise):

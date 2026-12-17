@@ -60,6 +60,7 @@ class Road:
       sm = Bus()
       sm.put('modelV2', NS(), ns)
       sm.put('carState', NS(vEgo=v, steeringAngleDeg=steer, gasPressed=False, brakePressed=False, standstill=False,
+                            canValid=True, canTimeout=False,
                             vCruise=set_speed * CV.MS_TO_KPH), ns)
       sm.put('carControl', NS(longActive=engaged), ns)
       sm.put('deviceMotion', NS(angularVelocityDevice=NS(x=roll_rate, y=pitch_rate, z=0.0, valid=True),
@@ -125,6 +126,15 @@ def test_a_settings_file_that_does_not_plainly_say_on_means_off(tmp_path, conten
 def test_unreadable_settings_file_means_off(tmp_path):
   (tmp_path / 'settings.json').mkdir()
   assert switched_on(tmp_path) is False
+
+
+def test_settings_must_be_read_in_full(tmp_path):
+  path = tmp_path / 'settings.json'
+  prefix = '{"enabled": true}'.ljust(bump_runtime.SETTINGS_BYTES)
+  path.write_text(prefix)
+  assert switched_on(tmp_path)
+  path.write_text(prefix + 'invalid')
+  assert not switched_on(tmp_path)
 
 
 def test_start_gives_a_runtime_only_to_this_car_outside_a_replay_and_says_so(tmp_path, monkeypatch):
@@ -364,6 +374,68 @@ def test_stale_car_state_is_not_driven_on(road):
   assert issued(road.drive(edit=edit)) == []
 
 
+@pytest.mark.parametrize('health', ['valid', 'alive'])
+def test_unhealthy_longitudinal_command_cannot_activate_a_ceiling(road, health):
+  entry = road.learn()
+  def edit(sm, d):
+    getattr(sm, health)['carControl'] = False
+  assert issued(road.drive(edit=edit)) == []
+  assert entry['count'] == 3  # the detector can still learn while the car is driven manually
+
+
+@pytest.mark.parametrize('source', ['carState', 'carControl', 'modelV2'])
+@pytest.mark.parametrize('shift', [-1, 1])
+def test_newly_received_messages_with_mismatched_source_times_cannot_activate_a_ceiling(road, source, shift):
+  road.learn()
+  def edit(sm, d):
+    sm.logMonoTime[source] += shift * 1_000_000_000
+  assert issued(road.drive(edit=edit)) == []
+
+
+def test_future_gps_cannot_advance_the_planner_clock_or_request_braking(road):
+  road.learn()
+  def edit(sm, d):
+    sm.logMonoTime['gpsLocationExternal'] += 1_000_000_000
+  assert issued(road.drive(edit=edit)) == []
+
+
+@pytest.mark.parametrize('shift', [-1, 1])
+def test_misaligned_pose_cannot_place_a_hump_on_another_part_of_the_road(road, shift):
+  def edit(sm, d):
+    sm.logMonoTime['deviceMotion'] += shift * 1_000_000_000
+  road.drive(edit=edit)
+  assert not road.runtime.memory.store.entries
+
+
+@pytest.mark.parametrize('field,value', [('canValid', False), ('canTimeout', True)])
+def test_invalid_bus_state_does_not_request_a_speed_ceiling(road, field, value):
+  road.learn()
+  assert issued(road.drive(edit=lambda sm, d: setattr(sm['carState'], field, value))) == []
+
+
+@pytest.mark.parametrize('field,value', [('bearingDeg', math.nan), ('speed', -1.0), ('speed', 1.0)])
+def test_bad_course_cannot_refresh_an_old_heading(road, field, value):
+  entry = road.learn()
+  def edit(sm, d):
+    if d < 145:
+      setattr(sm['gpsLocationExternal'], field, value)
+  assert issued(road.drive(edit=edit)) == []
+  assert entry['count'] == 2
+  assert issued(road.drive())
+
+
+def test_losing_position_after_course_does_not_restart_the_grace_period(road):
+  road.learn()
+  def edit(sm, d):
+    if d < 65.:
+      sm['gpsLocationExternal'].bearingDeg = math.nan
+    if d < 47.:
+      sm['gpsLocationExternal'].hasFix = False
+  # At 8 m/s the last usable course expires 20 m after it disappeared, even if positions kept arriving.
+  got = issued(road.drive(edit=edit))
+  assert got[-1][0] == pytest.approx(45., abs=1.)
+
+
 @pytest.mark.parametrize('breakage', ['no_model', 'no_car', 'garbage'])
 def test_sample_never_raises(tmp_path, breakage):
   runtime = BumpRuntime(tmp_path / 'bumps.json', wall_clock=lambda: NOW)
@@ -508,6 +580,21 @@ def test_lower_navigation_target_wins_and_higher_one_yields():
       assert planner.a_cruise <= alone.a_cruise + 1e-9
     assert planner.bump_ceiling_applied is applied
     assert (planner.a_cruise < alone.a_cruise - 0.2) is applied      # a navigation target below the hump's is not added to
+
+
+def test_curve_feedback_is_not_credited_to_a_hump_slowdown():
+  from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
+  from openpilot.starpilot.longitudinal.cruise_ceiling import CurveCeiling
+  planner = LongitudinalPlanner(sonata(), init_v=12.)
+  applied = False
+  for tick, (frame, now, drive) in enumerate(planner_frames(ticks=60)):
+    planner.bump_ceiling_mps = 11. if tick < 30 else 11.9
+    planner.update(frame, now_ns=now, drive_id=drive, traffic_mode=False, curve_ceiling=CurveCeiling(11.65, now))
+    if planner.bump_ceiling_applied:
+      applied = True
+      assert not planner.last_curve_ceiling_applied
+  assert applied
+  assert planner.last_curve_ceiling_applied and not planner.bump_ceiling_applied
 
 
 # --- closed loop: the planner's cruise law, this car's measured response, the real ceiling ----------------------------------

@@ -662,6 +662,7 @@ class BumpMemory:
     self.raw_ceiling: float | None = None    # the ceiling before the engagement, pedal and cruise gates
     self._fixes: list[tuple] = []
     self._heading: float | None = None
+    self._heading_t = -math.inf
     self._last_fix_t: float | None = None
     self._last_pose_t: float | None = None
     self._dirty = False
@@ -802,8 +803,8 @@ class BumpMemory:
       lat, lon, bearing, speed, accuracy, t = (float(v) for v in fix)
     except (TypeError, ValueError, OverflowError):
       return None
-    if (not finite(lat, lon, speed, accuracy, t) or not (-90 <= lat <= 90 and -180 <= lon <= 180) or not 0 < accuracy <= FIX_MAX_ACCURACY or
-        t == self._last_fix_t or not 0 <= mono - t <= FIX_MAX_AGE):
+    if (not finite(lat, lon, speed, accuracy, t) or speed < 0 or not (-90 <= lat <= 90 and -180 <= lon <= 180) or
+        not 0 < accuracy <= FIX_MAX_ACCURACY or t == self._last_fix_t or not 0 <= mono - t <= FIX_MAX_AGE):
       return None
     if self._last_fix_t is not None and not 0 < t - self._last_fix_t <= FIX_MAX_AGE:
       self._fixes.clear()
@@ -811,6 +812,10 @@ class BumpMemory:
     self._last_fix_t = t
     if speed >= HEADING_MIN_SPEED and finite(bearing):
       self._heading = bearing % 360
+      self._heading_t = t
+    elif not 0 <= t - self._heading_t <= FIX_MAX_AGE:
+      # A fresh position alone cannot keep a course from a previous road alive.
+      self._heading = None
     self._fixes.append((t, lat, lon, self._heading, speed))
     if len(self._fixes) > FIX_HISTORY:
       del self._fixes[:FIX_HISTORY // 4]
@@ -847,7 +852,7 @@ class BumpMemory:
       return None
     t, lat, lon, _, _ = self._fixes[-1]
     age = mono - t
-    if not 0 <= age <= FIX_MAX_AGE:
+    if not 0 <= age <= FIX_MAX_AGE or not 0 <= mono - self._heading_t <= FIX_MAX_AGE:
       self._approach.clear()
       return None
     travelled = v_ego * age

@@ -679,9 +679,9 @@ class LongitudinalPlanner:
     output_a_target, self.mpc.source, _ = min(candidates, key=lambda c: c[0])
     extra_boost_ceiling = min(extra_boost_model, output_a_target)
     without_extra_boost = max(manual_model, personality_model)
-    # A curve candidate alone cannot own driver feedback. Lead/e2e braking and
-    # an equal or lower SLC ceiling retain their own attribution.
-    self.last_curve_ceiling_applied = (curve.effective_mps is not None and self.a_cruise < output_a_target_mpc and
+    # A curve candidate cannot own driver feedback when a hump, lead, model or lower speed limit wins.
+    self.last_curve_ceiling_applied = (curve.effective_mps is not None and not self.bump_ceiling_applied and
+                                      self.a_cruise < output_a_target_mpc and
                                       (not sm['selfdriveState'].experimentalMode or self.a_cruise < output_a_target_e2e))
     self.output_should_stop = self.force_stop_plan.should_stop or any(should_stop for _, _, should_stop in candidates)
     if faster_lead_takeoff:
