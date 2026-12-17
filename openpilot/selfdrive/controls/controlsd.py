@@ -688,9 +688,7 @@ class Controls:
       lateral_active=CC.latActive, curvature=self.curvature)
     automatic_turn = self.turn_initiation_preferences.sample(lane_policy_now_ns,
       signaling=bool(CS.leftBlinker or CS.rightBlinker), maneuver_active=model_v2.meta.laneChangeState != LaneChangeState.off)
-    # The optional low-speed lead/hold must also wait for the driver to start a Sonata left turn.
-    automatic_left_blocked = direction < 0 and self.CP.carFingerprint == HYUNDAI_CAR.HYUNDAI_SONATA_HYBRID
-    turn_admitted = self.turn_unlock.permits(unlocked=unlocked, automatic=automatic_turn and not automatic_left_blocked,
+    turn_admitted = self.turn_unlock.permits(unlocked=unlocked, automatic=automatic_turn,
       lateral_ready=CC.latActive and not CS.steeringPressed and self.sm.all_checks(['modelV2', 'longitudinalPlan']),
       stopping=model_v2.action.shouldStop or long_plan.shouldStop, driver_braking=CS.brakePressed,
       blindspot=CS.leftBlindspot if direction < 0 else CS.rightBlindspot)

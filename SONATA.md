@@ -1560,3 +1560,50 @@ The complaint: on dark roads the car slows late for speed humps or not at all.
   that road can leave the car outside the lane, and the hump is then crossed with little or no slowing (in
   simulation at a 24.6 mph set speed: on average 14-23 mph, at worst the set speed). Humps with no other road known,
   which is all of them on the nine drives, are not affected (11.0-11.3 mph with the same GPS errors).
+
+## Dec 17: left turns start by themselves again; the request waits for the corner where one is known
+
+Codex's push of Dec 16 (ada1cd22c4) made the Sonata wait for the driver to start steering before a signalled left turn
+was passed to the model, and blocked Turn Assist's low-speed lead for left turns. The owner: "Ati should start left turns
+by itself also. Find an alternative fix for the early turning". Both parts are removed; his other changes stay.
+
+What the drives show (14 drives, about 6.8 h, Automatic Turn Initiation and Turn Assist on; 105 signalled turns below
+20 mph). The corner of a turn is where the straight line the car drove in on meets the straight line it drove out on
+(device GPS; repeat visits put it within 0.6-2.3 m of the same place). No map data is logged on any drive.
+- 34 left turns of 60 degrees or more; 27 had the request sent to the model. Measured as the distance before the corner
+  where the car began to turn, scaled to a 90-degree turn: 21 early (over 16 m), 4 on time (9-16 m), 2 late.
+- The owner's own left turns begin 11-15 m before the corner. The model began 90-degree left turns 16-26 m before it,
+  sharp ones up to 44 m.
+- The request goes out the moment the blinker is on, 28-104 m before the corner on 24 of the 27 turns, and an earlier
+  request gives an earlier turn (one place: requests 43 / 70 / 80 / 71 m out, turns begun 32 / 36 / 41 / 44 m out).
+  A request sent close to the corner is acted on 1.4-2.4 s later.
+
+Triggers compared on those 27 turns (early turns made on time / good turns made late / released past the corner):
+remembered corners 8 / 0 / 0 (chosen); the same, from the same turn only 6 / 0 / 0; left lane line fading 5 / 1 / 0;
+a fixed 2 s delay 6 / 1 / 0; 4 s 5 / 7 / 1; slowing below 10-12 mph 4 / 9 / 4-5; braking 4 / 7 / 6. The model's own
+turn forecast is already high 100-120 m out. Remembered corners plus the lane-line cue where nothing is remembered
+scored 10 / 0 / 0, but the cue alone made a turn late and would need a change to modeld.py, whose contents the Auto
+Tune collector checks; not done.
+
+Now, on the Sonata Hybrid only (starpilot/navigation/turn_corners.py, called from TurnIntent):
+- Every signalled turn below 20 mph, left or right, teaches where the two roads cross, from the device GPS (fixes
+  within 5 m accuracy, straight runs in and out). Kept in `turns/corners.json` under the StarPilot data folder (owner-only, 300 at most, a corrupt
+  file counts as empty). Nothing about it is written to the drive log; deleting the file forgets every corner.
+- With the left signal on and a remembered corner of a road going off to the left ahead, the request waits until the car
+  is 14 m x tan(angle/2) + 2 s x speed from it (24 m for a 90-degree turn at 11 mph); 4 m sooner when the corner was
+  learned from a different turn there.
+- It goes out at once, as before, wherever no corner is known, without a good GPS fix, when the driver pushes the wheel
+  left, after the planned distance plus 15 m or 20 s of driving, or on any error. Every signalled left turn still ends in
+  the car starting it by itself.
+- Right turns, lane changes, navigation turns and every other car are unchanged.
+
+Replay of the 14 drives in order from an empty memory: 11 of 27 requests held (1.4-9.9 s); held turns begin 2.9-7.2 m
+later on average; none later than on time. Learned corners were a median 2.1 m from the measured ones (two about 10 m
+off; the worse one still gave an on-time turn). CPU on the PC: 0.006 ms per model frame, 2.7 ms for the file save after
+a learned turn. Tests: navigation/tests/test_turn_corners.py; lateral/tests/test_sonata_dec5_fixes.py now checks that
+Sonata turns start exactly as on any StarPilot car and that the driver-start rule is gone.
+
+Limits: not driven. The replay is open-loop and how the model answers a later request comes from 3 turns. First visits
+behave as before (13 of the 27 turns stay early). A remembered corner further on can hold the request past a nearer
+opening not yet learned; the driver's push or the distance and time limits end the hold. Turn Assist's low-speed lead
+is active for left turns again, as before Codex's change.

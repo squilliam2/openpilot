@@ -117,8 +117,11 @@ class TurnIntent:
     self.guidance = TurnInitiationPreference(params) if params is not None else None
     self.steering_capable = steering_capable(cp)
     self.signal_model = SignalTurnEvidence()
-    self.driver_left = getattr(cp, 'carFingerprint', None) == 'HYUNDAI_SONATA_HYBRID'
-    self.left_spent = False
+    self.left_timing = None
+    if getattr(cp, 'carFingerprint', None) == 'HYUNDAI_SONATA_HYBRID':
+      # Sonata Hybrid: a signalled left turn's pulse waits for the corner where one is known (turn_corners.py)
+      from openpilot.starpilot.navigation.turn_corners import LeftTurnTiming, TurnCorners
+      self.left_timing = LeftTurnTiming(TurnCorners())
     self.automatic_turn_enabled = False
     self.signal_stop_hold = False
     self.signal_stop_completed = False
@@ -126,37 +129,8 @@ class TurnIntent:
     self.stop_hold = False
 
   def select(self, sm, now_ns: int, current_desire, *, supported: bool, model_stop: bool, waiting_for_lane: bool = False):
-    selected = self._select(sm, now_ns, current_desire, supported=supported, model_stop=model_stop, waiting_for_lane=waiting_for_lane)
-    if not self.driver_left or current_desire != log.Desire.none:
-      return selected
-    # A signal cannot locate the opening in the centerline. Send one left
-    # desire pulse per signal, only after the driver starts steering left.
-    try:
-      cs = sm['carState']
-      control = sm['carControl']
-      if not cs.leftBlinker and not cs.rightBlinker and sm.valid['carState'] and sm.alive['carState'] and cs.canValid and not cs.canTimeout:
-        self.left_spent = False
-      if not cs.leftBlinker:
-        return selected
-      curvature = control.currentCurvature
-      # Once the car is turning, a new pulse can arrive on the unwind.
-      # Close the entire opportunity until the next clean signal.
-      if (not math.isfinite(curvature) or curvature <= -.014 or cs.rightBlinker or
-          cs.steerFaultTemporary or cs.steerFaultPermanent):
-        self.left_spent = True
-      if selected != log.Desire.turnLeft:
-        return selected
-      if (not self.left_spent and not cs.rightBlinker and not cs.leftBlindspot and
-          not cs.brakePressed and not cs.standstill and not cs.steerFaultTemporary and not cs.steerFaultPermanent and
-          cs.steeringPressed and math.isfinite(cs.steeringTorque) and cs.steeringTorque > 0 and
-          curvature < -.003):
-        self.left_spent = True
-        return selected
-    except (AttributeError, KeyError, TypeError, ValueError):
-      self.left_spent = True
-    return current_desire if selected == log.Desire.turnLeft else selected
-
-  def _select(self, sm, now_ns: int, current_desire, *, supported: bool, model_stop: bool, waiting_for_lane: bool):
+    if self.left_timing is not None:
+      self.left_timing.observe(sm, now_ns)
     try:
       cs = sm['carState']
       signaling = bool(cs.leftBlinker or cs.rightBlinker)
@@ -230,6 +204,8 @@ class TurnIntent:
       if self.signal_stop_hold or cs.standstill or cs.vEgo <= 0.1 or cs.leftBlinker == cs.rightBlinker:
         return current_desire
       if cs.leftBlinker and not cs.leftBlindspot:
+        if self.left_timing is not None and self.left_timing.hold(sm, now_ns):
+          return current_desire
         return log.Desire.turnLeft
       if cs.rightBlinker and not cs.rightBlindspot:
         return log.Desire.turnRight
