@@ -78,6 +78,10 @@ class TestWebAssets(unittest.TestCase):
     self.assertEqual(self.request(first + 'js/app.js')[2], b'export const build = "old";\n')
     module.write_text('export const build = "new";\n')
     os.utime(module, ns=(before.st_atime_ns, before.st_mtime_ns))
+    # A cache hit may still serve the original bytes on a coarse timestamp filesystem.
+    # A miss must never serve a changed module under the original revision.
+    from openpilot.starpilot.galaxy.http_server import static_asset
+    static_asset.cache_clear()
     self.assertEqual(self.request(first + 'js/app.js')[0], 404)
     fresh = WebAssets(self.root)
     self.assertNotEqual(first, fresh.prefix)

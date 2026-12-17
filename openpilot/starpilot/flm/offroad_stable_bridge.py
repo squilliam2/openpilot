@@ -22,6 +22,7 @@ from openpilot.starpilot.flm.offroad_stable_policy import (
   CURRENT_CLASSIFIER_SOURCE,
 )
 from openpilot.starpilot.flm.offroad_route import RETAIN
+from openpilot.starpilot.flm.sonata_center_motion import motion_windows, read_motion
 from openpilot.starpilot.flm.offroad_evidence import read_point, MAX_GAP_NS, RouteWindow
 from openpilot.starpilot.flm.offroad_processor import CompletedAssessment
 from openpilot.starpilot.flm.log_decode import decode_full_rlog_segment
@@ -218,12 +219,14 @@ class StableRouteSelector:
       with _closed_source(self.root, name, inventory['segments'][index]['files'], self.permitted, prefer_rlog=True) as (raw, codec, current, _):
         if len(raw) != size or hashlib.sha256(raw).hexdigest() != digest:
           raise ValueError('Original Stable input changed')
-        events = decode_full_rlog_segment(raw, codec, cancelled=lambda: not self.permitted(), retain=RETAIN)
+        sonata = self.scope.controller_mode == 'sonata'
+        retain = RETAIN | {'modelV2'} if sonata else RETAIN
+        events = decode_full_rlog_segment(raw, codec, cancelled=lambda: not self.permitted(), retain=retain)
         for index, event in enumerate(events):
           if index % 128 == 0 and not self.permitted():
             raise ValueError('Parked Stable analysis cancelled')
           kind = event.which()
-          if kind in ('carState', 'carControl', 'carOutput'):
+          if kind in ('carState', 'carControl', 'carOutput', 'modelV2'):
             companions[kind] = event
           if kind != 'controlsState':
             continue
@@ -275,6 +278,7 @@ class StableRouteSelector:
             float(point.commanded_torque),
             0.0 if point.emitted_torque is None else float(point.emitted_torque),
             0.0,
+            read_motion(companions.get('modelV2'), companions['carControl'], stamp, point.speed_mps) if sonata else None,
           )
           for key in members:
             rows[key].append(sample)
@@ -318,6 +322,8 @@ class StableRouteSelector:
     chatter = 0
     wander = 0
     checked_windows: set[str] = set()
+    motion_checked: set[str] = set()
+    motion_counts = {'drift': 0, 'persistent_bias': 0, 'overcorrection': 0}
     from openpilot.starpilot.flm.offroad_coordinate_policy import coordinate_candidates, recorded_observation
 
     # On the Sonata, center wander moves the tune only through tagged, bounded wander trials, so it is counted from whole
@@ -336,12 +342,33 @@ class StableRouteSelector:
             checked_windows.add(owners[(sample.route, sample.segment, sample.t)])
           # Summaries group by speed and sort by severity. Count non-overlapping slices in source order
           # across the whole run, including a speed transition that changes the label mid-oscillation.
-          events = (event for summary in summaries if summary['bucket'] == 'center_wander' for event in summary['events'])
+          windows_by_start = {event['startIdx']: event['endIdx'] for summary in summaries
+                              if summary['bucket'] == 'center_wander' for event in summary['events']}
+          overshoot = set()
+          if sonata:
+            from openpilot.starpilot.flm.offroad_stable_policy import CENTER_WANDER_WINDOW
+
+            for start, evidence in motion_windows(run, coverage):
+              stop = start + CENTER_WANDER_WINDOW
+              motion_checked.update(owners[(s.route, s.segment, s.t)] for s in run[start:stop])
+              for symptom in motion_counts:
+                motion_counts[symptom] += int(evidence[symptom])
+              if evidence['overcorrection'] and start not in windows_by_start:
+                overshoot.add(start)
+                windows_by_start[start] = stop - 1
+                wander += 1
           last_end = -1
-          for event in sorted(events, key=lambda item: item['startIdx']):
-            if event['startIdx'] > last_end:
-              independent.add(event['startIdx'])
-              last_end = event['endIdx']
+          for start, end in sorted(windows_by_start.items()):
+            if start > last_end:
+              independent.add(start)
+              last_end = end
+          for start in sorted(independent & overshoot):
+            sample = run[start]
+            key = owners[(sample.route, sample.segment, sample.t)]
+            speed = fmean(s.v_ego for s in run[start:windows_by_start[start] + 1])
+            # A softening vote stays tagged as a wander trial for its straight-run guard and rollback.
+            row = recorded_observation('center_wander', 'center', .5, speed)
+            observations.append((key, dict(row, overcorrection=True)))
         for summary in summaries:
           if summary['bucket'] == 'center_chatter':
             chatter += len(summary['events'])
@@ -401,6 +428,8 @@ class StableRouteSelector:
       report['center_wander_events'] = wander
       if buckets == ('center_wander',):
         report['center_checked_windows'] = sorted(checked_windows)
+        report['motion_checked_windows'] = sorted(motion_checked)
+        report['motion_counts'] = motion_counts
     if recommended is None:
       mapped = None
     else:
@@ -464,6 +493,8 @@ class StableRouteSelector:
     observations, profiles, unavailable = [], [], []
     chatter = wander = 0
     checked: set[str] = set()
+    motion_checked: set[str] = set()
+    counts = {'drift': 0, 'persistent_bias': 0, 'overcorrection': 0}
     for run in runs:
       if not self.permitted():
         raise ValueError('Parked observation analysis cancelled')
@@ -475,6 +506,9 @@ class StableRouteSelector:
       chatter += proof.get('center_chatter_events', 0)
       wander += proof['center_wander_events']
       checked.update(proof['center_checked_windows'])
+      motion_checked.update(proof['motion_checked_windows'])
+      for symptom in counts:
+        counts[symptom] += proof['motion_counts'][symptom]
       observations.extend(proof['coordinate_observations'])
       profiles.append((mapped, proof['coordinate_observations']))
     report = {
@@ -490,7 +524,10 @@ class StableRouteSelector:
     if getattr(self.scope, 'controller_mode', None) == 'sonata':
       # A wander trial is judged on the drive's own wander rate inside one speed zone (offroad_worker.wander_measure):
       # Never treat a fragment too short to classify as quiet driving.
-      report.update(center_run_speeds=[round(fmean(sample.v_ego for sample in self.rows[key]), 2) for key in keys if key in checked],
+      report.update(center_motion_counts=counts,
+                    center_motion_checked_speeds=[round(fmean(s.v_ego for s in self.rows[k]), 2) for k in keys if k in motion_checked],
+                    center_motion_speeds=[round(row['speed_mps'], 2) for _, row in observations if row.get('overcorrection')],
+                    center_run_speeds=[round(fmean(sample.v_ego for sample in self.rows[key]), 2) for key in keys if key in checked],
                     center_wander_speeds=[round(row['speed_mps'], 2) for _, row in observations if row['bucket'] == 'center_wander'])
     return report
 

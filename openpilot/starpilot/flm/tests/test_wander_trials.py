@@ -76,6 +76,13 @@ def run(plan, *, guard='1:both:center', symptoms=WANDER, turn_proposal=False, af
     return [{'window': wid, 'qualified': True, 'numerical': {'qualified': True, 'changed_frames': 1},
              'registered_encoder': {'qualified': True, 'candidate_changed_emissions': 1}} for wid in ids]
 
+  from openpilot.starpilot.flm.offroad_checks import fit_training_step
+
+  def fit_wander(*args, **kwargs):
+    if args[3].get('policy') == 'pooled_agreement_v1' or step.get('turn_feasible'):
+      return fit_training_step(*args, **kwargs)
+    return None, {'declared_training_refusal': True}
+
   history = []
   with tempfile.TemporaryDirectory() as directory:
     params = Params(directory)
@@ -85,13 +92,32 @@ def run(plan, *, guard='1:both:center', symptoms=WANDER, turn_proposal=False, af
       row = saved_rows(params).get(owner.key())
       current = dict.fromkeys(ROUTE_NAMES, 0.) if row is None else dict(row['values'])
       made = assessment(index, current, step.get('tracking', 'same'), guard, owner, step.get('withdrawn', False))
+      if 'calibration' in step:
+        made = replace(made, steering_calibration=step['calibration'])
+      if 'duplicate' in step:
+        digest = sha(f"segment-{step['duplicate']}")
+        made = replace(made, receipt=replace(made.receipt, segments=((str(index), digest, 1),)))
+      if step.get('tail'):
+        from openpilot.starpilot.flm.offroad_route import PartialRouteReceipt
+
+        partial = PartialRouteReceipt(**vars(replace(made.receipt, completed_wall_ns=0)), decoded_segments=(0,),
+                                      last_intact_wall_ns=100 + index, truncated_tail=True)
+        made = replace(made, receipt=replace(partial, segments=partial.segments + (('tail', sha('partial'), 99),),
+                                            omitted_segments=((1, 'incomplete zstd frame'),)))
       if turn_proposal and index == len(plan):  # the turn cohort's own (unpooled) finding makes it an ordinary guard
         made.groups[0]['cohorts'][0]['proposal'] = {'values': dict(current, turn_in_boost_left=.005), 'parameter': 'turn_in_boost_left', 'delta': .005}
 
-      def observations(*args, current=current, events=events, **kwargs):
-        vote = [{'values': dict(current, **{NAME: current[NAME] + STEP}), 'symptoms': [list(s) for s in symptoms]}] if events > 1 else []
+      if step.get('ordinary_center'):
+        made.groups[0]['cohorts'][0]['proposal'] = {'values': dict(current, **{NAME: STEP}), 'parameter': NAME, 'delta': STEP}
+
+      def observations(*args, current=current, events=events, step=step, **kwargs):
+        vote = [{'values': dict(current, **{NAME: current[NAME] + step.get('step', STEP)}),
+                 'symptoms': [list(s) for s in step.get('symptoms', symptoms)]}] if events > 1 else []
+        if step.get('contrary'):
+          vote.append({'values': dict(current, **{NAME: current[NAME] - STEP}), 'symptoms': [['center_chatter', 'center']]})
         return [{'original_windows': list('abcdef'), 'source_baseline': dict(current), 'center_runs': [list('abcdef')],
                  'center_chatter_events': 0, 'center_wander_events': events, 'coordinate_candidates': vote,
+                 **({'center_motion_checked_speeds': [12.] * step['motion'], 'center_motion_speeds': [12.] * events} if 'motion' in step else {}),
                  'center_run_speeds': [12.] * 30, 'center_wander_speeds': [12.] * events}]
 
       def assessed(params, root, previous, *, permitted, made=made):
@@ -101,7 +127,8 @@ def run(plan, *, guard='1:both:center', symptoms=WANDER, turn_proposal=False, af
       with (
         patch('openpilot.starpilot.flm.offroad_worker.latest_route', return_value={'routeId': made.receipt.route_id}),
         patch('openpilot.starpilot.flm.offroad_checks._original_results', new=declared_checks),
-        patch('openpilot.starpilot.flm.offroad_checks.fit_training_step', new=lambda *a, **k: (None, {'declared_training_refusal': True})),
+        patch('openpilot.starpilot.flm.offroad_checks.fit_training_step', new=fit_wander),
+        patch('openpilot.starpilot.flm.offroad_partial.partial_inventory', return_value=made.source_inventory),
         patch('openpilot.starpilot.flm.offroad_stable_bridge.StableRouteSelector.propose', return_value=(None, {})),
         patch('openpilot.starpilot.flm.offroad_worker.observed_profile_reports', new=observations),
         patch('openpilot.starpilot.flm.runtime_adapter_registry.car_params_digest', return_value=owner.cp_sha256),
@@ -298,3 +325,101 @@ def test_speed_zones_and_measurement_follow_the_recorded_tune():
   assert wander_measure({'observed_profile_reports': proofs}, tune, [10, 15]) == (1, 2)
   assert wander_measure({'observed_profile_reports': proofs}, tune, [20, WANDER_OPEN_MPS]) == (1, 1)
   assert wander_measure({}, tune, [10, 15]) == (0, 0)
+
+
+def test_intact_sections_support_automatic_wander_trials_and_review():
+  plan = [dict(record, tail=True) for record in (LOUD, LOUD, QUIET)]
+  history, rows = run(plan)
+  assert history[1][0] == 'ready_for_next_drive'
+  assert history[2][0] == 'accepted_after_drive'
+  assert rows[OWNER.key()]['values'][NAME] == STEP
+
+
+def test_positive_vote_needs_independent_motion_coverage_to_pass():
+  strong = dict(LOUD, step=.005, motion=30)
+  history, _ = run([strong, strong, dict(QUIET, motion=0), dict(QUIET, motion=30)])
+  assert history[1][2] == .005 and history[2][0] == 'ready_for_next_drive'
+  assert history[3] == ('accepted_after_drive', 'wander_reduced_after_drive', .005)
+
+
+def test_relearning_cannot_confirm_a_trial_and_does_not_lose_the_saved_history():
+  initial, learned = {'initial_initial': 200}, {'learned_estimated': 200}
+  before = dict(LOUD, calibration=initial)
+  shifted = dict(QUIET, calibration=learned)
+  history, _ = run([before, before, shifted, dict(QUIET, calibration=initial)])
+  assert history[2] == ('ready_for_next_drive', 'steering_calibration_changed', STEP)
+  assert history[3] == ('accepted_after_drive', 'wander_reduced_after_drive', STEP)
+  history, rows = run([before, before, shifted, shifted, shifted])
+  assert history[-1] == ('rolled_back', 'steering_calibration_trial_expired', 0.)
+  assert rows[OWNER.key()]['sequence'] == 1
+  history, _ = run([before, before, dict(shifted, withdrawn=True)])
+  assert history[-1][1] == 'onroad_quality_guard_withdrew_map'
+
+
+def test_mixed_native_calibration_does_not_start_a_trial():
+  mixed = dict(LOUD, calibration={'learned_estimated': 50, 'initial_initial': 100})
+  history, rows = run([LOUD, mixed])
+  assert not rows and history[-1][0] == 'collecting'
+
+
+def test_repeated_straight_vote_gets_a_trial_even_with_an_eligible_turn_suggestion():
+  history, rows = run([LOUD, dict(LOUD, turn_feasible=True)], turn_proposal=True)
+  assert history[-1] == ('ready_for_next_drive', 'pooled_agreement_trial_configured_for_next_drive', STEP)
+  assert rows[OWNER.key()]['values']['turn_in_boost_left'] == 0
+
+
+def test_two_stable_but_different_learning_states_are_not_two_automatic_votes():
+  first = dict(LOUD, calibration={'initial_initial': 120})
+  learned = dict(LOUD, calibration={'learned_estimated': 150})
+  history, _ = run([first, learned, learned])
+  assert history[1][0] == 'collecting'
+  assert history[2][0] == 'ready_for_next_drive'
+
+
+def test_renamed_or_repaired_segments_cannot_supply_a_second_vote_or_validate_themselves():
+  first = dict(LOUD, tail=True)
+  history, _ = run([first, dict(first, duplicate=1), first, dict(QUIET, duplicate=3), QUIET])
+  assert history[1][0] == 'collecting'
+  assert history[2][0] == 'ready_for_next_drive'
+  assert history[3][1] == 'this_completed_drive_already_assessed'
+  assert history[4][0] == 'accepted_after_drive'
+
+
+def test_opposite_center_votes_cannot_fall_through_to_an_ordinary_profile():
+  mixed = dict(LOUD, contrary=True, ordinary_center=True, turn_feasible=True)
+  history, rows = run([mixed, mixed])
+  assert not rows and all(status == 'collecting' for status, _, _ in history)
+
+
+def test_other_symptoms_touching_the_same_coordinate_do_not_supply_a_wander_vote():
+  history, _ = run([dict(LOUD, symptoms=(('low_speed_unwillingness', 'left'),)), LOUD, LOUD])
+  assert history[1][0] == 'collecting'
+  assert history[2][0] == 'ready_for_next_drive'
+
+
+def test_chatter_cannot_silently_override_weak_wander_in_the_same_zone():
+  from openpilot.starpilot.flm.offroad_worker import straight_trial_controls
+
+  report = {'observed_profile_reports': [{'source_baseline': {NAME: 0}, 'center_wander_speeds': [8., 18.]}]}
+  row = {'parameter': NAME, 'target': .01}
+  assert straight_trial_controls(report, {NAME: 0}, [row], {NAME: {'center_chatter'}}) == (set(), {NAME})
+  report['observed_profile_reports'][0]['center_motion_speeds'] = [8.]
+  assert straight_trial_controls(report, {NAME: 0}, [row], {NAME: {'center_chatter'}}) == (set(), set())
+
+
+def test_turn_adjustment_must_use_the_recorded_side_and_phase():
+  from openpilot.starpilot.flm.offroad_worker import sonata_guard_matches
+
+  assert sonata_guard_matches('unwind_taper_right', '1:right:unwind')
+  assert not sonata_guard_matches('unwind_taper_right', '1:both:center')
+  assert not sonata_guard_matches('unwind_taper_right', '1:left:unwind')
+  assert not sonata_guard_matches('turn_in_boost_left', '1:left:unwind')
+  assert sonata_guard_matches('turn_in_boost_left', '0:left:turn_in')
+
+
+def test_original_votes_and_duplicate_detection_outlast_full_assessment_retention():
+  original = dict(LOUD, tail=True, calibration={'initial_initial': 200})
+  duplicate = dict(original, duplicate=1, tail=False)
+  history, _ = run([original, *([QUIET] * 10), duplicate, original])
+  assert history[-2][0] == 'collecting'
+  assert history[-1][0] == 'ready_for_next_drive'

@@ -116,7 +116,15 @@ def curve_candidates(profiles, previous):
   from openpilot.starpilot.flm.offroad_store import MAX_ROUTE_STEP
 
   votes, symptoms = {}, {}
+  # The under-delivery profile would increase center response. Do not apply
+  # that step through any knot also controlling a corroborated overshoot.
+  veto = set()
   for proposed, observations in profiles:
+    for _, observation in observations:
+      if observation.get('overcorrection'):
+        speed = observation['speed_mps']
+        veto.update(name for i, name in enumerate(CURVE_NAMES)
+                    if (i == 0 or CURVE_SPEEDS[i - 1] < speed) and (i == len(CURVE_NAMES) - 1 or speed < CURVE_SPEEDS[i + 1]))
     if proposed is None:
       continue
     for index, name in enumerate(CURVE_NAMES):
@@ -125,6 +133,9 @@ def curve_candidates(profiles, previous):
         continue
       for window, observation in observations:
         bucket, speed = observation['bucket'], observation['speed_mps']
+        # A tracked weave never supports the weakened-response profile's negative threshold.
+        if observation.get('overcorrection'):
+          continue
         if (delta > 0 and bucket not in ('center_chatter', 'notchy_mid_curve')
             or delta < 0 and bucket not in ('low_speed_unwillingness', 'center_wander')):
           continue
@@ -137,6 +148,8 @@ def curve_candidates(profiles, previous):
           symptoms.setdefault(name, set()).add((bucket, observation['direction']))
   candidates = []
   for name, windows in votes.items():
+    if name in veto:
+      continue
     steps = [value for values in windows.values() for value in values]
     from openpilot.starpilot.flm.fast_tune import rate as tune_rate
     if len(windows) < tune_rate().min_windows or min(steps) * max(steps) <= 0:

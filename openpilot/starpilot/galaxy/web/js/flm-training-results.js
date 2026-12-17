@@ -254,7 +254,7 @@ export const SURFACE_GROUPS = Object.freeze([
 
 const REASONS = {
   partial_drive_provisional_only: "Only intact, fully saved sections were reviewed. These suggestions will not change your tune automatically.",
-  center_wander_unverified_tune: "Slow corrections tracked weakly. The recording lacks the active tune. This estimate uses your saved settings and requires manual review.",
+  center_wander_unverified_tune: "Slow steering corrections kept reversing on straights. The recording lacks the active tune. This estimate uses your saved settings and requires manual review.",
   "candidate encoder clipping regression": "This change did not pass the steering-limit checks.",
   newer_drive_refused_same_adjustment: "A newer drive did not support this same adjustment. Auto Learn left the tune unchanged.",
   controller_checks_did_not_support_change: "This change did not pass the steering-command checks. Auto Learn kept your existing tune.",
@@ -267,6 +267,8 @@ const REASONS = {
   conflicting_recorded_candidates: "Different windows suggested different settings. No single setting is recommended.",
   trial_started_waiting_for_comparable_drive: "Your saved steering adjustments are kept for the next drive.",
   independent_actual_tracking_stable: "Your saved steering adjustments are kept. Auto Learn continues reviewing your drives.",
+  steering_calibration_trial_expired: "The steering calibration changed for three drives. The prior tune was restored. Auto Tune can reassess this setting.",
+  steering_calibration_changed: "Steering calibration changed. Auto Tune needs a comparable drive to judge this trial.",
   trial_measurement_inconclusive: "Your saved steering adjustments are kept for the next drive.",
   trial_inconclusive_drive_limit: "Three trial drives did not establish an improvement. The prior tune was restored.",
   next_drive_observed_tracking_worse: "Comparable driving showed a steering regression, so the prior tune was restored.",
@@ -336,7 +338,7 @@ export function learningReason(reason) {
       unwind_too_fast: `While easing out of ${side} curves, steering eased off faster than requested.`,
       low_speed_unwillingness: `At low speed, steering was slow to build into ${side} turns.`,
       center_chatter: 'Small steering corrections kept reversing on straights.',
-      center_wander: 'The car drifted slowly between the lane lines because steering near center responded too weakly.',
+      center_wander: 'Slow steering corrections kept reversing on straights.',
       notchy_mid_curve: `Steering made repeated corrections while holding ${side} curves.`,
     }[behavior]
   }
@@ -425,6 +427,7 @@ export function offroadView(report) {
   const savedCount = details['Saved route adjustment count']
   const partial = details['Drive analysis is partial'] === true
   const partialSegments = details['Partial drive segments']
+  const truncatedTail = partial && details['Final log segment truncated'] === true
   if (partial && (!Array.isArray(partialSegments) || partialSegments.length !== 2 || !partialSegments.every(stamp) ||
       partialSegments[0] < 1 || partialSegments[0] > partialSegments[1] || partialSegments[1] > 16384)) return null
   const latestRecording = details['Latest completed recording reviewed'], earlierSource = details['Findings retained from earlier drive']
@@ -453,9 +456,13 @@ export function offroadView(report) {
       overallRoutes.every(row => Array.isArray(row) && row.length === 2 && text(row[0], 64) && typeof row[1] === 'boolean') ?
       overallRoutes.map(([route, found]) => ({ route, found })) : [] } : null
   const centerChecks = details['Straight steering checks']
+  const motionChecks = details['Straight motion checks']
   return { route: details['Completed drive analyzed'], samples: details['Recorded steering observations'], overall,
     ...(Array.isArray(centerChecks) && centerChecks.length === 3 && centerChecks.every(stamp) ? { centerChecks } : {}),
-    partial, partialSegments: partial ? partialSegments : null,
+    ...(stamp(details['Conflicting straight settings']) && details['Conflicting straight settings'] > 0 ?
+      { centerConflicts: details['Conflicting straight settings'] } : {}),
+    ...(Array.isArray(motionChecks) && motionChecks.length === 3 && motionChecks.every(stamp) ? { motionChecks } : {}),
+    partial, truncatedTail, partialSegments: partial ? partialSegments : null,
     evidenceDrives: stamp(details['Drives in steering evidence history']) && details['Drives in steering evidence history'] <= 8 ?
       details['Drives in steering evidence history'] : null,
     reason: details['Analysis decision'], saved: details['Automatic configuration changed'] === true,
@@ -531,7 +538,7 @@ export function tunerStatus(report, live = false, choiceLive = false, error = ""
     return { key: 'waiting-parked', tone: 'muted', title: 'Waiting to analyze your drive', description: learningReason(current.reason) }
   const route = reportFresh && (!preference || preference.parked) ? offroadView(report) : null
   if (route) {
-    if (route.partial) {
+    if (route.partial && !route.truncatedTail) {
       const allSections = route.partialSegments[0] === route.partialSegments[1]
       const title = allSections ? 'Drive reviewed, ending missing' : 'Part of your drive reviewed'
       return { key: 'partial', tone: 'warning', title, description: learningReason(route.reason) }
@@ -540,7 +547,8 @@ export function tunerStatus(report, live = false, choiceLive = false, error = ""
       return { key: 'next-drive', tone: 'ready', title: 'Tune saved for the next drive', description: learningReason(
         ['trial_started_waiting_for_comparable_drive', 'trial_measurement_inconclusive'].includes(route.reason)
           ? route.reason : 'bounded_trial_configured_for_next_drive') }
-    return { key: 'analyzed', tone: route.suggestions.length ? 'warning' : 'ready', title: 'Completed drive analyzed', description: learningReason(route.reason) }
+    return { key: 'analyzed', tone: route.suggestions.length ? 'warning' : 'ready',
+      title: route.truncatedTail ? 'Intact drive sections analyzed' : 'Completed drive analyzed', description: learningReason(route.reason) }
   }
   if (preference?.valid && preference.enabled && preference.parked)
     return { key: "parked", tone: "ready", title: "Auto Learn is on", description: "Collection starts while driving. No new correction is being applied while parked." }

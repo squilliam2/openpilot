@@ -43,7 +43,7 @@ def _symptom_steps(summary, previous):
     return {}
   strength = tune_rate().vote_strength * min(severity, 1.2)
   steps = {}
-  if bucket == 'center_chatter':
+  if bucket == 'center_chatter' or (bucket == 'center_wander' and summary.get('overcorrection')):
     steps['highway_center_taper_max' if speed >= 25 else 'center_taper_max'] = strength
     knots = (0, 5, 10, 15, 25)
     for index, name in enumerate(DEADBANDS):

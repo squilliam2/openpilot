@@ -22,6 +22,10 @@ class LogDecodeError(ValueError):
   """The whole segment is unavailable; callers must discard every event."""
 
 
+class TruncatedLogFrame(LogDecodeError):
+  """A valid compressed frame produced data but ended before its footer."""
+
+
 class LogDecodeCancelled(LogDecodeError):
   """Lost permission is not evidence that the recording is corrupt."""
 
@@ -61,6 +65,8 @@ def _expand(data: bytes, codec: str, cancelled: Callable[[], bool], expanded_lim
       # fits our bound, and reject a concatenated/trailing second frame.
       decoder = zstd.ZstdDecompressor(max_window_size=expanded_limit).decompressobj()
       verified = decoder.decompress(data)
+      if not decoder.eof and verified:
+        raise TruncatedLogFrame("incomplete or trailing zstd frame")
       if not decoder.eof or decoder.unused_data or verified != expanded:
         raise LogDecodeError("incomplete or trailing zstd frame")
     elif codec == "bz2":
@@ -68,6 +74,8 @@ def _expand(data: bytes, codec: str, cancelled: Callable[[], bool], expanded_lim
         expanded = _bounded_read(reader, cancelled, expanded_limit)
       decoder = bz2.BZ2Decompressor()
       verified = decoder.decompress(data)
+      if not decoder.eof and verified:
+        raise TruncatedLogFrame("incomplete or trailing bzip2 stream")
       if not decoder.eof or decoder.unused_data or verified != expanded:
         raise LogDecodeError("incomplete or trailing bzip2 stream")
     else:

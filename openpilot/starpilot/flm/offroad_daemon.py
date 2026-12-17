@@ -18,7 +18,7 @@ from openpilot.starpilot.galaxy.drive_history import MAX_ROOT_ENTRIES
 
 REVIEW_FIELDS = ('completed_route', 'vehicle', 'analysis_counts', 'recorded_tracking', 'source_sha256', 'assessment_sha256',
                 'recommendations', 'suggestions', 'suggestion_count', 'source_is_latest', 'latest_recording', 'skipped_routes',
-                'partial_drive', 'partial_segments', 'omitted_segments', 'recommendation_sources', 'recommendation_assessments',
+                'partial_drive', 'partial_segments', 'omitted_segments', 'truncated_tail', 'recommendation_sources', 'recommendation_assessments',
                 'overall_review', 'combined_limit_held')
 
 
@@ -153,6 +153,8 @@ class StatusReport:
       details['Drive analysis is partial'] = True
       details['Partial drive segments'] = value['partial_segments']
       details['Omitted recorded segments'] = value['omitted_segments'][:16]
+      if value.get('truncated_tail') is True:
+        details['Final log segment truncated'] = True
     for key, title in (('source_sha256', 'Original completed route hash'), ('assessment_sha256', 'Offroad assessment hash')):
       if key in value:
         details[title] = value[key]
@@ -180,6 +182,10 @@ class StatusReport:
       details['Original controller observations'] = count('original_control_metadata_rows')
       if count('center_runs'):
         details['Straight steering checks'] = [count('center_runs'), count('center_wander_events'), count('center_chatter_events')]
+        if count('center_conflicting_settings'):
+          details['Conflicting straight settings'] = count('center_conflicting_settings')
+        if count('center_motion_checked_windows'):
+          details['Straight motion checks'] = [count('center_drift_events'), count('center_bias_events'), count('center_overshoot_events')]
       details['Controller eligibility refusals'] = count('controller_fit_refusals')
       details['Automatic configuration changed'] = bool(value.get('configuration_changed', False))
       details['Analysis decision'] = value.get('retained_decision', value['reason'])

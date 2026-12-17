@@ -16,10 +16,12 @@ def _identity(info):
 def _revision(files):
   # Recompute once per server instance even when an update reuses file metadata.
   digest = hashlib.sha256()
+  hashes = {}
   for relative, path, _identity in files:
     digest.update(relative.encode() + b'\0')
-    digest.update(hashlib.sha256(Path(path).read_bytes()).digest())
-  return digest.hexdigest()[:24]
+    hashes[relative] = hashlib.sha256(Path(path).read_bytes()).digest()
+    digest.update(hashes[relative])
+  return digest.hexdigest()[:24], hashes
 
 
 class WebAssets:
@@ -30,7 +32,8 @@ class WebAssets:
       if path.is_file() and path.resolve().is_relative_to(self.root):
         files.append((path.relative_to(self.root).as_posix(), str(path), _identity(path.stat())))
     self.identities = {relative: identity for relative, _, identity in files}
-    self.prefix = '/_assets/' + _revision(tuple(files)) + '/'
+    revision, self.hashes = _revision(files)
+    self.prefix = '/_assets/' + revision + '/'
 
   def serve(self, handler, path):
     versioned = path.startswith('/_assets/')
@@ -59,7 +62,8 @@ class WebAssets:
         handler.json(404, {'error': 'Galaxy was updated. Refresh this page.'})
         return
       body, packed, content_type, plain_etag, packed_etag = static_asset(str(target), identity[:3], self.prefix)
-      if versioned and _identity(target.stat()) != identity:
+      if versioned and (_identity(target.stat()) != identity or
+                        plain_etag != '"' + self.hashes[unquote(relative)].hex() + '"'):
         handler.json(404, {'error': 'Galaxy was updated. Refresh this page.'})
         return
       if path == '/':

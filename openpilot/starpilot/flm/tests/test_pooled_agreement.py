@@ -120,7 +120,11 @@ class TestPooledAgreementWorker(unittest.TestCase):
       return [{'window': wid, 'qualified': checks_pass, 'numerical': {'qualified': checks_pass, 'changed_frames': 1},
                'registered_encoder': {'qualified': checks_pass, 'candidate_changed_emissions': 1}} for wid in ids]
 
+    from openpilot.starpilot.flm.offroad_checks import fit_training_step
+
     def refuse_training(*args, **kwargs):
+      if args[3].get('policy') == 'pooled_agreement_v1':
+        return fit_training_step(*args, **kwargs)
       return None, {'declared_training_refusal': True}
 
     results = []

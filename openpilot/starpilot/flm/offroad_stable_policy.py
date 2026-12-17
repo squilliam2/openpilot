@@ -12,6 +12,8 @@ import math
 from typing import Any
 import numpy as np
 
+from openpilot.starpilot.flm.sonata_center_motion import CenterMotion
+
 ORIGINAL_COMMIT = '4a98785aa3a5b6235a77ca8ec4a56bb5f74292a6'
 FLM_DRIVER_OVERRIDE_PRE_BUFFER_S = 0.35
 FLM_DRIVER_OVERRIDE_POST_BUFFER_S = 1.0
@@ -49,6 +51,7 @@ class FLMSample:
   cmd_torque: float
   out_torque: float
   roll_deg: float
+  motion: CenterMotion | None = None
 
 
 def _speed_band_label(v_ego: float) -> str:
@@ -960,7 +963,7 @@ def cadenced_runs(samples):
 
   if type(samples) not in (list, tuple) or len(samples) > 60000:
     raise ValueError('Bounded original historical samples required')
-  numeric = tuple(f.name for f in fields(FLMSample) if f.name not in ('route', 'segment', 'lat_active', 'steering_pressed', 'saturated'))
+  numeric = tuple(f.name for f in fields(FLMSample) if f.name not in ('route', 'segment', 'lat_active', 'steering_pressed', 'saturated', 'motion'))
   groups = []
   for sample in samples:
     if (
@@ -1317,7 +1320,7 @@ def _center_wander_windows(samples: list[FLMSample], eligibility: list[bool], *,
 
   Fast chatter keeps its own detector and fix (more center taper/deadband). Here the car follows a slowly
   oscillating request too weakly, so the fix is the opposite (less center taper/deadband/friction threshold).
-  When the car already delivers the request (gain near 1), the wander is the model's and nothing is changed.
+  Tracking alone cannot identify a weave at full gain. Sonata also checks lane and yaw observations separately.
   """
   def reversals(series, threshold):
     previous, count = 0, 0

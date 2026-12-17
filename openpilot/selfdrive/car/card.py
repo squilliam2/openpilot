@@ -449,6 +449,10 @@ class Car(VehicleKeepalive):
       if self.stock_slc is not None and 'controlsState' not in subscribed_services:
         subscribed_services.append('controlsState')
         self.sm = messaging.SubMaster(subscribed_services)
+    # Finalize the Sonata firmware order before feedback capture hashes CarParams.
+    if not self.ioniq6_previous_cp_saved:
+      self.save_previous_car_params(startup_preferences)
+
     self.learning_stamp_observer = None
     self.learning_send_mono_ns = self.learning_send_committed_mono_ns = 0
     self.learning_car_state_source_ns = 0
@@ -488,9 +492,6 @@ class Car(VehicleKeepalive):
     self.slc_control_enabled = self.slc_replay and self.slc_configuration[1].enabled
     self.slc_match_on_engage = self.slc_transport_available and self.read_slc_match_on_engage()
     self.slc_source_floor_ns = 0
-
-    if not self.ioniq6_previous_cp_saved:
-      self.save_previous_car_params()
 
     self.vehicle_startup.seal_publication()
     cp_bytes = self.CP.to_bytes()
@@ -1409,11 +1410,14 @@ class Car(VehicleKeepalive):
   def update_vehicle_state_context(self, state):
     update_startup_state_context(self, state, clock_pair_ns)
 
-  def save_previous_car_params(self):
+  def save_previous_car_params(self, startup_preferences=None):
     prev_cp = get_cache(self.params, "CarParamsPersistent")
     if prev_cp is not None:
       with car.CarParams.from_bytes(prev_cp) as previous:
         put_cache(self.params, "CarParamsPrevRoute", previous, block=True)
+        if not REPLAY and startup_preferences is not None and self.CP.carFingerprint == HYUNDAI_CAR.HYUNDAI_SONATA_HYBRID:
+          from openpilot.starpilot.car.hyundai.sonata_firmware import retain_firmware_order
+          retain_firmware_order(self.CP, previous, startup_preferences)
 
   stage_ioniq6_startup_readiness = stage_ioniq6_startup_readiness
 

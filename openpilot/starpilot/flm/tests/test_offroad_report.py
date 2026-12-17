@@ -125,7 +125,8 @@ class TestOffroadReport(unittest.TestCase):
           'status': 'collecting',
           'reason': 'recorded_tracking_suggestion_not_yet_qualified_for_automatic_application',
           'completed_route': 'declared-completed-drive',
-          'analysis_counts': {'recorded_tracking': 241573},
+          'analysis_counts': {'recorded_tracking': 241573, 'center_runs': 7, 'center_motion_checked_windows': 22,
+                              'center_drift_events': 2, 'center_bias_events': 1, 'center_overshoot_events': 4, 'center_conflicting_settings': 3},
           'suggestions': suggestions,
           'suggestion_count': len(suggestions),
           'configuration_changed': False,
@@ -140,6 +141,8 @@ class TestOffroadReport(unittest.TestCase):
       self.assertEqual([r[0] for r in current['details']['Recorded route suggestions']], names)
       self.assertEqual(current['details']['Recorded suggestion count'], 5)
       self.assertEqual(current['progress']['samples'], 241573)
+      self.assertEqual(current['details']['Straight motion checks'], [2, 1, 4])
+      self.assertEqual(current['details']['Conflicting straight settings'], 3)
       self.assertFalse(current['details']['Automatic configuration changed'])
       self.assertFalse(current['application']['applied'])
       self.assertFalse(current['details']['Physical road improvement proven'])

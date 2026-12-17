@@ -101,6 +101,19 @@ straightReview.current.details['Straight steering checks'] = [8, 17, 8]
 assert.deepEqual(offroadView(straightReview).centerChecks, [8, 17, 8])
 straightReview.current.details['Straight steering checks'] = [8, -1, 8]
 assert.equal(offroadView(straightReview).centerChecks, undefined)
+assert.equal(offroadView(straightReview).centerConflicts, undefined)
+straightReview.current.details['Conflicting straight settings'] = 3
+assert.equal(offroadView(straightReview).centerConflicts, 3)
+straightReview.current.details['Conflicting straight settings'] = -1
+assert.equal(offroadView(straightReview).centerConflicts, undefined)
+assert.equal(offroadView(straightReview).motionChecks, undefined)
+straightReview.current.details['Straight motion checks'] = [2, 3, 4]
+assert(validTrainingResults(straightReview))
+assert.deepEqual(offroadView(straightReview).motionChecks, [2, 3, 4])
+for (const bad of [[2, 3], [0, 0, -1], [0, 1.5, 3], ['1', 2, 3]]) {
+  straightReview.current.details['Straight motion checks'] = bad
+  assert.equal(offroadView(straightReview).motionChecks, undefined)
+}
 // Dec 5: the overall review says which drives (routes) it reviewed, newest first, and which found something.
 const reviewed = structuredClone(completed)
 reviewed.current.details['Overall review'] = [3, 2]
@@ -243,6 +256,15 @@ for (const sections of [[32, 205], [204, 205], [26, 26], [16384, 16384]]) {
 }
 
 assert.equal(tunerStatus(partial, true, true).key, 'partial')
+const truncated = structuredClone(partial)
+Object.assign(truncated.current.details, {
+  'Final log segment truncated': true, 'Analysis decision': 'more_independent_eligible_tracking_required',
+})
+assert(validTrainingResults(truncated))
+assert.equal(offroadView(truncated).truncatedTail, true)
+assert.equal(tunerStatus(truncated, true, true).title, 'Intact drive sections analyzed')
+truncated.current.details['Saved route configuration state'] = 'ready_for_next_drive'
+assert.equal(tunerStatus(truncated, true, true).key, 'next-drive')
 for (const coverage of [[0, 10], [11, 10], [9, 16385], [9.5, 10], [true, 10]]) {
   const bad = structuredClone(partial); bad.current.details['Partial drive segments'] = coverage
   assert.equal(offroadView(bad), null, 'Partial coverage cannot imply a complete drive or invent section counts')

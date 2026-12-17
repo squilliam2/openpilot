@@ -95,11 +95,14 @@ class CompletedAssessment:
   evidence_sources: dict = field(default_factory=dict, repr=False, compare=False)
   single_drive: object = field(default=None, repr=False, compare=False)
   route_skips: tuple = ()
+  # The live learner state is evidence for comparing trials, never part of a saved tune's identity.
+  steering_calibration: dict | None = None
 
   def report(self):
     return {
       'version': 1,
       'route': asdict(self.receipt),
+      **({'steering_calibration': self.steering_calibration} if self.steering_calibration else {}),
       'groups': list(self.groups),
       'counts': dict(self.counts),
       'automatically_saved': False,
@@ -111,6 +114,8 @@ class CompletedAssessment:
       'evidence_sources': [asdict(source.receipt) for _, source in sorted(self.evidence_sources.items())],
       'skipped_routes': [list(row) for row in self.route_skips],
       'source_role': (
+        'Intact sections before a truncated tail can qualify independently. Omitted sections provide no evidence.'
+        if type(self.receipt) is PartialRouteReceipt and self.receipt.truncated_tail else
         'Partial-drive suggestions only: excluded segments provide no evidence and completion-dependent decisions are disabled.'
         if type(self.receipt) is PartialRouteReceipt else
         'Input-selected original drive sections; not a whole-drive assessment or live permission.'
@@ -420,11 +425,16 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
     applied_count = 0
     timeline = []
     point_count = 0
+    delay = None
+    active = False
     for index, event in enumerate(events):
       if index % 128 == 0 and not permitted():
         raise ValueError('Parked analysis cancelled')
       kind = event.which()
+      if kind == 'lateralDelay':
+        delay = (int(event.logMonoTime), str(event.lateralDelay.status)) if event.valid else None
       if kind == 'carControl':
+        active = bool(event.valid and event.carControl.latActive)
         counts['recorded_lateral_request_rows'] += 1
         counts['active_lateral_request_rows'] += bool(event.carControl.latActive)
         counts['invalid_lateral_request_rows'] += not event.valid
@@ -444,6 +454,13 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
           try:
             control = read_control(event)
             state['context'] = (control.controller_mode, control.controller_revision, control.baseline_revision)
+            if active and control.controller_mode == 'sonata':
+              torque = event.starpilotLateralState.torqueTuning
+              if torque.version and delay is not None and 0 <= int(event.logMonoTime) - delay[0] <= 500_000_000:
+                # Keep the count bounded to four states. A mixed drive cannot establish a calibration baseline.
+                phase = ('learned' if torque.learned else 'initial') + ('_estimated' if delay[1] == 'estimated' else '_initial')
+                phases = state.setdefault('steering_calibration', {})
+                phases[phase] = phases.get(phase, 0) + 1
             controls.append(control)
             timeline[-1] = (int(event.logMonoTime), control)
             counts['original_control_metadata_rows'] += 1
@@ -863,5 +880,6 @@ def _assess_inputs(route, collected, previous, *, permitted, sources=None, route
   return CompletedAssessment(
     receipt, reports, counts, state['cp'], (), route, tuple(quality_stops), tuple(diagnostic), tuple(stable),
     _recorded_tracking(proposal_windows, raw_windows) or _recorded_tracking(raw_windows, raw_windows), sources,
+    steering_calibration=state.get('steering_calibration'),
   )
 
