@@ -21,7 +21,7 @@ from openpilot.starpilot.flm.offroad_checks import qualify
 from openpilot.starpilot.flm.offroad_processor import analyze_latest, CompletedAssessment, sonata_fixed_baseline
 from openpilot.starpilot.flm.offroad_route import latest_route, logger_marker, route_inventory, source_revisions, RouteInputError, LOCAL_ID
 from openpilot.starpilot.flm.offroad_runtime import current_configuration as _current_configuration, VehicleIdentityUnavailable
-from openpilot.starpilot.flm.offroad_store import RouteScope, RouteStorage, KEY, MAX_BYTES, MAX_ROUTE_STEP, NAMESPACE
+from openpilot.starpilot.flm.offroad_store import RouteScope, RouteStorage, KEY, MAX_BYTES, MAX_ROUTE_STEP, NAMESPACE, WANDER_MAX_OFFSET
 from openpilot.starpilot.flm.sonata_archive import INACTIVE, retire_oldest, route_count
 from openpilot.starpilot.flm.offroad_surface import REVISION, current_revision, revision_for_manual
 from openpilot.starpilot.flm.offroad_tracking import TrackingEstimate, compare_observed
@@ -394,7 +394,6 @@ def neutral_native_review(outcome, checks):
 
 # Wander trials: a pooled center-wander vote on the Sonata controller. Everything here applies to those trials only.
 WANDER_MAX_STEPS = 2        # steps one setting may walk from its value before the first wander trial ...
-WANDER_MAX_OFFSET = 0.048   # ... and the furthest it may end up from that value
 WANDER_PENDING_DRIVES = 3   # counted drives a wander trial may stay without a verdict
 WANDER_CHANCE = 0.1         # a drop is clear when chance alone gives so few events less than 1 time in 10 ...
 WANDER_RATIO = 0.5          # ... and the rate is at most half the before-rate
@@ -456,9 +455,14 @@ def wander_ledger(cache, row):
   elif tag is not None:
     ledger['baseline'].setdefault(tag['parameter'], trial['previous'][tag['parameter']])
     ledger['steps'][tag['parameter']] = ledger['steps'].get(tag['parameter'], 0) + 1
-  for name in [name for name, value in ledger['baseline'].items() if row['values'][name] == value]:
-    del ledger['baseline'][name]  # Walked all the way back.
-    ledger['steps'].pop(name, None)
+  for name, value in list(ledger['baseline'].items()):
+    # An accepted non-wander adjustment to this setting supersedes the walk. A later withdrawal must
+    # preserve that independent change, just as it preserves changes to unrelated settings.
+    replaced = (tag is None and row['state'] in ('accepted_after_drive', 'retained_after_drive')
+                and row['values'][name] != trial['previous'][name])
+    if row['values'][name] == value or replaced:
+      del ledger['baseline'][name]
+      ledger['steps'].pop(name, None)
   return ledger
 
 
@@ -1847,6 +1851,9 @@ class OffroadWorker:
           **outcome,
         }
         digest = self.cache.put(record)
+        # The trial's saved ledger is from immediately before this step. Restore that walk and undo
+        # this step in one write, so no intermediate tune can survive interruption or a concurrent edit.
+        withdraw_walk = wander_tag is not None and outcome['reason'] == 'onroad_quality_guard_withdrew_map'
         saved = RouteStorage(self.params).resolve(
           scope=scope,
           expected=expected,
@@ -1855,15 +1862,10 @@ class OffroadWorker:
           completed_wall_ns=assessment.receipt.completed_wall_ns,
           analysis_sha256=digest,
           authorized=authorized,
+          wander_baseline=trial.get('wander_ledger', {}).get('baseline') if withdraw_walk else None,
         )
         if not saved:
           raise ValueError('Next-drive outcome compare-and-swap refused')
-        if wander_tag is not None and outcome['reason'] == 'onroad_quality_guard_withdrew_map':
-          # The car's own guard stopped a wander step: return the whole walk, not only this step.
-          withdrawn = read_saved(self.params, KEY, MAX_BYTES)[0]
-          walked = wander_rollback_values(self.cache, decode(withdrawn)[NAMESPACE][scope.key()])
-          if walked is not None and not RouteStorage(self.params).rollback(scope=scope, expected=withdrawn, authorized=authorized, baseline=walked):
-            raise ValueError('Wander walk rollback refused')
         status = 'ready_for_next_drive' if outcome['outcome'] == 'pending' else outcome['outcome']
         reason = outcome['reason']
     else:

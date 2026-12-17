@@ -168,10 +168,22 @@ def test_only_a_straight_cohort_in_the_voted_speed_band_validates_a_wander_vote(
 
 
 def test_the_cars_quality_guard_returns_the_whole_walk():
-  history, rows = run([LOUD, LOUD, QUIET, LOUD, LOUD, dict(QUIET, withdrawn=True)])
+  # Undo both steps with the assessment write. A separate write could leave the first step in use.
+  with patch.object(RouteStorage, 'rollback', side_effect=AssertionError('non-atomic second write')):
+    history, rows = run([LOUD, LOUD, QUIET, LOUD, LOUD, dict(QUIET, withdrawn=True)])
   assert history[4][2] == pytest.approx(2 * STEP)
   assert history[5] == ('rolled_back', 'onroad_quality_guard_withdrew_map', 0)
   assert rows[OWNER.key()]['values'] == rows[OWNER.key()]['previous']
+
+
+def test_an_unrelated_trial_keeps_the_walk_but_a_replacement_value_is_preserved():
+  trial = {'kind': 'next_drive_trial', 'previous': {NAME: STEP, 'ff_gain_left': .01},
+           'wander_ledger': {'baseline': {NAME: 0.}, 'steps': {NAME: 1}, 'rejected': []}}
+  cache = SimpleNamespace(get=lambda digest: trial)
+  row = {'analysis_sha256': sha('ordinary'), 'state': 'accepted_after_drive', 'values': {NAME: STEP, 'ff_gain_left': .02}}
+  assert wander_rollback_values(cache, row) == {NAME: 0., 'ff_gain_left': .02}
+  row['values'][NAME] = -.002  # An ordinary, separately confirmed adjustment supersedes the earlier wander value.
+  assert wander_rollback_values(cache, row) is None
 
 
 def test_worse_straight_tracking_still_rolls_a_wander_trial_back():

@@ -215,6 +215,36 @@ def test_overlapping_flags_are_not_independent_and_signaled_windows_are_excluded
   assert not blocked['center_wander_events'] and not blocked['coordinate_candidates']
 
 
+@pytest.mark.parametrize(('speed', 'gain'), [(14.3, .6), (20., .82)])
+def test_wander_trial_counts_independent_events_across_speed_and_severity_groups(speed, gain):
+  windows, rows = straight(3, 24, gain=gain)
+  reader = selector(windows, rows)
+  reader.scope = replace(reader.scope, controller_mode='sonata')
+  keys = tuple(w.identity for w in windows)
+  for index, key in enumerate(keys):
+    reader.rows[key] = [replace(sample, v_ego=speed + index * .25) for sample in rows[key]]
+  proof = reader.observe_center_runs((keys,))
+  # Six 10 s flags starting every 2.5 s. Only the first and fifth are independent, even when the
+  # speed crosses 15 m/s halfway through the first or a stronger flag appears in the middle.
+  assert proof['center_wander_events'] == 6
+  assert sorted(proof['center_wander_speeds']) == pytest.approx([speed + .51, speed + 1.76])
+  assert len(proof['center_run_speeds']) == 12
+
+
+def test_wander_trial_exposure_needs_a_real_ten_second_check():
+  windows, rows = straight(3, 24, gain=1.)
+  reader = selector(windows, rows)
+  reader.scope = replace(reader.scope, controller_mode='sonata')
+  keys = tuple(w.identity for w in windows)
+  clean = reader.observe_center_runs((keys,))
+  assert clean['center_wander_speeds'] == [] and len(clean['center_run_speeds']) == 12
+  reader.signaled.update(keys[4:8])  # Two 8 s fragments. Neither could trigger a wander event.
+  assert reader.observe_center_runs((keys,))['center_run_speeds'] == []
+  reader.signaled.clear()
+  reader.rows = {key: [replace(sample, saturated=True) for sample in rows[key]] for key in keys}
+  assert reader.observe_center_runs((keys,))['center_run_speeds'] == []
+
+
 def test_no_envelope_straights_supply_only_manual_review(monkeypatch):
   from openpilot.starpilot.flm.offroad_worker import TRACKING_ONLY, observed_profile_reports
 

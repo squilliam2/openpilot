@@ -1312,7 +1312,7 @@ CENTER_WANDER_GAIN = 0.85
 CENTER_WANDER_REVERSALS = (2, 8)  # one full back-and-forth up to ~0.4 Hz: slow ping-pong, not fast chatter
 
 
-def _center_wander_windows(samples: list[FLMSample], eligibility: list[bool]) -> list[dict[str, Any]]:
+def _center_wander_windows(samples: list[FLMSample], eligibility: list[bool], *, coverage: set[int] | None = None) -> list[dict[str, Any]]:
   """Slow ping-pong near center at any speed where the car under-delivers the requested corrections.
 
   Fast chatter keeps its own detector and fix (more center taper/deadband). Here the car follows a slowly
@@ -1340,6 +1340,9 @@ def _center_wander_windows(samples: list[FLMSample], eligibility: list[bool]) ->
     actual = np.array([s.actual_la for s in window])
     if float(np.mean(np.abs(desired))) > .35:
       continue
+    if coverage is not None:
+      # Include clean straights too, but only where the detector actually had a full usable ten seconds.
+      coverage.update(range(start, start + n))
     speed = float(np.mean([s.v_ego for s in window]))
     # Slow wander has a lower frequency at city speed, so its lateral accel is smaller there.
     threshold = min(.06, max(.015, .0008 * speed * speed))
@@ -1419,7 +1422,8 @@ def _tracking_oscillation_windows(samples: list[FLMSample], eligibility: list[bo
   return events
 
 
-def _current_stable_build_event_summaries(samples: list[FLMSample]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def _current_stable_build_event_summaries(samples: list[FLMSample], *,
+                                          wander_coverage: set[int] | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
   eligibility = _current_stable_analysis_eligibility_mask(samples)
   active_samples = [sample for sample, allowed in zip(samples, eligibility, strict=True) if allowed]
   if not active_samples:
@@ -1573,7 +1577,7 @@ def _current_stable_build_event_summaries(samples: list[FLMSample]) -> tuple[lis
     summaries.extend(_current_stable_summaries_from_events('center_chatter', samples, straight_windows, eligibility))
   if curve_windows:
     summaries.extend(_current_stable_summaries_from_events('notchy_mid_curve', samples, curve_windows, eligibility))
-  wander_windows = _center_wander_windows(samples, eligibility)
+  wander_windows = _center_wander_windows(samples, eligibility, coverage=wander_coverage)
   if wander_windows:
     summaries.extend(_current_stable_summaries_from_events('center_wander', samples, wander_windows, eligibility))
   left_errors = [abs(sample.actual_la) - abs(sample.desired_la) for sample in active_samples if sample.desired_la > 0.25]
@@ -1654,8 +1658,9 @@ def _current_stable_summaries_from_events(
   return summaries
 
 
-def _current_stable_classify_torque_samples(samples: list[FLMSample]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-  return _current_stable_build_event_summaries(samples)
+def _current_stable_classify_torque_samples(samples: list[FLMSample], *,
+                                            wander_coverage: set[int] | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+  return _current_stable_build_event_summaries(samples, wander_coverage=wander_coverage)
 
 
 CURRENT_CLASSIFIER_SOURCE = '4a553da9ac22a14e34513c011aed04c1e93b4619'

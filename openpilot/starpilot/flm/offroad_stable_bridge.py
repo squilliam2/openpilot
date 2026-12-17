@@ -317,26 +317,39 @@ class StableRouteSelector:
     observations = []
     chatter = 0
     wander = 0
+    checked_windows: set[str] = set()
     from openpilot.starpilot.flm.offroad_coordinate_policy import coordinate_candidates, recorded_observation
 
     sections, owners = profile_sections(windows, rows, self.contexts)
     for values in sections:
       for run in cadenced_runs(values):
-        summaries, _ = classify_current_stable(list(run))
+        coverage: set[int] | None = set() if buckets == ('center_wander',) else None
+        summaries, _ = classify_current_stable(list(run), wander_coverage=coverage)
+        independent: set[int] = set()
+        if coverage is not None:
+          for index in coverage:
+            sample = run[index]
+            checked_windows.add(owners[(sample.route, sample.segment, sample.t)])
+          # Summaries group by speed and sort by severity. Count non-overlapping slices in source order
+          # across the whole run, including a speed transition that changes the label mid-oscillation.
+          events = (event for summary in summaries if summary['bucket'] == 'center_wander' for event in summary['events'])
+          last_end = -1
+          for event in sorted(events, key=lambda item: item['startIdx']):
+            if event['startIdx'] > last_end:
+              independent.add(event['startIdx'])
+              last_end = event['endIdx']
         for summary in summaries:
           if summary['bucket'] == 'center_chatter':
             chatter += len(summary['events'])
           if not summary['events'] or buckets is not None and summary['bucket'] not in buckets:
             continue
-          last_end = -1
           for event in summary['events']:
             if buckets == ('center_wander',):
               # The detector advances 2.5 s each time it tests 10 s. Count
               # all flags for display, but overlapping slices are one vote.
               wander += 1
-              if event['startIdx'] <= last_end:
+              if event['startIdx'] not in independent:
                 continue
-              last_end = event['endIdx']
             event_samples = run[event['startIdx']:event['endIdx'] + 1]
             sample = event_samples[0]
             key = owners[(sample.route, sample.segment, sample.t)]
@@ -374,6 +387,8 @@ class StableRouteSelector:
       report['coordinate_observations'] = observations
       report['center_chatter_events'] = chatter
       report['center_wander_events'] = wander
+      if buckets == ('center_wander',):
+        report['center_checked_windows'] = sorted(checked_windows)
     if recommended is None:
       mapped = None
     else:
@@ -436,6 +451,7 @@ class StableRouteSelector:
     assert self.rows is not None
     observations, profiles, unavailable = [], [], []
     chatter = wander = 0
+    checked: set[str] = set()
     for run in runs:
       if not self.permitted():
         raise ValueError('Parked observation analysis cancelled')
@@ -446,6 +462,7 @@ class StableRouteSelector:
       mapped, proof = self.profile(available, 'observed_center_runs', observations_only=True, buckets=('center_wander',))
       chatter += proof.get('center_chatter_events', 0)
       wander += proof['center_wander_events']
+      checked.update(proof['center_checked_windows'])
       observations.extend(proof['coordinate_observations'])
       profiles.append((mapped, proof['coordinate_observations']))
     report = {
@@ -460,8 +477,8 @@ class StableRouteSelector:
     }
     if getattr(self.scope, 'controller_mode', None) == 'sonata':
       # A wander trial is judged on the drive's own wander rate inside one speed zone (offroad_worker.wander_measure):
-      # the mean speed of every available straight-run window and of every counted (non-overlapping) wander event.
-      report.update(center_run_speeds=[round(fmean(sample.v_ego for sample in self.rows[key]), 2) for key in keys if key not in unavailable],
+      # Never treat a fragment too short to classify as quiet driving.
+      report.update(center_run_speeds=[round(fmean(sample.v_ego for sample in self.rows[key]), 2) for key in keys if key in checked],
                     center_wander_speeds=[round(row['speed_mps'], 2) for _, row in observations if row['bucket'] == 'center_wander'])
     return report
 

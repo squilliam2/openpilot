@@ -32,6 +32,7 @@ MAX_SCOPES = 8
 # Validation ceiling for one drive's step. Fast Auto Tune (default On) may use
 # up to this bound; the original conservative policy steps 0.01 per drive.
 from openpilot.starpilot.flm.fast_tune import MAX_ROUTE_STEP_ANY as MAX_ROUTE_STEP
+WANDER_MAX_OFFSET = 0.048
 KEY = 'AutomaticSteeringProfiles'
 from openpilot.starpilot.flm.learned_lifecycle import MAX_BYTES
 from openpilot.starpilot.flm.sonata_archive import retire_oldest, route_count
@@ -224,7 +225,8 @@ class RouteStorage:
       # A wander walk: the worker recorded the values before its first step (offroad_worker.wander_rollback_values).
       # Return to exactly those, from any state, never further than the walk's own bound.
       previous = dict(_coordinates(dict(baseline), scope))
-      if previous == row['values'] or any(abs(previous[n] - row['values'][n]) > 2 * MAX_ROUTE_STEP + 1e-12 for n in previous):
+      if (scope.controller_mode != 'sonata' or previous == row['values']
+          or any(abs(previous[n] - row['values'][n]) > WANDER_MAX_OFFSET + 1e-12 for n in previous)):
         return False
     row.update(values=previous, previous=dict(previous), state='rolled_back')
     desired = encode(doc)
@@ -235,7 +237,7 @@ class RouteStorage:
     result = commit_exact(self.params, key=KEY, max_bytes=MAX_BYTES, raw=desired, expected=expected, authorized=permitted, temp_prefix='.route-rollback-')
     return result.committed and result.verified
 
-  def resolve(self, *, scope, expected, outcome, route_sha256, completed_wall_ns, analysis_sha256, authorized):
+  def resolve(self, *, scope, expected, outcome, route_sha256, completed_wall_ns, analysis_sha256, authorized, wander_baseline=None):
     """A distinct drive resolves a trial or records one bounded retry."""
     from openpilot.starpilot.flm.learned_lifecycle import decode, encode
 
@@ -255,6 +257,14 @@ class RouteStorage:
       or completed_wall_ns <= row['completed_wall_ns']
     ):
       return False
+    if wander_baseline is not None:
+      # The original comparison, history update and full withdrawal must be one conditional write.
+      if scope.controller_mode != 'sonata' or outcome != 'rolled_back':
+        return False
+      previous = _coordinates(dict(row['previous'], **wander_baseline), scope)
+      if any(abs(previous[n] - row['values'][n]) > WANDER_MAX_OFFSET + 1e-12 for n in previous):
+        return False
+      row['previous'] = previous
     if outcome == 'rolled_back':
       row['values'] = dict(row['previous'])
       row['previous'] = dict(row['previous'])
