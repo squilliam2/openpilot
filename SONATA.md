@@ -1392,3 +1392,7 @@ A second review, of the creep compensation and of the StarPilot 6a465ef769 merge
 - The 6a465ef769 merge changes GM safety code only. Panda firmware was rebuilt from the merged source: upstream's
   own binaries reproduce byte for byte with the same compiler, the merged build is deterministic, and its only
   source difference from upstream is the `hyundai_daw.h` coffee-break fix.
+- StarPilot testing moved again the same evening (24b731b86a: Subaru Gen 2 steering limits and matching firmware,
+  legacy Volt brake routing, a Honda Odyssey EPS firmware id). Merged, firmware rebuilt the same way (upstream
+  reproduces byte for byte, merged build deterministic). Full suites rerun on the merged tree and on upstream's:
+  the one test that fails here and not there needs the real planner solver, and passes with it (407 passed).
