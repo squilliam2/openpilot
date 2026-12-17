@@ -70,7 +70,7 @@ def _intent(tmp_path, cp, monkeypatch):
 
 
 def _drive(intent, path, length, *, left=lambda s: True, right=lambda s: False, torque=lambda s: 0., speed=SPEED,
-           gps=True, accuracy=1.0, gps_lag_s=0.0, current=log.Desire.none):
+           gps=True, accuracy=1.0, gps_lag_s=0.0, current=log.Desire.none, edit=None):
   """Drive the path at a constant speed. Returns [(travel, x, y, desire)] for every 20 Hz model frame."""
   now, out, s, stamp = 20_000_000_000, [], 0.0, 0
   frame = 0
@@ -97,6 +97,8 @@ def _drive(intent, path, length, *, left=lambda s: True, right=lambda s: False, 
     sm.logMonoTime = dict.fromkeys(SERVICES, now)
     if gps and stamp:
       sm.logMonoTime["gpsLocationExternal"] = stamp - int(gps_lag_s * 1e9)
+    if edit is not None:
+      edit(sm)
     if intent.left_timing is not None:
       intent.left_timing.corners.gps = sm       # on the car: its own SubMaster for the device GPS services
     out.append((s, x, y, intent.select(sm, now, current, supported=True, model_stop=False)))
@@ -133,6 +135,18 @@ def test_unsignalled_or_fast_turns_teach_nothing(tmp_path, monkeypatch):
   assert _corners(tmp_path) == []
 
 
+@pytest.mark.parametrize("edit", [
+  lambda sm: setattr(sm["carState"], "rightBlinker", True),  # hazards
+  lambda sm: setattr(sm["carState"], "gearShifter", "reverse"),
+  lambda sm: setattr(sm["carState"], "canTimeout", True),
+  lambda sm: sm.valid.update(carState=False),
+  lambda sm: sm.logMonoTime.update(carState=sm.logMonoTime["carState"] - 150_000_000),
+])
+def test_untrusted_or_ambiguous_signals_cannot_teach_a_new_corner(tmp_path, monkeypatch, edit):
+  _drive(_intent(tmp_path, SONATA, monkeypatch), left_turn, 160.0, edit=edit)
+  assert _corners(tmp_path) == []
+
+
 def test_unknown_place_sends_the_pulse_at_once_as_on_any_car(tmp_path, monkeypatch):
   signal = {"left": lambda s: s >= 20.0}
   ours = _drive(_intent(tmp_path / "s", SONATA, monkeypatch), left_turn, 100.0, **signal)
@@ -152,7 +166,7 @@ def test_a_known_corner_holds_the_pulse_until_the_turn_is_near(tmp_path, monkeyp
 
 
 def test_a_corner_learned_from_another_turn_releases_with_a_margin(tmp_path, monkeypatch):
-  _drive(_intent(tmp_path, SONATA, monkeypatch), right_turn, 160.0, right=lambda s: 30.0 <= s <= 130.0)
+  _drive(_intent(tmp_path, SONATA, monkeypatch), right_turn, 160.0, left=lambda s: False, right=lambda s: 30.0 <= s <= 130.0)
   assert len(_corners(tmp_path)) == 1
   out = _drive(_intent(tmp_path, SONATA, monkeypatch), left_turn, 100.0, left=lambda s: s >= 20.0)
   _, _, y, _ = _first(out, log.Desire.turnLeft)
@@ -166,11 +180,93 @@ def test_signal_given_inside_the_release_distance_goes_at_once(tmp_path, monkeyp
   assert _first(out, log.Desire.turnLeft)[0] == pytest.approx(95.0, abs=.3)
 
 
-@pytest.mark.parametrize("trouble", [{"gps": False}, {"accuracy": 30.0}, {"gps_lag_s": 1.5}])
+def _signal_frame(intent, *, tick, left=True, active=True, blocked=False, valid=True, stop=False, speed=SPEED,
+                  brake=False, fault=False, plan_stop=False):
+  now = 20_000_000_000 + tick * 50_000_000
+  sm = SM(carState=SimpleNamespace(canValid=True, canTimeout=False, gearShifter="drive", vEgo=speed,
+                                   standstill=stop, brakePressed=brake, leftBlinker=left, rightBlinker=False,
+                                   leftBlindspot=blocked, rightBlindspot=False, steeringPressed=False,
+                                   steeringTorque=0., steerFaultTemporary=fault, steerFaultPermanent=False),
+          carControl=SimpleNamespace(latActive=active, currentCurvature=0.),
+          deviceState=SimpleNamespace(started=True, startedMonoTime=1),
+          longitudinalPlan=SimpleNamespace(shouldStop=plan_stop, modelMonoTime=now))
+  sm.logMonoTime = dict.fromkeys(SERVICES, now)
+  sm.valid = dict.fromkeys(SERVICES, True)
+  sm.valid['carState'] = valid
+  sm.alive = dict.fromkeys(SERVICES, True)
+  intent.left_timing.corners.gps = sm
+  return intent.select(sm, now, log.Desire.none, supported=True, model_stop=False)
+
+
+@pytest.mark.parametrize('interruption', [{'blocked': True}, {'active': False}, {'valid': False},
+                                          {'valid': False, 'left': False}, {'valid': False, 'stop': True}])
+def test_no_second_left_pulse_after_interrupted_delivery(tmp_path, monkeypatch, interruption):
+  intent = _intent(tmp_path, SONATA, monkeypatch)
+  schedule = [{'left': False}, {}, {}, interruption, {}, {}, {'left': False}, {}]
+  out = [_signal_frame(intent, tick=i, **kw) for i, kw in enumerate(schedule)]
+  # ModelState.run consumes a rising edge. Returning turnLeft after one withheld frame is another pulse.
+  assert [i for i, value in enumerate(out) if value == log.Desire.turnLeft and out[i - 1] != value] == [1, 7]
+
+
+@pytest.mark.parametrize('gate', [{'blocked': True}, {'fault': True}, {'active': False}])
+def test_gate_before_first_left_pulse_does_not_require_a_nudge(tmp_path, monkeypatch, gate):
+  intent = _intent(tmp_path, SONATA, monkeypatch)
+  assert _signal_frame(intent, tick=0, left=False) == log.Desire.none
+  assert _signal_frame(intent, tick=1, **gate) == log.Desire.none
+  assert _signal_frame(intent, tick=2) == log.Desire.turnLeft
+
+
+def test_model_cue_is_not_deferred_or_reissued_when_the_brake_is_released(tmp_path, monkeypatch):
+  intent = _intent(tmp_path, SONATA, monkeypatch)
+  assert _signal_frame(intent, tick=0, left=False) == log.Desire.none
+  for i in range(1, 130):
+    assert _signal_frame(intent, tick=i, brake=i < 123) == log.Desire.turnLeft
+
+
+def test_a_real_stop_can_restart_the_signal_turn_without_driver_torque(tmp_path, monkeypatch):
+  intent = _intent(tmp_path, SONATA, monkeypatch)
+  schedule = [{'left': False}, {}, {'plan_stop': True}, {'stop': True, 'speed': 0.}, {'plan_stop': True}, {}]
+  out = [_signal_frame(intent, tick=i, **kw) for i, kw in enumerate(schedule)]
+  assert [i for i, value in enumerate(out) if value == log.Desire.turnLeft] == [1, 5]
+
+
+@pytest.mark.parametrize("valid", [False, True])
+def test_cancel_at_speed_closes_the_old_signal_stop_hold_only_with_fresh_data(tmp_path, monkeypatch, valid):
+  intent = _intent(tmp_path, SONATA, monkeypatch)
+  assert _signal_frame(intent, tick=0, left=False) == log.Desire.none
+  assert _signal_frame(intent, tick=1, plan_stop=True) == log.Desire.none
+  # A canceled maneuver can be followed by many minutes above the 20 mph signal threshold.
+  assert _signal_frame(intent, tick=2, left=False, speed=14., valid=valid) == log.Desire.none
+  assert _signal_frame(intent, tick=3) == (log.Desire.turnLeft if valid else log.Desire.none)
+
+
+@pytest.mark.parametrize("trouble", [{"gps": False}, {"accuracy": 0.0}, {"accuracy": 30.0}, {"gps_lag_s": 1.5}])
 def test_without_a_good_fix_the_pulse_goes_at_once(tmp_path, monkeypatch, trouble):
   _learn_left(tmp_path, monkeypatch)
   out = _drive(_intent(tmp_path, SONATA, monkeypatch), left_turn, 100.0, left=lambda s: s >= 20.0, **trouble)
   assert _first(out, log.Desire.turnLeft)[0] == pytest.approx(20.0, abs=.3)
+
+
+@pytest.mark.parametrize('gap,step', [(4, 1.), (1, 70.)])
+def test_a_new_gps_track_never_inherits_the_previous_road_heading(tmp_path, gap, step):
+  owner = tc.TurnCorners(tmp_path / 'corners.json')
+  key = 'gpsLocationExternal'
+  stamp = 10_000_000_000
+  fix = SimpleNamespace(latitude=LAT0, longitude=LON0, speed=5., bearingDeg=0., horizontalAccuracy=1.,
+                        hasFix=True, source='ublox')
+  sm = SM({key: fix})
+  sm.valid, sm.logMonoTime = {key: True}, {key: stamp}
+  owner.gps = sm
+  owner.observe(stamp, False)
+  assert owner.last_bearing == (stamp, 0.)
+  fix.speed = -1.
+  assert owner.fix(sm, stamp) is None
+  fix.speed = .5
+  fix.latitude, fix.longitude = tc._geo(LAT0, LON0, 0., step)
+  stamp += gap * 1_000_000_000
+  sm.logMonoTime[key] = stamp
+  owner.observe(stamp, True)
+  assert not owner.failed and owner.last_bearing is None
 
 
 def test_the_driver_turning_left_releases_the_pulse(tmp_path, monkeypatch):
@@ -184,18 +280,23 @@ def test_the_driver_turning_left_releases_the_pulse(tmp_path, monkeypatch):
 def test_a_hold_never_outlasts_its_distance_or_time(tmp_path, speed):
   timing = tc.LeftTurnTiming(tc.TurnCorners(tmp_path / "corners.json"))
   timing.corners.left_corner = lambda now: (100.0, 90.0, True)     # a corner that never comes nearer
-  sm = SM(carState=SimpleNamespace(leftBlinker=True, rightBlinker=False, vEgo=speed, steeringPressed=False, steeringTorque=0.))
-  sm.logMonoTime, sm.valid = {}, {}
+  sm = SM(carState=SimpleNamespace(leftBlinker=True, rightBlinker=False, vEgo=speed, steeringPressed=False, steeringTorque=0.,
+                                   canValid=True, canTimeout=False, gearShifter="drive"))
+  sm.logMonoTime, sm.valid, sm.alive = {"carState": 1}, {"carState": True}, {"carState": True}
   timing.corners.gps = sm                                               # no fix: only the hold's own limits act
-  now, held = 0, 0.0
+  now, held = 1, 0.0
   timing.observe(sm, now)
   while timing.hold(sm, now):
     now += 50_000_000
+    sm.logMonoTime["carState"] = now
     held += .05
     timing.observe(sm, now)
   budget = 100.0 - tc.release_distance(90.0, speed, True) + tc.HOLD_SLACK_M
   assert held == pytest.approx(min(budget / speed, tc.HOLD_MAX_S), abs=.1)
-  timing.observe(SM(carState=SimpleNamespace(leftBlinker=False, rightBlinker=False)), now)   # the next signal starts over
+  neutral = SM(carState=SimpleNamespace(leftBlinker=False, rightBlinker=False, canValid=True, canTimeout=False))
+  neutral.logMonoTime = {'carState': now}
+  neutral.valid = neutral.alive = {'carState': True}
+  timing.observe(neutral, now)  # a fresh neutral signal starts the next opportunity
   timing.observe(sm, now)
   assert timing.hold(sm, now) is True
 
@@ -203,11 +304,12 @@ def test_a_hold_never_outlasts_its_distance_or_time(tmp_path, speed):
 def test_stopping_during_a_hold_does_not_use_it_up(tmp_path):
   timing = tc.LeftTurnTiming(tc.TurnCorners(tmp_path / "corners.json"))
   timing.corners.left_corner = lambda now: (60.0, 90.0, True)
-  moving = SM(carState=SimpleNamespace(leftBlinker=True, rightBlinker=False, vEgo=5.0, steeringPressed=False, steeringTorque=0.))
-  moving.logMonoTime, moving.valid = {}, {}
+  moving = SM(carState=SimpleNamespace(leftBlinker=True, rightBlinker=False, vEgo=5.0, steeringPressed=False, steeringTorque=0.,
+                                       canValid=True, canTimeout=False, gearShifter="drive"))
+  moving.logMonoTime, moving.valid, moving.alive = {"carState": 1}, {"carState": True}, {"carState": True}
   timing.corners.gps = moving
-  timing.observe(moving, 0)
-  assert timing.hold(moving, 0)
+  timing.observe(moving, 1)
+  assert timing.hold(moving, 1)
   # 60 s queued at a light: TurnIntent does not ask while the car is stopped
   assert timing.hold(moving, 60_000_000_000)
   assert timing.held_s <= tc.FRAME_CAP_S
@@ -215,12 +317,13 @@ def test_stopping_during_a_hold_does_not_use_it_up(tmp_path):
 
 def test_right_turns_lane_changes_and_other_cars_are_untouched(tmp_path, monkeypatch):
   _learn_left(tmp_path, monkeypatch)
-  _drive(_intent(tmp_path, SONATA, monkeypatch), right_turn, 160.0, right=lambda s: 30.0 <= s <= 130.0)
+  _drive(_intent(tmp_path, SONATA, monkeypatch), right_turn, 160.0, left=lambda s: False, right=lambda s: 30.0 <= s <= 130.0)
   assert len(_corners(tmp_path)) == 2
-  for path, signal in ((right_turn, {"right": lambda s: s >= 20.0}),):
-    ours = _drive(_intent(tmp_path, SONATA, monkeypatch), path, 100.0, **signal)
-    theirs = _drive(_intent(tmp_path / "o", OTHER, monkeypatch), path, 100.0, **signal)
-    assert [row[3] for row in ours] == [row[3] for row in theirs]
+  signal = {"left": lambda s: False, "right": lambda s: s >= 20.0}
+  ours = _drive(_intent(tmp_path, SONATA, monkeypatch), right_turn, 100.0, **signal)
+  theirs = _drive(_intent(tmp_path / "o", OTHER, monkeypatch), right_turn, 100.0, **signal)
+  assert _first(ours, log.Desire.turnRight)[0] == pytest.approx(20.0, abs=.3)
+  assert [row[3] for row in ours] == [row[3] for row in theirs]
   lane_change = _drive(_intent(tmp_path, SONATA, monkeypatch), left_turn, 100.0, left=lambda s: s >= 20.0,
                        current=log.Desire.laneChangeLeft)
   assert {row[3] for row in lane_change} == {log.Desire.laneChangeLeft}

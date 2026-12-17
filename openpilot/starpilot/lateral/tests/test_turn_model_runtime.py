@@ -13,7 +13,7 @@ from openpilot.starpilot.lateral.controller_selection import ControllerMode, DOC
 
 
 def rolling_feed(controls, timestamp, tick, *, speed=.5, standstill=False, fault=False, active=True, gear='drive',
-                 signal=True, brake=False, pressed=False, blindspot=False, model_stop=False, planner_stop=False):
+                 signal=True, brake=False, pressed=False, blindspot=False, model_stop=False, planner_stop=False, left=False):
   captured = []
   with patch.object(controls.sm, 'update_msgs', side_effect=lambda _time, events: captured.extend(events)):
     feed(controls, timestamp, tick, fault=fault, active=active, enabled=active, signal=signal)
@@ -23,15 +23,17 @@ def rolling_feed(controls, timestamp, tick, *, speed=.5, standstill=False, fault
   cs.standstill = standstill
   cs.gearShifter = gear
   cs.aEgo = -.1
-  cs.leftBlinker = False
-  cs.rightBlinker = signal
-  cs.brakePressed, cs.steeringPressed, cs.rightBlindspot = brake, pressed, blindspot
+  cs.leftBlinker = signal and left
+  cs.rightBlinker = signal and not left
+  cs.brakePressed, cs.steeringPressed = brake, pressed
+  cs.leftBlindspot, cs.rightBlindspot = blindspot and left, blindspot and not left
   next(event.longitudinalPlan for event in events if event.which() == 'longitudinalPlan').shouldStop = planner_stop
   if tick % 5 == 0:
     md = next(event.modelV2 for event in events if event.which() == 'modelV2')
     md.position.x = [float(x) for x in range(51)]
-    md.position.y = [.1 * x * x for x in range(51)]
-    md.action.desiredCurvature = .0001
+    sign = -1 if left else 1
+    md.position.y = [sign * .1 * x * x for x in range(51)]
+    md.action.desiredCurvature = sign * .0001
     md.action.shouldStop = model_stop
   controls.sm.update_msgs(timestamp / 1e9, [event.as_reader() for event in events])
 

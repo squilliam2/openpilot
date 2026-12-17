@@ -11,10 +11,10 @@ on; repeat visits put it within about 2 m of the same point.
 
 On a later left signal, when a road known to go off to the left crosses the car's path ahead, the pulse waits until
 the car is TURN_RADIUS * tan(angle / 2) + PULSE_LEAD_S of travel from that corner (CROSS_MARGIN_M sooner when the
-corner was learned from a different turn there), then goes out as usual and the model starts the turn by itself.
+corner was learned from a different turn there), then goes out as usual without requiring driver torque.
 Anywhere nothing is known, or without a good device GPS fix, nothing changes: the pulse goes out at once, exactly as
 StarPilot sends it. A pulse never waits longer than the travel it was held for plus HOLD_SLACK_M, or HOLD_MAX_S of
-driving, and goes at once when the driver turns the wheel to the left, so every left turn is still started by the car.
+driving, and may end sooner when the driver turns the wheel to the left. A model request does not guarantee a turn.
 Right turns, lane changes and navigation turns are not touched.
 
 Corners stay on the device (owner-only file, at most MAX_ENTRIES of them); nothing about them is logged.
@@ -216,7 +216,8 @@ class TurnCorners:
           continue
         g = sm[name]
         if (not sm.valid[name] or not g.hasFix or str(g.source) != source or not 0 < stamp <= now_ns <= stamp + FIX_MAX_AGE_NS or
-            not _finite(g.latitude, g.longitude, g.speed, g.horizontalAccuracy) or not 0.0 <= g.horizontalAccuracy <= FIX_MAX_ACCURACY or
+            not _finite(g.latitude, g.longitude, g.speed, g.horizontalAccuracy) or g.speed < 0 or
+            not 0.0 < g.horizontalAccuracy <= FIX_MAX_ACCURACY or
             not (-89.0 <= g.latitude <= 89.0 and -180.0 <= g.longitude <= 180.0) or (g.latitude == 0.0 and g.longitude == 0.0)):
           continue
         bearing = float(g.bearingDeg) % 360.0 if _finite(g.bearingDeg) and g.speed >= MIN_BEARING_SPEED else None
@@ -246,6 +247,7 @@ class TurnCorners:
         step = math.hypot(*_local(self.lat[-1], self.lon[-1], lat, lon))
         if step > MAX_STEP_M or not 0 < stamp - self.t[-1] <= MAX_FIX_GAP_NS:
           self._clear()
+          self.last_bearing = None
         else:
           self.travel += step
       self.last_fix_ns = stamp
@@ -391,21 +393,51 @@ class LeftTurnTiming:
     self.episode = False      # the left signal is on
     self.released = False     # this signal's pulse may go (or has gone)
     self.holding = False
+    self.requesting = self.interrupted = False
     self.held_s = self.held_m = self.budget_m = 0.0
     self.last_ns = 0
 
-  def observe(self, sm, now_ns: int):
+  def observe(self, sm, now_ns: int) -> bool:
+    """Return true only on a trusted observation of both signals off."""
+    # modeld consumes rising edges. A one-frame loss of eligibility must not reissue a pulse
+    # on the unwind. Only a fresh neutral signal or a completed stop starts a new opportunity.
+    if self.released and not self.requesting:
+      self.interrupted = True
+    self.requesting = False
     try:
       cs = sm['carState']
       signalled = bool(cs.leftBlinker or cs.rightBlinker)
       left = bool(cs.leftBlinker and not cs.rightBlinker)
     except Exception:
-      signalled = left = False
-    self.corners.observe(now_ns, signalled)
-    if not left:
-      self.episode = self.released = self.holding = False
-    elif not self.episode:
+      return False
+    try:
+      stamp = sm.logMonoTime['carState']
+      fresh = (sm.valid['carState'] and sm.alive['carState'] and cs.canValid and not cs.canTimeout and
+               0 < stamp <= now_ns <= stamp + 100_000_000)
+    except (AttributeError, KeyError, TypeError):
+      fresh = False
+    # Keep the GPS track for the approach and exit. A stale blinker, reversing or hazards
+    # do not provide evidence of an intentional turn.
+    self.corners.observe(now_ns, fresh and cs.leftBlinker != cs.rightBlinker and str(getattr(cs, 'gearShifter', '')) == 'drive')
+    if fresh and not signalled:
+      self.reset_signal()
+      return True
+    if fresh and left and not self.episode:
       self.episode, self.released, self.holding = True, False, False
+    return False
+
+  def reset_signal(self):
+    self.episode = self.released = self.holding = self.interrupted = self.requesting = False
+
+  def request(self, sm, now_ns: int) -> bool:
+    cs = sm['carState']
+    # This is the signal cue to the model. TurnUnlock.permits separately vetoes assist during
+    # braking. Deferring the cue until brake release can send it midway through a turn.
+    if (self.interrupted or getattr(cs, 'steerFaultTemporary', False) or getattr(cs, 'steerFaultPermanent', False)
+        or self.hold(sm, now_ns)):
+      return False
+    self.requesting = True
+    return True
 
   def hold(self, sm, now_ns: int) -> bool:
     """Called only when the signal would send turnLeft now. True: wait."""

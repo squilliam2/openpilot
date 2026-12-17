@@ -1586,15 +1586,21 @@ scored 10 / 0 / 0, but the cue alone made a turn late and would need a change to
 Tune collector checks; not done.
 
 Now, on the Sonata Hybrid only (starpilot/navigation/turn_corners.py, called from TurnIntent):
-- Every signalled turn below 20 mph, left or right, teaches where the two roads cross, from the device GPS (fixes
-  within 5 m accuracy, straight runs in and out). Kept in `turns/corners.json` under the StarPilot data folder (owner-only, 300 at most, a corrupt
+- A low-speed left or right turn can teach where the two roads cross using the device GPS (positive accuracy
+  within 5 m, straight runs in and out). Only a single signal with fresh, valid vehicle data in Drive counts.
+  Kept in `turns/corners.json` under the StarPilot data folder (owner-only, 300 at most, a corrupt
   file counts as empty). Nothing about it is written to the drive log; deleting the file forgets every corner.
 - With the left signal on and a remembered corner of a road going off to the left ahead, the request waits until the car
   is 14 m x tan(angle/2) + 2 s x speed from it (24 m for a 90-degree turn at 11 mph); 4 m sooner when the corner was
   learned from a different turn there.
-- It goes out at once, as before, wherever no corner is known, without a good GPS fix, when the driver pushes the wheel
-  left, after the planned distance plus 15 m or 20 s of driving, or on any error. Every signalled left turn still ends in
-  the car starting it by itself.
+- With Automatic Turn Initiation enabled, an eligible left signal can send a model request without driver torque.
+  No known corner or no reliable GPS fix means no extra wait. Driver input can end the wait early. The timing
+  limit is the planned travel plus 15 m or 20 s of eligible driving. A steering fault blocks the signal request.
+  A temporary interruption after the request cannot send another pulse on the same signal. A confirmed stop
+  or a fresh reading with both signals off can rearm it.
+- A request does not guarantee that the model will steer, choose the right opening or complete a turn.
+  The separate low-speed Turn Assist feature requires a qualifying sample at or below 2 mph with the signal on.
+  Driver braking, stop requests, steering intervention and blind spots still inhibit that assistance.
 - Right turns, lane changes, navigation turns and every other car are unchanged.
 
 Replay of the 14 drives in order from an empty memory: 11 of 27 requests held (1.4-9.9 s); held turns begin 2.9-7.2 m

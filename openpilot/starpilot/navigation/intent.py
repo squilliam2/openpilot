@@ -129,8 +129,10 @@ class TurnIntent:
     self.stop_hold = False
 
   def select(self, sm, now_ns: int, current_desire, *, supported: bool, model_stop: bool, waiting_for_lane: bool = False):
-    if self.left_timing is not None:
-      self.left_timing.observe(sm, now_ns)
+    if self.left_timing is not None and self.left_timing.observe(sm, now_ns):
+      # A canceled signal can end above the speed threshold, where signal_desire returns early.
+      # Its old stop hold must not suppress a different turn later on the drive.
+      self.signal_stop_hold = self.signal_stop_completed = False
     try:
       cs = sm['carState']
       signaling = bool(cs.leftBlinker or cs.rightBlinker)
@@ -196,6 +198,8 @@ class TurnIntent:
       elif cs.standstill:
         self.signal_stop_hold = False
         self.signal_stop_completed = True
+        if self.left_timing is not None:
+          self.left_timing.reset_signal()
       elif model_stop or plan.shouldStop:
         self.signal_stop_hold = True
       elif self.signal_stop_completed:
@@ -204,7 +208,7 @@ class TurnIntent:
       if self.signal_stop_hold or cs.standstill or cs.vEgo <= 0.1 or cs.leftBlinker == cs.rightBlinker:
         return current_desire
       if cs.leftBlinker and not cs.leftBlindspot:
-        if self.left_timing is not None and self.left_timing.hold(sm, now_ns):
+        if self.left_timing is not None and not self.left_timing.request(sm, now_ns):
           return current_desire
         return log.Desire.turnLeft
       if cs.rightBlinker and not cs.rightBlindspot:

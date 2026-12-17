@@ -34,6 +34,27 @@ def test_ioniq6_keeps_it_and_the_non_hybrid_sonata_does_not_gain_it():
 
 
 class TestSonataTurnAssistRuntime(unittest.TestCase):
+  def test_automatic_turn_assist_does_not_require_driver_input_on_either_side(self):
+    from openpilot.starpilot.lateral.tests.test_turn_model_runtime import rolling_feed
+    for left in (True, False):
+      for automatic, brake in ((True, False), (False, False), (True, True)):
+        with self.subTest(left=left, automatic=automatic, brake=brake), OpenpilotPrefix(), \
+             patch.dict(os.environ, {'SIMULATION': '1', 'REPLAY': '1', 'AOL_REPLAY_RUNTIME': '0'}):
+          controls = self.construct(True, ControllerMode.SONATA, automatic)
+          sign = -1 if left else 1
+          holds = []
+          for tick in range(66):
+            rolling_feed(controls, 1_000_000_000 + tick * 10_000_000, tick, signal=tick > 0, left=left, brake=brake)
+            command, _ = controls.state_control()
+            self.assertFalse(controls.sm['carState'].steeringPressed)
+            self.assertEqual(controls.sm['carState'].steeringTorque, 0.)
+            self.assertLessEqual(abs(command.actuators.torque), 1.)
+            holds.append(sign * controls.model_turn_assist.turn_hold_curvature)
+          self.assertFalse(controls.turn_unlock.driver_initiated)
+          self.assertGreaterEqual(min(holds), 0.)
+          self.assertEqual(max(holds) > 0., automatic and not brake)
+          self.assertEqual(controls.LaC.turn_assist_maneuver, automatic and not brake)
+
   def construct(self, turn_assist, mode, automatic_turns):
     from openpilot.selfdrive.controls.controlsd import Controls
     cp = sonata_cp()
