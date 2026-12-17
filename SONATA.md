@@ -1703,3 +1703,22 @@ Checks: the new tests that show each bug fail on Codex's version and pass here (
 others pin what already worked, such as right turns and queues); a new aisle test catches the mutation that survived.
 Route 23 hump replay: 0 frames differ from Codex's version in 3 passes. Left-turn, hump, wander and Auto Tune suites
 pass; lint clean.
+
+Upstream merged with these fixes (StarPilot testing 11fec82a94, 42c03a3ff9 and 47b8f8dc7a):
+
+- **What reaches the Sonata.** One upstream change does: the dashboard speed limit (`Navi_HU`) is now read on classic CAN
+  Hyundai cars. It is an optional message, so drives where the car does not send it are unchanged. The new steering
+  damping applies only to the Tucson, Santa Fe Hybrid and Ioniq 5, and the Sonata controller is untouched. The width-dip
+  pause applies to automatic lane changes.
+- **Upstream's own failing tests.** Two of upstream's tests fail at 47b8f8dc7a, and they fail identically on an exact
+  copy of upstream's tree:
+  - The FLM producer source pin (40 tests). The width-dip commit changed `modeld.py` without updating its hash. The
+    pinned contract is used only by a private experiment; the live source path brings its own clock contract.
+  - `test_tucson_stock_camera_damps_back_and_forth_corrections_on_steady_roads`. The Tucson damping changed but its
+    test did not.
+  Both are left as upstream has them.
+- **Results after the last merge:**
+  - Full suite: nothing new against Codex's version except those upstream tests and known load timeouts (tinygrad
+    signal waits, two Ford alert-timing tests). The Ford tests pass 3 of 3 run alone.
+  - Real-solver suites: left turns 578, humps 688, wander and Auto Tune 174, all passing.
+  - Hyundai and CAN suites: no new failures; 4 fixed by upstream.
