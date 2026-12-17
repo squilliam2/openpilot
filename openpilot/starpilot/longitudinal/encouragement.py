@@ -1,8 +1,10 @@
 """Gentle clear-road Experimental acceleration, below all existing plan ceilings."""
 
 import math
+from typing import NamedTuple
 
 from opendbc.car.gm.values import NO_ACC_BOLT_CAR, is_bolt_pedal_profile
+from opendbc.car.hyundai.values import CAR as HYUNDAI_CAR
 from openpilot.starpilot.curve_speed.preferences import GENTLE_KEY
 from openpilot.starpilot.saved_source import read_saved
 
@@ -45,6 +47,34 @@ FAST_RECOVERY_MAX_LATERAL_ACCEL = .8
 CONVERGENCE_MAX_LATERAL_ACCEL = 2.0
 DISTANT_LEAD_MIN_GAP = 60.0
 DISTANT_LEAD_LOOKAHEAD = 10.0
+
+
+class ConvergeTune(NamedTuple):
+  """When Converge To Set Speed starts helping on a steady road, and how quickly. A steady road is a straight or a
+  gentle curve with no slowing forecast (steady_road_forecast). Everywhere else (tight curves, turns, a forecast
+  slowdown) a tuned car gets exactly the stock answer (Encouragement.update), as it does for all lead, curve, stop,
+  pedal and plan-ceiling checks and the gap at which a deeper model coast (below MIN_STEADY_MODEL_ACCEL) may be
+  overridden."""
+  steady_gap: float = MIN_STEADY_HESITATION_GAP
+  settle: float = SETTLE_SECONDS
+  steady_taper: float = STEADY_TAPER_RANGE
+  rate: float = BOOST_RATE
+
+
+DEFAULT_TUNE = ConvergeTune()
+# 2022 Sonata Hybrid, routes 00000021-00000029 on a clear road in Experimental Mode: 1.7-4 mph under the set
+# speed the plan added only 0.06-0.17 m/s^2 and was helping 30-75 % of the time, because help began 1.7 mph
+# under, waited 1.5 s, built at 0.25 m/s^3 and started over after every brief coast. The car sat 1-3 mph under
+# for a third of the clear-road time. On a steady road help now begins about 0.9 mph under, sooner and more
+# firmly, which also means a slight model coast (down to MIN_STEADY_MODEL_ACCEL) there is overridden from that
+# smaller gap. The largest boost (MAX_BOOST, scaled by the owner's Boost Strength) is unchanged.
+SONATA_HYBRID_TUNE = ConvergeTune(steady_gap=.4, settle=1.0, steady_taper=.9, rate=.4)
+
+
+def converge_tune(cp, converge):
+  if converge and getattr(cp, 'carFingerprint', None) == HYUNDAI_CAR.HYUNDAI_SONATA_HYBRID:
+    return SONATA_HYBRID_TUNE
+  return DEFAULT_TUNE
 
 
 def opening_lead(lead, target_speed, follow_seconds):
@@ -110,9 +140,24 @@ class Encouragement:
     self.converging = False
     self.hesitation_accel: float | None = None
     self.coast_seconds = 0.
+    self.stock: Encouragement | None = None
 
-  def update(self, sm, cp, *, now_ns, drive_id, dt, target_speed, model_accel, mpc_accel, cruise_accel,
-             lateral_accel, blocked, scale=1.0, converge=False, follow_seconds=None, uncapped=False, slc_limited=False):
+  def update(self, sm, cp, *, converge=False, **inputs):
+    tune = converge_tune(cp, converge)
+    accel, steady_road = self._update(sm, cp, tune, converge=converge, **inputs)
+    if tune is DEFAULT_TUNE:
+      self.stock = None
+      return accel
+    # A car with its own tune: the tune is for steady roads only. Everywhere else the answer is the stock
+    # calculation, kept running on the same inputs, so help that built up sooner on a straight is not carried
+    # into a curve, a turn or a forecast slowdown.
+    if self.stock is None:
+      self.stock = Encouragement()
+    stock_accel, _ = self.stock._update(sm, cp, DEFAULT_TUNE, converge=converge, **inputs)
+    return accel if steady_road else stock_accel
+
+  def _update(self, sm, cp, tune, *, now_ns, drive_id, dt, target_speed, model_accel, mpc_accel, cruise_accel,
+              lateral_accel, blocked, scale=1.0, converge=False, follow_seconds=None, uncapped=False, slc_limited=False):
     eligible = False
     model_ns = 0
     steady_road = False
@@ -165,7 +210,7 @@ class Encouragement:
       steering_limit = GENTLE_BEND_LATERAL_ACCEL if gentle_bend else MAX_STEADY_STEERING_ACCEL
       # Once active on a clear road, let the existing taper carry boost toward set speed.
       if (eligible and converge and recovery_allowed and (model_accel >= MIN_STEADY_MODEL_ACCEL or deeper_coast) and
-          (speed_gap >= MIN_STEADY_HESITATION_GAP or (self.boost > 0. and not leads)) and
+          (speed_gap >= tune.steady_gap or (self.boost > 0. and not leads)) and
           abs(lateral_accel) < steering_limit and unimpeded):
         try:
           lateral_limit = GENTLE_BEND_LATERAL_ACCEL if gentle_bend else MAX_STEADY_LATERAL_ACCEL
@@ -193,7 +238,7 @@ class Encouragement:
       self.clear_seconds = self.boost = 0.
       self.hesitation_accel = None
       self.coast_seconds = 0.
-      return model_accel
+      return model_accel, steady_road
     if model_accel < 0. and not steady_road:
       # Keep the clear-road timer briefly, while yielding the full model deceleration.
       self.boost = 0.
@@ -201,13 +246,13 @@ class Encouragement:
       if self.coast_seconds > MAX_BRIEF_COAST_SECONDS + 1e-9:
         self.clear_seconds = 0.
         self.hesitation_accel = None
-      return model_accel
+      return model_accel, steady_road
     self.coast_seconds = 0.
     if self.hesitation_accel is None:
       self.hesitation_accel = car.aEgo
     else:
       self.hesitation_accel += dt / (HESITATION_FILTER_SECONDS + dt) * (car.aEgo - self.hesitation_accel)
-    hesitation_gap = MIN_STEADY_HESITATION_GAP if steady_road else MIN_HESITATION_GAP
+    hesitation_gap = tune.steady_gap if steady_road else MIN_HESITATION_GAP
     recovery_scale = (min(1., max(0., (speed_gap - FAST_RECOVERY_MIN_GAP) /
                                   (FAST_RECOVERY_FULL_GAP - FAST_RECOVERY_MIN_GAP))) if recovery_road else 0.)
     extra_accel = FAST_RECOVERY_EXTRA_ACCEL * recovery_scale
@@ -216,18 +261,18 @@ class Encouragement:
     if self.boost == 0. and (speed_gap < hesitation_gap or
                             car.aEgo >= RECOVERY_ACCEL + extra_accel or self.hesitation_accel > hesitation_limit):
       self.clear_seconds = 0.
-      return model_accel
+      return model_accel, steady_road
     self.clear_seconds += dt
-    settle = LARGE_STEADY_SETTLE_SECONDS if (steady_road or recovery_road) and speed_gap >= LARGE_STEADY_SPEED_GAP else SETTLE_SECONDS
+    settle = LARGE_STEADY_SETTLE_SECONDS if (steady_road or recovery_road) and speed_gap >= LARGE_STEADY_SPEED_GAP else (tune.settle if steady_road else SETTLE_SECONDS)
     if (self.clear_seconds > settle and car.aEgo < RECOVERY_ACCEL + extra_accel and
-        (not steady_road or speed_gap >= MIN_STEADY_HESITATION_GAP)):
-      self.boost += (BOOST_RATE + FAST_RECOVERY_EXTRA_RATE * recovery_scale) * dt
+        (not steady_road or speed_gap >= tune.steady_gap)):
+      self.boost += ((tune.rate if steady_road else BOOST_RATE) + FAST_RECOVERY_EXTRA_RATE * recovery_scale) * dt
     self.boost = min(self.boost, boost_limit)
-    taper_range = STEADY_TAPER_RANGE if steady_road else 1.8
+    taper_range = tune.steady_taper if steady_road else 1.8
     gap_scale = min(1., max(0., (speed_gap - .2) / taper_range))
     turn_scale = min(1., (CONVERGENCE_MAX_LATERAL_ACCEL - abs(lateral_accel)) / .25) if converge else 1.
     bonus = max(0.0, self.boost * gap_scale * turn_scale - max(0., model_accel))
-    return min(model_accel + scale * bonus, mpc_accel, cruise_accel)
+    return min(model_accel + scale * bonus, mpc_accel, cruise_accel), steady_road
 
 
 class NudgePreferences:

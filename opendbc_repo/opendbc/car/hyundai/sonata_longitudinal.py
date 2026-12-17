@@ -37,6 +37,32 @@ the end of a rolling soft stop eased the request too far. Following the G90 tabl
 requested. Requests of -0.43 to -0.53 at 0.4-0.55 m/s gave clean deceleration on routes 26 and 29.
 While the wheels still roll, the soft stop therefore never eases below ROLLING_HOLD_MIN. It never
 brakes harder than the planner asks.
+
+Launches (routes 00000022 and 00000029, every takeoff with no pedal): the request reached 1.3 m/s^2
+half a second after the wheels moved and held 1.6-1.8 m/s^2 to 15 mph, and the car followed it
+(12 mph three seconds after moving off). After the driver's brake the request also stepped straight
+to the planner's value. SonataLaunch bounds positive requests below LAUNCH_SPEED[-1]: a ceiling that
+rises with speed, and a rise limit so acceleration builds instead of stepping in. It only ever lowers
+a positive request, so braking is never weakened or delayed.
+
+The hybrid's electric creep (13 takeoffs with no pedal on routes 00000021-00000029, acceleration taken from
+wheel speed): while rolling above about 3 m/s the car delivers the request (0.98 x request, 0.15 s late, on
+any grade). Below that it delivers the request plus its own creep torque:
+  0-0.6 m/s    actual = 1.06 x request + 0.81
+  0.6-1.5 m/s  actual = 0.95 x request + 0.51
+  1.5-3 m/s    actual = 0.98 x request + 0.09
+So a request of only 0.4-0.6 as the wheels began to turn already gave 1.4-1.9 m/s^2, at 7-17 m/s^3. The
+ceiling below LAUNCH_CREEP_END is therefore the wanted acceleration minus that surplus. How long the car
+takes to move off (0.5-0.9 s after the first positive request) did not depend on the size of the request.
+The surplus was measured on level and gently graded launches. On a steep hill or against a kerb it may not
+be there, so the low-speed ceiling is checked against what the car does: if the ceiling has been holding a
+request down for LAUNCH_STALL_SECONDS below LAUNCH_CREEP_END and the car is accelerating at less than
+LAUNCH_STALL_MIN_ACCEL, the ceiling rises (up to LAUNCH_STALL_ACCEL) until it does. The car is never held back.
+Time spent on a request the ceiling is not limiting (creeping behind a lead) does not count, and the allowance
+is withdrawn as soon as the ceiling stops limiting. Wheel-speed acceleration cannot tell rolling back from
+pulling away, so on a climb steeper than LAUNCH_STEEP_PITCH the car is treated as not pulling away.
+Faster Lead Takeoff asks the planner for more below 5-10 m/s; on this car that request is bounded by the same
+ceiling.
 """
 
 import math
@@ -74,14 +100,58 @@ LASH_RISE = 0.5  # m/s^3
 LASH_MIN_SPEED = 1.0
 # A rolling soft stop never eases below this (route 29: creep torque won at the G90 table's lightest values).
 ROLLING_HOLD_MIN = -0.45
-# Bound the positive rise after the lash band and on moving lead departures.
-# Ramp less aggressively near walking speed. Preserve the existing hill launch.
-LAUNCH_RISE = .35  # m/s^3
-HANDOVER_RISE = 1.0  # m/s^3
+# Launch: ceiling on positive requests by speed (no ceiling from LAUNCH_SPEED[-1] up).
+# Up to LAUNCH_CREEP_END the values are the wanted 1.1-1.25 m/s^2 less the measured creep surplus.
+LAUNCH_SPEED = (0.0, 0.6, 1.5, 2.0, 3.0, 7.0, 11.0, 15.0)  # m/s
+LAUNCH_ACCEL = (0.30, 0.45, 0.85, 1.05, 1.25, 1.4, 1.6, 2.0)  # m/s^2
+LAUNCH_CREEP_END = 3.0  # m/s
+# The ceiling has limited the request below LAUNCH_CREEP_END for this long and the car is not pulling away:
+# raise the ceiling. The longest recorded wait before the wheels turned was 0.9 s.
+LAUNCH_STALL_SECONDS = 1.5
+LAUNCH_STALL_MIN_ACCEL = 0.6  # m/s^2
+LAUNCH_STALL_RISE = 0.8  # m/s^3
+LAUNCH_STALL_ACCEL = 2.0  # m/s^2
+LAUNCH_STEEP_PITCH = 0.15  # rad, about a 15 % climb
+# A positive request below LAUNCH_SPEED[-1] rises at most this fast, from LAUNCH_STEP (available at once).
+LAUNCH_RISE = 1.2  # m/s^3
+LAUNCH_STEP = 0.35
 
 
 def eligible(cp):
   return bool(cp.carFingerprint == CAR.HYUNDAI_SONATA_HYBRID and cp.openpilotLongitudinalControl and not is_blended(cp))
+
+
+class SonataLaunch:
+  """Upper bound on positive acceleration requests at low speed. Never changes a request at or below zero."""
+
+  def __init__(self):
+    self.output = 0.0
+    self.stalled = 0.0
+    self.stall_extra = 0.0
+
+  def update(self, accel: float, speed: float, active: bool, state, measured: float = 0.0,
+             pitch: float | None = None) -> float:
+    if (not active or state not in (LongCtrlState.pid, LongCtrlState.starting) or not math.isfinite(accel) or
+        not math.isfinite(speed) or accel <= 0.0 or speed >= LAUNCH_SPEED[-1]):
+      # Passing through keeps the last value, so the rise limit continues from it; zero or braking clears it.
+      self.output = max(accel, 0.0) if active and math.isfinite(accel) else 0.0
+      self.stalled = self.stall_extra = 0.0
+      return accel
+    table = float(np.interp(max(speed, 0.0), LAUNCH_SPEED, LAUNCH_ACCEL))
+    if speed < LAUNCH_CREEP_END and accel > table:
+      # The table is what holds this request down: check that the car is in fact pulling away. An unreadable
+      # measurement counts as not pulling away (the ceiling then only rises), and so does a steep climb.
+      self.stalled += DT_CTRL
+      weak = (not math.isfinite(measured) or measured < LAUNCH_STALL_MIN_ACCEL or
+              (pitch is not None and math.isfinite(pitch) and pitch > LAUNCH_STEEP_PITCH))
+      if self.stalled > LAUNCH_STALL_SECONDS and weak:
+        self.stall_extra = min(self.stall_extra + LAUNCH_STALL_RISE * DT_CTRL, LAUNCH_STALL_ACCEL)
+    else:
+      self.stalled = 0.0
+      self.stall_extra = max(0.0, self.stall_extra - LAUNCH_RISE * DT_CTRL)
+    ceiling = max(table, min(table + self.stall_extra, LAUNCH_STALL_ACCEL))
+    self.output = min(accel, ceiling, max(self.output, LAUNCH_STEP) + LAUNCH_RISE * DT_CTRL)
+    return self.output
 
 
 class SonataSoftStop:
@@ -120,13 +190,6 @@ class SonataSoftStop:
       # the next positive target. Do not transmit it or seed the ramp with it.
       if active and state == LongCtrlState.off and not standstill and speed > .1 and accel > 0.0:
         accel = 0.0
-      # The ordinary crossover can finish with a backlog, then jump to the
-      # target in one tick. Limit only growing, positive demand once rolling.
-      if (moving and speed > 0. and measured_accel is not None and math.isfinite(measured_accel) and
-          pitch is not None and math.isfinite(pitch) and pitch < GRADE_HOLD_PITCH and
-          accel > max(0.0, self.output)):
-        rise = LAUNCH_RISE + (HANDOVER_RISE - LAUNCH_RISE) * min(1., speed / 6.)
-        accel = min(accel, max(0.0, self.output) + rise * DT_CTRL)
       self.pid_entry = accel if moving and slowing else None
       self.pid_last = accel if moving else None
       self.handoff = None

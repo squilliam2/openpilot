@@ -35,7 +35,7 @@ from opendbc.car.hyundai.classic_long_aol import AOL_EXPERIENCE, qualified as qu
 from opendbc.car.hyundai.canfd_stock_aol import qualified as qualified_canfd_stock_aol, qualified_long as qualified_canfd_long_aol
 from opendbc.car.hyundai.canfd_stock_aol import KONA_IDLE_AOL_WORD
 from opendbc.car.hyundai.g90_longitudinal import G90LongitudinalPolicy
-from opendbc.car.hyundai.sonata_longitudinal import SonataSoftStop, eligible as sonata_soft_stop_eligible
+from opendbc.car.hyundai.sonata_longitudinal import SonataLaunch, SonataSoftStop, eligible as sonata_soft_stop_eligible
 from opendbc.car.hyundai.gv70_longitudinal import is_gv70, scc_request, suppress_stock_cancel
 from opendbc.car.hyundai.g90_lead import G90LeadState, eligible as g90_lead_eligible
 from opendbc.car.hyundai.gv70_camera_lead import eligible as gv70_lead_eligible
@@ -183,6 +183,7 @@ class CarController(CarControllerBase):
     self.g90_longitudinal = (G90LongitudinalPolicy()
                               if CP.carFingerprint == CAR.GENESIS_G90 and CP.openpilotLongitudinalControl else None)
     self.sonata_soft_stop = SonataSoftStop(CP.stopAccel) if sonata_soft_stop_eligible(CP) else None
+    self.sonata_launch = SonataLaunch() if self.sonata_soft_stop is not None else None
     ioniq6_status = (self.ioniq6_longitudinal is not None and
                      int(CP.safetyConfigs[-1].safetyParam) in (0x8015, 0x8095, 0x8815, 0x8895))
     self.niro_mirror_counter = 0
@@ -294,12 +295,15 @@ class CarController(CarControllerBase):
     if self.sonata_soft_stop is not None:
       feedback_ok = (CS.out.canValid and not CS.out.canTimeout and not CS.out.gasPressed and not CS.out.brakePressed and
                      not CS.out.stockAeb and not CS.out.stockFcw and hud_control.visualAlert != VisualAlert.fcw)
+      pitch = CC.orientationNED[1] if len(CC.orientationNED) == 3 else None
       accel = self.sonata_soft_stop.update(accel, CS.out.vEgo, CS.out.standstill, actuators.longControlState,
                                            CC.enabled and CC.longActive and not CC.cruiseControl.override,
                                            measured_accel=CS.out.aEgo if feedback_ok else None,
-                                           pitch=CC.orientationNED[1] if len(CC.orientationNED) == 3 else None,
+                                           pitch=pitch,
                                            lead_visible=bool(hud_control.leadVisible))
       stopping = self.sonata_soft_stop.stop_request(stopping)
+      accel = self.sonata_launch.update(accel, CS.out.vEgo, CC.enabled and CC.longActive and not CC.cruiseControl.override,
+                                        actuators.longControlState, CS.out.aEgo, pitch)
     set_speed_in_units = hud_control.setSpeed * (CV.MS_TO_KPH if CS.is_metric else CV.MS_TO_MPH)
 
     can_sends = []
