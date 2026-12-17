@@ -30,6 +30,12 @@ def near_straight(window):
   return max(abs(p.desired) for p in window.points) <= limit
 
 
+def sonata_fixed_baseline(numeric):
+  # runtime_adapter_registry.baseline_values records steer_max, the live torque
+  # triplet, deadzone, two derived limits and then the fixed PID tables.
+  return (numeric[0], numeric[4], *numeric[7:])
+
+
 def unobserved_center_windows(windows, sources, reports, observed):
   # An unrelated turn or replayable straight must not hide the rest of the drive.
   # Separate by segment because raw and replay identities can differ on the same road.
@@ -386,6 +392,18 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
       ),
     }
 
+  def replay_metadata(control, domain):
+    metadata = metadata_for(control, domain)
+    if (control.controller_mode == 'sonata' and domain == 'lateral_acceleration' and metadata['route_scope']
+        and str(getattr(state['cp'], 'carFingerprint', '')) == 'HYUNDAI_SONATA_HYBRID'):
+      # Group by fixed setup. The numerical replay still reads each original
+      # frame's effective torque parameters and PID limits and verifies output.
+      numeric = metadata['baseline_values']
+      if len(numeric) >= 7:
+        metadata['baseline_values'] = sonata_fixed_baseline(numeric)
+        metadata['sonata_live_torque'] = True
+    return metadata
+
   def consume(segment, events):
     if isolate_segments:
       state['context'] = None  # Partial sections cannot inherit metadata across a missing section.
@@ -492,7 +510,7 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
         from openpilot.starpilot.flm.offroad_observed import observed_sources, sonata_center_sources
 
         observed.setdefault(key, []).extend(observed_sources(raw, timeline, metadata_for))
-        if raw and str(state['cp'].carFingerprint) == 'HYUNDAI_SONATA_HYBRID':
+        if raw and str(getattr(state['cp'], 'carFingerprint', '')) == 'HYUNDAI_SONATA_HYBRID':
           center_sources.update(sonata_center_sources(raw, timeline, metadata_for))
         for metadata, window, stamps in baseline_windows(tuple(points), timeline, metadata_for):
           context = hashlib.sha256(repr(metadata).encode()).hexdigest()
@@ -521,7 +539,7 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
             continue
           # Exact original recorded scope/actual native baseline, not a rebound
           # live identity. Old routes without new metadata retain their old key.
-          metadata = metadata_for(control, point.domain)
+          metadata = replay_metadata(control, point.domain)
           comparison = dict(metadata)
           comparison.pop('route_values')
           comparison.pop('route_revision')
@@ -536,7 +554,7 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
           for qualified in runs:
             for duration, destination in ((2_000_000_000, segment_windows), (6_000_000_000, stable_windows)):
               for window in whole_windows(tuple(qualified), duration_ns=duration):
-                if continuous_control_window(window, timeline, metadata_for, context_metadata[context]):
+                if continuous_control_window(window, timeline, replay_metadata, context_metadata[context]):
                   destination.setdefault(context, []).append(window)
                 else:
                   counts['whole_control_window_refusals'] += 1
@@ -813,7 +831,7 @@ def _assess_inputs(route, collected, previous, *, permitted, sources=None, route
     # Without a controller envelope these spans can only describe observed response.
     runs = ()
     center_setup = {}
-    if (str(state['cp'].carFingerprint) == 'HYUNDAI_SONATA_HYBRID' and values[0].domain == 'lateral_acceleration'
+    if (str(getattr(state['cp'], 'carFingerprint', '')) == 'HYUNDAI_SONATA_HYBRID' and values[0].domain == 'lateral_acceleration'
         and not counts.get('invalid_control_metadata')
         and counts.get('omitted_control_metadata') and not quality_stops):
       if not counts.get('original_control_metadata_rows'):

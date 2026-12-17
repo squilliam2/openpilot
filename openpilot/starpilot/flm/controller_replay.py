@@ -87,12 +87,13 @@ def _tree(values, path, value):
 
 def _object(values, prefix, obj, *, ignored=()):
   from openpilot.common.filter_simple import FirstOrderFilter
+  from openpilot.starpilot.lateral.sonata_shaping import ResponsePredictor
 
   for name, value in vars(obj).items():
     if name in ignored:
       continue
     path = prefix + '.' + name
-    if isinstance(value, FirstOrderFilter):
+    if isinstance(value, FirstOrderFilter) or (path == 'policy.predictor' and type(value) is ResponsePredictor):
       _object(values, path, value)
     elif value is None:
       values.append((path + '.none', 1.0))
@@ -184,6 +185,17 @@ def restore_snapshot(controller, vm, snapshot):
   values = dict(snapshot.values)
   # Comparing canonical paths rejects dropped filters, unknown fields, and schema
   # drift before restoring. Container sizes may legitimately change PID curves.
+  policy = None if controller.starpilot_extension is None else controller.starpilot_extension.policy
+  if policy is not None and hasattr(policy, 'predictor'):
+    from openpilot.starpilot.lateral.sonata_shaping import ResponsePredictor, PREDICTOR_MAX_DELAY_FRAMES
+    if type(policy.predictor) is ResponsePredictor:
+      if values.get('policy.predictor.history.length') != PREDICTOR_MAX_DELAY_FRAMES or values.get('policy.predictor.history.kind') != 1:
+        raise ValueError('invalid Sonata predictor history')
+      # The expected-acceleration filter is created on first engagement and cleared on reset.
+      if 'policy.expected_filter.none' in values:
+        policy.expected_filter = None
+      elif policy.expected_filter is None:
+        policy.expected_filter = type(policy.jerk_filter)(0., 1., policy.dt)
   reference = capture_snapshot(controller, vm)
   expected = {key for key, _ in reference.values if not any(piece.isdigit() for piece in key.split('.'))}
   actual = {key for key in values if not any(piece.isdigit() for piece in key.split('.'))}
@@ -503,6 +515,8 @@ def _run(
     controller.torque_params.friction = tune['friction']
     controller.pid.set_limits(tune['pid_pos_limit'], tune['pid_neg_limit'])
   cs = _replay_car_state(inputs, values, _prepared_car_state)
+  if getattr(controller, 'controller_mode', None) == 'sonata' or 'sonata_reported_torque' in values:
+    controller.reported_steering_torque = values.get('sonata_reported_torque')
   for name in _VM_FIELDS:
     setattr(vm, name, values['vm.' + name])
   params = SimpleNamespace(angleOffsetDeg=values['angleOffsetDeg'], roll=values['roll'])

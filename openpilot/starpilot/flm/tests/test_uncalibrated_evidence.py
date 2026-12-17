@@ -8,10 +8,10 @@ from openpilot.starpilot.flm.offroad_evidence import RoutePoint
 from openpilot.starpilot.flm.offroad_route import RouteReceipt
 
 
-def collect(calibration_by_segment, samples=(600, 600), *, service='liveCalibration', valid=True):
+def collect(calibration_by_segment, samples=(600, 600), *, service='liveCalibration', valid=True, live_baseline=None):
   route = {'routeId': 'calibration-fixture'}
   receipt = RouteReceipt(route['routeId'], 'd' * 64, (), 'a' * 64, 1, 2, 3, ())
-  cp = structs.CarParams.new_message().as_reader()
+  cp = structs.CarParams.new_message(carFingerprint='HYUNDAI_SONATA_HYBRID' if live_baseline else '').as_reader()
   lateral = SimpleNamespace(lateralControlState=SimpleNamespace(which=lambda: 'torqueState'))
   metadata = SimpleNamespace(learningEvidence=SimpleNamespace(version=1))
 
@@ -22,7 +22,8 @@ def collect(calibration_by_segment, samples=(600, 600), *, service='liveCalibrat
     return SimpleNamespace(
       control_ns=row.logMonoTime, state_ns=row.logMonoTime, source_receipt_ns=row.logMonoTime,
       controller_mode='sonata', controller_revision='fixture', baseline_revision='fixture',
-      baseline_values=(), vehicle_model_anchor=(), enabled=True, active=True, valid=True,
+      baseline_values=live_baseline(row.logMonoTime) if live_baseline else (), vehicle_model_anchor=(),
+      route_configuration_scope='a' * 64 if live_baseline else '', enabled=True, active=True, valid=True,
       manual=False, override=False, fault=False, saturated=False, limited=False, native_required=False,
     )
 
@@ -97,3 +98,18 @@ def test_only_calibrated_part_of_a_drive_is_used_and_windows_never_span_the_gap(
     gap_start, gap_end = 11_000_000_000 + 2_000_000_000, 11_000_000_000 + 3_000_000_000
     assert not any(gap_start <= stamp < gap_end for stamp in stamps)
     assert stamps[-1] < gap_start or stamps[0] >= gap_end
+
+
+def test_sonata_live_factor_changes_preserve_windows_but_pid_changes_split_them():
+  def baseline(stamp):
+    factor = 2.7 + stamp / 1e12
+    return (1., factor, 0., .1, 0., -factor, factor, 1.2)
+
+  def changed(stamp):
+    return (*baseline(stamp)[:-1], 1.2 if stamp < 2_000_000_000 else 1.5)
+
+  steady = windows(collect(('calibrated',), samples=(600,), live_baseline=baseline))
+  split = windows(collect(('calibrated',), samples=(600,), live_baseline=changed))
+  assert steady and split
+  assert any(w.points[0].mono_ns < 2_000_000_000 <= w.points[-1].mono_ns for w in steady)
+  assert all(w.points[0].mono_ns >= 2_000_000_000 for w in split)

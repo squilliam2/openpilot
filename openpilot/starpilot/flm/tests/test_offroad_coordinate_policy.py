@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from openpilot.common.params import Params
+from openpilot.starpilot.flm.fast_tune import NORMAL
 from openpilot.starpilot.flm.canonical_surface_adapter import NAMES
 from openpilot.starpilot.flm.offroad_runtime import RouteEffects
 from openpilot.starpilot.flm.offroad_store import KEY, MAX_BYTES, RouteStorage, startup_row
@@ -557,6 +558,7 @@ class TestAllThirtyCoordinateProposals(unittest.TestCase):
   def observations(bucket, speed, side='left', severity=1.0):
     return [(str(index), {'bucket': bucket, 'direction': side, 'severity': severity, 'speed_mps': speed}) for index in range(3)]
 
+  @patch('openpilot.starpilot.flm.offroad_coordinate_policy.tune_rate', new=lambda: NORMAL)
   def test_all_thirty_have_symptom_bound_candidates_that_store_load_and_change_their_actual_hook(self):
     from openpilot.starpilot.flm.offroad_coordinate_policy import coordinate_candidates
     from openpilot.starpilot.flm.offroad_surface import route_bounds
@@ -618,6 +620,7 @@ class TestAllThirtyCoordinateProposals(unittest.TestCase):
               differences.append(any(abs(a - b) > 1e-12 for a, b in zip(*output, strict=True)))
         self.assertTrue(any(differences), 'The proposed knob must affect its actual existing selected hook')
 
+  @patch('openpilot.starpilot.flm.offroad_coordinate_policy.tune_rate', new=lambda: NORMAL)
   def test_missing_conflicting_or_unsupported_evidence_cannot_generate_changes(self):
     from openpilot.starpilot.flm.offroad_coordinate_policy import coordinate_candidates
 
@@ -798,6 +801,7 @@ class TestShortTurnProposalCoverage(unittest.TestCase):
 
 
 class TestRecordedProposalScoreUnits(unittest.TestCase):
+  @patch('openpilot.starpilot.flm.offroad_coordinate_policy.tune_rate', new=lambda: NORMAL)
   def test_real_classifier_score_keeps_measurement_units_and_uses_dimensionless_strength(self):
     from openpilot.starpilot.flm.offroad_stable_policy import FLMSample, classify_current_stable
     from openpilot.starpilot.flm.offroad_coordinate_policy import recorded_observation, coordinate_candidates
@@ -891,6 +895,21 @@ class TestComparableNextDriveOutcomes(unittest.TestCase):
     self.assertTrue(all(r['improved'] for r in result['comparisons'][0]['independent']))
     self.assertEqual((original, assessment.stable_groups), frozen, 'Original source/model contexts must never be rewritten')
     self.assertFalse(result['causal_road_benefit_proven'])
+
+  def test_pending_sonata_trial_compares_full_legacy_baseline_with_current_fixed_fields(self):
+    owner = replace(scope(), controller_mode='sonata')
+    original, assessment = self.documents()
+    before = original['original_metadata']
+    after = assessment.stable_groups[0]['original_metadata']
+    for metadata in (before, after):
+      metadata.update(controller_mode='sonata', route_scope=owner.key())
+    original['assessment']['current_scope'] = owner.document()
+    before['baseline_values'] = [1., 2.7, 0., .1, .05, -2.7, 2.7, 1.2]
+    after.update(sonata_live_torque=True, baseline_values=(1., .05, 1.2))
+    self.assertEqual(assess_next_drive(original, assessment, owner)['outcome'], 'accepted_after_drive')
+    self.assertEqual(len(before['baseline_values']), 8)
+    after['baseline_values'] = (1., .05, 1.5)
+    self.assertEqual(assess_next_drive(original, assessment, owner)['comparisons'], [])
 
   def test_started_trial_with_captured_missing_turn_shape_waits_for_evidence(self):
     from openpilot.starpilot.flm.offroad_worker import assess_next_drive

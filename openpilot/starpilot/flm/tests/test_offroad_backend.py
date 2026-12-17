@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from openpilot.common.params import Params
+from openpilot.starpilot.flm.fast_tune import NORMAL
 from openpilot.starpilot.flm.canonical_surface_adapter import NAMES, CanonicalSurfaceEffects
 from openpilot.starpilot.flm.fullrate_collector import ControlEvidence
 from openpilot.starpilot.flm.offroad_cache import AssessmentCache, directory_for_params
@@ -2165,6 +2166,7 @@ class TestOffroadTrackingPolicy(unittest.TestCase):
       windows.append(RouteWindow(window_identity(frozen_points), frozen_points))
     return tuple(windows)
 
+  @patch('openpilot.starpilot.flm.fast_tune.rate', new=lambda: NORMAL)
   def test_repeatable_tracking_error_produces_bounded_recommendation(self):
     from openpilot.starpilot.flm.offroad_tracking import estimate, suggest
 

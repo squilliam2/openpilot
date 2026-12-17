@@ -14,7 +14,7 @@ from opendbc.car.toyota.values import CAR as TOYOTA
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
 from openpilot.starpilot.longitudinal.cruise_ceiling import CruiseCeiling, CurveCeiling
 from openpilot.starpilot.longitudinal.encouragement import (BOOST_RATE, DEFAULT_TUNE, Encouragement, MAX_BOOST,
-                                                           MIN_HESITATION_GAP, MIN_STEADY_HESITATION_GAP, SOURCES,
+                                                           MIN_STEADY_HESITATION_GAP, SOURCES,
                                                            SONATA_HYBRID_TUNE, STEADY_TAPER_RANGE,
                                                            NudgePreferences, SETTLE_SECONDS, converge_tune, lead_recovery_speed)
 from openpilot.starpilot.longitudinal.tests.test_conditional_handoff import Frame, NOW
@@ -916,9 +916,9 @@ def hold_speed(params, start_gap, *, seconds=60., interruptions=False, model_acc
     sm['carState'].vEgo, sm['carState'].aEgo = speed, accel
     sm['modelV2'].velocity.x = [speed] * 33
     sm['modelV2'].orientationRate.z = [yaw_rate] * 33
-    args = dict(now_ns=now, drive_id=1, dt=.05, target_speed=set_speed, model_accel=model_accel, mpc_accel=.8,
-                cruise_accel=.8, lateral_accel=yaw_rate * speed, blocked=interruptions and tick % 120 == 119,
-                converge=True, uncapped=True)
+    args = {'now_ns': now, 'drive_id': 1, 'dt': .05, 'target_speed': set_speed, 'model_accel': model_accel, 'mpc_accel': .8,
+                'cruise_accel': .8, 'lateral_accel': yaw_rate * speed, 'blocked': interruptions and tick % 120 == 119,
+                'converge': True, 'uncapped': True}
     if change is not None:
       change(tick, sm, args)
     plan = owner.update(sm, params, **args)
@@ -951,8 +951,13 @@ def test_sonata_holds_closer_to_the_set_speed_without_overshoot(start_gap, inter
   yaw = lateral / set_speed
   other = hold_speed(cp(), start_gap, interruptions=interruptions, set_speed=set_speed, yaw_rate=yaw)
   tuned = hold_speed(sonata(), start_gap, interruptions=interruptions, set_speed=set_speed, yaw_rate=yaw)
-  mean = lambda rows: sum(row[0] for row in rows) / len(rows)
-  late = lambda rows: sum(row[0] for row in rows[-400:]) / 400
+
+  def mean(rows):
+    return sum(row[0] for row in rows) / len(rows)
+
+  def late(rows):
+    return sum(row[0] for row in rows[-400:]) / 400
+
   # brief interruptions (one cycle every 6 s, as the logs show) cost every other car 1.4 mph; the Sonata about 0.7
   assert mean(tuned) < mean(other) - (.2 if interruptions else .03)
   assert late(tuned) < .45  # within 1 mph of the set speed
@@ -969,7 +974,7 @@ def test_sonata_holds_closer_to_the_set_speed_without_overshoot(start_gap, inter
     assert all(abs(b[1] - a[1]) <= SONATA_HYBRID_TUNE.rate * .05 + 1e-9 for a, b in zip(tuned, tuned[1:], strict=False) if b[1] > a[1])
 
 
-# tight curve, sharp curve, the edge of the turning limit, and a forecast slowdown ahead: stock behaviour exactly
+# tight curve, sharp curve, the edge of the turning limit, and a forecast slowdown ahead: stock behavior exactly
 @pytest.mark.parametrize('set_speed', [8., 14.75, 26.8, 40.2])
 @pytest.mark.parametrize('road', ['tight', 'sharp', 'limit', 'turn', 'slowing'])
 @pytest.mark.parametrize('start_gap', [.6, 1.3, 2.5])

@@ -687,6 +687,10 @@ class GlobalRuntime:
         ('model_source_ns.high', float(int(model_source_ns) >> 32)),
         ('model_source_ns.low', float(int(model_source_ns) & 0xFFFFFFFF)),
       )
+      if self.descriptor.controller_mode == 'sonata':
+        torque = getattr(self.controller, 'reported_steering_torque', None)
+        if torque is not None and math.isfinite(torque) and abs(torque) <= 1.:
+          self.replay_inputs += (('sonata_reported_torque', float(torque)),)
       # Original receipt metadata only. No controller update, model, new native
       # permission or full checkpoint is produced here.
       provenance = getattr(self.controller, 'native_learning_provenance', ())

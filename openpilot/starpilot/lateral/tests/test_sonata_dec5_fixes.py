@@ -12,6 +12,7 @@ as with StarPilot, except for driver-confirmed left turns following the December
 """
 import ast
 from pathlib import Path
+import math
 from types import SimpleNamespace
 
 import pytest
@@ -262,3 +263,46 @@ def test_steering_unavailable_chimes_only_when_the_driver_is_not_already_steerin
   assert alert.alert_text_1 == "Steering Assist Temporarily Unavailable"
   assert alert.visual_alert == VisualAlert.steerRequired  # the banner always shows
   assert (alert.audible_alert == AudibleAlert.prompt) == chimes
+
+
+def test_sonata_recorded_predictor_replays_the_actual_command_and_center_trial():
+  from openpilot.starpilot.flm.controller_replay import _run, restore_snapshot, snapshot_from_values
+  from openpilot.starpilot.flm.global_runtime import GlobalRuntime
+  from openpilot.starpilot.flm.native_refinement_wire import valid_inputs
+  from openpilot.starpilot.flm.offroad_surface import replay_source, ROUTE_NAMES
+  from openpilot.starpilot.flm.torque_adapter import Objective
+
+  cp = interfaces[CAR.HYUNDAI_SONATA_HYBRID].get_non_essential_params(CAR.HYUNDAI_SONATA_HYBRID)
+  ci = interfaces[CAR.HYUNDAI_SONATA_HYBRID](cp)
+  live, vm = controller()
+  runtime = GlobalRuntime(cp.as_reader(), ci, live)
+  runtime.identity = 'c' * 64
+  runtime.eligible = True
+  replay, replay_vm = controller()
+  probe, probe_vm = controller()
+  objective = Objective('feedforward', 'high', 'steady')
+  params = SimpleNamespace(angleOffsetDeg=0., roll=0.)
+  cs = structs.CarState.new_message(vEgo=15.)
+  change = dict.fromkeys(ROUTE_NAMES, 0.)
+  change['friction_threshold_fast'] = -.005
+  different = checkpoints = 0
+  for tick in range(151):
+    runtime.now_ns = 1_000_000_000 + tick * 10_000_000
+    live.reported_steering_torque = None if tick == 91 else .02 * math.sin(tick * .04)
+    curve = .00027 * math.sin(tick * .05)
+    runtime.begin_frame(cs, vm, params, active=True, safety_limited=False, desired_curvature=curve, curvature_limited=False,
+                        lat_delay=.3, raw_model_curvature=curve, model_source_ns=runtime.now_ns)
+    assert runtime.replay_inputs and valid_inputs(runtime.replay_inputs), runtime.reason
+    if runtime.snapshot:
+      snapshot = snapshot_from_values(runtime.snapshot)
+      restore_snapshot(replay, replay_vm, snapshot)
+      restore_snapshot(probe, probe_vm, snapshot)
+      checkpoints += 1
+    expected = live.update(True, cs, vm, params, False, curve, False, .3)[0]
+    actual, _ = _run(replay, replay_vm, runtime.replay_inputs, objective, (0., 0.))
+    assert actual == expected
+    trial = replay_source(change, runtime.baseline_revision, controller_mode='sonata')
+    candidate, _ = _run(probe, probe_vm, runtime.replay_inputs, objective, (0., 0.), effect_trial=trial)
+    different += candidate != actual
+    runtime.last_capture_frame = runtime.frame_sequence
+  assert checkpoints == 4 and different > 0

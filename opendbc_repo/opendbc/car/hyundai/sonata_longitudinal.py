@@ -150,7 +150,9 @@ class SonataLaunch:
       self.stalled = 0.0
       self.stall_extra = max(0.0, self.stall_extra - LAUNCH_RISE * DT_CTRL)
     ceiling = max(table, min(table + self.stall_extra, LAUNCH_STALL_ACCEL))
-    self.output = min(accel, ceiling, max(self.output, LAUNCH_STEP) + LAUNCH_RISE * DT_CTRL)
+    # The initial allowance is one-shot. Reapplying it after the lash ramp creates a second surge.
+    initial = self.output if self.output > 0.0 else LAUNCH_STEP
+    self.output = min(accel, ceiling, initial + LAUNCH_RISE * DT_CTRL)
     return self.output
 
 

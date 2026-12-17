@@ -18,7 +18,7 @@ from openpilot.starpilot.flm.offroad_surface import ROUTE_NAMES as NAMES
 from openpilot.starpilot.flm.learned_lifecycle import decode
 from openpilot.starpilot.flm.offroad_cache import AssessmentCache, MAX_CHECKPOINTS, trial_origin, trial_document
 from openpilot.starpilot.flm.offroad_checks import qualify
-from openpilot.starpilot.flm.offroad_processor import analyze_latest, CompletedAssessment
+from openpilot.starpilot.flm.offroad_processor import analyze_latest, CompletedAssessment, sonata_fixed_baseline
 from openpilot.starpilot.flm.offroad_route import latest_route, logger_marker, route_inventory, source_revisions, RouteInputError, LOCAL_ID
 from openpilot.starpilot.flm.offroad_runtime import current_configuration as _current_configuration, VehicleIdentityUnavailable
 from openpilot.starpilot.flm.offroad_store import RouteScope, RouteStorage, KEY, MAX_BYTES, MAX_ROUTE_STEP, NAMESPACE
@@ -301,12 +301,18 @@ def assess_next_drive(trial, assessment, scope, *, trial_started=True, recorded_
   stable = trial['before']['training'].get('kind') == 'uncommanded_residual_v1'
   for group in assessment.stable_groups if stable else assessment.groups:
     metadata = group['original_metadata']
+    # Older pending Sonata trials stored the full torque tuple. Compare only
+    # within the same recorded scope and keep the original trial receipt intact.
+    prior_baseline = before['baseline_values']
+    if (metadata.get('sonata_live_torque') and not before.get('sonata_live_torque')
+        and scope.controller_mode == 'sonata' and before['route_scope'] == scope.key()
+        and before['baseline_revision'] == metadata['baseline_revision'] and len(prior_baseline) >= 7):
+      prior_baseline = sonata_fixed_baseline(prior_baseline)
     if (
       metadata['route_scope'] != scope.key()
       or _recorded_values(metadata) != trial['values']
-      # Live vehicle-model estimates are evidence, not fixed vehicle identity.
-      or _digest([metadata[key] for key in ('cp_sha256', 'controller_mode', 'domain', 'baseline_values')])
-      != _digest([before[key] for key in ('cp_sha256', 'controller_mode', 'domain', 'baseline_values')])
+      or any(metadata[key] != before[key] for key in ('cp_sha256', 'controller_mode', 'domain'))
+      or _digest(metadata['baseline_values']) != _digest(prior_baseline)
     ):
       continue
     anchors = (before['vehicle_model_anchor'], metadata['vehicle_model_anchor'])

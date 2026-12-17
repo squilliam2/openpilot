@@ -833,6 +833,10 @@ class Controls:
     actuators.curvature = self.desired_curvature
     if cycle_timing is not None:
       cycle_timing.mark()
+    if getattr(self, 'sonata_controller', False):
+      stamp = self.sm.logMonoTime['carOutput']
+      output_is_current = self.sm.valid['carOutput'] and self.sm.alive['carOutput'] and 0 <= lane_policy_now_ns - stamp <= 50_000_000 and stamp > 0
+      self.LaC.reported_steering_torque = self.sm['carOutput'].actuatorsOutput.torque if output_is_current else None
     automatic = getattr(self, 'global_learning', None)
     if automatic is not None:
       try:
@@ -875,10 +879,6 @@ class Controls:
     if cycle_timing is not None:
       cycle_timing.mark()
     self.LaC.turn_assist_maneuver = turn_admitted and direction * self.desired_curvature > 0.0
-    if getattr(self, 'sonata_controller', False):
-      stamp = self.sm.logMonoTime['carOutput']
-      output_is_current = self.sm.valid['carOutput'] and self.sm.alive['carOutput'] and 0 <= lane_policy_now_ns - stamp <= 50_000_000 and stamp > 0
-      self.LaC.reported_steering_torque = self.sm['carOutput'].actuatorsOutput.torque if output_is_current else None
     steer, lateral_output, lac_log = self.LaC.update(
       CC.latActive, CS, self.VM, lp, self.steer_limited_by_safety, self.desired_curvature, curvature_limited, lat_delay
     )

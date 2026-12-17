@@ -13,7 +13,7 @@ def sonata_center_sources(windows, timeline, metadata_for):
   span, including both ends. A limited tick must agree with the recorded setup
   but cannot establish coverage or bridge a gap in unrestricted observations.
   """
-  from openpilot.starpilot.flm.offroad_processor import _control_source_current, near_straight
+  from openpilot.starpilot.flm.offroad_processor import _control_source_current, near_straight, sonata_fixed_baseline
 
   times = tuple(stamp for stamp, _ in timeline)
   result = {}
@@ -38,7 +38,7 @@ def sonata_center_sources(windows, timeline, metadata_for):
         break
       # Same immutable torque fields as original_context_receipts. The live factor,
       # offset, friction and derived PID limits are not fixed controller settings.
-      metadata['baseline_values'] = (numeric[0], numeric[4], *numeric[7:])
+      metadata['baseline_values'] = sonata_fixed_baseline(numeric)
       if setup is not None and setup != metadata:
         break
       setup = metadata

@@ -65,7 +65,7 @@ class LightStopAtSignTests(unittest.TestCase):
       self.assertTrue(owner.step(replace(sign(step_tick), sign=False, vision_distance_m=None, vision_source_ns=0), TUNE).forcing)
 
   def test_pending_sign_is_not_handed_to_the_model(self):
-    # Upstream 3d45f7247f leaves a light stop's last metres to the model in Experimental Mode with no offset.
+    # Upstream 3d45f7247f leaves a light stop's last meters to the model in Experimental Mode with no offset.
     # A STOP sign awaiting its second sample is not that case: the model's cue has gone, so the stop must stay.
     def run(follow, pending):
       owner, plans = EnhancedStop(), []
@@ -75,7 +75,7 @@ class LightStopAtSignTests(unittest.TestCase):
     kept, plain = run(True, True), run(False, True)
     self.assertEqual(kept, plain)
     self.assertTrue(kept[-1].should_stop and kept[-1].forcing)
-    handed = run(True, False)[-1]  # upstream's behaviour without a pending sign is unchanged
+    handed = run(True, False)[-1]  # upstream's behavior without a pending sign is unchanged
     self.assertTrue(handed.forcing)
     self.assertFalse(handed.should_stop)
     self.assertIsNone(handed.obstacle_m)

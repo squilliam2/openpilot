@@ -1313,7 +1313,44 @@ Tyres: stiffness, steer ratio (learned 13.9-14.1 against a nominal 15.26), frict
 live per car and persist, so the CrossClimate 2s are already in the learned values. No steering change is supported
 by the data.
 
-### Lane wander: it is the driving model, not the steering controller
+### Lane wander and the published steering request
+
+**Follow-up on December 17, 2026.** Across 59 intact segments of routes 26-29, 32 non-overlapping
+20-second stretches qualified for a near-straight check (mean speeds 17.8-43.3 mph). The model request
+and controller target both stayed within 0.34 m/s^2, steering was active, and the driver did not brake,
+signal or override. After detrending and Hann windowing, the pooled RMS amplitudes were as follows.
+
+| Band | Published request | Controller target | Calibrated yaw rate times speed |
+|---|---:|---:|---:|
+| 0.10-0.20 Hz | 0.0731 m/s^2 | 0.0730 m/s^2 | 0.0630 m/s^2 |
+| 0.30-0.50 Hz | 0.0169 m/s^2 | 0.0169 m/s^2 | 0.0248 m/s^2 |
+
+The slow component was already present at `modelV2.action.desiredCurvature`. The faster response exceeded
+the request in 26 of 32 stretches. A model can react to vehicle movement and road geometry, and yaw measures
+turning motion. These signals alone cannot identify the cause or establish a lane departure.
+
+The simulated nearest-speed friction threshold step of -2.4 percentage points reduced mean slow displacement
+from 92.33 to 92.12 mm with simplified lane feedback across four vehicle models. Fixed-request simulations
+underestimated the faster response by 35-40%. The evidence supports little benefit from that particular step.
+The relative contributions of the steering controller, model, lighting and road remain uncertain.
+
+The driver highlighted segments 27/8-11, 28/2-7 and 29/8-9. In the ten qualifying 20-second stretches
+there, the yaw/request ratios were 0.87 for slow sway and 1.37 for faster wobble. In the other 22 they
+were 0.86 and 1.53. A separate 10-second check in the examples gave 0.80 and 1.06, so the faster ratio
+is sensitive to window length. Across five GPS-matched, same-direction 10-second stretches on routes
+23 and 27 with mean speeds within 5 mph, the slow request increased on three passes and decreased on two.
+
+Replaying the 43 overlapping Auto Tune detections (25 within the examples) with the same nearest-speed
+step gave 68.18 to 67.96 mm for slow sway and 11.159 to 11.162 mm for faster wobble. All four drives
+had incomplete final segments. These are offline diagnostics. Changing the six saved turn settings from
+route 28 to route 29 on identical inputs across the 32 longer stretches changed simulated slow sway by
+-0.16 mm and faster wobble by +0.08 mm. The saved center adjustments matched across all four routes.
+
+Auto Tune now records the Sonata predictor state for replay. A pooled wander trial requires agreeing drives
+and controller and encoder checks on separate training and held-out straights. A detection alone does not
+establish that a tuning change will help. The earlier findings below describe the previous build.
+
+#### Earlier comparison across builds
 - The car follows the model's steering request equally well on both builds (gain 0.8-1.2), and nothing between the
   model and the controller alters the request. Replaying each controller on the other's drives reproduces the
   logged torque (r = 0.97-0.99).

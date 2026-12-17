@@ -263,7 +263,8 @@ class Encouragement:
       self.clear_seconds = 0.
       return model_accel, steady_road
     self.clear_seconds += dt
-    settle = LARGE_STEADY_SETTLE_SECONDS if (steady_road or recovery_road) and speed_gap >= LARGE_STEADY_SPEED_GAP else (tune.settle if steady_road else SETTLE_SECONDS)
+    large_gap = (steady_road or recovery_road) and speed_gap >= LARGE_STEADY_SPEED_GAP
+    settle = LARGE_STEADY_SETTLE_SECONDS if large_gap else (tune.settle if steady_road else SETTLE_SECONDS)
     if (self.clear_seconds > settle and car.aEgo < RECOVERY_ACCEL + extra_accel and
         (not steady_road or speed_gap >= tune.steady_gap)):
       self.boost += ((tune.rate if steady_road else BOOST_RATE) + FAST_RECOVERY_EXTRA_RATE * recovery_scale) * dt
