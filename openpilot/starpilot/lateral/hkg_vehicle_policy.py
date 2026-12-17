@@ -74,6 +74,7 @@ class HKGVehicleTorquePolicy(HKGShapedTorquePolicy):
     self.FACTOR_MULT = PROFILES[self.profile][1]
     self.canfd = bool(cp.flags & HyundaiFlags.CANFD)
     self.ioniq_5_hda2 = self.profile == 'ioniq_5' and bool(cp.flags & HyundaiFlags.CANFD_LKA_STEER_MSG)
+    self.ioniq_5_low_speed_feedback = False
     self.ev6_hda2 = self.profile == 'kia_ev6' and bool(cp.flags & HyundaiFlags.CANFD_LKA_STEER_MSG)
     ev6_hda1 = self.profile == 'kia_ev6' and not self.ev6_hda2 and bool(cp.flags & HyundaiFlags.CANFD_CAMERA_SCC)
     self.ev6_hda1_path = FirstOrderFilter(0., .45, parent.dt, initialized=False) if ev6_hda1 else None
@@ -101,6 +102,10 @@ class HKGVehicleTorquePolicy(HKGShapedTorquePolicy):
     self.requested_curvature = curvature
     self.future_lateral_accel = curvature * cs.vEgo ** 2
     self.steering_pressed = bool(cs.steeringPressed)
+    self.ioniq_5_low_speed_feedback = (
+      self.ioniq_5_hda2 and active and 2.5 < cs.vEgo < 12. and not (curvature_limited or self.steering_pressed or
+                                                               self.previous_pressed or cs.leftBlinker or cs.rightBlinker)
+    )
     if self.ioniq_5_hda1_ff is not None:
       if not active or self.steering_pressed or self.previous_pressed or cs.vEgo <= 12.0:
         self.ioniq_5_hda1_ff.initialized = False
@@ -238,7 +243,9 @@ class HKGVehicleTorquePolicy(HKGShapedTorquePolicy):
         demand = max(abs(setpoint), abs(self.future_lateral_accel))
         arc_weight = np.interp(demand, (.85, 1.65), (1., 0.))
         corrections = np.interp(abs(setpoint - measurement), (.08, .35), (0., 1.))
-        friction_scale *= 1.0 - .55 * speed_weight * arc_weight * corrections
+        shallow = np.interp(demand, (.40, 1.15), (1., 0.))
+        shallow_damping = np.interp(speed, (18., 22.), (.68, .90))
+        friction_scale *= 1.0 - speed_weight * max(.55 * arc_weight * corrections, shallow_damping * shallow)
       return threshold, friction_scale
     if self.profile == 'kona_non_scc':
       return shaping.get_kona_non_scc_friction_threshold(speed, setpoint, jerk), 1
@@ -247,6 +254,11 @@ class HKGVehicleTorquePolicy(HKGShapedTorquePolicy):
     return (base, 1.0)
 
   def pid_error_context(self, error, setpoint, speed):
+    if self.ioniq_5_low_speed_feedback:
+      speed_weight = np.interp(speed, (2.5, 5., 9.5, 12.), (0., 1., 1., 0.))
+      demand = max(abs(setpoint), abs(self.future_lateral_accel))
+      straight_weight = np.interp(demand, (.18, .45), (1., 0.))
+      return error * (1. - .55 * speed_weight * straight_weight)
     if self.ev6_hda1_weight:
       return error * (1. - .42 * self.ev6_hda1_weight)
     if self.profile == 'tucson_4th_gen' and not (self.steering_pressed or self.previous_pressed):
