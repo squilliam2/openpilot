@@ -9,11 +9,14 @@ from urllib.parse import unquote
 from openpilot.starpilot.galaxy.http_server import static_asset
 
 
+def _identity(info):
+  return info.st_ino, info.st_mtime_ns, info.st_size, info.st_ctime_ns
+
+
 def _revision(files):
-  # Compute once at server creation. A same-size update can share an inode
-  # and filesystem timestamp with the previous build.
+  # Recompute once per server instance even when an update reuses file metadata.
   digest = hashlib.sha256()
-  for relative, path in files:
+  for relative, path, _identity in files:
     digest.update(relative.encode() + b'\0')
     digest.update(hashlib.sha256(Path(path).read_bytes()).digest())
   return digest.hexdigest()[:24]
@@ -25,7 +28,8 @@ class WebAssets:
     files = []
     for path in sorted(self.root.rglob('*')):
       if path.is_file() and path.resolve().is_relative_to(self.root):
-        files.append((path.relative_to(self.root).as_posix(), str(path)))
+        files.append((path.relative_to(self.root).as_posix(), str(path), _identity(path.stat())))
+    self.identities = {relative: identity for relative, _, identity in files}
     self.prefix = '/_assets/' + _revision(tuple(files)) + '/'
 
   def serve(self, handler, path):
@@ -48,9 +52,16 @@ class WebAssets:
       info = target.stat()
       if not stat.S_ISREG(info.st_mode):
         raise FileNotFoundError
-      body, packed, content_type, plain_etag, packed_etag = static_asset(str(target), (info.st_ino, info.st_mtime_ns, info.st_size), self.prefix)
-      if target == self.root / 'index.html' and versioned:
+      if versioned and target == self.root / 'index.html':
         raise FileNotFoundError
+      identity = _identity(info)
+      if versioned and self.identities.get(unquote(relative)) != identity:
+        handler.json(404, {'error': 'Galaxy was updated. Refresh this page.'})
+        return
+      body, packed, content_type, plain_etag, packed_etag = static_asset(str(target), identity[:3], self.prefix)
+      if versioned and _identity(target.stat()) != identity:
+        handler.json(404, {'error': 'Galaxy was updated. Refresh this page.'})
+        return
       if path == '/':
         # Companion manifest downloads /index.html verbatim. Only browser navigation is rewritten.
         # Manifest and worker URLs stay stable so installed apps and push keep their identity.
@@ -69,4 +80,6 @@ class WebAssets:
     if compressed:
       headers['Content-Encoding'] = 'gzip'
     unchanged = handler.headers.get('If-None-Match') == etag
-    handler.respond(304 if unchanged else 200, b'' if unchanged else payload, content_type, asset_headers=headers)
+    cache_control = 'private, max-age=31536000, immutable' if versioned else None
+    handler.respond(304 if unchanged else 200, b'' if unchanged else payload, content_type,
+                    asset_headers=headers, cache_control=cache_control)

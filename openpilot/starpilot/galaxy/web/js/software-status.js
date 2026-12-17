@@ -1,3 +1,4 @@
+import { abortable } from "./polling.js"
 import { WikiHelp } from './wiki-help.js'
 import { SystemMaintenance } from "./system-maintenance.js"
 import { DriveStatePanel } from "./drive-state.js"
@@ -92,6 +93,7 @@ export class SoftwareStatusFeed {
                 later = (fn, ms) => setTimeout(fn, ms), cancelTimer = (id) => clearTimeout(id) }) {
     Object.assign(this, { includeHistory, publish, unauthorized, restarting, preparing, cancelPreparation, fetcher, later, cancelTimer })
     this.active = false
+    this.visible = true
     this.generation = 0
     this.controller = null
     this.timeout = null
@@ -119,13 +121,17 @@ export class SoftwareStatusFeed {
     notice: this.notice, error: this.error, refreshingStatus: this.updateStatusMisses > 0,
     submittingAction: this.mutating ? this.submittingAction : null }) }
 
-  stop() {
-    this.active = false
+  cancelRequest() {
     this.generation++
     this.controller?.abort()
     if (this.timeout !== null) this.cancelTimer(this.timeout)
     if (this.pollTimer !== null) this.cancelTimer(this.pollTimer)
     this.controller = this.timeout = this.pollTimer = null
+  }
+
+  stop() {
+    this.active = false
+    this.cancelRequest()
     this.data = this.installBaseline = this.uncertainAction = this.actionPriorRequestId = null
     this.attempted = false
     this.busy = this.mutating = this.blocked = this.connectionLost = this.uncertain = false
@@ -138,13 +144,27 @@ export class SoftwareStatusFeed {
 
   start() { this.stop(); this.active = true; return this.load() }
 
+  setVisible(visible) {
+    if (this.visible === visible) return
+    this.visible = visible
+    if (!this.active || this.mutating) return
+    if (visible) {
+      this.blocked = true
+      this.updateStatusMisses = Math.max(1, this.updateStatusMisses)
+      this.load()
+      return
+    }
+    this.cancelRequest()
+    this.busy = false
+  }
+
   needsRapidPoll() {
     return this.uncertain || !!this.installBaseline || this.data?.operations?.parked === false ||
       this.data?.operations?.request?.state === "pending" || UPDATER_ACTIVE.has(this.data?.updater?.state)
   }
 
   schedulePoll(delay = null) {
-    if (!this.active || this.pollTimer !== null || this.controller) return
+    if (!this.active || !this.visible || this.pollTimer !== null || this.controller) return
     const generation = this.generation
     this.pollTimer = this.later(() => {
       this.pollTimer = null
@@ -166,12 +186,9 @@ export class SoftwareStatusFeed {
   }
 
   async run(body = null) {
-    if (!this.active || this.mutating) return null
-    const generation = ++this.generation
-    this.controller?.abort()
-    if (this.timeout !== null) this.cancelTimer(this.timeout)
-    if (this.pollTimer !== null) this.cancelTimer(this.pollTimer)
-    this.pollTimer = null
+    if (!this.active || !this.visible || this.mutating) return null
+    this.cancelRequest()
+    const generation = this.generation
     const controller = new AbortController()
     this.controller = controller
     this.busy = body !== null || this.data === null
@@ -189,21 +206,21 @@ export class SoftwareStatusFeed {
       this.blocked = true
       this.connectionLost = true
       if (body !== null) { this.uncertain = true; this.uncertainAction = body }
-      if (body !== null) this.error = "The request timed out. Its result is unknown; wait for a fresh status before trying another action."
-      else if (!this.deferUpdateStatus()) this.error = "Software status timed out. Refresh to try again."
-      this.emit(this.data ? "ready" : "unavailable")
-      this.schedulePoll(this.retryDelay())
-    }, 5000)
+      if (body === null) this.updateStatusMisses++
+      this.error = ""
+      this.emit(this.data ? "ready" : "loading")
+      this.schedulePoll(this.retryDelay() ?? 2000)
+    }, body === null ? 5000 : 12000)
     let reachedServer = false
     try {
-      const response = await this.fetcher(body === null ? "./api/software/status" + (this.includeHistory ? "" : "?history=0") : "./api/software/action", {
+      const response = await abortable(controller.signal, () => this.fetcher(body === null ? "./api/software/status" + (this.includeHistory ? "" : "?history=0") : "./api/software/action", {
         credentials: "same-origin", cache: "no-store", signal: controller.signal,
         ...(body === null ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
-      })
+      }))
       if (!this.active || generation !== this.generation || controller.signal.aborted) return null
       reachedServer = true
       this.connectionLost = false
-      const payload = typeof response.json === "function" ? await response.json().catch(() => null) : null
+      const payload = typeof response.json === "function" ? await abortable(controller.signal, () => response.json().catch(() => null)) : null
       if (!this.active || generation !== this.generation || controller.signal.aborted) return null
       if (response.status === 401 || response.status === 503 &&
           ["access_unavailable", "setup_required"].includes(payload?.code)) {
@@ -401,13 +418,21 @@ export const SoftwarePage = {
   },
   async mounted() {
     if (this.mode !== "local") return
+    this.onVisibilityChange = () => this.feed.setVisible(!document.hidden)
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", this.onVisibilityChange)
+      this.onVisibilityChange()
+    }
     try {
       await this.feed.start()
       if (this.feed.active && this.operations?.canCheck && (!this.pending || ['download', 'download-version'].includes(this.operations.request?.action)) &&
           this.data?.updater.state !== 'updating...') await this.feed.action("check")
     } finally { this.initialChecking = false }
   },
-  beforeUnmount() { this.feed.stop() },
+  beforeUnmount() {
+    if (this.onVisibilityChange) document.removeEventListener("visibilitychange", this.onVisibilityChange)
+    this.feed.stop()
+  },
   computed: {
     operations() { return this.data?.operations },
     reportedProgress() { return softwareProgress(this.data?.updater, this.operations) },
@@ -421,16 +446,16 @@ export const SoftwarePage = {
       return this.reportedProgress?.active && this.operations?.progress?.background ? this.reportedProgress : null
     },
     updateProgress() {
-      if (this.error || this.operations?.request?.state === "failed") return null
+      if (this.error || this.uncertain || this.operations?.request?.state === "failed") return null
+      if (this.refreshingStatus && !this.reportedProgress?.active) return null
       if (this.metadataProgress) return this.metadataProgress
       const progress = this.reportedProgress
       if (this.backgroundProgress) return null
       if (progress?.active) return progress
       if (progress?.failed) return null
-      if (this.initialChecking || this.busy || this.pending || this.uncertain || this.refreshingStatus) return {
-        active: true, percent: null, label: this.initialChecking || this.operations?.request?.action === "check" ?
-          "Checking for updates" : this.requestMessage(this.operations?.request) ||
-          (this.refreshingStatus ? "Updating software" : "Reading update status"), detail: "" }
+      if (this.initialChecking || this.busy || this.pending) return {
+        active: true, percent: null, label: this.operations?.request?.action === "check" ?
+          "Checking for updates" : this.requestMessage(this.operations?.request) || "Reading update status", detail: "" }
       return null
     },
     updateAvailable() { return this.data?.updater.targetChangeFound === true || this.data?.updater?.finalizedUpdateReady === true },
@@ -452,6 +477,11 @@ export const SoftwarePage = {
     updateBanner() {
       const request = this.operations?.request
       const progress = this.reportedProgress
+      if (!this.error && this.uncertain)
+        return { tone: "warn", message: "Waiting for the device to confirm the last action…" }
+      if (!this.error && this.refreshingStatus)
+        return { tone: "info", message: "Reconnecting to the updater…" }
+      if (!this.error && (this.initialChecking || this.metadataProgress)) return null
       const error = this.error || (request?.state === "failed" ? this.requestMessage(request) : "") ||
         (progress?.failed ? progress.detail || progress.label : "")
       if (error) return { tone: "danger", message: error }
@@ -474,8 +504,8 @@ export const SoftwarePage = {
     commitUrl() { return this.repositoryUrl && /^[0-9a-f]{7,40}$/.test(this.data?.installed.commit || "") ? `${this.repositoryUrl}/commit/${this.data.installed.commit}` : "" },
     pending() { return this.operations?.request?.state === "pending" },
     actionUnavailable() { return this.uncertain || this.pending || this.refreshingStatus || !!this.error || !this.operations?.parked },
-    actionDisabled() { return this.busy || !!this.restartState || this.actionUnavailable },
-    metadataActionDisabled() { return this.busy || this.uncertain || this.refreshingStatus || !!this.error || !this.operations?.parked },
+    actionDisabled() { return this.initialChecking || this.busy || !!this.restartState || this.actionUnavailable },
+    metadataActionDisabled() { return this.initialChecking || this.busy || this.uncertain || this.refreshingStatus || !!this.error || !this.operations?.parked },
     branchOptions() {
       const available = this.operations?.availableBranches || []
       return [...new Set([this.operations?.selectedTarget, this.data?.installed.branch, this.previousVersion?.branch, ...available].filter(branch => branch && branch !== "other:"))]
@@ -718,7 +748,7 @@ export const SoftwarePage = {
     },
   },
   template: `
-    <div class="gx-view gx-stack" :inert="busy" :aria-busy="busy || undefined">
+    <div class="gx-view gx-stack" :aria-busy="busy || undefined">
       <header class="gx-settings__header gx-page-header"><div><h2>Software &amp; Updates</h2></div><WikiHelp /></header>
       <GxState v-if="mode !== 'local'">Software updates are unavailable in preview.</GxState>
       <template v-else>
@@ -740,7 +770,7 @@ export const SoftwarePage = {
                 :style="updateProgress.percent !== null ? {width: updateProgress.percent + '%'} : {}"></div>
             </div><p v-if="updateProgress.detail" class="gx-note">{{ updateProgress.detail }}</p>
           </div>
-          <div v-if="!initialChecking && !updateProgress" class="gx-actions">
+          <div v-if="data && (!updateProgress || initialChecking || metadataProgress)" class="gx-actions">
             <button type="button" class="gx-btn gx-btn--tonal" :disabled="metadataActionDisabled || !operations?.canCheck" @click="feed.action('check')">Check for updates</button>
             <button v-if="operations?.canUpdateAnyway && operations.request.target === draftBranch" type="button" class="gx-btn" :disabled="actionDisabled" @click="feed.action('update-anyway', operations.request.target)">Update anyway</button>
             <button v-else type="button" class="gx-btn" :disabled="actionDisabled || !canUpdate" @click="askUpdate">{{ branchChanging ? 'Switch to ' + branchLabel(draftBranch) : 'Update' }}</button>
@@ -760,7 +790,7 @@ export const SoftwarePage = {
           </p>
           <GalaxySettingRow v-if="operations?.automaticDownloads !== undefined" class="gx-row--borderless"
             :row="switchRow('Automatic updates', operations.automaticDownloads, 'Download and install while parked. Restarts automatically.')"
-            :index="0" :busy="busy" :disabled="uncertain || !!error || !operations.canConfigure"
+            :index="0" :busy="busy" :disabled="uncertain || refreshingStatus || !!error || !operations.canConfigure"
             :save-value="(index, value) => feed.configureAutomaticDownloads(value === 'On')" />
           <p v-if="operations?.automaticDownloads === null" class="gx-note">The download preference could not be read. Choose a setting while parked to repair it.</p>
           <details v-if="data" class="gx-software-options" @toggle="loadHistory($event)"><summary>Advanced options</summary><div class="gx-stack">
@@ -823,7 +853,7 @@ export const SoftwarePage = {
           <GxNotice v-if="restartState === 'requested'" tone="info">Restart requested. Galaxy will reconnect when the device is back online.</GxNotice>
           <GxNotice v-if="restartError" tone="danger">{{ restartError }}</GxNotice>
         </section>
-        <SystemMaintenance :unauthorized="unauthorized" />
+        <div :inert="busy || uncertain || refreshingStatus"><SystemMaintenance :unauthorized="unauthorized" /></div>
         <GxDialog v-if="dialog" labelledby="gx-software-status-confirm-title" @close="closeDialog"><h3 id="gx-software-status-confirm-title">{{ dialog.title }}</h3><p>{{ dialog.message }}</p>
           <div class="gx-actions"><button type="button" class="gx-btn gx-btn--tonal" @click="closeDialog">Cancel</button><button type="button" class="gx-btn" @click="confirmDialog">{{ dialog.label }}</button></div>
         </GxDialog>
