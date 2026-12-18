@@ -274,6 +274,34 @@ def fast_step(magnitude, ceiling):
   return max([step for step in usable if step <= magnitude + 1e-12] or [usable[0]])
 
 
+MIN_CENTER_REVERSALS = 1.0
+
+
+def center_threshold(domain, reference_rms):
+  return max(0.015 if domain == 'lateral_acceleration' else 0.1, 0.25 * reference_rms)
+
+
+def center_review(cohorts):
+  """Explain the existing tracking screen. No votes or pooled wheel counts."""
+  result = {}
+  for c in cohorts:
+    for band in range(3):
+      if c.get('cohort') != f'{band}:both:center' or c.get('reason') != 'independent_windows_do_not_support_same_change':
+        continue
+      rows = [c.get(role, {}) for role in ('training', 'heldout')]
+      if not all(r.get('domain') == 'lateral_acceleration' for r in rows):
+        continue
+      rates = [r['error_reversal_hz'] for r in rows]
+      low_error = any(r['residual_interval'][0] < center_threshold(r['domain'], r['reference_rms']) for r in rows)
+      if min(rates) >= MIN_CENTER_REVERSALS and not low_error:
+        continue  # Bounds or independent agreement can block an otherwise strong signal.
+      prefix = f'wheel_gate_{band}_'
+      result.update({prefix + name: math.floor(rate * 100) for name, rate in zip(('training', 'heldout'), rates, strict=True)})
+      result[prefix + 'minimum'] = round(MIN_CENTER_REVERSALS * 100)
+      result[prefix + 'low_error'] = int(low_error)
+  return result
+
+
 def suggest(estimate, previous, *, side, phase, max_step=None):
   """A bounded NEXT-DRIVE CANDIDATE, never a confirmed tune or Params write.
 
@@ -298,9 +326,8 @@ def suggest(estimate, previous, *, side, phase, max_step=None):
     return None
   name, step, evidence = None, 0.0, 0.0
   if phase == 'center':
-    floor = 0.015 if estimate.domain == 'lateral_acceleration' else 0.1
-    threshold = max(floor, 0.25 * estimate.reference_rms)
-    if estimate.error_reversal_hz >= 1.0 and estimate.residual_interval[0] >= threshold:
+    threshold = center_threshold(estimate.domain, estimate.reference_rms)
+    if estimate.error_reversal_hz >= MIN_CENTER_REVERSALS and estimate.residual_interval[0] >= threshold:
       name = 'highway_center_taper_max' if estimate.cohort.split(':')[0] == '2' else 'center_taper_max'
       step, evidence = 0.005, 0.005 * estimate.residual_interval[0] / threshold
   elif phase == 'steady':

@@ -105,6 +105,18 @@ wheelReview.current.details[bySpeed] = [[8, 3, 2], [0, 0, 0], [6, 1, 1]]
 wheelReview.current.details[byChange] = [[2, 1], [3, 2], [1, 0], [8, 1]]
 assert(validTrainingResults(wheelReview))
 const wheel = offroadView(wheelReview).wheelChatter
+assert.equal(wheel.tracking, undefined)
+wheelReview.current.details['Center tracking screens'] = [[1, 137, 145, 100, 1], [2, 54, 46, 100, 0]]
+assert(validTrainingResults(wheelReview))
+const why = offroadView(wheelReview).wheelChatter.tracking
+assert.equal(why[0].slow, false)
+assert.equal(why[0].low, true)
+assert.deepEqual(why[1], { speed: '45 mph and up', train: '0.54', check: '0.46', limit: '1.00', low: false, slow: true })
+for (const bad of [[[3, 54, 46, 100, 0]], [[1, 100, 100, 100, 0]], [[1, -1, 0, 100, 0]], [[0, 0, 0, 0, 0]]]) {
+  wheelReview.current.details['Center tracking screens'] = bad
+  assert.equal(offroadView(wheelReview).wheelChatter.tracking, undefined)
+}
+delete wheelReview.current.details['Center tracking screens']
 assert.deepEqual([wheel.checks, wheel.flags, wheel.matching], [14, 4, 3])
 assert.deepEqual(wheel.changes[1], { label: 'Slowing down', checked: 3, flagged: 2 })
 assert.deepEqual(wheel.speeds[1], { label: '50–64 mph', checked: 0, flagged: 0 })

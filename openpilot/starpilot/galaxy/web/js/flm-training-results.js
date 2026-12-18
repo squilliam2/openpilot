@@ -415,9 +415,19 @@ function wheelChatter(details) {
   if (!checks || checks !== total(changes, 0) || flags !== total(changes, 1)) return null
   const group = (rows, labels) => rows.map(([checked, flagged], i) => ({ label: labels[i], checked, flagged }))
   const trial = details['Wheel chatter trial']
+  const screens = details['Center tracking screens']
+  const tracking = Array.isArray(screens) && screens.length <= 3 && screens.every((r, i) =>
+    Array.isArray(r) && r.length === 5 && r.every(stamp) && r[0] <= 2 && (!i || r[0] > screens[i - 1][0]) &&
+    r[1] <= 20000 && r[2] <= 20000 && r[3] > 0 && r[3] <= 20000 && r[4] <= 1 &&
+    (r[1] < r[3] || r[2] < r[3] || r[4])) ? screens.map(([band, train, check, limit, low]) => ({
+      speed: ['Below 22 mph', '22–45 mph', '45 mph and up'][band],
+      low: !!low, slow: Math.min(train, check) < limit,
+      train: (train / 100).toFixed(2), check: (check / 100).toFixed(2), limit: (limit / 100).toFixed(2),
+    })) : []
   const comparable = Array.isArray(trial) && trial.length === 3 && trial.every(stamp) &&
     trial[0] > 0 && trial[0] <= checks && trial[1] <= trial[0] && trial[2] <= Math.min(trial[0], flags)
   return { checks, flags, matching: total(bands, 2),
+    ...(tracking.length ? { tracking } : {}),
     ...(comparable ? { trial: { pairs: trial[0], before: trial[1], after: trial[2] } } : {}),
     speeds: group(bands, ['30–49 mph', '50–64 mph', '65–80 mph']),
     changes: group(changes, ['Speeding up', 'Slowing down', 'Both', 'Steady or gradual']) }

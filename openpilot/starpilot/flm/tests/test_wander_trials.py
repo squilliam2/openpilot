@@ -76,6 +76,9 @@ def run(plan, *, guard='1:both:center', symptoms=WANDER, turn_proposal=False, af
     return [{'window': wid, 'qualified': True, 'numerical': {'qualified': True, 'changed_frames': 1},
              'registered_encoder': {'qualified': True, 'candidate_changed_emissions': 1}} for wid in ids]
 
+  # Load the prior reader before patching the synthetic vehicle identity.
+  # It binds its digest function at import time and outlives this worker.
+  from openpilot.starpilot.flm import offroad_prior_inputs, runtime_adapter_registry
   from openpilot.starpilot.flm.offroad_checks import fit_training_step
 
   def fit_wander(*args, **kwargs):
@@ -158,6 +161,7 @@ def run(plan, *, guard='1:both:center', symptoms=WANDER, turn_proposal=False, af
         worker.cache.claim_trial(row['analysis_sha256'], f'{index:032x}')  # the car starts the next drive with the trial values
     if after is not None:
       after(params, worker.cache)
+    assert offroad_prior_inputs.car_params_digest is runtime_adapter_registry.car_params_digest
     return history, saved_rows(params)
 
 

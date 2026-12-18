@@ -1809,6 +1809,7 @@ class OffroadWorker:
 
     choices = []
     center_guards = []
+    wheel_fits = []
     for group in assessment.groups:
       metadata = group['original_metadata']
       if _recorded_values(metadata) != current or metadata['controller_mode'] != scope.controller_mode:
@@ -1817,6 +1818,8 @@ class OffroadWorker:
       if contract is None:
         continue
       report.setdefault('original_source_requalification', []).append(contract)
+      if report.get('wheel_review') and _wheel_rows(report, metadata, current, scope):
+        wheel_fits.append(group)
       for cohort in group['cohorts']:
         if 'qualification_roles' in cohort and any(len(cohort['qualification_roles'][role]['windows']) < 3 for role in ('training', 'heldout')):
           continue
@@ -1840,6 +1843,10 @@ class OffroadWorker:
             candidate_values = dict(current, **{name: current[name] + candidate['delta']})
             if proposal is None or candidate_values != proposal['values']:
               choices.append((group, cohort, dict(candidate, values=candidate_values)))
+    if len(wheel_fits) == 1:
+      from openpilot.starpilot.flm.offroad_tracking import center_review
+
+      recorded['analysis_counts'].update(center_review(wheel_fits[0]['cohorts']))
     # Freeze all proposal sources before any controller/native fit. One
     # marginal tracking proposal must not hide the Recommended profile.
     short_groups = tuple(

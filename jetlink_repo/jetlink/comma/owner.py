@@ -210,6 +210,7 @@ class Owner:
     self.worker: subprocess.Popen | None = None
     self.seen: dict[str, int] = {}      # watched param -> mtime when last looked
     self.had_host = False
+    self.usb_absent = False
     # the status record every other process reads (gadget.STATUS): the setting
     # the last step acted on, when a host last had us configured (presence's
     # hold), when the record was last written, and a failure writing it, said once
@@ -628,6 +629,7 @@ class Owner:
     # each read is a file; take them once and pass them down
     mode = self.mode = self.settings.mode()
     if mode == 'off':
+      self.usb_absent = False
       if self.transport is not None:
         gadget.log.warning("jetlink: disabled, releasing the link")
         self.close_link()
@@ -743,6 +745,9 @@ class Owner:
 
   def link_step(self, ios: bool) -> None:
     """A step with the link on, for an iPhone or not."""
+    # A skipped step (mode transition, shutdown, lease, drive or worker)
+    # breaks the two consecutive parked observations required below.
+    was_absent, self.usb_absent = self.usb_absent, False
     self.ensure_lender()
     # before anything is presented: a C-to-C host has to find a device here.
     # The charging param is read every step; turned off, a phone already
@@ -796,6 +801,16 @@ class Owner:
 
     if time.monotonic() < max(self.next_attempt, self.lease_settled):
       return
+
+    # A successful worker remembers its host. Keep the gadget bound, but
+    # forget that success after a verified physical unplug. USB resets,
+    # suspend and an unreadable Type-C controller do not prove a disconnect.
+    # wanted() can then run the normal check once the new host configures.
+    if (not ios and self.mode == 'usb' and self.built_ios is False and self.transport is not None
+        and self.had_host and not self.attached and not self.unfinished and gadget.cc_orientation() == 0):
+      self.usb_absent = True
+      if was_absent:
+        self.had_host = False
 
     why = self.wanted()
     if why is not None:

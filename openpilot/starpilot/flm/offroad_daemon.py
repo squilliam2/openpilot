@@ -191,6 +191,10 @@ class StatusReport:
         ]
         if count('wheel_trial_pairs'):
           details['Wheel chatter trial'] = [count(f'wheel_trial_{k}') for k in ('pairs', 'before', 'after')]
+        screens = [[band, *(count(f'wheel_gate_{band}_{field}') for field in ('training', 'heldout', 'minimum', 'low_error'))]
+                   for band in range(3) if count(f'wheel_gate_{band}_minimum')]
+        if screens:
+          details['Center tracking screens'] = screens
       if count('center_runs'):
         details['Straight steering checks'] = [count('center_runs'), count('center_wander_events'), count('center_chatter_events')]
         if count('center_conflicting_settings'):

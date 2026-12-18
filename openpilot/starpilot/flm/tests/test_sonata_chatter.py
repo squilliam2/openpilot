@@ -83,6 +83,28 @@ def test_publish_counts_without_a_candidate_or_any_wander_run(tmp_path):
   assert not current['application']['applied']
 
 
+def test_parked_report_explains_a_reversal_or_magnitude_refusal(tmp_path):
+  from openpilot.starpilot.flm.offroad_tracking import center_review
+
+  first = {'domain': 'lateral_acceleration', 'reference_rms': .074, 'residual_interval': [.030, .04], 'error_reversal_hz': .544}
+  second = dict(first, reference_rms=.090, residual_interval=[.036, .05], error_reversal_hz=.461)
+  cohort = {'cohort': '2:both:center', 'reason': 'independent_windows_do_not_support_same_change', 'training': first, 'heldout': second}
+  counts = center_review([cohort])
+  assert counts == {'wheel_gate_2_training': 54, 'wheel_gate_2_heldout': 46, 'wheel_gate_2_minimum': 100, 'wheel_gate_2_low_error': 0}
+  add_counts(counts, *segment(70.))
+  report = StatusReport(path=tmp_path / 'review.json')
+  report.set({'status': 'collecting', 'reason': 'waiting_for_completed_drive', 'completed_route': 'example', 'analysis_counts': counts})
+  report.publish()
+  details = json.loads(report.path.read_bytes())['current']['details']
+  assert details['Center tracking screens'] == [[2, 54, 46, 100, 0]]
+  assert not details['Automatic configuration changed']
+  first['error_reversal_hz'] = second['error_reversal_hz'] = 1.
+  assert not center_review([cohort])
+  second['residual_interval'][0] = .020
+  assert center_review([cohort])['wheel_gate_2_low_error'] == 1
+  assert not center_review([dict(cohort, cohort='2:left:steady'), dict(cohort, reason='candidate_requires_controller_checks')])
+
+
 def test_bound_spans_preserve_actual_first_and_last_samples_and_decisions():
   points, eligible, steering = segment(58., -.5)
   spans = []
