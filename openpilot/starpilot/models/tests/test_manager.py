@@ -261,7 +261,14 @@ class ModelManagerTest(unittest.TestCase):
     self.manager.action('download_all', {})
     worker = self.manager.worker
     assert worker is not None
-    worker.join(10)
+    # Each simulated artifact persists several progress records. Bound a stall
+    # to one single-model timeout even when the published catalog grows.
+    for _ in range(len(published) + 1):
+      before = len(seen)
+      worker.join(3)
+      if not worker.is_alive():
+        break
+      self.assertGreater(len(seen), before, 'Model queue stopped reporting progress')
     self.assertFalse(worker.is_alive())
     starts = [(detail['index'], detail['count']) for detail in seen if 'index' in detail]
     count = starts[0][1]

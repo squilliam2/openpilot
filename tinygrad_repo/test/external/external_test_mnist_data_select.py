@@ -1,4 +1,3 @@
-#!/bin/bash
 from tinygrad import Tensor
 from extra.datasets import fetch_mnist
 

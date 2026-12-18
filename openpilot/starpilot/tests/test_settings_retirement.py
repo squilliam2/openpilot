@@ -1,3 +1,4 @@
+import fcntl
 import unittest
 from tempfile import TemporaryDirectory
 import tempfile
@@ -11,11 +12,19 @@ from openpilot.starpilot.ui.appearance_preferences import RETIRED_DISPLAY_KEYS
 from openpilot.starpilot.ui.onroad_customization import PARAM_KEY as LAYOUT_KEY, default_document, read_customization
 
 
+def _saved_params(root):
+  # Mode commits lock the parent of the namespace. Match the real Params
+  # layout so parallel temporary directories never share the same .lock.
+  namespace = Path(root) / "d"
+  namespace.mkdir(parents=True, exist_ok=True)
+  return SavedParams(namespace)
+
+
 class TestSettingsRetirement(unittest.TestCase):
   def setUp(self):
     self.directory = tempfile.TemporaryDirectory()
     self.addCleanup(self.directory.cleanup)
-    self.params = SavedParams(self.directory.name)
+    self.params = _saved_params(self.directory.name)
 
   def test_inactive_cruise_features_do_not_become_enabled(self):
     self.params.put_bool('QOLLongitudinal', False)
@@ -103,12 +112,25 @@ class TestSettingsRetirement(unittest.TestCase):
     self.assertEqual(result['profiles']['standard']['following']['curve'], [2.0]*10)
 
   def test_fresh_namespace_completes_and_preserves_later_choice(self):
-    retire_settings(self.params)
+    self.assertFalse(retire_settings(self.params))
     state = json.loads(self.params.get('SettingsRetirementState'))
     self.assertEqual(set(state['completed']), {'cruise', 'profiles', 'display', 'driving_mode'})
     self.params.put_bool('ForceStops', True)
-    retire_settings(self.params)
+    self.params.put_bool('ExperimentalMode', False)
+    self.assertFalse(retire_settings(self.params))
     self.assertEqual(self.params.get('ForceStops'), b'1')
+    self.assertEqual(self.params.get('ExperimentalMode'), b'0')
+
+  def test_parallel_namespaces_do_not_share_the_mode_commit_lock(self):
+    root = Path(self.directory.name)
+    left, right = _saved_params(root / 'left'), _saved_params(root / 'right')
+    lock = Path(left.get_param_path('ConditionalModeConfig')).parent.parent / '.lock'
+    with lock.open('a+') as reader:
+      fcntl.flock(reader, fcntl.LOCK_SH)
+      self.assertFalse(retire_settings(right))
+      self.assertIn('driving_mode', json.loads(right.get('SettingsRetirementState'))['completed'])
+      self.assertEqual(right.get('ExperimentalMode'), b'1')
+      self.assertIsNone(left.get('ExperimentalMode'))
 
 
   def write(self, key, raw):
@@ -162,7 +184,7 @@ class TestSettingsRetirement(unittest.TestCase):
 
     other = tempfile.TemporaryDirectory()
     self.addCleanup(other.cleanup)
-    self.params = SavedParams(other.name)
+    self.params = _saved_params(other.name)
     Path(self.params.get_param_path(LAYOUT_KEY)).mkdir()
     self.write("HideSpeed", b"1")
     retire_settings(self.params)
@@ -178,12 +200,12 @@ class TestHighwaySmoothingEnrollment(unittest.TestCase):
   def setUp(self):
     self.directory = tempfile.TemporaryDirectory()
     self.addCleanup(self.directory.cleanup)
-    self.params = SavedParams(self.directory.name)
+    self.params = _saved_params(self.directory.name)
 
   def test_new_and_existing_off_or_custom_strength_migrate_once(self):
     for saved in (None, 10., 1., 5.5, 3.7):
       with self.subTest(saved=saved), tempfile.TemporaryDirectory() as root:
-        params = SavedParams(root)
+        params = _saved_params(root)
         params.put("SteerFriction", .123)
         params.put_bool("HighwaySmoothingDefaultApplied", True)
         if saved is not None:
@@ -193,11 +215,11 @@ class TestHighwaySmoothingEnrollment(unittest.TestCase):
         self.assertEqual(params.get("HighwaySmoothingZeroDefaultApplied"), b"1")
         self.assertEqual(params.get("SteerFriction"), b"0.123")
         self.assertEqual(params.get("HighwaySmoothingDefaultApplied"), b"1")
-        retire_settings(SavedParams(root))
+        retire_settings(_saved_params(root))
         self.assertEqual(params.get("HighwaySmoothingLevel"), None if saved is None else b"10.0")
         for chosen in (10., 6., 3.7, 1.):
           params.put("HighwaySmoothingLevel", chosen)
-          retire_settings(SavedParams(root))
+          retire_settings(_saved_params(root))
           self.assertEqual(params.get("HighwaySmoothingLevel"), str(chosen).encode())
 
   def test_invalid_enrollment_marker_does_not_reenable_smoothing(self):

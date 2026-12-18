@@ -2,11 +2,13 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import shutil
 import stat
 import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 import wave
 import zipfile
 
@@ -80,7 +82,6 @@ class SoundDownloadTests(unittest.TestCase):
     manager = self.manager(archive({"engage.wav": wav()}), selection=lambda: selected[0])
     manager.action("download", {"pack": "duck"})
     self.assertTrue(self.finish(manager)["packs"][0]["installed"])
-    manager._thread.join(timeout=2)
     for pack in ("stock", "starpilot", "../duck"):
       with self.assertRaises(SoundDownloadError):
         manager.action("delete", {"pack": pack})
@@ -169,6 +170,69 @@ class SoundDownloadTests(unittest.TestCase):
         manager.action("download", {"pack": "duck"})
         self.assertEqual(self.finish(manager)["job"]["state"], "failed")
         self.assertFalse((self.root / "duck").exists())
+
+  def test_failed_job_is_retryable_as_soon_as_it_is_visible(self):
+    manager = self.manager(archive({"engage.wav": b"not a wav"}))
+    retry = self.manager(archive({"engage.wav": wav()}))
+    cleaning, release = threading.Event(), threading.Event()
+
+    def pause_cleanup(path, *, ignore_errors):
+      cleaning.set()
+      release.wait(3)
+      return shutil.rmtree(path, ignore_errors=ignore_errors)
+
+    with patch("openpilot.starpilot.audio.downloads.shutil", wraps=shutil) as files:
+      files.rmtree.side_effect = pause_cleanup
+      manager.action("download", {"pack": "duck"})
+      try:
+        self.assertTrue(cleaning.wait(2))
+        self.assertEqual(manager.snapshot()["job"]["state"], "verifying")
+        for owner in (manager, retry):
+          with self.assertRaises(SoundDownloadError) as caught:
+            owner.action("download", {"pack": "duck"})
+          self.assertEqual(caught.exception.status, 409)
+      finally:
+        release.set()
+      self.assertEqual(self.finish(manager)["job"]["state"], "failed")
+    self.assertFalse(list(self.root.glob(".sound-download-*")))
+    retry.action("download", {"pack": "duck"})
+    self.assertEqual(self.finish(retry)["job"]["state"], "complete")
+
+  def test_worker_start_failure_releases_storage_for_retry(self):
+    manager = self.manager(archive({"engage.wav": wav()}))
+    with patch.object(threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
+      with self.assertRaises(SoundDownloadError) as caught:
+        manager.action("download", {"pack": "duck"})
+    self.assertEqual(caught.exception.status, 503)
+    self.assertEqual(manager.snapshot()["job"]["state"], "failed")
+    self.assertIsNone(manager._thread)  # close() cannot join an unstarted thread
+    manager.action("download", {"pack": "duck"})
+    self.assertEqual(self.finish(manager)["job"]["state"], "complete")
+
+  def test_same_manager_can_retry_before_previous_worker_exits(self):
+    manager = self.manager(archive({"engage.wav": b"not a wav"}))
+    release, finished = threading.Event(), threading.Event()
+    run = manager._run
+
+    def delay_exit(pack):
+      run(pack)
+      finished.set()
+      release.wait(3)
+
+    with patch.object(manager, "_run", delay_exit):
+      first = manager.action("download", {"pack": "duck"})["job"]["id"]
+      worker = manager._thread
+      assert worker is not None
+    try:
+      self.assertTrue(finished.wait(2))
+      self.assertEqual(self.finish(manager)["job"]["state"], "failed")
+      second = manager.action("download", {"pack": "duck"})["job"]["id"]
+      self.assertNotEqual(first, second)
+      self.assertEqual(self.finish(manager)["job"]["state"], "failed")
+    finally:
+      release.set()
+      worker.join(timeout=2)
+    self.assertFalse(worker.is_alive())
 
   def test_cancel_and_departure(self):
     payload = archive({"engage.wav": wav()})

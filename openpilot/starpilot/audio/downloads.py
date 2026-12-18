@@ -111,7 +111,7 @@ class SoundDownloads:
           raise SoundDownloadError("unknown sound pack")
         if not self._safe_parked():
           raise SoundDownloadError("park the car before removing a sound pack", 409)
-        if self._thread and self._thread.is_alive():
+        if self._lock_file is not None:
           raise SoundDownloadError("a download is already running", 409)
         selected = self.selection()
         if selected is None or slug == selected:
@@ -131,7 +131,7 @@ class SoundDownloads:
           raise SoundDownloadError("unknown sound pack")
         if not self._safe_parked():
           raise SoundDownloadError("park the car before downloading", 409)
-        if self._thread and self._thread.is_alive():
+        if self._lock_file is not None:
           raise SoundDownloadError("a download is already running", 409)
         self._prepare_root()
         if (self.root / slug).exists() or (self.root / slug).is_symlink():
@@ -145,8 +145,13 @@ class SoundDownloads:
         self._cancel.clear()
         self._job = {"id": uuid.uuid4().hex, "pack": slug, "state": "downloading", "bytes": 0,
                      "total": self._packs[slug]["size"], "error": None}
-        self._thread = threading.Thread(target=self._run, args=(self._packs[slug],), daemon=True)
-        self._thread.start()
+        try:
+          self._thread = threading.Thread(target=self._run, args=(self._packs[slug],), daemon=True)
+          self._thread.start()
+        except Exception as exc:
+          self._thread = None
+          self._finish_locked(self._job, "failed", "could not start download")
+          raise SoundDownloadError("downloads are unavailable", 503) from exc
         return self._snapshot()
       else:
         raise SoundDownloadError("unknown action")
@@ -186,10 +191,22 @@ class SoundDownloads:
     if self._cancel.is_set() or not self._safe_parked():
       raise _Cancelled()
 
+  def _finish_locked(self, job: dict, state: str, error: str | None = None):
+    # The worker can still be exiting when the client retries. Release storage
+    # before exposing a terminal state to this manager or another process.
+    assert self._lock_file is not None
+    try:
+      with self._lock_file as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_UN)
+    finally:
+      self._lock_file = None
+      job.update(state=state, error=error)
+
   def _run(self, pack: dict):
     job = self._job
     assert job is not None
     stage = None
+    error = None
     try:
       stage = Path(tempfile.mkdtemp(prefix=".sound-download-", dir=self.root))
       archive = stage / "archive.zip"
@@ -224,25 +241,22 @@ class SoundDownloads:
           raise ValueError("sound pack already exists")
         os.rename(stage, self.root / pack["id"])
         stage = None
-        job["state"] = "complete"
+        self._finish_locked(job, "complete")
     except _Cancelled:
-      with self._lock:
-        job["state"] = "cancelled"
+      pass
     except Exception as exc:
-      with self._lock:
-        if self._cancel.is_set() or not self._safe_parked():
-          job["state"] = "cancelled"
-        else:
-          job["state"] = "failed"
-          job["error"] = str(exc) or "download failed"
+      error = str(exc) or "download failed"
     finally:
-      with self._lock:
-        lock_file, self._lock_file = self._lock_file, None
-      if stage is not None:
-        shutil.rmtree(stage, ignore_errors=True)
-      if lock_file is not None:
-        fcntl.flock(lock_file, fcntl.LOCK_UN)
-        lock_file.close()
+      if job["state"] != "complete":
+        try:
+          if stage is not None:
+            shutil.rmtree(stage, ignore_errors=True)
+        finally:
+          with self._lock:
+            if error is None or self._cancel.is_set() or not self._safe_parked():
+              self._finish_locked(job, "cancelled")
+            else:
+              self._finish_locked(job, "failed", error)
 
   def _extract(self, archive: Path, sounds: Path):
     with zipfile.ZipFile(archive) as source:
