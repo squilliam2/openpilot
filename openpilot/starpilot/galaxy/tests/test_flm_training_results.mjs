@@ -97,6 +97,22 @@ assert(!validTrainingResults(fastReview), 'Recommendations above the worker’s 
 assert.equal(offroadView(completed).suggestions.length, 5)
 assert.equal(offroadView(completed).samples, 241573)
 const straightReview = structuredClone(completed)
+const wheelReview = structuredClone(completed)
+const bySpeed = 'Wheel chatter by speed'
+const byChange = 'Wheel chatter during speed changes'
+assert.equal(offroadView(wheelReview).wheelChatter, undefined)
+wheelReview.current.details[bySpeed] = [[8, 3, 2], [0, 0, 0], [6, 1, 1]]
+wheelReview.current.details[byChange] = [[2, 1], [3, 2], [1, 0], [8, 1]]
+assert(validTrainingResults(wheelReview))
+const wheel = offroadView(wheelReview).wheelChatter
+assert.deepEqual([wheel.checks, wheel.flags, wheel.matching], [14, 4, 3])
+assert.deepEqual(wheel.changes[1], { label: 'Slowing down', checked: 3, flagged: 2 })
+assert.deepEqual(wheel.speeds[1], { label: '50–64 mph', checked: 0, flagged: 0 })
+for (const bad of [[], [[1, 0, 0]], [[8, 3, 4], [0, 0, 0], [6, 1, 1]], [[8, 3, 2], [0, 0, 0], [7, 1, 1]]]) {
+  wheelReview.current.details[bySpeed] = bad
+  assert.equal(offroadView(wheelReview).wheelChatter, undefined)
+  assert.equal(offroadView(wheelReview).samples, 241573)
+}
 straightReview.current.details['Straight steering checks'] = [8, 17, 8]
 assert.deepEqual(offroadView(straightReview).centerChecks, [8, 17, 8])
 assert.match(offroadView(straightReview).chatterNote, /separate samples/)

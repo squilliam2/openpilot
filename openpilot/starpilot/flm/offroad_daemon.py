@@ -180,6 +180,15 @@ class StatusReport:
       details['Drives in steering evidence history'] = count('evidence_drives')
       details['Control windows in steering evidence history'] = count('evidence_windows')
       details['Original controller observations'] = count('original_control_metadata_rows')
+      if any(key.startswith('wheel_checked_') for key in counts if isinstance(key, str)):
+        from openpilot.starpilot.flm.sonata_chatter import BANDS, CHANGES
+
+        details['Wheel chatter by speed'] = [
+          [count(f'wheel_{field}_{band}') for field in ('checked', 'flagged', 'matched')] for band in BANDS
+        ]
+        details['Wheel chatter during speed changes'] = [
+          [count(f'wheel_checked_{kind}'), count(f'wheel_flagged_{kind}')] for kind in CHANGES
+        ]
       if count('center_runs'):
         details['Straight steering checks'] = [count('center_runs'), count('center_wander_events'), count('center_chatter_events')]
         if count('center_conflicting_settings'):

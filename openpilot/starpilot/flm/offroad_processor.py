@@ -420,6 +420,10 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
     gap_of = {}
     segment_windows = {}
     companions = {}
+    # Segment-local physical steering observations. Keep these separate from
+    # proposal windows, the evidence bank and every controller qualification.
+    steering = {}
+    sonata = str(getattr(state['cp'], 'carFingerprint', '')) == 'HYUNDAI_SONATA_HYBRID'
     rows = {}
     controls = []
     applied_count = 0
@@ -446,6 +450,7 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
           raise ValueError('Original vehicle changed')
         state['cp'] = cp
         state['cp_sha'] = actual_cp_sha
+        sonata = str(getattr(cp, 'carFingerprint', '')) == 'HYUNDAI_SONATA_HYBRID'
       elif kind in ('carState', 'carControl', 'carOutput'):
         companions[kind] = event
       elif kind == 'starpilotLateralState':
@@ -505,6 +510,11 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
           counts['missing_join'] += 1
           continue
         counts['joined_tracking'] += 1
+        if sonata and subtype == 'torqueState':
+          cs = companions['carState'].carState
+          command = companions['carControl'].carControl.actuators
+          if not cs.leftBlinker and not cs.rightBlinker:
+            steering[point.mono_ns] = (float(cs.steeringAngleDeg), float(command.curvature) * point.speed_mps ** 2)
         groups = rows.setdefault(key, [])
         if not groups or point.mono_ns <= groups[-1][-1].mono_ns or gap_of.get(key, calibration_gap) != calibration_gap:
           groups.append([])
@@ -541,6 +551,10 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
         selected = {}
         run_context = None
         eligible = {p.mono_ns for p in eligible_points(tuple(points))}
+        if steering and points[0].domain == 'lateral_acceleration':
+          from openpilot.starpilot.flm.sonata_chatter import add_counts
+
+          add_counts(counts, points, eligible, steering)
         for point in points:
           if point.mono_ns not in eligible:
             run_context = None

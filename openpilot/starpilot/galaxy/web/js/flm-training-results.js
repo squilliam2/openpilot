@@ -402,6 +402,22 @@ function validSuggestionAssessments(rows) {
       row.slice(1).every(value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)))
 }
 
+function wheelChatter(details) {
+  const bands = details['Wheel chatter by speed']
+  const changes = details['Wheel chatter during speed changes']
+  const valid = (rows, size, fields) => Array.isArray(rows) && rows.length === size &&
+    rows.every(row => Array.isArray(row) && row.length === fields && row.every(stamp) &&
+      row[0] <= MAX_LOCAL_RECORDINGS * 60 && row[1] <= row[0] && (fields === 2 || row[2] <= row[1]))
+  if (!valid(bands, 3, 3) || !valid(changes, 4, 2)) return null
+  const total = (rows, column) => rows.reduce((sum, row) => sum + row[column], 0)
+  const checks = total(bands, 0), flags = total(bands, 1)
+  if (!checks || checks !== total(changes, 0) || flags !== total(changes, 1)) return null
+  const group = (rows, labels) => rows.map(([checked, flagged], i) => ({ label: labels[i], checked, flagged }))
+  return { checks, flags, matching: total(bands, 2),
+    speeds: group(bands, ['30–49 mph', '50–64 mph', '65–80 mph']),
+    changes: group(changes, ['Speeding up', 'Slowing down', 'Both', 'Steady or gradual']) }
+}
+
 export function offroadView(report) {
   const details = report?.current?.details
   if (!record(details) || !text(details['Completed drive analyzed'], 180) || !details['Completed drive analyzed'] ||
@@ -460,7 +476,9 @@ export function offroadView(report) {
       overallRoutes.map(([route, found]) => ({ route, found })) : [] } : null
   const centerChecks = details['Straight steering checks']
   const motionChecks = details['Straight motion checks']
+  const chatter = wheelChatter(details)
   return { route: details['Completed drive analyzed'], samples: details['Recorded steering observations'], overall,
+    ...(chatter ? { wheelChatter: chatter } : {}),
     ...(Array.isArray(centerChecks) && centerChecks.length === 3 && centerChecks.every(stamp) ? {
       centerChecks,
       ...(centerChecks[2] > 0 ? {
