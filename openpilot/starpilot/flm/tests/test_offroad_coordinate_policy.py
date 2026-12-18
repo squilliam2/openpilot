@@ -906,6 +906,11 @@ class TestComparableNextDriveOutcomes(unittest.TestCase):
     original['assessment']['current_scope'] = owner.document()
     before['baseline_values'] = [1., 2.7, 0., .1, .05, -2.7, 2.7, 1.2]
     after.update(sonata_live_torque=True, baseline_values=(1., .05, 1.2))
+    # A legacy torque tuple remains comparable, but cannot prove either learner's state.
+    pending = assess_next_drive(original, assessment, owner)
+    self.assertEqual((pending['outcome'], pending['reason']), ('pending', 'steering_calibration_changed'))
+    original['assessment']['steering_calibration'] = {'learned_estimated': 320}
+    assessment.steering_calibration = {'learned_estimated': 475}
     self.assertEqual(assess_next_drive(original, assessment, owner)['outcome'], 'accepted_after_drive')
     self.assertEqual(len(before['baseline_values']), 8)
     after['baseline_values'] = (1., .05, 1.5)
