@@ -113,6 +113,7 @@ DESCRIPTIONS = {
                              'Existing adoption and confirmation settings still apply.'),
   'SLCAdvanceLowerSeconds': ('Offers lower mapped limits early using road distance and current speed. ' +
                             'Existing adoption and confirmation settings still apply.'),
+  'SLCVisionMinimumMPH': 'Ignores camera-detected speed limits below the selected value. Off removes this filter.',
   'SLCPriority1': "Chooses where SLC gets speed limits. SLC always uses the newest limit from any source. If two arrive at the same time, this one wins.",
   'SLCPriority2': "Chooses a second place SLC gets speed limits. Its new limits are used just like the primary source's. Choose Off to stop using it.",
   'SLCPriority3': "Chooses an optional third place SLC gets speed limits. Its new limits are used like the others. Choose Off to stop using it.",
@@ -171,7 +172,7 @@ DESCRIPTIONS = {
   'LoudBlindspotAlert': 'Chimes once for a vehicle in the blind spot on the side you’re signaling toward.',
   'LoudBlindspotAlertMuteAtStandstill': 'Mutes Blindspot Alert While Lateral Is Off when stopped or moving below 1 mph.',
   'LoudBlindspotAlertWhenDisengaged': ('Chimes once when signaling toward an occupied blind spot with steering assistance off or paused. '
-                                      'Works independently of Loud Blindspot Alert.'),
+                                      + 'Works independently of Loud Blindspot Alert.'),
   'SoundPack': 'Chooses the sounds used for driving alerts and chimes.',
   'WarningImmediateVolume': 'Sets the starting volume of immediate warnings. 0% mutes soft-disable sounds. Emergency warnings remain audible.',
   'WarningSoftVolume': 'Sets the starting volume of soft warnings. 0% mutes soft-disable sounds. Emergency warnings remain audible.',

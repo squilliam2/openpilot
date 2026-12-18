@@ -47,7 +47,7 @@ class TestTransportRetry(unittest.TestCase):
 
   def test_static_host_or_disconnected(self):
     for attached in (True, False):
-      self.assertFalse(self.wait(LinkError(), lambda: attached))
+      self.assertFalse(self.wait(LinkError(), lambda attached=attached: attached))
       self.assertFalse(self.state._replugged)
     self.assertEqual(self.clock.now, 10.)
 

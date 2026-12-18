@@ -103,6 +103,7 @@
   "SLCPriority1",
   "SLCPriority2",
   "SLCPriority3",
+  "SLCVisionMinimumMPH",
   "SLCWheelOverride",
   "ScreenBrightness",
   "ScreenBrightnessOnroad",

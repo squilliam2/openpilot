@@ -1570,7 +1570,7 @@ class Car(VehicleKeepalive):
     self.volt_cc_now_mono_ns = now_ns
     return True
 
-  def volt_cc_plan_adjustment(self, after_ns: int) -> bool:
+  def volt_cc_plan_adjustment(self, after_ns: int, CS, curve_ceiling) -> bool:
     sm = self.sm
     name = 'longitudinalPlan'
     if not sm.seen.get(name, False) or not sm.alive[name] or not sm.valid[name]:
@@ -1582,7 +1582,14 @@ class Car(VehicleKeepalive):
     if now_ns - source_ns > 150_000_000:
       return False
     plan = sm[name]
-    return bool(plan.shouldStop or str(plan.longitudinalPlanSource) in ('lead0', 'lead1', 'lead2', 'e2e'))
+    source = str(plan.longitudinalPlanSource)
+    if source == 'e2e' and not (plan.hasLead or plan.shouldStop or plan.fcw) and plan.allowThrottle and curve_ceiling is None:
+      # E2E can own a steady cruise. Don't let a negative controller correction
+      # step SET below MAX when the plan loses less than 1 km/h over 2.5 s.
+      if (0. < CS.vCruise < 255. and 0. <= CS.vCruise - CS.vEgo * CV.MS_TO_KPH <= 2. * CV.MPH_TO_KPH and
+          plan.aTarget > -CV.KPH_TO_MS / 2.5):
+        return False
+    return bool(plan.shouldStop or source in ('lead0', 'lead1', 'lead2', 'e2e'))
 
   def volt_cc_curve_ceiling(self, after_ns: int):
     sm = self.sm
@@ -1653,8 +1660,8 @@ class Car(VehicleKeepalive):
         if getattr(self, 'slc_control_enabled', False) else None)
       if getattr(self.CI.CC, 'volt_cc_long', False):
         controller = self.CI.CC
-        controller.volt_cc_adjustment_active = self.volt_cc_plan_adjustment(after_ns)
         curve_ceiling = self.volt_cc_curve_ceiling(after_ns)
+        controller.volt_cc_adjustment_active = self.volt_cc_plan_adjustment(after_ns, CS, curve_ceiling)
         if curve_ceiling is not None:
           slc_ceiling = controller.volt_cc_speed_ceiling_mps
           controller.volt_cc_speed_ceiling_mps = curve_ceiling if slc_ceiling is None else min(slc_ceiling, curve_ceiling)
@@ -1807,15 +1814,21 @@ class Car(VehicleKeepalive):
 
     self.vehicle_startup.check()
     now_ns = time.monotonic_ns()
-    control_current = bool(self.sm.seen['carControl'] and self.sm.alive['carControl'] and self.sm.valid['carControl'] and
+    control_fresh = bool(self.sm.seen['carControl'] and self.sm.alive['carControl'] and
                            0 < int(self.sm.logMonoTime['carControl']) <= now_ns and
                            now_ns - int(self.sm.logMonoTime['carControl']) <= 150_000_000 and
                            0 < int(self.sm.recv_time['carControl'] * 1e9) <= now_ns and
                            now_ns - int(self.sm.recv_time['carControl'] * 1e9) <= 150_000_000)
+    control_current = control_fresh and self.sm.valid['carControl']
     if self.vehicle_startup.owner is not None and not self.vehicle_startup.before_control(
         configured=self.startup_panda_configured(), ci=self.CI,
         now_ns=time.clock_gettime_ns(time.CLOCK_BOOTTIME), control_current=control_current):
-      self.publish_sendcan([], valid=False)
+      from opendbc.car.hyundai.g90_startup import G90Startup
+      from openpilot.selfdrive.car.startup_panda import panda_identity_current
+      frames = []
+      if isinstance(startup_owner, G90Startup) and control_fresh and panda_identity_current(self):
+        frames = startup_owner.cluster_loss_frames(self.CI, time.clock_gettime_ns(time.CLOCK_BOOTTIME), self.sm['pandaStates'][0])
+      self.publish_sendcan(frames, valid=False)
       return
 
     if getattr(self, 'ioniq6_long_selected', False) and not self.ioniq6_long_prearmed:

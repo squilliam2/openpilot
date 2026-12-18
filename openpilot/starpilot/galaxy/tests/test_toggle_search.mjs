@@ -13,8 +13,8 @@ test("global search reads every current settings section and nested page, then r
     if (["ui_layout", "favorites"].includes(page)) continue
     pages.set(page, response(page, [{ label: `Saved ${page} setting`, value: "Off", available: true }]))
   }
-  pages.set("conditional", response("conditional", [{ label: "CEM options", page: "conditional/cem" }], "Conditional modes"))
-  pages.set("conditional/cem", response("conditional/cem", [{ label: "Remember manual choice", reason: "Saved choice", unit: "drives" }], "CEM"))
+  pages.set("profiles", response("profiles", [{ label: "Nested options", page: "profiles/fixture" }], "Driving profiles"))
+  pages.set("profiles/fixture", response("profiles/fixture", [{ label: "Remember manual choice", reason: "Saved choice", unit: "drives" }], "Nested profile"))
   const requested = []
   let state
   const index = new SettingsSearchIndex({
@@ -32,18 +32,18 @@ test("global search reads every current settings section and nested page, then r
   assert.equal(state.status, "ready")
   assert.deepEqual(new Set(requested), new Set(pages.keys()))
   assert.deepEqual(searchSettings(state.entries, "manual choice").map(({ page, label, section }) => ({ page, label, section })),
-    [{ page: "conditional/cem", label: "Remember manual choice", section: "Longitudinal (Speed & Following)" }])
-  assert.equal(searchSettings(state.entries, "saved drives")[0].page, "conditional/cem")
+    [{ page: "profiles/fixture", label: "Remember manual choice", section: "Longitudinal (Speed & Following)" }])
+  assert.equal(searchSettings(state.entries, "saved drives")[0].page, "profiles/fixture")
   assert.equal(searchSettings(state.entries, "torque")[0].page, "torque")
   const opened = []
   ToggleSearch.methods.choose.call({ state: { query: "manual", open: true }, openPage: (hit) => opened.push(hit.page) },
     searchSettings(state.entries, "manual")[0])
-  assert.deepEqual(opened, ["conditional/cem"])
+  assert.deepEqual(opened, ["profiles/fixture"])
   index.stop()
   assert.deepEqual(state.entries, [])
 })
 
-test("changing driving mode refreshes an open search and clears a closed search", (t) => {
+test("restoring settings access refreshes only a visible search and losing access clears its index", (t) => {
   const listeners = new EventTarget()
   t.mock.method(listeners, "addEventListener")
   t.mock.method(listeners, "removeEventListener")
@@ -60,15 +60,22 @@ test("changing driving mode refreshes an open search and clears a closed search"
   const index = { stop: t.mock.fn(), load: t.mock.fn() }
   const search = { state: { open: false }, onOutsidePointer() {}, index, settingsEnabled: true, showResults: true }
   ToggleSearch.mounted.call(search)
-  listeners.dispatchEvent(new Event("galaxy-driving-mode-changed"))
+  const changeAccess = (value) => {
+    search.settingsEnabled = value
+    ToggleSearch.watch.settingsEnabled.call(search, value)
+  }
+  changeAccess(false)
   assert.equal(index.stop.mock.callCount(), 1)
+  assert.equal(index.load.mock.callCount(), 0)
+  changeAccess(true)
   assert.equal(index.load.mock.callCount(), 1)
   search.showResults = false
-  listeners.dispatchEvent(new Event("galaxy-driving-mode-changed"))
+  changeAccess(false)
+  changeAccess(true)
   assert.equal(index.stop.mock.callCount(), 2)
   assert.equal(index.load.mock.callCount(), 1)
   ToggleSearch.beforeUnmount.call(search)
-  listeners.dispatchEvent(new Event("galaxy-driving-mode-changed"))
+  assert.equal(listeners.removeEventListener.mock.callCount(), listeners.addEventListener.mock.callCount())
   assert.equal(index.stop.mock.callCount(), 3)
 })
 

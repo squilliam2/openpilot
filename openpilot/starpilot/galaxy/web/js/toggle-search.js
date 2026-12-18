@@ -140,7 +140,10 @@ export const ToggleSearch = {
   },
   watch: {
     enabled(value) { if (!value) { this.index.stop(); this.close() } },
-    settingsEnabled(value) { if (!value) this.index.stop() },
+    settingsEnabled(value) {
+      if (!value) this.index.stop()
+      else if (this.showResults) this.index.load()
+    },
   },
   mounted() {
     this.onViewportChange = () => { if (this.state.open) this.measure() }
