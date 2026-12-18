@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from openpilot.starpilot.flm import sonata_wander_review as wander_review
 from openpilot.starpilot.flm.offroad_surface import ROUTE_NAMES as NAMES
 from openpilot.starpilot.flm.learned_lifecycle import decode
 from openpilot.starpilot.flm.offroad_cache import AssessmentCache, MAX_CHECKPOINTS, trial_origin, trial_document
@@ -245,6 +246,36 @@ def quality_withdrawn(assessment, scope, values):
   return any(stop_marker(scope.key(), values, r) in reasons for r in STOP_REASONS)
 
 
+def recovered_withdrawal(cache, row, assessment, scope):
+  """A recovered ending can revoke a saved map, but can never add a second positive vote."""
+  if (row is None or row['state'] not in ('ready_for_next_drive', 'accepted_after_drive', 'retained_after_drive')
+      or not quality_withdrawn(assessment, scope, row['values'])):
+    return False
+  receipt = assessment.receipt
+  if (receipt.source_sha256 in row['route_sha256s'] or trial_evidence_wall_ns(receipt) <= row['completed_wall_ns']):
+    return False
+  prior = cache.get(row['analysis_sha256']).get('assessment', {}).get('route', {})
+  if prior.get('truncated_tail') is not True or prior.get('route_id') != receipt.route_id:
+    return False
+  # The route ID alone cannot bind a replacement. Require the original intact
+  # sections in their original positions, plus at least one newly read section.
+  old = prior.get('decoded_segments', ())
+  new = set(getattr(receipt, 'decoded_segments', range(len(receipt.segments))))
+  return bool(old and new.difference(old) and all(
+    i in new and tuple(prior['segments'][i]) == tuple(receipt.segments[i]) for i in old
+  ))
+
+
+def calibration_phase(phases):
+  """Unknown or mixed learner state cannot qualify a new Sonata trial."""
+  if type(phases) is not dict or len(phases) != 1:
+    return None
+  phase, samples = next(iter(phases.items()))
+  if phase in ('initial_initial', 'initial_estimated', 'learned_initial', 'learned_estimated') and type(samples) is int and samples > 0:
+    return phase
+  return None
+
+
 def pending_routes(root, latest, *, on_skip=None):
   """Review retained local logger inputs in chronological order, newest first."""
   name = latest['routeId']
@@ -323,10 +354,13 @@ def assess_next_drive(trial, assessment, scope, *, trial_started=True, recorded_
     }
   before = trial['original_metadata']
   # A learner restart, or the first handover to the fitted parameters, can change tracking by itself.
-  # Legacy trials have no calibration receipt. Keep their original comparison rules.
+  # Do not infer a stable starting state from missing data, including older receipts.
+  # Existing saved values remain intact. An unjudgeable pending step can expire.
   phases = trial.get('assessment', {}).get('steering_calibration')
   active = getattr(assessment, 'steering_calibration', None)
-  incomparable = scope.controller_mode == 'sonata' and phases and (len(phases) != 1 or phases.keys() != (active or {}).keys())
+  start_phase = calibration_phase(phases)
+  incomparable = (scope.controller_mode == 'sonata' and scope.controller_domain == 'torque'
+                  and (start_phase is None or start_phase != calibration_phase(active)))
   comparisons = []
   stable = trial['before']['training'].get('kind') == 'uncommanded_residual_v1'
   for group in assessment.stable_groups if stable else assessment.groups:
@@ -385,7 +419,7 @@ def assess_next_drive(trial, assessment, scope, *, trial_started=True, recorded_
   worse = any(r['worse'] for c in comparisons for r in c['independent'])
   if worse:
     outcome, reason = 'rolled_back', 'next_drive_observed_tracking_worse'
-  elif incomparable and comparisons:
+  elif incomparable and (comparisons or trial_started and not partial):
     # Never bypass a quality withdrawal or measured regression above. Do not credit a different calibration.
     return {'outcome': 'pending', 'reason': 'steering_calibration_changed', 'counts_as_new_drive': True,
             'observed_only': True, 'causal_road_benefit_proven': False, 'comparisons': []}
@@ -445,8 +479,9 @@ def wander_speeds(name):
   from openpilot.starpilot.flm.canonical_surface_adapter import DEADBANDS
   from openpilot.starpilot.flm.offroad_surface import CURVE_NAMES, CURVE_SPEEDS
 
-  if name in ('center_taper_max', 'highway_center_taper_max'):
-    return (0.0, 25.0) if name == 'center_taper_max' else (25.0, WANDER_OPEN_MPS)
+  if name in wander_review.TAPERS:
+    # These two reductions overlap. Neither switches off on the highway.
+    return wander_review.taper_start(name), WANDER_OPEN_MPS
   for names in (CURVE_NAMES, DEADBANDS):
     if name in names:
       index = names.index(name)
@@ -454,20 +489,9 @@ def wander_speeds(name):
   return None
 
 
-def wander_measure(report, values, zone, *, motion=False):
-  """The drive's own wander events and straight-run windows inside one speed zone, from runs recorded with exactly these values."""
-  events = windows = 0
-  for proof in report.get('observed_profile_reports', ()):
-    if proof.get('unknown_recorded_tune') or proof.get('source_baseline') != values:
-      continue
-    # A failed camera/yaw check cannot count as a clean straight for a motion-based trial.
-    exposure = proof.get('center_motion_checked_speeds' if motion else 'center_run_speeds', ())
-    if motion and not exposure:
-      continue
-    symptoms = proof.get('center_motion_speeds' if motion else 'center_wander_speeds', ())
-    events += sum(zone[0] <= speed < zone[1] for speed in symptoms)
-    windows += sum(zone[0] <= speed < zone[1] for speed in exposure)
-  return events, windows
+def wander_measure(report, values, zone, *, motion=False, name=None):
+  """The drive's own events and eligible straight windows under this exact map."""
+  return wander_review.combined(wander_review.counts(report, values, name, zone, motion=motion))
 
 
 def wander_reduced(before, after):
@@ -500,7 +524,12 @@ def wander_ledger(cache, row):
   tag = trial.get('wander_trial')
   if tag is not None and row['state'] == 'rolled_back':
     # A change in the native learner cannot establish rejection of a route setting.
-    if cache.get(row['analysis_sha256']).get('reason') == 'steering_calibration_trial_expired':
+    result = cache.get(row['analysis_sha256'])
+    # Older timeout receipts predate the distinction when no cohort matched.
+    if (result.get('reason') == 'steering_calibration_trial_expired' or (
+        result.get('reason') == 'trial_inconclusive_drive_limit' and not result.get('comparisons')
+        and calibration_phase(trial.get('assessment', {}).get('steering_calibration')) !=
+            calibration_phase(result.get('assessment', {}).get('steering_calibration')))):
       return ledger
     # The vote that led here is not repeated while the tune stays exactly as it is now.
     vote = [tag['parameter'], 1 if trial['delta'] > 0 else -1, _digest(sorted(row['values'].items()))]
@@ -544,8 +573,36 @@ def straight_trial_controls(report, current, recommendations, voted):
   return reserved, conflicts
 
 
+def straight_guard_matches(name, cohort):
+  zone = wander_speeds(name)
+  return zone is not None and any(
+    cohort == f'{band}:both:center' and low < zone[1] and high > zone[0]
+    for band, (low, high) in enumerate(COHORT_BANDS)
+  )
+
+
+def center_windows_match(name, group, cohort):
+  """Both partitions must include an affected straight. Choose by original input only."""
+  if not straight_guard_matches(name, cohort['cohort']):
+    return False
+  zone = wander_speeds(name)
+  roles = cohort.get('qualification_roles', cohort)
+  source = 'qualification_original_windows' if 'qualification_roles' in cohort else 'selected_original_windows'
+  matching = set()
+  for window in group.get(source, ()):
+    demand = window.get('demand', {})
+    if not all(k in demand for k in ('speed_low', 'speed_high', 'goal_rms')):
+      continue
+    speed = (demand['speed_low'] + demand['speed_high']) / 2.
+    if wander_review.affected(name, zone, speed, demand['goal_rms']):
+      matching.add(window['identity'])
+  return all(matching.intersection(roles.get(role, {}).get('windows', ())) for role in ('training', 'heldout'))
+
+
 def sonata_guard_matches(name, cohort):
-  """A curve-exit trial must change commands during an exit on the requested side."""
+  """Use straight windows for center adjustments and the matching phase for side-specific turns."""
+  if name.startswith('center_deadband_') or name in wander_review.TAPERS:
+    return straight_guard_matches(name, cohort)
   if name.endswith(('_left', '_right')):
     side = name.rsplit('_', 1)[1]
     if 'unwind' in name:
@@ -569,15 +626,14 @@ def wander_plan(cache, row, report, current, proposal):
   # The rate is judged over the setting's whole zone. Judging the band with the most events before would test the
   # largest of two noisy counts, and keep a step that changes nothing about 1 time in 3. The band only picks the guard.
   zone = list(speeds)
-  phases = report.get('steering_calibration')
-  if phases and len(phases) != 1:
+  if calibration_phase(report.get('steering_calibration')) is None:
     return None
-  motion = target > current[name] and any('center_motion_checked_speeds' in proof for proof in report.get('observed_profile_reports', ()))
-  before = wander_measure(report, current, zone, motion=motion)
+  motion = target > current[name]
+  before = wander_measure(report, current, zone, motion=motion, name=name)
   cohort, most = None, None
   for band, (low, high) in enumerate(COHORT_BANDS):
     part = [max(low, speeds[0]), min(high, speeds[1])]
-    count = wander_measure(report, current, part, motion=motion) if part[0] < part[1] else (0, 0)
+    count = wander_measure(report, current, part, motion=motion, name=name) if part[0] < part[1] else (0, 0)
     if all(count) and (most is None or count > most):
       cohort, most = str(band) + ':both:center', count
   if cohort is None or not all(before):
@@ -585,27 +641,60 @@ def wander_plan(cache, row, report, current, proposal):
   return {'parameter': name, 'cohort': cohort, 'zone': zone, 'before': list(before), **({'motion': True} if motion else {})}, ledger
 
 
-def wander_outcome(tag, outcome, checks, previous_review, report, values, attempts):
-  """Keep a wander trial only for a clear drop of the drive's own wander rate; a neutral drive never retains it."""
-  after = previous_review.get('wander_after', [0, 0])
-  if type(after) is not list or len(after) != 2 or any(type(count) is not int or count < 0 for count in after):
-    raise ValueError('Valid judged wander counts required')
+def wander_progress(review):
+  if 'wander_by_speed' in review:
+    return dict(review['wander_by_speed'])
+  # A trial already underway at upgrade has a cumulative rate but no speed
+  # breakdown. Keep that test in addition to the new matched-speed comparison.
+  if 'wander_after' in review:
+    totals = review['wander_after']
+    if type(totals) is not list or len(totals) != 2 or any(type(n) is not int or n < 0 for n in totals):
+      raise ValueError('Valid prior wander counts required')
+    return {'original_zone': totals}
+  return {}
+
+
+def wander_record(tag, progress):
+  if tag is None or not progress:
+    return {}
+  after = progress.get('original_zone')
+  if after is None:
+    after = list(wander_review.combined(progress['motion' if tag.get('motion') else 'total']))
+  return {'wander_by_speed': progress, 'wander_after': after}
+
+
+def wander_outcome(trial, outcome, checks, previous_review, report, values, attempts):
+  """Require a clear total drop. For a softening step require the same for verified overcorrection."""
+  tag = trial['wander_trial']
+  name = tag['parameter']
+  zone = wander_speeds(name)
+  progress = wander_progress(previous_review)
   if outcome['outcome'] == 'accepted_after_drive' or neutral_native_review(outcome, checks):
-    # The straights are comparable, delivered with the trial values and not worse: now the wander itself decides.
-    measured = wander_measure(report, values, tag['zone'], motion=tag.get('motion', False))
-    after = [old + new for old, new in zip(after, measured, strict=True)]
-    reduced = wander_reduced(tag['before'], after)
-    if reduced:
-      # A neutral straight comparison was counted as a drive without a verdict just above; this drive has one.
-      return dict(outcome, outcome='accepted_after_drive', reason='wander_reduced_after_drive'), attempts - (outcome['outcome'] == 'pending'), after
+    verdicts = []
+    # Reconstruct the starting counts from immutable source evidence. In particular,
+    # pre-update trials did not store the total rate alongside the motion rate.
+    for kind in (('total', 'motion') if tag.get('motion') else ('total',)):
+      before = wander_review.counts(trial['assessment'], trial['previous'], name, zone, motion=kind == 'motion')
+      now = wander_review.counts(report, values, name, zone, motion=kind == 'motion')
+      progress[kind] = wander_review.accumulate(progress.get(kind, [[0, 0]] * len(now)), now)
+      verdicts.append(wander_review.compare(before, progress[kind], wander_reduced))
+    if 'original_zone' in progress:
+      # Continue using the original measurement definition for this extra guard.
+      # Its observations must never be assigned to invented speed bands.
+      measured = wander_measure(report, values, tag['zone'], motion=tag.get('motion', False))
+      totals = [a + b for a, b in zip(progress['original_zone'], measured, strict=True)]
+      progress['original_zone'] = totals
+      verdicts.append(wander_review.compare([tag['before']], [totals], wander_reduced))
+    if all(v == 'improved' for v in verdicts):
+      return dict(outcome, outcome='accepted_after_drive', reason='wander_reduced_after_drive'), attempts - (outcome['outcome'] == 'pending'), progress
     if outcome['outcome'] == 'accepted_after_drive':
-      attempts += 1  # Better straight tracking alone is one more drive without a wander verdict.
-    if reduced is False and after[0] * tag['before'][1] >= tag['before'][0] * after[1]:
-      return dict(outcome, outcome='rolled_back', reason='wander_not_reduced_after_drive'), attempts, after
+      attempts += 1
+    if 'worse' in verdicts:
+      return dict(outcome, outcome='rolled_back', reason='wander_not_reduced_after_drive'), attempts, progress
     outcome = dict(outcome, outcome='pending', reason='trial_measurement_inconclusive')
   if attempts >= WANDER_PENDING_DRIVES:
     outcome = dict(outcome, outcome='rolled_back', reason='trial_inconclusive_drive_limit')
-  return outcome, attempts, after
+  return outcome, attempts, progress
 
 
 def unjudgeable_wander_trials(cache, rows, scope, route_id):
@@ -923,8 +1012,8 @@ def recent_findings(cache, results, display, *, automatic=False):
     if digest not in documents:
       original = cache.get(digest)
       # Retain only the identity fields during this pass, not whole decoded reports.
-      documents[digest] = {'kind': original['kind'], 'assessment': {k: original['assessment'][k] for k in
-        ('current_scope', 'route', 'review_settings_sha256', 'vehicle', 'steering_calibration', 'wander_coordinates') if k in original['assessment']}}
+      keys = ('current_scope', 'route', 'review_settings_sha256', 'vehicle', 'steering_calibration', 'wander_coordinates', 'straight_conflicts')
+      documents[digest] = {'kind': original['kind'], 'assessment': {k: original['assessment'][k] for k in keys if k in original['assessment']}}
     return documents[digest]
 
   def source(value):
@@ -1094,9 +1183,9 @@ def recent_findings(cache, results, display, *, automatic=False):
     if automatic and entries:
       origin = next(iter(entries.values()))[2]
       evidence = binding(origin['assessment_sha256'])['assessment']
-      if active_phase and current_scope.controller_mode == 'sonata':
-        prior_phase = evidence.get('steering_calibration')
-        if len(active_phase) != 1 or not prior_phase or prior_phase.keys() != active_phase.keys():
+      if current_scope.controller_mode == 'sonata' and current_scope.controller_domain == 'torque':
+        prior_phase = calibration_phase(evidence.get('steering_calibration'))
+        if prior_phase is None or prior_phase != calibration_phase(active_phase):
           continue  # Preserve all reviews for manual use. Pool automatic votes within one native learning state.
       receipt = evidence['route']
       require_provenance = receipt.get('truncated_tail') or (current_scope.controller_mode == 'sonata' and active_phase)
@@ -1116,6 +1205,21 @@ def recent_findings(cache, results, display, *, automatic=False):
       if automatic and ((entry[4] and not entry[2].get('truncated_tail'))
                         or entry[1]['reason'] in (TRACKING_ONLY, 'partial_drive_provisional_only')):
         continue
+      if automatic and current_scope.controller_mode == 'sonata' and wander_speeds(name) is not None and entry[0] is not None:
+        own = binding(entry[2]['assessment_sha256'])['assessment']
+        if 'straight_conflicts' not in own:
+          # Legacy compact receipts lack the disputed names. A surviving full
+          # report can establish that no settings were disputed. Otherwise keep
+          # the historical review visible without treating it as new agreement.
+          try:
+            full = cache.get(entry[2]['assessment_sha256'])['assessment']
+          except (KeyError, OSError, ValueError, TypeError):
+            continue
+          if full.get('counts', {}).get('center_conflicting_settings'):
+            continue
+          own['straight_conflicts'] = []
+        if name in own['straight_conflicts']:
+          continue
       if automatic and name in latest_evidence.get('wander_coordinates', ()) and entry[0] is not None:
         # A turn symptom can touch the same threshold. It is not a second wander observation.
         own = binding(entry[2]['assessment_sha256'])['assessment']
@@ -1790,6 +1894,9 @@ class OffroadWorker:
     reserved, conflicts = set(), set()
     if scope.controller_mode == 'sonata':
       reserved, conflicts = straight_trial_controls(report, current, recorded['recommendations'], voted)
+      # Persist names even for an empty set. A count alone cannot disqualify an
+      # individual setting when a later drive reuses this vote.
+      report['straight_conflicts'] = sorted(conflicts)
       if reserved:
         report['wander_coordinates'] = sorted(reserved)
       if conflicts:
@@ -1909,7 +2016,8 @@ class OffroadWorker:
         if not RouteStorage(self.params).rollback(scope=other, expected=expected, authorized=authorized):
           raise ValueError('Unjudgeable wander trial rollback refused')
         expected = read_saved(self.params, KEY, MAX_BYTES)[0]
-    if previously_assessed(self.cache, row, assessment.receipt):
+    if (previously_assessed(self.cache, row, assessment.receipt)
+        and not recovered_withdrawal(self.cache, row, actual_drive, scope)):
       reason = 'this_completed_drive_already_assessed'
     elif row is not None and (row['state'] == 'ready_for_next_drive' or quality_withdrawn(actual_drive, scope, row['values'])
                              or retained_comparison is not None and retained_comparison['outcome'] == 'rolled_back'):
@@ -1979,11 +2087,11 @@ class OffroadWorker:
           'causal_road_benefit_proven': False,
           'comparisons': outcome['comparisons'],
         }
-      wander_tag, wander_after = trial.get('wander_trial'), None
-      if wander_tag is not None and outcome['reason'] == 'steering_calibration_changed':
-        wander_after = previous_review.get('wander_after', [0, 0])
-      elif wander_tag is not None and (outcome['outcome'] == 'accepted_after_drive' or started and counts_as_new_drive and outcome['outcome'] == 'pending'):
-        outcome, attempts, wander_after = wander_outcome(wander_tag, outcome, observed_checks, previous_review, report, row['values'], attempts)
+      wander_tag = trial.get('wander_trial')
+      progress_by_speed = wander_progress(previous_review) if wander_tag is not None else {}
+      if (wander_tag is not None and outcome['reason'] != 'steering_calibration_changed'
+          and (outcome['outcome'] == 'accepted_after_drive' or started and counts_as_new_drive and outcome['outcome'] == 'pending')):
+        outcome, attempts, progress_by_speed = wander_outcome(trial, outcome, observed_checks, previous_review, report, row['values'], attempts)
       for receipt in (report['route'], *report.get('evidence_sources', ())):
         segments.update(assessment_segment_hashes(receipt))
       history_complete &= len(segments) <= MAX_TRIAL_SEGMENTS
@@ -2016,7 +2124,7 @@ class OffroadWorker:
           'calibration_changes': changes,
           'neutral_native_drives': neutral_drives,
           'neutral_native_reviews': neutral_reviews,
-          **({} if wander_after is None else {'wander_after': wander_after}),
+          **wander_record(wander_tag, progress_by_speed),
           **outcome,
         }
         digest = self.cache.put(record)
@@ -2039,13 +2147,25 @@ class OffroadWorker:
         reason = outcome['reason']
     else:
       # Freeze input-only ranking; training may select a candidate, validation may not.
-      mixed = scope.controller_mode == 'sonata' and len(report.get('steering_calibration', {})) > 1
-      if mixed:
+      if (scope.controller_mode == 'sonata' and scope.controller_domain == 'torque'
+          and calibration_phase(report.get('steering_calibration')) is None):
         # Display findings, but do not create a new trial from a moving native baseline.
         reason = 'steering_calibration_changed'
         choices, center_guards = [], []
-      ordinary = [choice for choice in choices
-                  if all(choice[2]['values'][name] == current[name] for name in reserved | conflicts)]
+      def center_eligible(proposal, group, cohort):
+        if scope.controller_mode != 'sonata':
+          return True
+        for name, value in proposal['values'].items():
+          if value == current[name]:
+            continue
+          if (name.startswith('center_deadband_') or name in wander_review.TAPERS
+              or 'center_chatter' in voted.get(name, ())):
+            if not center_windows_match(name, group, cohort):
+              return False
+        return True
+
+      ordinary = [choice for choice in choices if center_eligible(choice[2], choice[0], choice[1])
+                  and all(choice[2]['values'][name] == current[name] for name in reserved | conflicts)]
       ordinary.sort(key=_candidate_order)
       recommendations_ready()
       # Rank an independently repeated, speed-matched wander vote before single-drive
@@ -2070,7 +2190,7 @@ class OffroadWorker:
               or newer_original_refusal(self.cache, assessment.receipt, scope, proposal['values']) is not None):
             continue
           for group, cohort in center_guards:
-            if cohort['cohort'] == plan[0]['cohort']:
+            if cohort['cohort'] == plan[0]['cohort'] and center_windows_match(name, group, cohort):
               priority.append((group, cohort, proposal))
               break
       training_seen = set()
@@ -2168,7 +2288,7 @@ class OffroadWorker:
                      for name, _ in qualification_summary(checked)['refusals']):
                 report['refused_parameters'] = [name for name in NAMES if proposal['values'][name] != current[name]]
             break
-      if not saved and status == 'collecting' and choices and 'wander_refusal' not in report:
+      if not saved and status == 'collecting' and (choices or center_guards) and 'wander_refusal' not in report:
         # Other pooled changes keep their existing guards. A refused wander vote can never
         # fall through to a turn cohort or get another attempt on held-out data.
         guards, seen_guards = [], set()
@@ -2176,12 +2296,17 @@ class OffroadWorker:
           if (id(group), cohort['cohort']) not in seen_guards:
             seen_guards.add((id(group), cohort['cohort']))
             guards.append((group, cohort))
+        # An otherwise eligible straight need not have a proposal of its own.
+        # Keep non-center proposals on their original guards.
         for proposal in other_votes:
           if (rejected_trial_change(self.cache, row, proposal)
               or newer_original_refusal(self.cache, assessment.receipt, scope, proposal['values']) is not None):
             continue
           name = proposal['parameter'].removeprefix('stable:')
-          eligible = [g for g in guards if scope.controller_mode != 'sonata' or sonata_guard_matches(name, g[1]['cohort'])]
+          center = name.startswith('center_deadband_') or name in wander_review.TAPERS or 'center_chatter' in voted.get(name, ())
+          available = center_guards if scope.controller_mode == 'sonata' and center else guards
+          eligible = [g for g in available if scope.controller_mode != 'sonata'
+                      or sonata_guard_matches(name, g[1]['cohort']) and center_eligible(proposal, *g)]
           for group, cohort in eligible[:POOLED_MAX_GUARD_COHORTS]:
             checked = self.checker(assessment, group, cohort, proposal['values'], self.root, permitted=self.permitted)
             if not checked['qualified']:

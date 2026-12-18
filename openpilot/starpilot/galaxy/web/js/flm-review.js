@@ -1,4 +1,4 @@
-import { FRICTION_NAMES, SURFACE_GROUPS, SURFACE_NAMES, isConsistentSuggestion } from './flm-training-results.js'
+import { FRICTION_NAMES, SURFACE_GROUPS, SURFACE_NAMES, isConsistentSuggestion, learningReason } from './flm-training-results.js'
 
 export function dialPercent(value) {
   if (!Number.isFinite(value)) return 'Not reported'
@@ -82,6 +82,10 @@ export function reviewModel(route, historical = false, updating = false) {
     description = 'Your learned values are saved. In-use status is reported separately during driving.'
     tone = 'saved'
     next = 'The learned values are saved. The controller reports their use separately during driving.'
+  }
+  if (['steering_calibration_changed', 'steering_calibration_trial_expired', 'wander_reduced_after_drive',
+    'wander_not_reduced_after_drive', 'onroad_quality_guard_withdrew_map'].includes(route.reason)) {
+    description = learningReason(route.reason)
   }
   if (route.saved && !['ready_for_next_drive', 'accepted', 'accepted_after_drive', 'retained_after_drive', 'rolled_back'].includes(route.configurationState)) {
     title = 'A configuration change was reported'

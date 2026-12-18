@@ -267,9 +267,12 @@ const REASONS = {
   conflicting_recorded_candidates: "Different windows suggested different settings. No single setting is recommended.",
   trial_started_waiting_for_comparable_drive: "Your saved steering adjustments are kept for the next drive.",
   independent_actual_tracking_stable: "Your saved steering adjustments are kept. Auto Learn continues reviewing your drives.",
-  steering_calibration_trial_expired: "The steering calibration changed for three drives. The prior tune was restored. Auto Tune can reassess this setting.",
-  steering_calibration_changed: "Steering calibration changed. Auto Tune needs a comparable drive to judge this trial.",
+  steering_calibration_trial_expired: "Three drives lacked matching steering calibration. Auto Tune restored the previous tune and can reassess this setting.",
+  steering_calibration_changed: "Auto Tune needs a drive with matching, stable steering calibration before it can confirm this change.",
   trial_measurement_inconclusive: "Your saved steering adjustments are kept for the next drive.",
+  wander_reduced_after_drive: "Wandering decreased on comparable straight sections. Auto Tune kept the adjustment.",
+  wander_not_reduced_after_drive: "Wandering persisted or increased on comparable straight sections. Auto Tune restored the previous tune.",
+  onroad_quality_guard_withdrew_map: "The steering quality check rejected this adjustment. Auto Tune restored the previous tune.",
   trial_inconclusive_drive_limit: "Three trial drives did not establish an improvement. The prior tune was restored.",
   next_drive_observed_tracking_worse: "Comparable driving showed a steering regression, so the prior tune was restored.",
   analyzing_last_completed_drive: "Reading the completed drive.",
@@ -545,7 +548,7 @@ export function tunerStatus(report, live = false, choiceLive = false, error = ""
     }
     if (route.configurationState === 'ready_for_next_drive')
       return { key: 'next-drive', tone: 'ready', title: 'Tune saved for the next drive', description: learningReason(
-        ['trial_started_waiting_for_comparable_drive', 'trial_measurement_inconclusive'].includes(route.reason)
+        ['trial_started_waiting_for_comparable_drive', 'trial_measurement_inconclusive', 'steering_calibration_changed'].includes(route.reason)
           ? route.reason : 'bounded_trial_configured_for_next_drive') }
     return { key: 'analyzed', tone: route.suggestions.length ? 'warning' : 'ready',
       title: route.truncatedTail ? 'Intact drive sections analyzed' : 'Completed drive analyzed', description: learningReason(route.reason) }

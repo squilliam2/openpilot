@@ -141,7 +141,11 @@ class TestPooledAgreementWorker(unittest.TestCase):
           group = assessment.groups[0]
           group['original_metadata'].update(domain='lateral_acceleration', controller_mode='sonata', route_scope=owner.key())
           group['cohorts'][0].update(proposal=None, cohort=guard)
-          assessment = replace(assessment, diagnostic_groups=({'tracking_center_runs': [[{}]], 'cohorts': []},))
+          for window in group['qualification_original_windows']:
+            window['demand'].update(speed_low=12., speed_high=12.)
+          receipt = replace(assessment.receipt, segments=((str(index), assessment.receipt.source_sha256, 1),))
+          assessment = replace(assessment, receipt=receipt, steering_calibration={'initial_initial': 100},
+                               diagnostic_groups=({'tracking_center_runs': [[{}]], 'cohorts': []},))
 
         def observations(*args, delta=delta, **kwargs):
           return [{'original_windows': list('abcdef'), 'source_baseline': values(),

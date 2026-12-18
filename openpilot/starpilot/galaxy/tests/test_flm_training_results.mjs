@@ -231,6 +231,13 @@ configured.current.details['Saved route configuration state'] = 'ready_for_next_
 assert.equal(tunerStatus(configured, true, true).title, 'Tune saved for the next drive')
 assert.equal(configured.current.application.applied, false, 'Saving is not current application')
 assert.notEqual(tunerStatus(configured, false, true).title, 'Tune saved for the next drive', 'Old reports cannot assert current saved state')
+const relearning = structuredClone(configured)
+relearning.current.details['Analysis decision'] = 'steering_calibration_changed'
+assert.match(tunerStatus(relearning, true, true).description, /matching, stable steering calibration/)
+assert.match(learningReason('steering_calibration_trial_expired'), /can reassess/)
+assert.match(learningReason('wander_reduced_after_drive'), /kept the adjustment/)
+for (const reason of ['wander_not_reduced_after_drive', 'onroad_quality_guard_withdrew_map'])
+  assert.match(learningReason(reason), /restored the previous tune/)
 const retained = structuredClone(configured)
 retained.current.details['Saved route configuration state'] = 'retained_after_drive'
 retained.current.details['Analysis decision'] = 'independent_actual_tracking_stable'

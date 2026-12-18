@@ -69,7 +69,7 @@ def assessment(index, current, tracking, guard, owner, withdrawn):
                  diagnostic_groups=({'tracking_center_runs': [[{}]], 'cohorts': []},), quality_stop_markers=markers)
 
 
-def run(plan, *, guard='1:both:center', symptoms=WANDER, turn_proposal=False, after=None):
+def run(plan, *, guard='1:both:center', symptoms=WANDER, turn_proposal=False, after=None, decisions=None):
   """One declared drive per step: its own wander events on 30 straight-run windows at 12 m/s (two or more also vote)."""
   def declared_checks(actual, original, ids, trial_values, root, *, permitted):
     # Declared protocol responses only, not a native qualification claim.
@@ -92,8 +92,17 @@ def run(plan, *, guard='1:both:center', symptoms=WANDER, turn_proposal=False, af
       row = saved_rows(params).get(owner.key())
       current = dict.fromkeys(ROUTE_NAMES, 0.) if row is None else dict(row['values'])
       made = assessment(index, current, step.get('tracking', 'same'), guard, owner, step.get('withdrawn', False))
-      if 'calibration' in step:
-        made = replace(made, steering_calibration=step['calibration'])
+      made = replace(made, steering_calibration=step.get('calibration', {'initial_initial': 150}))
+      speed = step.get('speed', 12.)
+      if 'speed' in step:
+        for w in made.groups[0]['qualification_original_windows']:
+          w['demand'].update(speed_low=speed, speed_high=speed, goal_rms=.06)
+      if step.get('repair'):
+        prior = index - 1
+        rid = f'{0x40 + prior:08x}--{prior:010x}'
+        segments = ((str(prior), sha(f'segment-{prior}'), 1), ('tail', sha('recovered'), 1))
+        made = replace(made, source_inventory={'routeId': rid, 'tail': 'recovered'},
+                       receipt=replace(made.receipt, route_id=rid, segments=segments))
       if 'duplicate' in step:
         digest = sha(f"segment-{step['duplicate']}")
         made = replace(made, receipt=replace(made.receipt, segments=((str(index), digest, 1),)))
@@ -110,22 +119,23 @@ def run(plan, *, guard='1:both:center', symptoms=WANDER, turn_proposal=False, af
       if step.get('ordinary_center'):
         made.groups[0]['cohorts'][0]['proposal'] = {'values': dict(current, **{NAME: STEP}), 'parameter': NAME, 'delta': STEP}
 
-      def observations(*args, current=current, events=events, step=step, **kwargs):
+      def observations(*args, current=current, events=events, step=step, speed=speed, **kwargs):
         vote = [{'values': dict(current, **{NAME: current[NAME] + step.get('step', STEP)}),
                  'symptoms': [list(s) for s in step.get('symptoms', symptoms)]}] if events > 1 else []
         if step.get('contrary'):
           vote.append({'values': dict(current, **{NAME: current[NAME] - STEP}), 'symptoms': [['center_chatter', 'center']]})
         return [{'original_windows': list('abcdef'), 'source_baseline': dict(current), 'center_runs': [list('abcdef')],
-                 'center_chatter_events': 0, 'center_wander_events': events, 'coordinate_candidates': vote,
-                 **({'center_motion_checked_speeds': [12.] * step['motion'], 'center_motion_speeds': [12.] * events} if 'motion' in step else {}),
-                 'center_run_speeds': [12.] * 30, 'center_wander_speeds': [12.] * events}]
+                 'center_chatter_events': step.get('chatter', 0), 'center_wander_events': step.get('wander', events), 'coordinate_candidates': vote,
+                 **({'center_motion_checked_speeds': [speed] * step['motion'],
+                     'center_motion_speeds': [speed] * step.get('over', events)} if 'motion' in step else {}),
+                 'center_run_speeds': [speed] * step.get('exposure', 30), 'center_wander_speeds': [speed] * step.get('wander', events)}]
 
       def assessed(params, root, previous, *, permitted, made=made):
         previous(made.cp)
         return made
 
       with (
-        patch('openpilot.starpilot.flm.offroad_worker.latest_route', return_value={'routeId': made.receipt.route_id}),
+        patch('openpilot.starpilot.flm.offroad_worker.latest_route', return_value=made.source_inventory),
         patch('openpilot.starpilot.flm.offroad_checks._original_results', new=declared_checks),
         patch('openpilot.starpilot.flm.offroad_checks.fit_training_step', new=fit_wander),
         patch('openpilot.starpilot.flm.offroad_partial.partial_inventory', return_value=made.source_inventory),
@@ -136,6 +146,8 @@ def run(plan, *, guard='1:both:center', symptoms=WANDER, turn_proposal=False, af
         worker = OffroadWorker(params, directory, Path(directory) / 'cache', permitted=lambda: True,
                                assessor=assessed, scope_for=lambda cp, params, owner=owner: owner)
         result = worker.run_once()
+        if decisions is not None:
+          decisions.append(worker.cache.get(result['assessment_sha256'])['assessment'])
       row = saved_rows(params).get(owner.key())
       history.append((result['status'], result['reason'], None if row is None else row['values'][NAME]))
       if row is not None and row['state'] == 'ready_for_next_drive':
@@ -287,7 +299,8 @@ def test_the_rate_is_judged_over_the_setting_zone_and_the_band_only_picks_the_gu
   # friction_threshold_mid acts from 5 to 15 m/s, across cohort bands 0 and 1: 1 event in one, 3 in the other. Judging the
   # band that happened to show more would test the larger of two noisy counts.
   current = dict.fromkeys(ROUTE_NAMES, 0.)
-  report = {'observed_profile_reports': [{'source_baseline': current, 'center_run_speeds': [7.] * 30 + [12.] * 30 + [17.] * 30,
+  report = {'steering_calibration': {'initial_initial': 150},
+            'observed_profile_reports': [{'source_baseline': current, 'center_run_speeds': [7.] * 30 + [12.] * 30 + [17.] * 30,
                                           'center_wander_speeds': [7.] + [12.] * 3 + [17.] * 5}]}
   proposal = {'parameter': 'stable:' + NAME, 'values': dict(current, **{NAME: STEP})}
   tag, _ = wander_plan(None, None, report, current, proposal)
@@ -316,7 +329,8 @@ def test_the_guard_withdrawal_of_a_walk_always_completes():
 def test_speed_zones_and_measurement_follow_the_recorded_tune():
   assert wander_speeds('friction_threshold_crawl') == (0, 5) and wander_speeds('friction_threshold_mid') == (5, 15)
   assert wander_speeds('friction_threshold_highway') == wander_speeds('center_deadband_highway_deg') == (15, WANDER_OPEN_MPS)
-  assert wander_speeds('center_taper_max') == (0, 25) and wander_speeds('highway_center_taper_max') == (25, WANDER_OPEN_MPS)
+  standard, highway = wander_speeds('center_taper_max'), wander_speeds('highway_center_taper_max')
+  assert 0. < standard[0] < highway[0] < 25. and standard[1] == highway[1] == WANDER_OPEN_MPS
   assert wander_speeds('ff_gain_left') is None
   tune = {'friction_threshold_mid': -.024}
   proofs = [{'source_baseline': tune, 'center_run_speeds': [9., 11., 14., 16., 21.], 'center_wander_speeds': [12., 19., 25.]},
