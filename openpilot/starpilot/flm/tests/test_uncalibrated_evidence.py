@@ -2,18 +2,18 @@
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+
 from opendbc.car import structs
+from openpilot.cereal import log
 from openpilot.starpilot.flm import offroad_processor as processor
-from openpilot.starpilot.flm.offroad_evidence import RoutePoint
 from openpilot.starpilot.flm.offroad_route import RouteReceipt
 
 
-def collect(calibration_by_segment, samples=(600, 600), *, service='liveCalibration', valid=True, live_baseline=None):
+def collect(calibration_by_segment, samples=(600, 600), *, service='liveCalibration', valid=True, live_baseline=None, missing=None):
   route = {'routeId': 'calibration-fixture'}
   receipt = RouteReceipt(route['routeId'], 'd' * 64, (), 'a' * 64, 1, 2, 3, ())
   cp = structs.CarParams.new_message(carFingerprint='HYUNDAI_SONATA_HYBRID' if live_baseline else '').as_reader()
-  lateral = SimpleNamespace(lateralControlState=SimpleNamespace(which=lambda: 'torqueState'))
-  metadata = SimpleNamespace(learningEvidence=SimpleNamespace(version=1))
 
   def event(kind, stamp, value):
     return SimpleNamespace(which=lambda: kind, logMonoTime=stamp, valid=True, **{kind: value})
@@ -27,10 +27,18 @@ def collect(calibration_by_segment, samples=(600, 600), *, service='liveCalibrat
       manual=False, override=False, fault=False, saturated=False, limited=False, native_required=False,
     )
 
-  def read_point(row, unused_companions, *, route, segment, context_key):
-    stamp = row.logMonoTime
-    return RoutePoint(route, segment, stamp, 'lateral_acceleration', context_key,
-                      0.1, 0.09, 25.0, 0.1, 0.1, stamp, stamp, True, False, False, True)
+  def tracking_events(stamp):
+    def row(**payload):
+      return log.Event.new_message(valid=True, logMonoTime=stamp, **payload).as_reader()
+
+    if missing != 'carState':
+      yield row(carState={'vEgo': 25., 'canValid': True})
+    if missing != 'carControl':
+      yield row(carControl={'enabled': True, 'latActive': True, 'actuators': {'torque': .1, 'curvature': .1 / 25**2}})
+    yield row(carOutput={'actuatorsOutput': {'torque': .1}})
+    yield row(starpilotLateralState={'learningEvidence': {'version': 1}})
+    torque = {'active': True, 'desiredLateralAccel': .1, 'actualLateralAccel': .09}
+    yield row(controlsState={'lateralControlState': {'torqueState': torque}})
 
   def walk(root, selected, *, permitted, consume):
     for segment, count in enumerate(samples):
@@ -45,14 +53,11 @@ def collect(calibration_by_segment, samples=(600, 600), *, service='liveCalibrat
           row = event(service, stamp, SimpleNamespace(calStatus=status))
           row.valid = valid
           events.append(row)
-        events.extend((event('starpilotLateralState', stamp, metadata), event('controlsState', stamp, lateral)))
+        events.extend(tracking_events(stamp))
       consume(segment, events)
     return receipt
 
-  with (
-    patch('openpilot.starpilot.flm.offroad_control_metadata.read_control_metadata', side_effect=read_control),
-    patch.object(processor, 'read_point', side_effect=read_point),
-  ):
+  with patch('openpilot.starpilot.flm.offroad_control_metadata.read_control_metadata', side_effect=read_control):
     return processor.collect_route_inputs(None, route, permitted=lambda: True, walker=walk)
 
 
@@ -100,15 +105,27 @@ def test_only_calibrated_part_of_a_drive_is_used_and_windows_never_span_the_gap(
     assert stamps[-1] < gap_start or stamps[0] >= gap_end
 
 
+def sonata_baseline(stamp):
+  factor = 2.7 + stamp / 1e12
+  return (1., factor, 0., .1, 0., -factor, factor, 1.2)
+
+
+@pytest.mark.parametrize('missing', ('carState', 'carControl'))
+def test_sonata_incomplete_joins_cannot_count_as_evidence(missing):
+  inputs = collect(('calibrated',), samples=(600,), live_baseline=sonata_baseline, missing=missing)
+  assert inputs.counts['recorded_tracking'] == inputs.counts['missing_join'] == 600
+  assert inputs.counts['joined_tracking'] == 0
+  assert windows(inputs) == []
+
+
 def test_sonata_live_factor_changes_preserve_windows_but_pid_changes_split_them():
-  def baseline(stamp):
-    factor = 2.7 + stamp / 1e12
-    return (1., factor, 0., .1, 0., -factor, factor, 1.2)
-
   def changed(stamp):
-    return (*baseline(stamp)[:-1], 1.2 if stamp < 2_000_000_000 else 1.5)
+    return (*sonata_baseline(stamp)[:-1], 1.2 if stamp < 2_000_000_000 else 1.5)
 
-  steady = windows(collect(('calibrated',), samples=(600,), live_baseline=baseline))
+  inputs = collect(('calibrated',), samples=(600,), live_baseline=sonata_baseline)
+  assert inputs.counts['joined_tracking'] == 600
+  assert inputs.counts['invalid_control_metadata'] == 0
+  steady = windows(inputs)
   split = windows(collect(('calibrated',), samples=(600,), live_baseline=changed))
   assert steady and split
   assert any(w.points[0].mono_ns < 2_000_000_000 <= w.points[-1].mono_ns for w in steady)
