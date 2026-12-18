@@ -75,9 +75,12 @@ class TeslaParkOffroad:
 
     # Card is stopped by the normal offroad transition. Use the live Tesla Party bus until it returns.
     now = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+    can = self.can
+    if can is None:
+      return False
     gear_stamp = 0
     for _ in range(24):
-      msg = messaging.recv_one_or_none(self.can)
+      msg = messaging.recv_one_or_none(can)
       if msg is None:
         break
       now = time.clock_gettime_ns(time.CLOCK_BOOTTIME)

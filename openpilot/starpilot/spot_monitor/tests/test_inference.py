@@ -57,7 +57,7 @@ def test_nv12_roi_matches_full_frame_training_preprocessing(side, width, height)
   points = np.asarray(polygon_pixels(regions, side, width, height), dtype=np.int32)
   x, y, w, h = cv2.boundingRect(points)
   mask = np.zeros((h, w), dtype=np.uint8)
-  cv2.fillPoly(mask, [points - (x, y)], 255)
+  cv2.fillPoly(mask, [points - (x, y)], (255,))
   crop = cv2.bitwise_and(rgb[y:y+h, x:x+w], rgb[y:y+h, x:x+w], mask=mask)
   if side == 'left':
     crop = cv2.flip(crop, 1)

@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import Mock
 
 import cv2
 import numpy as np
@@ -58,7 +59,7 @@ class InsetContextTests(unittest.TestCase):
       with self.subTest(parent=parent):
         blob, box = self.scene(parent=parent)
         verifier = SpeedFaceVerifier.__new__(SpeedFaceVerifier)
-        verifier.net = Net()
+        verifier.net = Mock(spec=Net, wraps=Net())
         verifier.begin_frame()
         candidate = (.8, 0, (90, 90, 120, 125))
         verifier._proposals[candidate] = [(blob, box, 1)]

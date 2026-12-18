@@ -358,7 +358,7 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
   from openpilot.starpilot.flm.offroad_control_metadata import read_control_metadata as read_control
 
   # None until the recording reports a calibration state, including legacy logs.
-  state = {'cp': None, 'cp_sha': None, 'context': None, 'calibrated': None}
+  state: dict = {'cp': None, 'cp_sha': None, 'context': None, 'calibrated': None}
   windows = {}
   stable_windows = {}
   baseline_tracking = {}

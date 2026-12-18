@@ -577,7 +577,7 @@ class LongitudinalPlanner:
     # A remembered speed hump can only take away. The same cruise law is aimed at the hump's ceiling with the braking
     # capacity of a navigation approach, and the lower of the two requests is kept; nothing else above changes for it.
     self.bump_ceiling_applied = False
-    if (profile_eligible and not reset_state and valid_bump_ceiling(self.bump_ceiling_mps) and
+    if (profile_eligible and not reset_state and self.bump_ceiling_mps is not None and valid_bump_ceiling(self.bump_ceiling_mps) and
         not (sm['carState'].gasPressed or sm['carState'].brakePressed or sm['carState'].standstill) and
         self.bump_ceiling_mps + .25 <= v_cruise + 1e-6):
       hump_accel = get_cruise_accel(sm['selfdriveState'].experimentalMode, self.bump_ceiling_mps, v_ego, cruise_seed,

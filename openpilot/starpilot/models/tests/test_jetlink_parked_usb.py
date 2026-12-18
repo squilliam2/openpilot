@@ -14,8 +14,9 @@ class TestParkedUsb(TestCase):
     o = self.proc
     o.mode = 'usb'
     o.built_ios = False
-    o.transport = object()
-    o.lender = Mock(lent=False)
+    o.transport = Mock()
+    self.lender = Mock(lent=False)
+    o.lender = self.lender
     o.port = Mock()
     o.cable = Mock(held=False)
     for name in ('ensure_lender', 'ensure_steered', 'settle', 'hold', 'stop_worker'):
@@ -69,10 +70,10 @@ class TestParkedUsb(TestCase):
     self.tick(False, 0, 6)
     self.tick(True)
     self.settings.offroad.return_value = True
-    self.proc.lender.lent = True
+    self.lender.lent = True
     self.tick(False, 0, 6)
     self.tick(True)
-    self.proc.lender.lent = False
+    self.lender.lent = False
     self.proc.worker = Mock()
     self.proc.worker.poll.return_value = None
     self.tick(False, 0, 6)
@@ -103,9 +104,9 @@ class TestParkedUsb(TestCase):
     self.settings.offroad.return_value = False
     self.tick(True, steps=8)
     self.settings.offroad.return_value = True
-    self.proc.lender.lent = True
+    self.lender.lent = True
     self.tick(True)
-    self.proc.lender.lent = False
+    self.lender.lent = False
     self.tick(True)
     self.spawn.assert_not_called()
     self.now += owner.LEASE_SETTLE

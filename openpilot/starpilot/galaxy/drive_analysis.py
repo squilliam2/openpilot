@@ -406,7 +406,7 @@ def analyze_route(root: Path, route: dict, *, permitted: Callable[[], bool], pre
       if not allowed():
         raise _Incomplete('Analysis cancelled')
       files = route['segments'][index]['files']
-      use_full = prefer_rlog or not files.get('qlog') or (allow_partial and _empty_summary_with_full_log(inventory[name]))
+      use_full = prefer_rlog or not files.get('qlog') or (inventory is not None and _empty_summary_with_full_log(inventory[name]))
       # Only dashboard analysis can substitute a full segment for a broken
       # summary. Never mix samples within a segment or skip an interior hole.
       choices = (False, True) if allow_partial and not use_full and files.get('qlog') and files.get('rlog') else (use_full,)

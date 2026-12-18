@@ -205,6 +205,16 @@ class TestControllerOwner(unittest.TestCase):
       self.owner.action({"operation": "save", "revision": self.owner.snapshot()["revision"],
                          "enabled": True, "slots": ["unknown"] + [None] * 9})
 
+  def test_action_with_wrong_key_is_never_invoked(self):
+    self.configure()
+    self.learn(3)
+    wrong = FavoriteAction("different.action", "Other action", available=True, token=self.token, invoke=self.invoke)
+    self.owner.actions = lambda: {"safe.action": wrong}
+    self.now += 1_000_000
+    self.owner.feed(Press(self.device["id"], 42, self.now))
+    self.assertEqual(self.calls, 0)
+    self.assertEqual(self.owner.snapshot()["lastPress"]["message"], "Control unavailable")
+
   def test_hat_code_and_changed_action_token_do_not_bypass_recheck(self):
     self.configure()
     self.learn(3, 65551)

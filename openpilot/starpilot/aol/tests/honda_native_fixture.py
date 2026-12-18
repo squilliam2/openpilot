@@ -52,10 +52,10 @@ def _compiled_native_pair(root, temporary):
       str(temporary / "libsafety.o"),
     ],
     check=True,
-    timeout=35,
+    timeout=120,
   )
   subprocess.run(['cc', '-shared', str(temporary / 'libsafety.o'), '-o', str(library),
-                  '-fsanitize=undefined', '-fno-sanitize-recover=undefined'], check=True, timeout=35)
+                  '-fsanitize=undefined', '-fno-sanitize-recover=undefined'], check=True, timeout=120)
   generated = [root / ('openpilot/cereal/gen/cpp/' + name + '.capnp.c++') for name in ('log', 'car', 'custom', 'deprecated')]
   subprocess.run(
     [
@@ -84,7 +84,7 @@ def _compiled_native_pair(root, temporary):
       str(bridge),
     ],
     check=True,
-    timeout=35,
+    timeout=120,
   )
   inputs = (temporary / 'libsafety.d').read_text().replace('\\\n', '').split(':', 1)[1].split()
   bridge_inputs = [root / name for name in ('openpilot/selfdrive/pandad/aol_protocol.h',

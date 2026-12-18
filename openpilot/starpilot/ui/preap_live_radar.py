@@ -100,7 +100,7 @@ class LiveRadarFeed:
     self._can = self._tracks = None
 
   def poll(self) -> LiveRadarStatus:
-    if self._can is None:
+    if self._can is None or self._tracks is None:
       return self.monitor.status
     from openpilot.cereal import messaging
     frames = [(c.address, c.dat, c.src) for msg in messaging.drain_sock(self._can) for c in msg.can

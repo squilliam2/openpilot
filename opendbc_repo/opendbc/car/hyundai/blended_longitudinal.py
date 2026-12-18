@@ -49,7 +49,8 @@ def alpha_eligible(cp):
 
 def candidate_from_stock(cp, *, alpha_requested, native_qualified=False):
   """Only a separately qualified mixed namespace may construct a long candidate."""
-  if not alpha_requested or not native_qualified or not alpha_eligible(cp) or cp.passive:
+  # Only the factory saw the complete bus fingerprint, including the HDA I FCA radar frames.
+  if not alpha_requested or not native_qualified or not cp.alphaLongitudinalAvailable or not alpha_eligible(cp) or cp.passive:
     return None
   if len(cp.safetyConfigs) != 1 or cp.openpilotLongitudinalControl or not cp.pcmCruise:
     return None

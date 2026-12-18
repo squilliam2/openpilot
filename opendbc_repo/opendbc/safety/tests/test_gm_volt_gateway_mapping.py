@@ -6,12 +6,14 @@ from opendbc.can import CANPacker
 from opendbc.car import Bus
 from opendbc.car.gm import gmcan
 from opendbc.car.gm.tests.test_volt_grade import command, params
-from opendbc.car.gm.values import CAR, DBC, CanBus, GMSafetyFlags
+from opendbc.car.gm.values import CAR, DBC, VOLT_ASCM_CAMERA_BRAKE_WORDS, CanBus, GMSafetyFlags
 from opendbc.car.structs import CarParams
 from opendbc.safety.tests.libsafety import libsafety_py
 
 
 EXACT = int(GMSafetyFlags.EV | GMSafetyFlags.VOLT_GATEWAY_LONG)
+# ASCM camera brake aliases for the four legacy gas profiles. Pedal variants are excluded.
+ASCM_GAS_ALIASES = {0x4E07: 0xEA00, 0x4E87: 0xEA02, 0xD105: 0xEA04, 0xD115: 0xEA06}
 
 
 class TestGmVoltGatewayMapping(unittest.TestCase):
@@ -49,7 +51,21 @@ class TestGmVoltGatewayMapping(unittest.TestCase):
                    0xD112, 0xD113, 0xD114, 0xD115, 0xD116, 0xD117, 0xD118, 0xD119, 0xD11A]
       expected += [7, 515, 1539, 2563, 3587, 4099, 5123, 16391, 16903, 17927, 18951, 19975,
                    20487, 21511, 49489, 49520, 49523, 0x4287, 0x4687, 0x4A87, 0x4E87, 0x4087, 0x5087, 0x5487, 0xC1D1, 0xC1D3]
+      expected += ASCM_GAS_ALIASES.values()
     self.assertEqual(accepted, sorted(expected))
+
+  def test_ascm_brake_route_preserves_base_gas_limits(self):
+    release = self.safety.set_safety_hooks(CarParams.SafetyModel.allOutput, 0) != 0
+    for base, alias in ASCM_GAS_ALIASES.items():
+      with self.subTest(base=base, alias=alias):
+        self.assertEqual(VOLT_ASCM_CAMERA_BRAKE_WORDS[base], alias)
+        for word in (base, alias):
+          self.mode(word)
+          self.assertEqual(self.safety.safety_tx_hook(self.gas(2041)), not release)
+          self.assertFalse(self.safety.safety_tx_hook(self.gas(2041.125)))
+          self.assertFalse(self.safety.safety_tx_hook(self.gas(2041, bus=CanBus.CHASSIS)))
+          self.mode(word, allowed=False)
+          self.assertFalse(self.safety.safety_tx_hook(self.gas(2041)))
 
   def test_new_ceiling_boundaries_disabled_wrong_bus_and_actual_controller_frames(self):
     self.mode(EXACT)

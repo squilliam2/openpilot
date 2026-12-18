@@ -127,6 +127,12 @@ def test_transparent_render_coverage_exports_straight_alpha_without_darkening():
   assert [round(value * 128 / 255) for value in straight[:3]] == [128, 64, 0]
 
 
+def test_software_sprite_coverage_matches_gl_for_single_layer():
+  gl = bytes((0, 0, 0, 128, 128, 64, 0, 128, 0, 0, 0, 0, 255, 255, 255, 255))
+  software = bytes((0, 0, 0, 64, 0, 64, 128, 64, 0, 0, 0, 0, 255, 255, 255, 255))
+  assert _straight_rgba(software, bgra=True, squared_alpha=True) == _straight_rgba(gl)
+
+
 def test_sprite_sheet_metadata_and_pixels_share_actual_png_dimensions():
   metadata = {'version': 1, 'width': 2, 'height': 1, 'sprites': {'conditional_mode': {'x': 0, 'y': 0, 'width': 2, 'height': 1}}}
   pixels = bytes((255, 255, 255, 255, 0, 0, 0, 0))
@@ -377,6 +383,9 @@ def test_widget_edits_reuse_unchanged_sprites(monkeypatch, profile, widget, opti
 
   owns_window = not rl.is_window_ready()
   if owns_window:
+    from openpilot.system.ui.lib.application import gui_app
+    # Texture IDs from another test's closed window can alias a new render target.
+    monkeypatch.setattr(gui_app, '_textures', {})
     rl.init_window(128, 128, 'Preview sprite reuse')
   render = renderer.LayoutPreviewRenderer()
   read = Mock(wraps=renderer.load_native_target)
@@ -401,4 +410,6 @@ def test_widget_edits_reuse_unchanged_sprites(monkeypatch, profile, widget, opti
   finally:
     render.close()
     if owns_window:
+      for texture in gui_app._textures.values():
+        rl.unload_texture(texture)
       rl.close_window()

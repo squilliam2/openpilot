@@ -330,8 +330,9 @@ def run_case(stock, scenario='nominal', *, aol=True, candidate=CAR.TOYOTA_RAV4H,
         m = messaging.log_from_bytes(m)
       published[name] = m.as_reader() if hasattr(m, 'as_reader') else m
 
-    stack.enter_context(patch.object(host.pm, 'send', side_effect=capture))
-    stack.enter_context(patch.object(controls.pm, 'send', side_effect=capture))
+    # Use direct callbacks so the replay doesn't retain a mock call history of every frame and clock read.
+    stack.enter_context(patch.object(host.pm, 'send', new=capture))
+    stack.enter_context(patch.object(controls.pm, 'send', new=capture))
     from openpilot.starpilot.ui.wheel_feature import WheelFeature
     from openpilot.starpilot.feature_capabilities import display_supported, longitudinal_supported
 
@@ -363,10 +364,10 @@ def run_case(stock, scenario='nominal', *, aol=True, candidate=CAR.TOYOTA_RAV4H,
       # Deterministic input-time vector for the three serially hosted daemon methods.
       # Keep the real-time nominal/physical/OFF receipts separate; no scheduling/road claim here.
       real_clock = time.clock_gettime_ns
-      stack.enter_context(patch.object(time, 'monotonic_ns', side_effect=lambda: clock[0]))
-      stack.enter_context(patch.object(time, 'monotonic', side_effect=lambda: clock[0] / 1e9))
+      stack.enter_context(patch.object(time, 'monotonic_ns', new=lambda: clock[0]))
+      stack.enter_context(patch.object(time, 'monotonic', new=lambda: clock[0] / 1e9))
       stack.enter_context(
-        patch.object(time, 'clock_gettime_ns', side_effect=lambda c: clock[0] if c in (time.CLOCK_MONOTONIC, time.CLOCK_BOOTTIME) else real_clock(c))
+        patch.object(time, 'clock_gettime_ns', new=lambda c: clock[0] if c in (time.CLOCK_MONOTONIC, time.CLOCK_BOOTTIME) else real_clock(c))
       )
     try:
       duration = {
@@ -435,7 +436,11 @@ def run_case(stock, scenario='nominal', *, aol=True, candidate=CAR.TOYOTA_RAV4H,
         deliver(host.sm, [*native, *prev.values()])
         batch = messaging.log_from_bytes(card_module.can_list_to_can_capnp(frames)).as_builder()
         batch.logMonoTime = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
-        with patch.object(card_module.messaging, 'drain_sock_raw', return_value=[batch.to_bytes()]), patch.object(host.sm, 'update'):
+        wire_batch = [batch.to_bytes()]
+        with (
+          patch.object(card_module.messaging, 'drain_sock_raw', new=lambda _, wait_for_one, packets=wire_batch: packets),
+          patch.object(host.sm, 'update', new=lambda _: None),
+        ):
           cs, radar = host.state_update()
         if on_state is not None:
           on_state(tick, host, cs)
@@ -444,10 +449,10 @@ def run_case(stock, scenario='nominal', *, aol=True, candidate=CAR.TOYOTA_RAV4H,
         peers = selfdrive_inputs(sd, state, native, cc, host.CP, now)
         sd_events = {}
         with (
-          patch.object(sd_module.messaging, 'recv_one', return_value=state['carState']),
-          patch.object(sd_module.messaging, 'recv_one_or_none', return_value=None),
-          patch.object(sd.sm, 'update', side_effect=lambda _, peers=peers: deliver(sd.sm, peers)),
-          patch.object(sd.pm, 'send', side_effect=lambda n, m, sd_events=sd_events: sd_events.update({n: m.as_reader()})),
+          patch.object(sd_module.messaging, 'recv_one', new=lambda _, car_state=state['carState']: car_state),
+          patch.object(sd_module.messaging, 'recv_one_or_none', new=lambda _: None),
+          patch.object(sd.sm, 'update', new=lambda _, peers=peers: deliver(sd.sm, peers)),
+          patch.object(sd.pm, 'send', new=lambda n, m, sd_events=sd_events: sd_events.update({n: m.as_reader()})),
         ):
           sd.step()
         wanted = sd.aol_axis_decision

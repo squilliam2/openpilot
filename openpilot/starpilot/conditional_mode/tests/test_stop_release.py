@@ -34,7 +34,7 @@ from functools import lru_cache
 from openpilot.cereal import messaging
 from openpilot.selfdrive.controls.radard import get_RadarState_from_vision
 from openpilot.starpilot.conditional_mode.stop_release import StoppedLeadRelease
-from openpilot.starpilot.longitudinal.tests import test_cem_green_release as green
+from openpilot.starpilot.longitudinal.tests import green_release as green
 from openpilot.starpilot.tests.test_ford_recorded_departure import _motion_payloads, _samples
 
 
@@ -121,10 +121,10 @@ def test_vision_release_requires_continuous_corroboration_and_native_go(defect):
 
 
 @pytest.mark.parametrize('vision', [False, True])
-def test_niro_actual_cem_hold_releases_only_after_native_go(monkeypatch, vision):
+def test_niro_enhanced_stop_and_departure_evidence_preserve_native_go(monkeypatch, vision):
   from opendbc.car.hyundai.values import CAR
   from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
-  case = green.CemGreenCallerTests(methodName='runTest')
+  case = green.StopCaller(methodName='runTest')
   case.setUp()
   case.cp = interfaces[CAR.KIA_NIRO_EV].get_non_essential_params(CAR.KIA_NIRO_EV)
   case.cp.openpilotLongitudinalControl = True
@@ -145,24 +145,26 @@ def test_niro_actual_cem_hold_releases_only_after_native_go(monkeypatch, vision)
             lead.from_dict(get_RadarState_from_vision(raw, payloads['carState'].vEgo, model.velocity.x[0], raw.prob))
       return payloads
     monkeypatch.setattr(green, 'serialized_scene', moving_lead)
+    # Enhanced Stops yields to a nearby lead. Observe the independent
+    # departure detector on those same planner frames without applying it.
+    detector = SimpleNamespace(committed=True, standstill_committed=True, standstill_reason='light', commit_distance_m=3.)
+    observer = StoppedLeadRelease()
     observations = []
-    original_sample = StoppedLeadRelease.sample
-    def observed(owner, sm, cp, planner, detector, **kwargs):
-      before = float(planner.output_a_target), bool(planner.output_should_stop)
-      released = original_sample(owner, sm, cp, planner, detector, **kwargs)
-      observations.append((released, before, float(planner.output_a_target), bool(planner.output_should_stop)))
-      return released
-    monkeypatch.setattr(StoppedLeadRelease, 'sample', observed)
     results = []
     for motion in samples:
-      _, _, held, plan = case.cycle(stopped=True, position=motion['model']['position']['x'],
+      held, plan = case.cycle(stopped=True, position=motion['model']['position']['x'],
         velocity=motion['model']['velocity']['x'], should_stop=False,
         desired_accel=motion['model']['action']['desiredAcceleration'], lead=True)
+      before = float(case.planner.output_a_target), bool(case.planner.output_should_stop)
+      released = observer.sample(case.last_frame, case.cp, case.planner, detector, now_ns=case.now_ns, drive_id=case.drive)
+      observations.append((released, before, float(case.planner.output_a_target), bool(case.planner.output_should_stop)))
+      if released:
+        assert not held and not plan.shouldStop and plan.aTarget > 0
       results.append((held, plan.shouldStop, plan.aTarget))
     assert any(released for released, _, _, _ in observations), (observations, results)
     assert all(before == (target, stop) for _, before, target, stop in observations)
     assert any(not held and not stop and target > .1 for held, stop, target in results)
-    assert not case.owner.mode.projector.stop_detector.committed
+    assert not case.owner.light.committed
   finally:
     case.doCleanups()
 

@@ -57,7 +57,9 @@ def test_lkas_wheel_action_catalog_matches_publisher(tmp_path):
   params = Params(str(tmp_path))
   for action in range(16):
     params.put("LKASButtonControl", action, block=True)
-    assert read_settings(params).lkas_wheel_action == (action in DELIVERED_ACTIONS)
+    settings = read_settings(params)
+    assert settings.lkas_wheel_action == (action in DELIVERED_ACTIONS)
+    assert not settings.default_lkas_toggle  # A saved retired action must never grant the default toggle.
 
 
 @pytest.mark.parametrize("boundary", ("fault", "acc_fault", "invalid", "native_rejection"))

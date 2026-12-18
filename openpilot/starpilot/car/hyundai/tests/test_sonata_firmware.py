@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -124,7 +124,9 @@ def test_recorded_or_unverified_input_is_untouched(source):
       put_cache(params, 'CarParamsPersistent', prior, block=True)
     elif source == 'invalid':
       params.put('CarParamsPersistent', prior.to_bytes(), block=True)
-    card.Car.save_previous_car_params(SimpleNamespace(params=params, CP=fresh), VehicleStartupPreferences())
+    instance = card.Car.__new__(card.Car)
+    instance.params, instance.CP = params, fresh
+    instance.save_previous_car_params(VehicleStartupPreferences())
     assert fresh.to_dict() == before
 
 def test_sonata_classic_long_firmware_order_is_stable_before_publication():
@@ -144,7 +146,7 @@ def test_sonata_classic_long_firmware_order_is_stable_before_publication():
     with OpenpilotPrefix(), patch.object(card, 'REPLAY', False), patch.object(card, 'get_car', synthetic_car), \
          patch.object(card.Car, 'startup_diagnostic_admission', return_value=True), \
          patch.object(card.messaging, 'recv_one_retry', return_value=SimpleNamespace(can=[object()])), \
-         patch.object(card, 'can_comm_callbacks', return_value=(list, lambda *_: pytest.fail('Unexpected CAN send'))):
+         patch.object(card, 'can_comm_callbacks', return_value=(list, Mock(side_effect=AssertionError('Unexpected CAN send')))):
       params = Params()
       params.put_bool('OpenpilotEnabledToggle', True, block=True)
       params.put_bool('AlphaLongitudinalEnabled', True, block=True)

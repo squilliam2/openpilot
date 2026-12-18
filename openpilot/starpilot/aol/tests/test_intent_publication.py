@@ -2,7 +2,7 @@
 
 import time
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -612,7 +612,7 @@ def test_late_car_state_after_submaster_update_preserves_batch_and_source():
     sd = SelfdriveD.__new__(SelfdriveD)
     sd.aol_replay = sd.axis_transport_required = True
     sd.initialized, sd.enabled = True, False
-    sd.car_state_sock = object()
+    sd.car_state_sock = Mock(spec=messaging.SubSocket)
     sd.CS_prev = car.CarState.new_message(canValid=True)
     sd.aol_car_state_log_ns = 10_000_000_000
     sd.conditional_car_state_valid = True

@@ -1,4 +1,4 @@
-from types import SimpleNamespace
+from unittest.mock import Mock
 import struct
 import time
 import unittest
@@ -25,8 +25,13 @@ class Queue:
 class TestLateReplies(unittest.TestCase):
   def setUp(self):
     self.queue = Queue()
-    self.client = JetlinkClient(self.queue)
-    self.client.spec = SimpleNamespace(reply_nelem=1, output_nelem=1, hidden_range=None)
+    self.client = JetlinkClient(Mock(spec=Queue, wraps=self.queue))
+    self.client.spec = Mock(reply_nelem=1, output_nelem=1, hidden_range=None)
+
+  def assert_reply(self, seq):
+    output = self.client.infer_end(seq)
+    assert output is not None
+    self.assertEqual(output[0], seq)
 
   def send(self, seq):
     self.client._in_flight.append(Sent(seq, seq + 10, 0, time.monotonic()))
@@ -41,7 +46,7 @@ class TestLateReplies(unittest.TestCase):
     self.send(2)
     self.queue.reply(1, 51500)
     self.queue.reply(2, 28100)
-    self.assertEqual(self.client.infer_end(2)[0], 2)
+    self.assert_reply(2)
     self.assertEqual(self.client.last_timings, (28100, 500, 29000))
     self.assertEqual(self.client.last_reply_frame, 12)
     self.assertEqual(self.client.late_replies.summary(),
@@ -52,8 +57,8 @@ class TestLateReplies(unittest.TestCase):
     self.send(9)
     self.queue.reply(8)
     self.queue.reply(9)
-    self.assertEqual(self.client.infer_end(8)[0], 8)
-    self.assertEqual(self.client.infer_end(9)[0], 9)
+    self.assert_reply(8)
+    self.assert_reply(9)
     with self.assertRaises(LinkError):
       self.client.infer_end(8)
 
@@ -62,7 +67,7 @@ class TestLateReplies(unittest.TestCase):
     self.queue.reply(10)
     with self.assertRaises(LinkError):
       self.client.infer_end(11)
-    self.assertEqual(self.client.infer_end(10)[0], 10)
+    self.assert_reply(10)
 
   def test_drain_and_missing_frame(self):
     self.hold(1)

@@ -253,7 +253,7 @@ class Car(VehicleKeepalive):
                     return selected
                   break
         if candidate == HYUNDAI_CAR.HYUNDAI_IONIQ_6:
-          # Verify the opt-in before constructing the interface and publishing CarParams.
+          # Verify opt-in before interface creation or CarParams publication.
           eligible = alpha_long_allowed and IONIQ6_LONG_PREARM_ENABLED and not is_release and openpilot_enabled_toggle and not self.params.get_bool("IsOffroad")
           if eligible:
             self.sm.update(0)
@@ -275,8 +275,7 @@ class Car(VehicleKeepalive):
           if long_cp is not None:
             initialize_aol_preference(long_cp)
           if long_cp is not None and self.aol_replay and independent_axis_requested(read_settings(self.params)):
-            # Bit 11 is AOL only inside the exact Ioniq 6 bit-15 namespace.
-            # This immutable choice precedes the ECU transaction and CP publish.
+            # Only Ioniq 6 with bit 15 uses bit 11 for AOL. Choose before ECU handoff and CP publication.
             long_cp.safetyConfigs[-1].safetyParam |= 0x0800
           if long_cp is not None and not self.startup_diagnostic_admission(cp=long_cp, readiness_staged=True):
             long_cp = None
@@ -456,7 +455,7 @@ class Car(VehicleKeepalive):
       if self.stock_slc is not None and 'controlsState' not in subscribed_services:
         subscribed_services.append('controlsState')
         self.sm = messaging.SubMaster(subscribed_services)
-    # Archive the previous route, but never reorder a prepared owner's CarParams.
+    # Archive without reordering the prepared owner's CarParams.
     if not self.ioniq6_previous_cp_saved:
       self.save_previous_car_params(startup_preferences if self.vehicle_startup.owner is None else None)
 
@@ -480,7 +479,7 @@ class Car(VehicleKeepalive):
     if isinstance(self.CI, GMInterface) and self.CI.CC is not None and self.CI.CC.volt_sng_plan_input is not None:
       self.CI.CC.volt_sng_plan_input.boottime = self.volt_startup_keepalive() or self.CI.CS.steering_authority.enabled
 
-    # Reserve optional transport from finalized capability, not saved admission.
+    # Reserve transport from final capability, independent of saved admission.
     self.slc_transport_available = slc_transport_capable(self.CP, os.environ)
     if self.slc_transport_available:
       if 'slcState' not in subscribed_services:
@@ -521,7 +520,7 @@ class Car(VehicleKeepalive):
     self.initial_cruise_speed = self.params.get("InitialCruiseSpeedKph", return_default=True)
     self.v_cruise_helper.low_speed_on_set = self.params.get_bool(LOW_SPEED_CRUISE_ON_SET)
 
-    # card is driven by can recv, expected at 100Hz
+    # CAN drives Card at 100 Hz.
     self.rk = Ratekeeper(100, print_delay_threshold=None)
     self.ioniq6_init_complete = True
     if self.ioniq6_long_prearmed and self.ioniq6_readiness_staged:
@@ -543,7 +542,7 @@ class Car(VehicleKeepalive):
     self.slc_configuration = configuration
     self.slc_replay = configuration[0]
     self.slc_control_enabled = self.slc_replay and configuration[1].enabled
-    # Invalidate old SLC choices while keeping consumed buttons latched until release.
+    # Clear old SLC choices. Hold consumed buttons until release.
     self.slc_source_floor_ns = max(getattr(self, 'slc_source_floor_ns', 0), now_ns)
 
   def observe_distance_personality(self, CS: car.CarState, now_ns: int) -> None:
@@ -613,7 +612,7 @@ class Car(VehicleKeepalive):
     distance_owner = getattr(self, 'gm_distance', None)
     distance_observation = distance_owner.update(can_list) if distance_owner is not None else None
 
-    # Direct callers run radar eagerly. The loop runs it after control publication.
+    # Only the main loop defers radar until after publishing controls.
     self._deferred_radar_can = can_list if defer_radar else None
     RD = None if defer_radar else self.radar_update(can_list)
 
@@ -705,9 +704,8 @@ class Car(VehicleKeepalive):
         self.aol_card_intent, cancel_source_ns=cancel_source_ns, now_ns=now_ns,
         producer=getattr(self, 'slc_producer_session', ''))
       if hkg_cancel_retained and not feedback.longitudinal_cancel_ns:
-        # The pure guard proved this exact raw CANCEL/FULL join. Bind
-        # its first local receipt for the existing bounded withdrawal handshake;
-        # held samples never renew it or any source/native/output deadline.
+        # Bind the verified CANCEL/FULL pair at first receipt. Held samples cannot
+        # renew withdrawal, source, native or output deadlines.
         if cancel_source_ns > feedback.last_cancel_source_ns:
           feedback.longitudinal_cancel_ns = cancel_source_ns
           feedback.last_cancel_source_ns = cancel_source_ns
@@ -837,8 +835,7 @@ class Car(VehicleKeepalive):
       self.aol_card_intent.update(CS, consumed_buttons=consumed_buttons, fault_active=fault_active, now_ns=now_ns, native_rejection_ns=rejection_ns,
                                   standard_enabled=(host_enabled if getattr(self.aol_card_intent, 'observe_stock_engagement', False)
                                                     else host_control_enabled))
-      # Observe ordinary state directly: independent AOL actuator activity is
-      # not evidence that ordinary preEnabled has become active engagement.
+      # AOL actuation alone cannot establish ordinary engagement after preEnabled.
       engagement_ns = int(self.sm.logMonoTime.get('selfdriveState', 0))
       engagement_seen = self.sm.seen.get('selfdriveState', False)
       engagement = self.sm['selfdriveState'] if engagement_seen else None
@@ -849,9 +846,9 @@ class Car(VehicleKeepalive):
         observation_valid=bool(engagement_seen and self.sm.valid['selfdriveState'] and self.sm.alive['selfdriveState'] and
           0 < engagement_ns <= now_ns and now_ns - engagement_ns <= AXIS_MAX_AGE_NS))
     if self.aol_card_intent is not None and preap_aol:
-      # Full engagement (double pull) authorizes lateral on its own: the AOL latch is
-      # cleared at the handover, which left steering pinned to the measured angle while
-      # selfdrived still had latActive (route 00000014, 2026-12-08, 338-352 s).
+      # Full engagement via double pull replaces the AOL latch. Relying on that latch
+      # pinned steering to the measured angle despite latActive on route 00000014
+      # (2026-12-08, 338–352 s).
       self.CI.CS.preap_lateral_authorized = bool(
         native is not None and native.lateralAllowed and
         (self.aol_card_intent.allowed_latch or host_enabled) and
@@ -979,9 +976,9 @@ class Car(VehicleKeepalive):
         slc_target_mps=target, is_metric=self.is_metric)
       if adopted and initial is not None:
         self.slc_receipts.append(('engagementAdopt', initial, 0.0, float(self.v_cruise_helper.v_cruise_kph / 3.6), now_ns))
-    # Tesla Pre-AP pedal cruise (as NAP-release card.py): carstate owns the set speed in pedal_speed_kph and steps it on the
-    # stalk press itself, +1 for the first detent and +5 for the second. The generic button path cannot tell the detents
-    # apart and adds 5 only after a half-second hold, so follow the carstate target instead.
+    # Tesla Pre-AP pedal cruise follows carstate's pedal_speed_kph. Its stalk
+    # detents step by 1 or 5 immediately. Generic buttons require a half-second
+    # hold to step by 5 and cannot distinguish detents.
     if (self.CP.brand == 'tesla' and self.CP.carFingerprint == 'TESLA_MODEL_S_PREAP' and
         self.CP.openpilotLongitudinalControl and not self.CP.pcmCruise and CS.cruiseState.available and CS.cruiseState.enabled):
       preap_kph = float(CS.cruiseState.speed) * 3.6
@@ -1020,8 +1017,7 @@ class Car(VehicleKeepalive):
       return 0
     _, received_ns, can_source_ns, boot_ns = observation
     stamp = int(state.ev6_aol_sample_stamp_ns)
-    # Parser source and CAN batch use the producer clock; compare only those.
-    # The fixed intent-retention deadline uses the local MONOTONIC receipt.
+    # Compare parser and CAN producer timestamps. Retain intent from local MONOTONIC receipt.
     if (not 0 < received_ns <= now_ns or now_ns - received_ns > 30_000_000 or
         not 0 < stamp <= can_source_ns <= boot_ns or
         boot_ns - stamp > min(int(state.ev6_aol_timeout_ns), 30_000_000) or
@@ -1116,8 +1112,7 @@ class Car(VehicleKeepalive):
       try:
         axis = current_axis(self.sm, now_ns=now_ns)
         feedback = self.aol_transport_feedback
-        # A pre-publication OFF cannot revoke this newer host request.
-        # Unmatched denial still uses the existing bounded pending timeout.
+        # Ignore OFF before this request. Other denials keep the pending timeout.
         host_requested = bool(feedback is not None and axis is not None and axis.sessionId == native.axisSessionId and
           axis.observedMonoTime == self.sm.logMonoTime['aolAxisState'] and
           axis.validUntilMonoTime == axis.observedMonoTime + AXIS_MAX_AGE_NS and
@@ -1147,7 +1142,7 @@ class Car(VehicleKeepalive):
       previously_acknowledged=previously_acknowledged, host_requested_lateral=host_requested)
 
   def aol_axis_session(self) -> str:
-    # pandad stamps aolSafetyWire with selfdrived's aolAxisState session, not card's producer session.
+    # pandad uses selfdrived's aolAxisState session for aolSafetyWire.
     seen = getattr(self.sm, 'seen', {})
     if 'aolAxisState' in seen and seen['aolAxisState'] and self.sm['aolAxisState'].sessionId:
       return str(self.sm['aolAxisState'].sessionId)
@@ -1197,8 +1192,8 @@ class Car(VehicleKeepalive):
     if ((personality_tracker is not None and personality_tracker.suppress_distance_release) or
         (gm_claim is not None and gm_claim.suppress_distance_release) or
         (getattr(self, 'wheel_publisher', None) is not None and self.wheel_publisher.suppress_distance_release)):
-      # This is the serialized carState copy. Keep the original parsed state
-      # and raw CAN intact for the controller and diagnostics.
+      # Change only serialized carState. Preserve parsed state and raw CAN for
+      # control and diagnostics.
       cs_send.carState.buttonEvents = [event for event in CS.buttonEvents if not
                                        (event.type == car.CarState.ButtonEvent.Type.gapAdjustCruise and not event.pressed)]
     cs_send.carState.canErrorCounter = self.can_rcv_cum_timeout_counter
@@ -1226,8 +1221,7 @@ class Car(VehicleKeepalive):
         bool(getattr(self.aol_card_intent, "optional_set_release_policy", lambda: False)())))
       self.pm.send('aolIntentWire', intent_msg)
 
-    # carState wakes selfdrived. Commit its companion intent first, so a
-    # consumer scheduled at the wakeup cannot sample the preceding intent.
+    # Commit intent before carState wakes selfdrived to avoid stale reads.
     if self.CP.brand == 'tesla':
       from openpilot.starpilot.car.tesla.stock_events import publish_stock_status
       internal = getattr(self.CI.CS, 'preap', None)
@@ -1274,8 +1268,7 @@ class Car(VehicleKeepalive):
     if getattr(self, 'learning_applied_evidence', None) is not None:
       try:
         from openpilot.starpilot.flm.evidence_hooks import applied_message
-        # Commit the optional child only after it is complete. A failed writer
-        # must not publish partial trust or discard existing GM authority/GPS.
+        # Commit the optional child atomically to preserve GM authority and GPS on error.
         learning_companion = (companion.as_reader().as_builder() if companion is not None else
           messaging.new_message('starpilotCarState', valid=bool(cs_send.valid), logMonoTime=int(cs_send.logMonoTime)))
         if applied_message(learning_companion, self.learning_applied_evidence) is not True:
@@ -1418,8 +1411,8 @@ class Car(VehicleKeepalive):
     update_startup_state_context(self, state, clock_pair_ns)
 
   def _prepare_sonata_firmware_order(self, cp, startup_preferences):
-    # Classic LONG snapshots carFw before interface construction. Compare against the
-    # previous publication on a detached copy with the expected final AOL markers.
+    # Compare the classic LONG pre-interface carFw snapshot with prior publication
+    # using a separate copy with final AOL markers.
     prev_cp = get_cache(self.params, "CarParamsPersistent")
     if prev_cp is None or len(cp.carFw) < 2:
       return
@@ -1676,8 +1669,8 @@ class Car(VehicleKeepalive):
     startup_owner = self.vehicle_startup.owner
     if initialize_only and (pending_hda2 or
                             (self.mixed_startup_keepalive() and (startup_owner is None or startup_owner.pending_target))):
-      # Fresh disabled controls alone are insufficient: finish the host's
-      # selfdriveInitializing phase before suppressing factory ADAS output.
+      # Wait for selfdriveInitializing to clear before suppressing factory ADAS,
+      # even with fresh disabled controls.
       return
 
     if not self.ci_initialized:
@@ -1721,8 +1714,7 @@ class Car(VehicleKeepalive):
           self.publish_sendcan([], valid=False)
           return
       elif getattr(self, 'ioniq6_long_pending', False):
-        # Panda is still in its diagnostic safety mode here. Take over only
-        # after the control producer is ready, then request Hyundai safety.
+        # Once controls are ready, take over in diagnostic mode before requesting Hyundai safety.
         if not self.ioniq6_panda_diagnostic_ready():
           self.publish_sendcan([], valid=False)
           return
@@ -1752,8 +1744,8 @@ class Car(VehicleKeepalive):
           self.publish_sendcan([], valid=False)
           return
         self.ioniq6_long_prearmed = True
-        # The transaction consumed Card's CAN cursor. Rewarm the host parser
-        # from post-handoff independent inputs before its first controller TX.
+        # Card consumed CAN during handoff. Rewarm the parser from independent
+        # post-handoff inputs before transmitting.
         self.ioniq6_host_warmed = False
         self.ioniq6_handoff_source_floor_ns = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
         self.ioniq6_restore_callbacks = self.can_callbacks

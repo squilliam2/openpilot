@@ -190,6 +190,7 @@ def test_current_source_gate_changes_after_warm_cache_still_deny(worker, field, 
 
 @pytest.mark.parametrize('full_op', [False, True])
 def test_actual_card_adoption_and_multiple_consumers_keep_live_authority(full_op):
+  from opendbc.car.hyundai.ioniq6_media import MEDIA_ADDRESS
   from openpilot.common.prefix import OpenpilotPrefix
   from openpilot.selfdrive.car import card as module
   from openpilot.starpilot.aol.tests.test_ioniq_availability import IoniqAvailabilityTests
@@ -200,7 +201,6 @@ def test_actual_card_adoption_and_multiple_consumers_keep_live_authority(full_op
     with OpenpilotPrefix():
       sd, _, drive, card, receive = fixture._ioniq_availability_callers(full_op=full_op)
       card.conditional_replay = True
-      card.manual_button_tracker = ButtonTracker()
       card.traffic_button_tracker = ButtonTracker()
       card.ioniq_media_map = IoniqMediaMapCache()
       card.manual_settings_owner = ConditionalSettingsOwner(card.params)
@@ -216,13 +216,16 @@ def test_actual_card_adoption_and_multiple_consumers_keep_live_authority(full_op
           fcntl.flock(source_lock, fcntl.LOCK_SH)
           worker.refresh(now)
         assert worker.published.status == 'verified'
+      def neutral(now):
+        return [(now, [(MEDIA_ADDRESS, bytes(8), card.ioniq6_media.bus)])]
+
       for tick in (2, 3):
         now = NOW + tick * 10_000_000
         refresh_snapshot(now)
         axis, _, command = drive(tick)
         with patch.object(runtime_settings, 'saved_selection_for_drive', wraps=runtime_settings.saved_selection_for_drive) as selection, \
              patch.object(worker.view, 'affirm', wraps=worker.view.affirm) as affirm:
-          assert receive(now, axis=sd.pm.messages['aolAxisState'], event=sd.pm.messages['onroadEvents'])
+          assert receive(now, can_packets=neutral(now), axis=sd.pm.messages['aolAxisState'], event=sd.pm.messages['onroadEvents'])
         assert selection.call_count == 1
         assert affirm.call_count >= (2 if full_op else 1)
         assert axis.lateralActive and command.latActive
@@ -232,9 +235,9 @@ def test_actual_card_adoption_and_multiple_consumers_keep_live_authority(full_op
       now = NOW + 40_000_000
       refresh_snapshot(now)
       axis, _, command = drive(4)
-      assert receive(now, axis=sd.pm.messages['aolAxisState'], event=sd.pm.messages['onroadEvents'])
+      assert receive(now, can_packets=neutral(now), axis=sd.pm.messages['aolAxisState'], event=sd.pm.messages['onroadEvents'])
       assert worker.view.verdict(worker.view.current, now_mono_ns=now, drive_id=NOW - 1_000_000_000).status == 'unavailable_document'
-      assert card.manual_receipt is None and card.traffic_receipt is None and card.switchback_receipt is None
+      assert card.traffic_receipt is None and card.switchback_receipt is None
       assert axis.lateralActive and command.latActive
       assert bool(axis.longitudinalActive) is full_op and bool(command.longActive) is full_op
   finally:

@@ -100,7 +100,7 @@ int main() {
   if build:
     subprocess.run(['c++', '-std=c++17', '-O1', '-Wall', '-Werror',
                   '-I', str(root), '-I', str(root / 'openpilot'), '-I', str(root / 'opendbc_repo'), '-I', str(root / 'openpilot/cereal/gen/cpp'),
-                  str(source), *map(str, generated), *capnp_flags, '-o', str(library)], check=True, timeout=35)
+                  str(source), *map(str, generated), *capnp_flags, '-o', str(library)], check=True, timeout=120)
 
   class Peer:
     def __init__(self):

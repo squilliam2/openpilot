@@ -197,9 +197,10 @@ class TurnCorners:
     return math.degrees(math.atan2(s, c)) % 360.0, math.hypot(s, c) / n >= STRAIGHT_R
 
   # -- storage ---------------------------------------------------------------------------------------------------
-  def _load(self):
+  def _load(self) -> list[dict]:
     if self.entries is None:
       self.entries = read_entries(self.path)
+    return self.entries
 
   def _save(self):
     directory = self.path.parent
@@ -208,7 +209,7 @@ class TurnCorners:
     temporary = self.path.with_name(self.path.name + '.tmp')
     if temporary.is_symlink():
       temporary.unlink()
-    payload = json.dumps({'version': VERSION, 'corners': self.entries[-MAX_ENTRIES:]}, separators=(',', ':')).encode()
+    payload = json.dumps({'version': VERSION, 'corners': self._load()[-MAX_ENTRIES:]}, separators=(',', ':')).encode()
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, 'O_NOFOLLOW', 0), 0o600)
     with os.fdopen(fd, 'wb') as f:
       os.fchmod(f.fileno(), 0o600)
@@ -333,20 +334,20 @@ class TurnCorners:
     if min(math.hypot(corner[0] - p[0], corner[1] - p[1]) for p in turned) > NEAR_CORNER_M:
       return                                     # a long bend, not a crossing
     lat, lon = _geo(lat0, lon0, *corner)
-    self._load()
-    for entry in self.entries:
+    entries = self._load()
+    for entry in entries:
       if (math.hypot(*_local(lat, lon, entry['lat'], entry['lon'])) <= MERGE_M and
           abs(_wrap(entry['a'] - approach)) <= MERGE_DEG and abs(_wrap(entry['e'] - exit_bearing)) <= MERGE_DEG):
         n = entry['n']
         entry['lat'] = (entry['lat'] * n + lat) / (n + 1)
         entry['lon'] = (entry['lon'] * n + lon) / (n + 1)
         entry['n'] = min(n + 1, MAX_COUNT)
-        self.entries.remove(entry)
-        self.entries.append(entry)               # most recently used last
+        entries.remove(entry)
+        entries.append(entry)               # most recently used last
         break
     else:
-      self.entries.append({'lat': lat, 'lon': lon, 'a': approach, 'e': exit_bearing, 'n': 1})
-      del self.entries[:-MAX_ENTRIES]
+      entries.append({'lat': lat, 'lon': lon, 'a': approach, 'e': exit_bearing, 'n': 1})
+      del entries[:-MAX_ENTRIES]
     try:
       self._save()
     except OSError:
@@ -368,10 +369,10 @@ class TurnCorners:
         bearing = self.last_bearing[1]
       if bearing is None:
         return None
-      self._load()
+      entries = self._load()
       u = _unit(bearing)
       best = None
-      for entry in self.entries:
+      for entry in entries:
         c = _local(lat, lon, entry['lat'], entry['lon'])
         if math.hypot(*c) > LOOKAHEAD_M + NEAR_CORNER_M:
           continue
@@ -401,6 +402,8 @@ class TurnCorners:
     """A car close ahead that is not coming the other way, or no fresh radar to say there is none."""
     try:
       sm = self.gps
+      if sm is None:
+        return True
       stamp = int(sm.logMonoTime['radarState'])
       if not sm.valid['radarState'] or not 0 < stamp <= now_ns <= stamp + RADAR_MAX_AGE_NS:
         return True

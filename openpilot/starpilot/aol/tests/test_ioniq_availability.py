@@ -110,7 +110,7 @@ class IoniqAuthorityFixture(unittest.TestCase):
     sd.switchback_setting_ns, sd.switchback_cooldown_ns = 0, 300_000_000_000
     sd.personality, sd.is_metric = 1, False
     sd.CS_prev = car_state()
-    sd.car_state_sock = object()
+    sd.car_state_sock = mock.Mock(spec=messaging.SubSocket)
     original_optional_receive = messaging.recv_one_or_none
     steering_receipts = []
 
@@ -121,7 +121,6 @@ class IoniqAuthorityFixture(unittest.TestCase):
       return None if sock is sd.car_state_sock else original_optional_receive(sock)
 
     self.enterContext(mock.patch('openpilot.selfdrive.selfdrived.selfdrived.messaging.recv_one_or_none', side_effect=optional_receive))
-    sd.update_conditional_mode = mock.Mock()
     if not genuine_events:
       self.enterContext(mock.patch.object(sd, 'update_events', lambda cs: (sd.events.clear(), sd._update_steering_authority(cs))))
     else:

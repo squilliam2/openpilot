@@ -1,0 +1,98 @@
+"""Serialized stopped scenes exercising the current Enhanced Stop planner and publisher."""
+
+import tempfile
+from types import SimpleNamespace
+import unittest
+
+from openpilot.cereal import log, messaging
+from openpilot.common.params import Params
+from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
+from openpilot.starpilot.conditional_mode.tests.test_projection import BOOT, MONO, FakeSubMaster, serialized_scene
+from openpilot.starpilot.conditional_mode.tests.test_stop_commit_transport import RED_97_X, RED_97_V
+from openpilot.starpilot.longitudinal.enhanced_stop_runtime import EnhancedStopRuntime, KEY
+
+CLEAR_64_ACCEL = 0.5698226690292358
+
+
+class CallerFrame(FakeSubMaster):
+  def __init__(self, payloads, stamp):
+    super().__init__(payloads, stamp)
+    for name in payloads:
+      self.logMonoTime[name] = stamp
+      self.recv_time[name] = stamp / 1e9
+      self.seen[name] = self.valid[name] = self.alive[name] = True
+
+  def all_checks(self, services):
+    return all(self.valid[name] and self.alive[name] for name in services)
+
+
+class StopCaller(unittest.TestCase):
+  def setUp(self):
+    directory = self.enterContext(tempfile.TemporaryDirectory())
+    self.params = Params(directory)
+    self.params.put_bool(KEY, True, block=True)
+    self.owner = EnhancedStopRuntime(self.params)
+    self.tick = 0
+    self.drive = MONO - 1_000_000_000
+
+  def cycle(self, *, stopped=False, position=None, velocity=None, should_stop=True,
+            lead=False, desired_accel=None, horizon=20., starting=False):
+    now = MONO + self.tick * 50_000_000
+    self.tick += 1
+    stamp = now - 2_000_000
+    boot = BOOT + now - MONO
+    payloads = serialized_scene(stamp=boot - 2_000_000, speed=0. if stopped else 4.27,
+                               horizon=horizon, standstill=stopped, lead_present=lead,
+                               experimental_mode=False)
+    for name in ('modelV2', 'controlsState', 'selfdriveState', 'carControl', 'carState'):
+      event = messaging.new_message(name, valid=True)
+      setattr(event, name, payloads[name])
+      value = getattr(event, name)
+      if name == 'modelV2':
+        value.action.shouldStop = should_stop
+        value.action.desiredAcceleration = (desired_accel if desired_accel is not None else
+                                           -.2 if should_stop else CLEAR_64_ACCEL)
+        value.orientationRate.z = [0.] * 33
+        value.meta.disengagePredictions.gasPressProbs = [1.] * 6
+        if position is not None:
+          value.position.x = position
+        if velocity is not None:
+          value.velocity.x = velocity
+      elif name == 'controlsState':
+        value.curvature = 0.
+        value.longControlState = LongCtrlState.starting if starting else LongCtrlState.stopping if stopped else LongCtrlState.pid
+      elif name == 'selfdriveState':
+        value.personality = log.LongitudinalPersonality.aggressive
+      elif name == 'carControl':
+        value.orientationNED = [0.] * 3
+      elif name == 'carState':
+        value.vEgoRaw = 0. if stopped else 4.27
+      payloads[name] = getattr(messaging.log_from_bytes(event.to_bytes()), name)
+    vehicle = messaging.new_message('vehicleParameters', valid=True)
+    payloads['vehicleParameters'] = messaging.log_from_bytes(vehicle.to_bytes()).vehicleParameters
+    sm = CallerFrame(payloads, stamp)
+    self.last_frame, self.now_ns = sm, now
+
+    def provider(follow):
+      return self.owner.sample(sm, self.cp, now_ns=now, now_boot_ns=boot,
+                               drive_id=self.drive, follow_seconds=follow, traffic_mode=False)
+
+    self.planner.update(sm, now_ns=now, drive_id=self.drive, force_stop_provider=provider)
+    self.assertEqual(self.planner.mpc.solution_status, 0)
+    published = []
+    self.planner.publish(sm, SimpleNamespace(send=lambda service, value: published.append(value)
+                                             if service == 'longitudinalPlan' else None))
+    return self.planner.force_stop_plan.should_stop, published[-1].longitudinalPlan
+
+  def prime(self):
+    for _ in range(45):
+      self.cycle()
+    self.assertTrue(self.owner.light.committed)
+    # Leave room to replay the full 33-frame forecast before the ordinary
+    # unclassified stop expires at two seconds.
+    for _ in range(6):
+      held, plan = self.cycle(stopped=True, position=RED_97_X, velocity=RED_97_V)
+      self.assertTrue(held and plan.shouldStop, self.owner.plan)
+      self.assertLessEqual(plan.aTarget, 0.)
+    self.assertTrue(self.owner.plan.manual_hold)
+    self.hold_start_ns = self.owner.policy.standstill_since_ns

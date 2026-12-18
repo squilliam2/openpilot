@@ -1,6 +1,7 @@
 """Recognize older branch formats for preservation only. Never apply their extra settings."""
 
 import math
+from typing import TypeGuard
 
 from openpilot.starpilot.flm.offroad_surface import ROUTE_NAMES, ROUTE_MANIFEST_SHA256
 
@@ -36,6 +37,10 @@ def archived_names(values):
   raise ValueError('Unrecognized Sonata settings')
 
 
+def _json_object(value: object) -> TypeGuard[dict[str, object]]:
+  return type(value) is dict
+
+
 def split_rows(doc):
   """Validate metadata and shared coordinates, then isolate the entire row, including shared values."""
   from openpilot.starpilot.flm.offroad_store import MAX_ROUTE_STEP, MAX_SCOPES, NAMESPACE, validate_rows
@@ -44,27 +49,36 @@ def split_rows(doc):
   if type(rows) is not dict or len(rows) > MAX_SCOPES:
     raise ValueError('Bounded route tune history required')
   inactive = {}
-  for key, row in list(rows.items()):
-    if type(row) is not dict or type(row.get('scope')) is not dict:
+  for key, row in rows.items():
+    if not _json_object(row):
+      continue
+    scope = row.get('scope')
+    if not _json_object(scope):
       continue
     # The chat branch writes all of its coordinates in every row, for every controller and car, not only the
     # Sonata's. Archive any such row on this manifest, or one of them would make the whole history unreadable.
-    if row['scope'].get('manifest_sha256') != ROUTE_MANIFEST_SHA256:
+    if scope.get('manifest_sha256') != ROUTE_MANIFEST_SHA256:
       continue
-    pair = (row.get('values'), row.get('previous'))
-    if not any(type(v) is dict and len(v) > len(ROUTE_NAMES) for v in pair):
+    current, previous = row.get('values'), row.get('previous')
+    if not any(type(v) is dict and len(v) > len(ROUTE_NAMES) for v in (current, previous)):
       continue
     normalized = []
-    for values in pair:
-      if type(values) is not dict or values.keys() != set(ROUTE_NAMES):
+    if not _json_object(current) or not _json_object(previous):
+      raise ValueError('Expected saved coordinates')
+    for values in (current, previous):
+      if values.keys() != set(ROUTE_NAMES):
         archived_names(values)
       normalized.append({k: values[k] for k in ROUTE_NAMES})
     validate_rows({key: dict(row, values=normalized[0], previous=normalized[1])})
-    if any(abs(pair[0].get(n, 0.) - pair[1].get(n, 0.)) > MAX_ROUTE_STEP + 1e-12 for n in pair[0].keys() | pair[1].keys()):
-      raise ValueError('Invalid archived route step')
-    inactive[key] = rows.pop(key)
-  validate_rows(rows)
+    for name in current.keys() | previous.keys():
+      a, b = current.get(name, 0.), previous.get(name, 0.)
+      if not isinstance(a, (int, float)) or not isinstance(b, (int, float)) or abs(a - b) > MAX_ROUTE_STEP + 1e-12:
+        raise ValueError('Invalid archived route step')
+    inactive[key] = row
+  # Leave the original document intact if any later row fails validation.
+  active = validate_rows({key: row for key, row in rows.items() if key not in inactive})
   if inactive:
+    doc[NAMESPACE] = active
     doc[INACTIVE] = inactive
 
 

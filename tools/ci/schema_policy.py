@@ -7,6 +7,8 @@ inside reserved custom.capnp structs or the exact reviewed payload children
 already shipped by this fork; those children grant no Event slots and their
 existing bodies and reserved-carrier references are immutable. log.capnp may rename only their event
 aliases and the reserved raw-data aliases, preserving ordinals and type IDs.
+The existing car.capnp extensions are checked exactly against the pinned
+upstream schema after removing only the reviewed additions.
 """
 
 import hashlib
@@ -265,6 +267,15 @@ def validate(schemas, policy, sync):
           body = re.sub(rf'(?m)^[ \t]*{re.escape(field)}[ \t]*\n', '', body)
         source = source[:match.start(2)] + body + source[match.end(2):]
         candidate = source.encode()
+    addition = policy.get('reviewed_struct_additions', {}).get(path)
+    if addition:
+      # Pin the location too. Removing a field anywhere would accept it in the wrong struct.
+      anchor = (addition['after'] + '\n').encode()
+      block = anchor + (addition['line'] + '\n').encode()
+      if candidate.count(block) != 1:
+        errors.append(f'{path}: reviewed struct addition is missing, moved or changed')
+      else:
+        candidate = candidate.replace(block, anchor, 1)
     if sha256(candidate) != expected:
       errors.append(f'{path}: upstream-owned schema changed; use custom.capnp reserved structs')
   try:

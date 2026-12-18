@@ -52,7 +52,7 @@ console.log(JSON.stringify(projectionPayload({revision: raw.revision, document: 
     for test in TESTS:
       with self.subTest(test=test):
         browser = test == "test_flm_ux_browser.mjs"
-        timeout = 55 if browser else 30
+        timeout = 165 if browser else 30  # include WebDriver cleanup after the browser suite deadline
         command = [node, str(Path(__file__).with_name(test))]
         if browser:
           command.append("--failure-screenshot-only")

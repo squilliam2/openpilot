@@ -210,7 +210,11 @@ class _Ev6CancelCaller:
     from openpilot.starpilot.aol.transport_pause import TransportPauseFeedback
     from openpilot.starpilot.car.hyundai.ev6_intent import Ev6CardIntent
 
-    self.clock = time
+    # Model separate monotonic and boot clocks. Test deadlines must not
+    # depend on how long CAN packing takes on a busy build host.
+    self.boot_offset_ns = 100_000
+    self.clock = SimpleNamespace(CLOCK_BOOTTIME=time.CLOCK_BOOTTIME, monotonic_ns=lambda: self.last_now,
+                                 clock_gettime_ns=lambda _: self.last_now + self.boot_offset_ns)
     self.cp = ev6_params()
     assert self.cp.safetyConfigs[-1].safetyParam == 0x15
     self.cp.safetyConfigs[-1].safetyParam = 0x815
@@ -228,7 +232,7 @@ class _Ev6CancelCaller:
       'update_vehicle_state_context': lambda _: None,
       'refresh_slc_configuration': self._stop_after_observation,
     }
-    self.card.can_sock = object()
+    self.card.can_sock = mock.Mock(spec=messaging.SubSocket)
     self.card.can_rcv_cum_timeout_counter = 0
     services = ['aolAxisState', 'aolSafetyWire', 'pandaStates', 'onroadEvents']
     self.card.sm = messaging.SubMaster(services, ignore_avg_freq=services)
@@ -237,7 +241,7 @@ class _Ev6CancelCaller:
     self.card.aol_settings = AolSettings(True, 0., AOL_TOGGLE, 0, (0, 0, 0), (0, 0, 0))
     self.card.aol_card_intent = Ev6CardIntent(self.card.aol_settings)
     self.sequence = 0
-    self.last_now = 0
+    self.last_now = 10_000_000_000
 
   @staticmethod
   def _stop_after_observation(_):
@@ -261,11 +265,16 @@ class _Ev6CancelCaller:
         if 'COUNTER' in message.sigs:
           values['COUNTER'] = counter % (16 if message.name == 'CRUISE_BUTTONS' else 256)
         frames.append(self.packers[bus].make_can_msg(message.name, parser.bus, values))
+    self.last_now += 5_000_000
     can = messaging.new_message('can', len(frames), valid=True,
-      logMonoTime=self.clock.clock_gettime_ns(self.clock.CLOCK_BOOTTIME) + stamp_delta)
+      logMonoTime=self.last_now + self.boot_offset_ns - 500_000 + stamp_delta)
     for target, (address, data, bus) in zip(can.can, frames, strict=True):
       target.address, target.dat, target.src = address, data, bus
     with (
+      mock.patch('openpilot.selfdrive.car.card.time', self.clock),
+      # The empty IPC poll must age injected messages in the same clock
+      # domain as evidence(), including when the wire arrives first.
+      mock.patch.object(self.card.sm, 'update', side_effect=lambda *_: self.card.sm.update_msgs(self.last_now / 1e9, [])),
       mock.patch('openpilot.selfdrive.car.card.messaging.drain_sock_raw', return_value=[can.to_bytes()]),
       mock.patch.multiple(self.card, create=True,
         RI=self._observation_stubs['RI'],
@@ -277,7 +286,6 @@ class _Ev6CancelCaller:
       with pytest.raises(_CancelObservationReady):
         self.card.state_update()
     self.cs = self.card._aol_can_observation[0]
-    self.last_now = self.clock.monotonic_ns()
     assert self.cs.canValid and not self.cs.canTimeout
     return self.cs
 
@@ -306,12 +314,12 @@ class _Ev6CancelCaller:
     assert self.card.aol_card_intent.physical.authorized
 
   def evidence(self, *, partial=False, lat_only=False, now=None, mutation=None, event=None):
-    now = self.clock.monotonic_ns() if now is None else now
+    now = self.last_now + 1_000_000 if now is None else now
     self.last_now = now
     self.sequence += 1
     state = bound_state(self.cp, now=now, session='ev6-cancel-session')
     state = replace(state, requestedLongitudinal=not lat_only, longitudinalAllowed=not partial and not lat_only,
-                    sourcePandaStatesMonoTime=self.clock.clock_gettime_ns(self.clock.CLOCK_BOOTTIME),
+                    sourcePandaStatesMonoTime=now + self.boot_offset_ns,
                     pandaInventory=tuple(replace(p, controlsAllowed=not partial and not lat_only) for p in state.pandaInventory))
     if mutation == 'owner':
       state = replace(state, pandaSerial='replacement',

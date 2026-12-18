@@ -152,13 +152,15 @@ def selected_sides(mask: Mask | None, signals: Signals, *, started: bool, enable
 
 
 class _VisionClient(Protocol):
-  num_buffers: int
-  width: int
-  height: int
-  stride: int
+  @property
+  def num_buffers(self) -> int: ...
+  @property
+  def width(self) -> int | None: ...
+  @property
+  def height(self) -> int | None: ...
 
   def is_connected(self) -> bool: ...
-  def connect(self, block: bool) -> bool: ...
+  def connect(self, block: bool, /) -> bool: ...
   def recv(self, timeout_ms: int) -> object | None: ...
 
 
@@ -208,7 +210,8 @@ class PiPStream:
   def frame_size(self) -> tuple[int, int] | None:
     if not self.connected or self._client is None:
       return None
-    return self._client.width, self._client.height
+    width, height = self._client.width, self._client.height
+    return None if width is None or height is None else (width, height)
 
   def set_active(self, active: bool) -> None:
     if not active:

@@ -360,7 +360,8 @@ def test_corrupt_file_is_an_empty_store(tmp_path, content):
   path.write_bytes(content)
   store = BumpStore(path)
   assert store.entries == []
-  assert store.observe(place(), crossing(), NOW)['count'] == 1
+  observed = store.observe(place(), crossing(), NOW)
+  assert observed is not None and observed['count'] == 1
 
 
 def test_oversized_file_is_an_empty_store(tmp_path, store):
@@ -750,15 +751,19 @@ def fork(before, degrees):
 def noisy(sigma, seed, correlation_m=30.0, jump_at=(), jump_m=0.0, heading_sigma=0.0):
   """GPS error to the side: a slow wander of sigma metres, and a one-fix jump at each of the given distances."""
   rng = random.Random(seed)
-  state = {'x': 0.0, 's': None, 'jumps': sorted(jump_at)}
+  wander = 0.0
+  previous = None
+  jumps = sorted(jump_at)
+
   def gps(s, fix):
-    step = 0.0 if state['s'] is None else abs(s - state['s'])
-    state['s'] = s
+    nonlocal wander, previous
+    step = 0.0 if previous is None else abs(s - previous)
+    previous = s
     keep = math.exp(-step / correlation_m)
-    state['x'] = keep * state['x'] + math.sqrt(max(0.0, 1 - keep * keep)) * rng.gauss(0, sigma)
-    x = state['x']
-    if state['jumps'] and s >= state['jumps'][0]:
-      state['jumps'].pop(0)
+    wander = keep * wander + math.sqrt(max(0.0, 1 - keep * keep)) * rng.gauss(0, sigma)
+    x = wander
+    if jumps and s >= jumps[0]:
+      jumps.pop(0)
       x += jump_m
     return (*move(fix[0], fix[1], fix[2], 0.0, x), (fix[2] + rng.gauss(0, heading_sigma)) % 360, *fix[3:])
   return gps

@@ -66,7 +66,7 @@ def test_modeld_no_longer_gates_lane_changes_on_frequency_checks_or_the_near_fie
   tree = ast.parse(_main_source())  # code only: the comment explaining the removal names what was removed
   names = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
   names |= {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
-  names |= {node.arg for node in ast.walk(tree) if isinstance(node, ast.keyword)}
+  names |= {node.arg for node in ast.walk(tree) if isinstance(node, ast.keyword) and node.arg is not None}
   assert not names & {"require_verified_adjacent_lane", "near_field", "lane_inputs_current"}
   # The only frequency check left in main() is StarPilot's creeping-turn gate (Dec 7, eac2a780b) on carState and
   # carControl; nothing gates lane changes on one.

@@ -1,5 +1,4 @@
 """Long drives: the analysis budget scales with length and a time-out never hides a drive."""
-from types import SimpleNamespace
 
 from openpilot.starpilot.galaxy import drive_analysis, drive_stats
 from openpilot.starpilot.galaxy.drive_stats import DriveStatsOwner, retry_stopped
@@ -24,14 +23,14 @@ def test_time_limited_drives_keep_retrying_regardless_of_age():
   assert retry_stopped(*failure(next(iter(drive_stats.SOURCE_LIMITATIONS)), 1, 1))
 
 
-def test_repeated_time_outs_never_reach_the_attempt_cap():
-  owner = SimpleNamespace(clock=lambda: 100.0)
+def test_repeated_time_outs_never_reach_the_attempt_cap(tmp_path):
+  owner = DriveStatsOwner(root=tmp_path, store=tmp_path / 'stats.json', clock=lambda: 100.0)
   previous = None
   for _ in range(4 * drive_stats.MAX_RETRY_ATTEMPTS):
-    previous = DriveStatsOwner._failure(owner, 'sig', previous, drive_analysis.TIME_LIMIT_REASON)
+    previous = owner._failure('sig', previous, drive_analysis.TIME_LIMIT_REASON)
     assert previous['attempts'] < drive_stats.MAX_RETRY_ATTEMPTS
     assert not retry_stopped(previous, 100.0 + drive_stats.MAX_RETRY_AGE_SECONDS * 5)
   hard = None
   for _ in range(drive_stats.MAX_RETRY_ATTEMPTS):
-    hard = DriveStatsOwner._failure(owner, 'sig', hard, 'Decode failed')
+    hard = owner._failure('sig', hard, 'Decode failed')
   assert retry_stopped(hard, 100.0)

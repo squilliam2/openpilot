@@ -1,3 +1,4 @@
+from binascii import crc_hqx
 from types import SimpleNamespace
 
 import pytest
@@ -49,7 +50,7 @@ FROZEN_LAST_TARGETS = {'hyundai_genesis_g90_radar_generated': '006001a900003f38'
  'hyundai_mrr30_radar_generated': '0000000000000000000000000000000000000000000030005223fe383f000000',
  'hyundai_mrr35_radar_generated': '0000000000003000a921fe383f0000000000000000000000',
  'hyundai_mrrevo14f_radar_generated': 'ff030000559c871f',
- 'hyundai_radar_210_21f_generated': '0000000000000000000000000000000000000000000030005223fe383f000000'}
+ 'hyundai_radar_210_21f_generated': '29b4000000000000000000000000000000000000000030005223fe383f000000'}
 
 
 def factory(name, bus, start, count, length, lka, *, absent=False, wrong_bus=False):
@@ -83,6 +84,13 @@ def bank(dbc, bus, start, count, active=True, counter=0):
       values['COUNTER'] = counter % (1 << message.sigs['COUNTER'].size)
     result.append(packer.make_can_msg(name, bus, values))
   return result
+
+
+@pytest.mark.parametrize('counter', (0, 1, 255))
+def test_210_radar_bank_checksum_covers_payload_and_address(counter):
+  for address, payload, _ in bank('hyundai_radar_210_21f_generated', 0, 0x210, 16, counter=counter):
+    checksum = crc_hqx(payload[2:] + address.to_bytes(2, 'little'), 0) ^ 0x9F5B
+    assert payload[:2] == checksum.to_bytes(2, 'little')
 
 
 @pytest.mark.parametrize('name,dbc,bus,start,count,length,lka', CASES)

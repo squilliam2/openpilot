@@ -176,14 +176,14 @@ class BumpRuntime:
 
   def _report(self, memory, ceiling) -> None:
     """A line in the drive log per hump felt and per approach slowed for. No coordinates: the place stays on the device."""
-    if self.log is None:
-      return
     try:
       self._lines(memory, ceiling)
     except Exception:
       self.log = None     # a log that raises is not worth losing the slowdown over
 
   def _lines(self, memory, ceiling) -> None:
+    if self.log is None:
+      return
     if memory.crossing is not None:
       crossing, entry = memory.crossing, memory.learned
       self.log('bump_memory_crossing', speed=round(crossing.speed, 2), pitch=round(crossing.pitch_pp, 2),

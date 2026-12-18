@@ -9,7 +9,9 @@ from openpilot.selfdrive.car.card import Car
 from openpilot.selfdrive.car.tests.publication_fixture import initialize_publication_sources
 from openpilot.selfdrive.car.cruise import CRUISE_LONG_PRESS, VCruiseHelper
 from openpilot.selfdrive.car.tests.test_hyundai_aol import candidate
-from openpilot.starpilot.controllers.wheel_actions import ACTIONS, KEYS, SCREEN_OFF_ACTION, WheelConsumer, WheelPublisher, capture
+from openpilot.starpilot.controllers.wheel_actions import (
+  ACTIONS, KEYS, RETIRED_MODE_ACTION, SCREEN_OFF_ACTION, WheelConsumer, WheelPublisher, capture,
+)
 
 
 TYPE = car.CarState.ButtonEvent.Type
@@ -53,11 +55,12 @@ def context(tmp_path):
 
 def test_exact_catalog_and_missing_vs_saved_off(context):
   params, _ = context
-  assert sorted(ACTIONS.values()) == list(range(16))
+  assert RETIRED_MODE_ACTION == 5
+  assert sorted(ACTIONS.values()) == [n for n in range(16) if n != RETIRED_MODE_ACTION]
   assert ACTIONS["Toggle Screen Off"] == SCREEN_OFF_ACTION
   assert len(KEYS) == 15
   assert capture(params)['DistanceButtonControl'] == 1
-  assert capture(params)['LongDistanceButtonControl'] == 5
+  assert capture(params)['LongDistanceButtonControl'] == 0
   assert capture(params)['VeryLongDistanceButtonControl'] == 6
   params.put('DistanceButtonControl', 0, block=True)
   assert capture(params)['DistanceButtonControl'] == 0
@@ -87,13 +90,18 @@ def test_real_distance_short_delivers_once_and_claims_serialized_release(context
   owner.observe(params, cp, state(), now_ns=NOW, drive_id=DRIVE)
   assert not any(action for _, action in owner.observe(params, cp, state(True), now_ns=NOW + 10_000_000, drive_id=DRIVE))
   commands = owner.observe(params, cp, state(False), now_ns=NOW + 20_000_000, drive_id=DRIVE)
-  assert commands == ((key, code),)
+  if code == RETIRED_MODE_ACTION:
+    assert capture(params)[key] == 0 and params.get(key) == RETIRED_MODE_ACTION
+    assert commands == ()
+  else:
+    assert commands == ((key, code),)
   assert owner.suppress_distance_release
   assert not any(action for _, action in owner.observe(params, cp, state(), now_ns=NOW + 30_000_000, drive_id=DRIVE))
 
 
 def test_held_long_then_very_long_exactly_once_no_short_release(context):
   params, cp = context
+  params.put('LongDistanceButtonControl', ACTIONS['Bookmark'], block=True)
   owner = WheelPublisher()
   owner.observe(params, cp, state(), now_ns=NOW, drive_id=DRIVE)
   observed = []
@@ -101,7 +109,7 @@ def test_held_long_then_very_long_exactly_once_no_short_release(context):
     commands = owner.observe(params, cp, state(True) if frame == 1 else state(),
                              now_ns=NOW + frame * 10_000_000, drive_id=DRIVE)
     observed.extend((frame, key, action) for key, action in commands if action)
-  assert observed == [(CRUISE_LONG_PRESS, 'LongDistanceButtonControl', 5),
+  assert observed == [(CRUISE_LONG_PRESS, 'LongDistanceButtonControl', ACTIONS['Bookmark']),
                       (CRUISE_LONG_PRESS * 5, 'VeryLongDistanceButtonControl', 6)]
   assert not any(action for _, action in owner.observe(params, cp, state(False),
                 now_ns=NOW + (CRUISE_LONG_PRESS * 5 + 4) * 10_000_000, drive_id=DRIVE))

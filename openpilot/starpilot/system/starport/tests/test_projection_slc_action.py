@@ -47,63 +47,48 @@ def test_experimental_request_round_trips_and_rejects_malformed_values():
       receiver.close()
 
 
-def _native_session(experimental_enabled, binding):
-  from types import SimpleNamespace as NS
-  from unittest.mock import Mock
-  from openpilot.starpilot.favorites.actions import EXPERIMENTAL
-  from openpilot.starpilot.ui import runtime_app
-  session = runtime_app.StarShellSession.__new__(runtime_app.StarShellSession)
-  session.snapshot = Mock(return_value=NS(onroad=NS(experimental_enabled=experimental_enabled)))
-  session._native_favorite_actions = lambda: {EXPERIMENTAL: binding} if binding is not None else {}
-  session._unavailable = Mock()
-  session.slc_actions = Mock()
-  return session
-
-
-def _binding(available=True, result=True):
-  from types import SimpleNamespace as NS
-  from unittest.mock import Mock
-  return NS(available=available, invoke=Mock(return_value=result), token='native')
-
-
-def test_native_applies_projection_experimental_tap_only_against_live_state():
-  binding = _binding()
-  session = _native_session(False, binding)
-  session._projection_experimental(True)
-  binding.invoke.assert_called_once_with()
-  session._unavailable.assert_not_called()
-
-  # Already in the requested state (a stale or duplicate tap): no second toggle.
-  binding = _binding()
-  session = _native_session(True, binding)
-  session._projection_experimental(True)
-  binding.invoke.assert_not_called()
-  session._unavailable.assert_called_once()
-
-  for binding in (None, _binding(available=False), _binding(result=False)):
-    session = _native_session(False, binding)
-    session._projection_experimental(True)
-    session._unavailable.assert_called_once()
-
-
-def test_native_poll_routes_experimental_and_speed_limit_requests(monkeypatch):
+def test_legacy_experimental_taps_cannot_change_driving_mode(monkeypatch):
   from types import SimpleNamespace as NS
   from unittest.mock import Mock
   from openpilot.starpilot.ui import runtime_app
   from openpilot.starpilot.ui.onroad_state import OnroadRequest
-  slc = SlcUiRequest(SlcActionKind.ACCEPT, 'drive-1', 7, 9, 22.0)
-  session = _native_session(False, _binding())
-  session._projection_slc = NS(drain=lambda _now: [OnroadRequest('set_experimental', True), slc])
-  session._projection_experimental = Mock()
-  monkeypatch.setattr(runtime_app, 'ui_state', NS(started=True, replay_clock=None))
-  session._poll_projection_slc(0)
-  session._projection_experimental.assert_called_once_with(True)
-  session.slc_actions.dispatch.assert_called_once_with(slc)
+  from openpilot.starpilot.ui.shell import ShellMode
 
-  session._projection_experimental.reset_mock()
-  monkeypatch.setattr(runtime_app, 'ui_state', NS(started=False, replay_clock=None))
-  session._poll_projection_slc(0)
-  session._projection_experimental.assert_not_called()
+  # Older projections can send this legacy wire format. The retired action has no live binding.
+  session = runtime_app.StarShellSession.__new__(runtime_app.StarShellSession)
+  session._native_favorite_actions = Mock(side_effect=AssertionError('unexpected favorite lookup'))
+  session.slc_actions = Mock()
+  session._projection_slc = Mock()
+  session._projection_slc.drain.return_value = [OnroadRequest('set_experimental', value) for value in (True, False)]
+  monkeypatch.setattr(runtime_app, 'ui_state', NS(started=True, replay_clock=None))
+  for mode in (ShellMode.ONROAD, ShellMode.HOME):
+    session._mode = mode
+    session._poll_projection_slc(7)
+    session._projection_slc.drain.assert_called_once_with(7)
+    session._projection_slc.drain.reset_mock()
+  session.slc_actions.dispatch.assert_not_called()
+
+
+def test_native_poll_routes_only_live_speed_limit_requests(monkeypatch):
+  from types import SimpleNamespace as NS
+  from unittest.mock import Mock
+  from openpilot.starpilot.ui import runtime_app
+  from openpilot.starpilot.ui.onroad_state import OnroadRequest
+
+  slc = SlcUiRequest(SlcActionKind.ACCEPT, 'drive-1', 7, 9, 22.0)
+  session = runtime_app.StarShellSession.__new__(runtime_app.StarShellSession)
+  session.slc_actions = Mock()
+  session._projection_slc = Mock()
+  session._projection_slc.drain.return_value = [OnroadRequest('set_experimental', True), slc]
+  for started, replay in ((False, None), (True, object()), (True, None)):
+    monkeypatch.setattr(runtime_app, 'ui_state', NS(started=started, replay_clock=replay))
+    session._poll_projection_slc(7)
+    session._projection_slc.drain.assert_called_once_with(7)
+    session._projection_slc.drain.reset_mock()
+    if started and replay is None:
+      session.slc_actions.dispatch.assert_called_once_with(slc)
+    else:
+      session.slc_actions.dispatch.assert_not_called()
 
 
 def test_projected_wheel_tap_hits_the_drawn_wheel_on_a_1280x720_head_unit():
@@ -131,33 +116,6 @@ def test_projected_wheel_tap_hits_the_drawn_wheel_on_a_1280x720_head_unit():
   # The comma's default width put the target off the drawn wheel.
   gesture.press(x, y, replace(state, viewport_width=2160.0))
   assert not gesture.claimed
-
-
-def test_projection_experimental_tap_is_not_gated_by_the_comma_screen(monkeypatch):
-  from types import SimpleNamespace as NS
-  from unittest.mock import Mock
-  from openpilot.starpilot.favorites.actions import EXPERIMENTAL
-  from openpilot.starpilot.ui import runtime_app
-  from openpilot.starpilot.ui.shell import ShellMode
-  session = _native_session(False, None)
-  # The comma screen is off its onroad page (or covered by an alert or turned off).
-  session._mode = ShellMode.HOME
-  invoke = Mock(return_value=True)
-  session._native_favorite_actions = lambda: {EXPERIMENTAL: NS(available=session._favorite_authority(), invoke=invoke, token='native')}
-  car = object()
-  monkeypatch.setattr(runtime_app, 'ui_state', NS(started=True, replay_clock=None, sm=None, started_frame=0))
-  monkeypatch.setattr(runtime_app, 'display_message', lambda *_a, **_k: car)
-  assert not session._favorite_authority()  # comma-screen favorites stay gated
-  session._projection_experimental(True)
-  invoke.assert_called_once_with()
-  session._unavailable.assert_not_called()
-  assert not session._projection_tap
-
-  # Without live car state the car-screen tap is still refused.
-  car = None
-  session._projection_experimental(True)
-  invoke.assert_called_once_with()
-  session._unavailable.assert_called_once()
 
 
 def test_projected_taps_tolerate_touchscreen_drift():

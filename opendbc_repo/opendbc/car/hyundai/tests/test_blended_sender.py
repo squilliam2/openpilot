@@ -148,12 +148,30 @@ class TestBlendedSender(unittest.TestCase):
           self.assertEqual(bool(stock.flags & HyundaiFlags.USE_FCA), expected_fca)
           self.assertEqual(stock.deprecated.enableBsm, observation_bus == int(hdaii))
           candidate = candidate_from_stock(stock, alpha_requested=True, native_qualified=True)
+          self.assertEqual(stock.alphaLongitudinalAvailable, hdaii or not expected_fca)
           if not hdaii and expected_fca:
             self.assertIsNone(candidate)
           else:
             self.assertIsNotNone(candidate)
             self.assertEqual(bool(candidate.flags & HyundaiFlags.USE_FCA), expected_fca)
             self.assertEqual(candidate.deprecated.enableBsm, stock.deprecated.enableBsm)
+
+  def test_hdai_fca_candidate_requires_full_factory_fingerprint_and_native_qualification(self):
+    for release, absent in ((False, None), (True, None), (False, 0x420), (False, 0x421), (False, 0x340)):
+      with self.subTest(release=release, absent=absent):
+        fingerprint = gen_empty_fingerprint()
+        fingerprint[0].update({0x38D: 8, 0x420: 8, 0x421: 8})
+        fingerprint[2][0x340] = 8
+        if absent is not None:
+          del fingerprint[2 if absent == 0x340 else 0][absent]
+        stock = CarInterface.get_params(CAR.HYUNDAI_PALISADE_2023, fingerprint, [], alpha_long=False, is_release=release, docs=False)
+        offered = absent is None and not release
+        self.assertEqual(stock.alphaLongitudinalAvailable, offered)
+        self.assertIsNone(candidate_from_stock(stock, alpha_requested=True, native_qualified=False))
+        candidate = candidate_from_stock(stock, alpha_requested=True, native_qualified=True)
+        self.assertEqual(candidate is not None, offered)
+        self.assertTrue(stock.pcmCruise)
+        self.assertFalse(stock.openpilotLongitudinalControl)
 
   def test_mixed_standstill_metadata_retains_original_bus_zero(self):
     for hdaii in (False, True):

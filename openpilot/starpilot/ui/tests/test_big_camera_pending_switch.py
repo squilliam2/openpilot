@@ -21,7 +21,7 @@ def test_big_cancelled_wide_switch_never_consumes_unwanted_target_frame(experime
   view._switching = False
   view._target_client = view._target_stream_type = None
   view.available_streams = [road.NARROW_ROAD_CAM, road.WIDE_CAM]
-  current_frame = NS(idx=0)
+  current_frame = Mock(idx=0)
   view.frame = current_frame
   view.client = Mock()
   view.client.is_connected.return_value = True

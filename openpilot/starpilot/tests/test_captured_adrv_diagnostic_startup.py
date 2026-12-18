@@ -310,9 +310,17 @@ def _exercise_factory_transaction(car, case):
       assert owner._sources(host.CI, checked_ns, floor=owner.floor_ns)
       packets = host.test_receive_can()
       host.CI.update([(int(packet.log_mono_time_ns), list(packet)) for packet in packets])
-      assert owner._sources(host.CI, time.clock_gettime_ns(time.CLOCK_BOOTTIME), floor=owner.floor_ns)
-      current_ns = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+      # There is no live CAN producer between CI.update and these checks.
+      # Advance from the new packet's boot timestamp, independent of host scheduling.
+      current_ns = max(int(packet.log_mono_time_ns) for packet in packets)
+      assert checked_ns < current_ns == int(source.timestamps[-1])
+      assert owner._sources(host.CI, current_ns, floor=owner.floor_ns)
       assert not owner._sources(host.CI, current_ns, floor=int(source.timestamps[-1]))
+      # Wheel speed is one of the first required inputs to expire on both cars.
+      wheels = parser.message_states[parser.dbc.name_to_msg['WHEEL_SPEEDS'].address]
+      deadline_ns = current_ns + int(wheels.timeout_threshold)
+      assert owner._sources(host.CI, deadline_ns, floor=owner.floor_ns)
+      assert not owner._sources(host.CI, deadline_ns + 1, floor=owner.floor_ns)
       expired_ns = max(int(item.timestamps[-1]) + int(item.timeout_threshold)
                        for parser in host.CI.can_parsers.values()
                        for item in parser.message_states.values() if item.timestamps) + 1

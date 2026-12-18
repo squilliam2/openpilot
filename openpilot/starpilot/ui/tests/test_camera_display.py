@@ -185,7 +185,7 @@ class CameraDisplayTests(unittest.TestCase):
     self.assertEqual(camera._switch_stream_if_needed(sm, native_camera.CAMERA_VIEW_DRIVER), native_camera.DRIVER_CAM)
     self.assertEqual(selected, [native_camera.DRIVER_CAM])
     camera._target_stream_type = native_camera.DRIVER_CAM
-    camera._target_client = object()
+    camera._target_client = Mock()
     camera._switching = True
     self.assertEqual(camera._switch_stream_if_needed(sm, native_camera.CAMERA_VIEW_AUTO), native_camera.WIDE_CAM)
     self.assertEqual(selected[-1], native_camera.WIDE_CAM)
@@ -205,7 +205,7 @@ class CameraDisplayTests(unittest.TestCase):
     self.assertEqual(selected, [native_camera.NARROW_ROAD_CAM], "Auto hysteresis cannot retain the old driver stream")
     camera._stream_type = native_camera.NARROW_ROAD_CAM
     camera._target_stream_type = native_camera.DRIVER_CAM
-    camera._target_client = object()
+    camera._target_client = Mock()
     camera._switching = True
     sm["selfdriveState"].experimentalMode = False
     selected.clear()
@@ -250,7 +250,7 @@ class CameraDisplayTests(unittest.TestCase):
   def test_driver_color_filter_changes_only_when_native_stream_switch_completes(self):
     camera = CameraViewWithoutResources.__new__(CameraViewWithoutResources)
     camera._stream_type = native_camera.NARROW_ROAD_CAM
-    camera.client = object()
+    camera.client = Mock()
     camera._engaged_val = np.array([0], dtype=np.int32)
     camera._color_strength_val = np.array([0.0], dtype=np.float32)
     camera._color_strength_loc = 3
@@ -262,7 +262,7 @@ class CameraDisplayTests(unittest.TestCase):
     with patch.object(rl, "set_shader_value"):
       for target, previous, applied in ((native_camera.DRIVER_CAM, 0, 1),
                                         (native_camera.NARROW_ROAD_CAM, 1, 0)):
-        camera._target_client = object()
+        camera._target_client = Mock()
         camera._target_stream_type = target
         camera._switching = True
         camera._update_texture_color_filtering()

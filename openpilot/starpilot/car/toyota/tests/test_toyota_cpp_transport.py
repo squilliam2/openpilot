@@ -1,13 +1,12 @@
 import json
 import pytest
 
-@pytest.fixture(scope='module')
-def host_heartbeat_bridge(tmp_path_factory):
+
+def build_toyota_host_peer(tmp_path_factory):
   import hashlib
   import re
   import capnproto
   import subprocess
-  import struct
   from pathlib import Path
 
   root = Path(__file__).resolve().parents[5]
@@ -92,7 +91,40 @@ int main() {
   capnp_flags = ['-I', capnproto.INCLUDE_DIR, '-L', capnproto.LIB_DIR, '-lcapnp', '-lkj']
   subprocess.run(['c++', '-std=c++17', '-O1', '-Wall', '-Werror',
                   '-I', str(root), '-I', str(root / 'openpilot'), '-I', str(root / 'opendbc_repo'), '-I', str(root / 'openpilot/cereal/gen/cpp'),
-                  str(source), *map(str, generated), *capnp_flags, '-o', str(library)], check=True, timeout=35)
+                  str(source), *map(str, generated), *capnp_flags, '-o', str(library)], check=True, timeout=120)
+
+  paths = ['openpilot/selfdrive/pandad/pandad.cc', 'openpilot/selfdrive/pandad/aol_wire.h',
+           'openpilot/selfdrive/pandad/aol_protocol.h', 'openpilot/starpilot/car/toyota/aol_policy.h',
+           'opendbc_repo/opendbc/safety/modes/toyota.h', 'opendbc_repo/opendbc/safety/modes/toyota_aol.h']
+  paths += [str(f.relative_to(root)) for f in generated]
+  paths += [str(f.relative_to(root)) for f in (root / 'openpilot/cereal/gen/cpp').glob('*.capnp.h')]
+  queued = [root / name for name in paths]
+  closure = {}
+  include_roots = [root, root / 'openpilot', root / 'opendbc_repo', root / 'openpilot/cereal/gen/cpp']
+  while queued:
+    path = queued.pop().resolve()
+    name = str(path.relative_to(root))
+    if name in closure:
+      continue
+    closure[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    if name == 'openpilot/selfdrive/pandad/pandad.cc':
+      continue
+    for quoted in re.findall(r'^\s*#include\s+"([^"\n]+)"', path.read_text(), re.M):
+      target = next((directory / quoted for directory in [path.parent, *include_roots] if (directory / quoted).is_file()), None)
+      assert target is not None, (name, quoted)
+      queued.append(target)
+  provenance = json.dumps({'hostHeartbeatSourceClosure': closure, 'artifactSha256': hashlib.sha256(library.read_bytes()).hexdigest()})
+  return library, provenance
+
+
+@pytest.fixture(scope='module')
+def host_heartbeat_bridge(toyota_host_peer):
+  import struct
+  import subprocess
+
+  # Each module needs a new negotiator process, even when using the same executable.
+  library, provenance = toyota_host_peer
+  print(provenance)
 
   class Peer:
     def __init__(self):
@@ -134,27 +166,6 @@ int main() {
         if self.process.stdout is not None:
           self.process.stdout.close()
 
-  paths = ['openpilot/selfdrive/pandad/pandad.cc', 'openpilot/selfdrive/pandad/aol_wire.h',
-           'openpilot/selfdrive/pandad/aol_protocol.h', 'openpilot/starpilot/car/toyota/aol_policy.h',
-           'opendbc_repo/opendbc/safety/modes/toyota.h', 'opendbc_repo/opendbc/safety/modes/toyota_aol.h']
-  paths += [str(f.relative_to(root)) for f in generated]
-  paths += [str(f.relative_to(root)) for f in (root / 'openpilot/cereal/gen/cpp').glob('*.capnp.h')]
-  queued = [root / name for name in paths]
-  closure = {}
-  include_roots = [root, root / 'openpilot', root / 'opendbc_repo', root / 'openpilot/cereal/gen/cpp']
-  while queued:
-    path = queued.pop().resolve()
-    name = str(path.relative_to(root))
-    if name in closure:
-      continue
-    closure[name] = hashlib.sha256(path.read_bytes()).hexdigest()
-    if name == 'openpilot/selfdrive/pandad/pandad.cc':
-      continue
-    for quoted in re.findall(r'^\s*#include\s+"([^"\n]+)"', path.read_text(), re.M):
-      target = next((directory / quoted for directory in [path.parent, *include_roots] if (directory / quoted).is_file()), None)
-      assert target is not None, (name, quoted)
-      queued.append(target)
-  print(json.dumps({'hostHeartbeatSourceClosure': closure, 'artifactSha256': hashlib.sha256(library.read_bytes()).hexdigest()}))
   peer = Peer()
   try:
     yield peer

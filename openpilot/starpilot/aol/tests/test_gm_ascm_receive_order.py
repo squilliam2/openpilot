@@ -171,7 +171,7 @@ def test_raw_projection_owner_keeps_exact_nonpedal_scope(c9, radar, hold, altern
 @pytest.mark.parametrize('alpha', [False, True])
 @pytest.mark.parametrize('be', [False, True])
 @pytest.mark.parametrize('release', [False, True])
-def test_raw_projection_owner_excludes_separate_pedal_profiles(topology, alpha, be, release):
+def test_raw_projection_owner_only_monitors_supported_pedal_profile(topology, alpha, be, release):
   from opendbc.car.gm.tests import test_volt_transitions as factory
   from openpilot.starpilot.car.gm.aol import steering_raw_projection_owner
   options = {'alpha': alpha, 'be': be, 'release': release}
@@ -179,7 +179,12 @@ def test_raw_projection_owner_excludes_separate_pedal_profiles(topology, alpha, 
     options['sascm'] = True
   cp = getattr(factory, 'volt_' + topology + '_pedal_params')(**options)
   cp.alternativeExperience = 32
-  assert not steering_raw_projection_owner(cp)
+  # The ASCM F1 radar-pedal profile monitors steering refusal. Its production
+  # approval is specific to the longitudinal 0xE403 configuration.
+  monitored = topology == 'ascm' and not be and not release
+  if monitored:
+    assert cp.openpilotLongitudinalControl and cp.safetyConfigs[0].safetyParam == 0xE403
+  assert steering_raw_projection_owner(cp) == monitored
 
 
 @pytest.mark.parametrize('sdgm', [False, True])

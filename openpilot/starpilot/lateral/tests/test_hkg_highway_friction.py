@@ -323,9 +323,15 @@ def test_tucson_stock_camera_damps_back_and_forth_corrections_on_steady_roads():
       settled = policy.friction_context(setpoint, 0., setpoint, speed)
       swinging = policy.friction_context(setpoint, 0., setpoint - direction * .4, speed)
       assert settled[0] == swinging[0]
-      assert math.isclose(swinging[1], settled[1] * (1. if alpha_long else .45))
-      policy.future_lateral_accel = direction * 2.8
-      assert policy.friction_context(setpoint, 0., 0., speed) == settled
+      # At 24 m/s and 0.8 m/s², the shallow-road taper already damps the
+      # settled case by 42%. Both reductions are relative to the inactive baseline.
       policy.tucson_output_active = False
-      assert policy.friction_context(setpoint, 0., 0., speed) == settled
+      baseline = policy.friction_context(setpoint, 0., 0., speed)
+      assert math.isclose(settled[1], baseline[1] * (1. if alpha_long else .58))
+      assert math.isclose(swinging[1], baseline[1] * (1. if alpha_long else .45))
+      policy.tucson_output_active = True
+      policy.future_lateral_accel = direction * 2.8
+      assert policy.friction_context(setpoint, 0., 0., speed) == baseline
+      policy.tucson_output_active = False
+      assert policy.friction_context(setpoint, 0., 0., speed) == baseline
       policy.tucson_output_active = True

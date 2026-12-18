@@ -100,7 +100,7 @@ def test_parked_report_explains_a_reversal_or_magnitude_refusal(tmp_path):
   assert not details['Automatic configuration changed']
   first['error_reversal_hz'] = second['error_reversal_hz'] = 1.
   assert not center_review([cohort])
-  second['residual_interval'][0] = .020
+  second['residual_interval'] = [.020, .05]
   assert center_review([cohort])['wheel_gate_2_low_error'] == 1
   assert not center_review([dict(cohort, cohort='2:left:steady'), dict(cohort, reason='candidate_requires_controller_checks')])
 
@@ -186,3 +186,20 @@ def test_one_comparison_per_segment_and_no_exposure_across_speed_demand_or_chang
   rows = samples(False) + braking
   matched = compare(rows, samples(False) + [(*r[:-1], False) for r in braking], 'center_deadband_highway_deg', (15., 100.))
   assert matched['pairs'] == matched['cleared_flags'] == 11 and not matched['reject']
+
+
+def test_missing_center_runs_are_unavailable():
+  from openpilot.starpilot.flm.offroad_stable_bridge import StableRouteSelector
+  from openpilot.starpilot.flm.offroad_surface import ROUTE_NAMES
+
+  selector = object.__new__(StableRouteSelector)
+  selector.rows = {'missing': None, 'empty': []}
+  selector.spans = {key: {'identity': key} for key in selector.rows}
+  selector.scope = SimpleNamespace(controller_mode='sonata')
+  selector.previous = dict.fromkeys(ROUTE_NAMES, 0.)
+  selector.permitted = lambda: True
+  report = selector.observe_center_runs((('missing', 'empty'),))
+  assert report['unavailable_original_windows'] == ['missing', 'empty']
+  assert report['center_run_speeds'] == report['center_motion_checked_speeds'] == []
+  assert report['coordinate_candidates'] == []
+  assert not report['automatic_application_allowed']

@@ -160,7 +160,7 @@ class TestControllerCruise(unittest.TestCase):
     directory = tempfile.TemporaryDirectory()
     self.addCleanup(directory.cleanup)
     instance.params = Params(directory.name)
-    instance.can_sock = object()
+    instance.can_sock = Mock()
     instance.can_rcv_cum_timeout_counter = 0
     instance.ioniq6_long_prearmed = False
     instance.conditional_replay = instance.slc_replay = instance.curve_replay = False

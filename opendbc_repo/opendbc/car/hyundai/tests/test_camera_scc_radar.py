@@ -1,7 +1,11 @@
+from pathlib import Path
+
+import capnp
 import pytest
 
 from opendbc.can import CANPacker
 from opendbc.car import structs
+from opendbc.car.common.basedir import BASEDIR
 from opendbc.car.hyundai.hyundaicanfd import CanBus, create_acc_control
 from opendbc.car.hyundai.radar_interface import CAMERA_RADAR_DBC, CAMERA_RADAR_PLATFORMS, RadarInterface, camera_radar_track_family
 from opendbc.car.hyundai.values import CAR, HyundaiFlags
@@ -15,6 +19,31 @@ def params(car=CAR.KIA_EV6, family=1, fw=b'\xf1\x00CV1_ RDR 1.0'):
   cp.hyundaiCameraRadarTracks = family
   cp.carFw = [{'ecu': 'fwdRadar', 'fwVersion': fw}]
   return cp
+
+
+def test_camera_radar_selector_is_wire_compatible_with_legacy_car_params(tmp_path):
+  # Give the pre-selector schema its own parser so the same type ID can coexist.
+  source = Path(BASEDIR, 'car.capnp').read_text()
+  previous = tmp_path / 'car.capnp'
+  previous.write_text(''.join(line for line in source.splitlines(keepends=True) if 'hyundaiCameraRadarTracks' not in line))
+  parser = capnp.SchemaParser()
+  old = parser.load(str(previous), imports=[BASEDIR]).CarParams
+  current = structs.CarParams
+  assert old.schema.node.id == current.schema.node.id
+  assert set(current.schema.fields) == set(old.schema.fields) | {'hyundaiCameraRadarTracks'}
+  for name, field in old.schema.fields.items():
+    if field.proto.which() == 'slot':
+      slot = current.schema.fields[name].proto.slot
+      assert (slot.offset, slot.type.which()) == (field.proto.slot.offset, field.proto.slot.type.which()), name
+
+  legacy = old.new_message(brand='hyundai', radarDelay=.25, pcmCruise=True)
+  with current.from_bytes(legacy.to_bytes()) as decoded:
+    assert decoded.hyundaiCameraRadarTracks == 0
+    assert decoded.brand == 'hyundai' and decoded.radarDelay == .25 and decoded.pcmCruise
+  for family in (0, 1, 2):
+    message = current.new_message(brand='hyundai', radarDelay=.25, pcmCruise=True, hyundaiCameraRadarTracks=family)
+    with old.from_bytes(message.to_bytes()) as decoded:
+      assert decoded.brand == 'hyundai' and decoded.radarDelay == .25 and decoded.pcmCruise
 
 
 @pytest.mark.parametrize('car', sorted(CAMERA_RADAR_PLATFORMS))

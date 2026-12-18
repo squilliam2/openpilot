@@ -452,11 +452,12 @@ def test_preview_sprite_keeps_the_full_confirmation_and_sign_scenes(profile):
         rebuilt = Image.new('RGBA', profile.size)
         rebuilt.paste(sprite, (round(document['layouts'][profile][owner]['x']+slot['offsetX']), round(y+slot['offsetY'])))
       assert canvas.target is not None
-      from openpilot.starpilot.ui.render_target import load_render_target
+      from openpilot.starpilot.ui.render_target import load_render_target, software_readback
       image = load_render_target(canvas.target)
       try:
         rl.image_flip_vertical(image)
-        direct = np.frombuffer(_straight_rgba(bytes(image.data[:width*height*4])), np.uint8).reshape(height, width, 4)
+        rgba = _straight_rgba(bytes(image.data[:width*height*4]), squared_alpha=software_readback())
+        direct = np.frombuffer(rgba, np.uint8).reshape(height, width, 4)
       finally:
         rl.unload_image(image)
       assert np.array_equal(direct[..., 3], np.asarray(rebuilt)[..., 3])
@@ -550,6 +551,11 @@ def test_source_card_action_sprite_contains_both_actual_button_rows():
         left, top, right, bottom = control.bounds
         x1, x2 = [round(value - origin['x'] - slot['offsetX'] + slot['x']) for value in (left, right)]
         y1, y2 = [round(value - origin['y'] - slot['offsetY'] + slot['y']) for value in (top, bottom)]
+        # The sprite is cropped to ink. Its rounded border can start one pixel
+        # inside the touch area, where a negative slice would wrap to the far edge.
+        x1, x2 = max(slot['x'], x1), min(slot['x'] + slot['width'], x2)
+        y1, y2 = max(slot['y'], y1), min(slot['y'] + slot['height'], y2)
+        assert x2 - x1 >= right - left - 2 and y2 - y1 >= bottom - top - 2, control.label
         assert np.count_nonzero(alpha[y1:y2, x1:x2] > 200) > 50, control.label
         assert np.mean(alpha[y1:y2, x1:x2] == 0) > .60, 'Button border and label leave the camera visible'
       accept, reject = slc_controls(Profile.LARGE, state)

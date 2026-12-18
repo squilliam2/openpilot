@@ -58,7 +58,7 @@ def straight_north(s, start=-300.0):
 
 
 class SM(dict):
-  def update(self, timeout=0):
+  def update(self, *args, **kwargs):
     pass
 
 
@@ -317,7 +317,7 @@ def test_the_driver_turning_left_releases_the_pulse(tmp_path, monkeypatch):
 @pytest.mark.parametrize("speed", [5.0, 0.5])
 def test_a_hold_never_outlasts_its_distance_or_time(tmp_path, speed):
   timing = tc.LeftTurnTiming(tc.TurnCorners(tmp_path / "corners.json"))
-  timing.corners.left_corner = lambda now: (100.0, 90.0, True)     # a corner that never comes nearer
+  timing.corners.left_corner = lambda now_ns: (100.0, 90.0, True)     # a corner that never comes nearer
   sm = SM(carState=SimpleNamespace(leftBlinker=True, rightBlinker=False, vEgo=speed, steeringPressed=False, steeringTorque=0.,
                                    canValid=True, canTimeout=False, gearShifter="drive"))
   sm.logMonoTime, sm.valid, sm.alive = {"carState": 1}, {"carState": True}, {"carState": True}
@@ -341,7 +341,7 @@ def test_a_hold_never_outlasts_its_distance_or_time(tmp_path, speed):
 
 def test_stopping_during_a_hold_does_not_use_it_up(tmp_path):
   timing = tc.LeftTurnTiming(tc.TurnCorners(tmp_path / "corners.json"))
-  timing.corners.left_corner = lambda now: (60.0, 90.0, True)
+  timing.corners.left_corner = lambda now_ns: (60.0, 90.0, True)
   moving = SM(carState=SimpleNamespace(leftBlinker=True, rightBlinker=False, vEgo=5.0, steeringPressed=False, steeringTorque=0.,
                                        canValid=True, canTimeout=False, gearShifter="drive"))
   moving.logMonoTime, moving.valid, moving.alive = {"carState": 1}, {"carState": True}, {"carState": True}

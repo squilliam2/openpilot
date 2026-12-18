@@ -59,7 +59,7 @@ class TestOrdinaryAxis(unittest.TestCase):
     vars(sd)['data_sample'] = lambda: cs
     vars(sd)['update_events'] = lambda _cs: (sd.events.clear(), sd.events.add(log.OnroadEvent.EventName.buttonEnable))
     sd.update_alerts = Mock()
-    sd.update_conditional_mode = Mock()
+    sd.requested_experimental_mode = False
     from openpilot.selfdrive.selfdrived.alertmanager import AlertManager
     sd.AM = AlertManager()
     sd.pm = Mock()

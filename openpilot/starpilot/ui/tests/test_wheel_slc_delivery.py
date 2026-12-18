@@ -39,7 +39,7 @@ def context(tmp_path):
   ui.sm["slcState"].actionSequenceId = 0
   session = runtime_app.StarShellSession.__new__(runtime_app.StarShellSession)
   session.adapter = runtime_app.RuntimeSnapshotAdapter(ui)
-  session._wheel_sock = object()
+  session._wheel_sock = Mock()
   session._wheel_pending = deque()
   session._wheel_consumer = WheelConsumer()
   output = Publisher()

@@ -80,22 +80,30 @@ class TestCreepCompensation(unittest.TestCase):
       controller = CarController(DBC[candidate], cp)
       parser = CANParser(DBC[candidate][Bus.pt], [('ACCDATA', 50)], controller.CAN.main)
 
-      # case: (brake_request before, accel, speed, expected brake_request)
+      ev = candidate in (CAR.FORD_MUSTANG_MACH_E_MK1, CAR.FORD_F_150_LIGHTNING_MK1)
+      self.assertEqual(controller.decel_request is not None, ev)
+      # EVs can precharge while regenerating. The decel bit has its own hysteresis.
+      # case: (prior requests, accel, speed, precharge, EV decel)
       cases = {
-        'coast': (False, -.1, 25., False),
-        'brake': (False, -.2, 25., True),
-        'hold': (True, -.1, 25., True),
-        'release': (True, -.05, 25., False),
-        'release_positive': (True, .12, 25., False),
-        'low_speed_brake': (False, -.05, 3., True),
-        'low_speed_hold': (True, .2, 3., True),
+        'coast': (False, -.1, 25., False, False),
+        'brake': (False, -.2, 25., True, False),
+        'hold': (True, -.1, 25., True, False),
+        'firm_brake': (False, -.5, 25., True, True),
+        'regen_entry': (False, -.4, 25., True, False),
+        'regen_hold': (True, -.4, 25., True, True),
+        'release': (True, -.05, 25., False, False),
+        'release_positive': (True, .12, 25., False, False),
+        'low_speed_brake': (False, -.05, 3., True, True),
+        'low_speed_hold': (True, .2, 3., True, True),
       }
-      cases.update({guard: (True, -.05, 25., True) for guard in
+      cases.update({guard: (True, -.05, 25., True, True) for guard in
                     ('stop', 'standstill', 'stock_fcw', 'stock_aeb', 'force_decel', 'driver_brake', 'invalid_can', 'no_pitch')})
-      for case, (before, accel, speed, expected) in cases.items():
+      for case, (before, accel, speed, expected, ev_decel) in cases.items():
         with self.subTest(candidate=candidate, case=case):
           controller.frame = 0
           controller.brake_request = before
+          if ev:
+            controller.decel_request.active = before
           controller.accel = accel
           controller.gas = accel
           command = structs.CarControl(longActive=True, orientationNED=[] if case == 'no_pitch' else [0., 0., 0.],
@@ -109,8 +117,9 @@ class TestCreepCompensation(unittest.TestCase):
           parser.update([(20_000_000, [msg for msg in messages if msg[0] == 0x186])])
           decoded = parser.vl['ACCDATA']
           self.assertEqual(decoded['AccBrkPrchg_B_Rq'], int(expected))
-          self.assertEqual(decoded['AccBrkDecel_B_Rq'], int(expected))
-          if not expected:
+          decel = ev_decel if ev else expected
+          self.assertEqual(decoded['AccBrkDecel_B_Rq'], int(decel))
+          if not decel:
             self.assertAlmostEqual(decoded['AccPrpl_A_Rq'], accel, delta=.01)
 
 

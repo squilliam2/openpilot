@@ -120,14 +120,15 @@ def run_case(candidate, alpha, disable, radar_mode, tmp_path, *, aol=True, has_f
         message = messaging.log_from_bytes(message)
       published[name] = message.as_reader() if hasattr(message, 'as_reader') else message
 
-    stack.enter_context(patch.object(host.pm, 'send', side_effect=capture))
-    stack.enter_context(patch.object(controls.pm, 'send', side_effect=capture))
+    # Use direct callbacks so the replay doesn't retain a mock call history of every frame and clock read.
+    stack.enter_context(patch.object(host.pm, 'send', new=capture))
+    stack.enter_context(patch.object(controls.pm, 'send', new=capture))
     clock = [time.monotonic_ns()]
     real_clock = time.clock_gettime_ns
-    stack.enter_context(patch.object(time, 'monotonic_ns', side_effect=lambda: clock[0]))
-    stack.enter_context(patch.object(time, 'monotonic', side_effect=lambda: clock[0] / 1e9))
+    stack.enter_context(patch.object(time, 'monotonic_ns', new=lambda: clock[0]))
+    stack.enter_context(patch.object(time, 'monotonic', new=lambda: clock[0] / 1e9))
     stack.enter_context(patch.object(time, 'clock_gettime_ns',
-      side_effect=lambda c: clock[0] if c in (time.CLOCK_MONOTONIC, time.CLOCK_BOOTTIME) else real_clock(c)))
+      new=lambda c: clock[0] if c in (time.CLOCK_MONOTONIC, time.CLOCK_BOOTTIME) else real_clock(c)))
     cc = structs.CarControl().as_reader()
     active = steering = acceleration = pedal_active = False
     try:
@@ -169,16 +170,20 @@ def run_case(candidate, alpha, disable, radar_mode, tmp_path, *, aol=True, has_f
         helpers.deliver(host.sm, [*native, *previous.values()])
         batch = messaging.log_from_bytes(card_module.can_list_to_can_capnp(frames)).as_builder()
         batch.logMonoTime = now
-        with patch.object(card_module.messaging, 'drain_sock_raw', return_value=[batch.to_bytes()]), patch.object(host.sm, 'update'):
+        wire_batch = [batch.to_bytes()]
+        with (
+          patch.object(card_module.messaging, 'drain_sock_raw', new=lambda _, wait_for_one, packets=wire_batch: packets),
+          patch.object(host.sm, 'update', new=lambda _: None),
+        ):
           cs, radar = host.state_update()
         host.state_publish(cs, radar)
         state = dict(published)
         peers = helpers.selfdrive_inputs(sd, state, native, cc, host.CP, now)
         events = {}
-        with (patch.object(sd_module.messaging, 'recv_one', return_value=state['carState']),
-              patch.object(sd_module.messaging, 'recv_one_or_none', return_value=None),
-              patch.object(sd.sm, 'update', side_effect=lambda _, peers=peers: helpers.deliver(sd.sm, peers)),
-              patch.object(sd.pm, 'send', side_effect=lambda n, m, events=events: events.update({n: m.as_reader()}))):
+        with (patch.object(sd_module.messaging, 'recv_one', new=lambda _, car_state=state['carState']: car_state),
+              patch.object(sd_module.messaging, 'recv_one_or_none', new=lambda _: None),
+              patch.object(sd.sm, 'update', new=lambda _, peers=peers: helpers.deliver(sd.sm, peers)),
+              patch.object(sd.pm, 'send', new=lambda n, m, events=events: events.update({n: m.as_reader()}))):
           sd.step()
         wanted = sd.aol_axis_decision
         if bridge is None:

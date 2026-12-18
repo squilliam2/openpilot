@@ -51,6 +51,7 @@ def controller():
 
 def drive(speed, frames=300, pressed_at=None, weight=None, monkeypatch=None, pressed_until=None, report=True):
   if weight is not None:
+    assert monkeypatch is not None
     monkeypatch.setattr(shaping, 'SONATA_PREDICTOR_WEIGHT', weight)
   lac, vm = controller()
   params = SimpleNamespace(angleOffsetDeg=0.0, roll=0.0)

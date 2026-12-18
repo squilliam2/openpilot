@@ -418,7 +418,7 @@ class RuntimeReplayTests(unittest.TestCase):
     fake.slc_command_session = ''
     fake.slc_last_command_id = 0
     fake.slc_receipts = []
-    fake.can_sock = object()
+    fake.can_sock = mock.Mock()
     fake.can_rcv_cum_timeout_counter = 0
     fake.is_metric = False
     fake.CP = car.CarParams(openpilotLongitudinalControl=True, pcmCruise=False)

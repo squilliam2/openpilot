@@ -218,8 +218,11 @@ let driverLog = '', port, session, lastCommand = '', browserVersion = null
 const browserStartedAt = Date.now()
 driver.on('error', error => { driverLog += error.stack })
 for (const stream of [driver.stdout, driver.stderr]) stream.on('data', data => { driverLog += data })
-const deadline = Date.now() + 45_000
+// Every viewport and theme shares one browser. Bound each wait separately
+// so slow rendering early in the suite cannot exhaust a later check's budget.
+const suiteDeadline = browserStartedAt + 150_000
 async function until(fn) {
+  const deadline = Math.min(suiteDeadline, Date.now() + 10_000)
   while (Date.now() < deadline) { const value = await fn();if (value) return value;await new Promise(resolve => setTimeout(resolve, 50)) }
   throw new Error('FLM browser check deadline exceeded\n' + driverLog.slice(-3000))
 }

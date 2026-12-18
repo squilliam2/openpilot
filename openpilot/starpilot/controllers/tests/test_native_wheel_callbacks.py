@@ -2,6 +2,7 @@ from collections import deque
 from pathlib import Path
 import time
 from types import SimpleNamespace as NS
+from unittest.mock import Mock
 
 import pytest
 
@@ -49,7 +50,7 @@ def native_session(tmp_path, monkeypatch):
   session.mode_actions, session.cruise_actions = ModeActionPublisher(), CruiseActionPublisher()
   session._wheel_personality = None
   session._wheel_consumer, session._wheel_pending = WheelConsumer(), deque(maxlen=32)
-  session._wheel_sock = object()
+  session._wheel_sock = Mock()
   session.slc_actions = None
   calls = []
   session._native_favorite_actions = lambda: session.native_favorite_actions(lambda: calls.append('bookmark') or True,
@@ -307,8 +308,8 @@ def test_rapid_personality_cycles_accept_own_notice_and_reject_safety_alert(pers
   actions = session._native_favorite_actions()
   assert actions[CYCLE_PERSONALITY].available and actions[CYCLE_PERSONALITY].invoke()
   assert ui.params.get('LongitudinalPersonality') == 2
-  assert actions[BOOKMARK].available and not actions[EXPERIMENTAL].available
-  assert actions[BOOKMARK].invoke() and not actions[EXPERIMENTAL].invoke()
+  assert EXPERIMENTAL not in actions
+  assert actions[BOOKMARK].available and actions[BOOKMARK].invoke()
 
   queue = []
   monkeypatch.setattr(runtime.messaging, 'recv_one_or_none', lambda _: queue.pop(0) if queue else None)

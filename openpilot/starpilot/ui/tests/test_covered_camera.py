@@ -221,7 +221,7 @@ def test_compact_layout_propagates_paint_and_resets_after_first_touch_and_except
   camera._stream_type = native.NARROW_ROAD_CAM
   camera._target_stream_type = None
   camera._switching = False
-  camera.frame = object()
+  camera.frame = Mock()
   camera._switch_stream_if_needed = Mock(return_value=native.NARROW_ROAD_CAM)
   camera._update_calibration = Mock()
   camera._model_renderer = Mock()

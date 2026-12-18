@@ -227,7 +227,7 @@ class CameraView(BaseCameraView):
 
       cloudlog.debug(f"Connected to {self._name} stream: {self._stream_type}, buffers: {client.num_buffers}")
       self._initialize_textures()
-      self.available_streams = client.available_streams(self._name, block=False)
+      self.available_streams = {VisionStreamType(s) for s in client.available_streams(self._name, block=False) if s in VisionStreamType}
 
     return True
 

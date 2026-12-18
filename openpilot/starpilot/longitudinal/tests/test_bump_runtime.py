@@ -629,15 +629,16 @@ def closed_loop(tmp_path, height, start_mph, *, brake_floor=None, edit=None):
   road.learn(height=height, hump_at=400.0, distance=520.0)
   cp, dt = sonata(), 0.05
   set_speed = start_mph * MPH
-  state = {'a': 0.0, 'pipe': deque([0.0] * 3, maxlen=3), 'lowest': 0.0}
+  pipe = deque([0.0] * 3, maxlen=3)
+  state = {'a': 0.0, 'lowest': 0.0}
 
   def control(ceiling, v):
     cruise = set_speed if ceiling is None else min(set_speed, ceiling)
     floor = -(NAVIGATION_BRAKE_MAGNITUDE if brake_floor is None else brake_floor) if ceiling is not None else -0.5
     state['a'] = get_cruise_accel(True, cruise, v, state['a'], 0.0, cp, dt, 0.0, True, base_brake_floor=floor)
     state['lowest'] = min(state['lowest'], state['a'])
-    actual = 0.98 * state['pipe'][0]
-    state['pipe'].append(state['a'])
+    actual = 0.98 * pipe[0]
+    pipe.append(state['a'])
     return v + actual * dt
 
   rows = road.drive(speed=set_speed, set_speed=set_speed, height=height, hump_at=400.0, distance=560.0, control=control, edit=edit)

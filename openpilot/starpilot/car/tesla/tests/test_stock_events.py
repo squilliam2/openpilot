@@ -75,6 +75,19 @@ def test_enabled_to_override_reports_disengage_without_fake_pcm_disable():
   assert any(a.alert_text_1 == 'Tesla Cruise Disengaged' for a in alerts)
 
 
+def test_unbound_stock_consumer_never_reads_an_absent_socket():
+  with patch('openpilot.starpilot.car.tesla.stock_events.cp_fingerprint', return_value=None):
+    consumer = StockCruiseConsumer(params())
+  assert consumer.socket is None and not consumer.pedal.enabled
+  consumer.radar = Mock(enabled=True)
+  consumer.radar.update.return_value = ['radar']
+  sm = Sources(carState=structs.CarState(canValid=True))
+  sm.logMonoTime = {'carState': 20_000_000_000}
+  with patch('openpilot.cereal.messaging.recv_one_or_none', side_effect=AssertionError('absent socket')):
+    assert consumer.poll(sm, now_ns=sm.logMonoTime['carState'], session='card') == ['radar']
+  consumer.radar.update.assert_called_once()
+
+
 @pytest.mark.parametrize('mutation', ('invalid', 'wrong_cp', 'wrong_session', 'wrong_frame', 'expired', 'replay', 'can_error'))
 def test_transport_rejects_unbound_or_stale_stock_receipt(mutation):
   cp = params()

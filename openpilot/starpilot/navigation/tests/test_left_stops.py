@@ -29,7 +29,7 @@ LEFT = log.Desire.turnLeft
 
 
 class SM(dict):
-  def update(self, timeout=0):
+  def update(self, *args, **kwargs):
     pass
 
 

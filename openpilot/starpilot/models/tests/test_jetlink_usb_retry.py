@@ -21,7 +21,8 @@ class Clock:
 class TestTransportRetry(unittest.TestCase):
   def setUp(self):
     self.state = object.__new__(joining.JoiningModelState)
-    self.state._stop = self.clock = Clock()
+    self.clock = Clock()
+    self.state._stop = Mock(spec=Clock, wraps=self.clock)
     self.state._log = Mock()
     self.state._replugged = False
     self.state._rejoin_at = 0.

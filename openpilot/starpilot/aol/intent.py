@@ -9,6 +9,7 @@ from openpilot.cereal import log
 from openpilot.selfdrive.car.cruise import CRUISE_LONG_PRESS
 from openpilot.system.manager.process_health import driving_process_failures
 from openpilot.starpilot.conditional_mode.manual import Button, ButtonTracker, Press
+from openpilot.starpilot.controllers.wheel_actions import DELIVERED_ACTIONS
 from openpilot.starpilot.saved_source import read_saved
 
 ButtonType = car.CarState.ButtonEvent.Type
@@ -89,7 +90,7 @@ def read_settings(params) -> AolSettings:
     lkas_action=_axis_action(lkas), main_action=_axis_action(main),
     default_physical_buttons=lkas == 0 and main == 0,
     main_wheel_action=main == ADOPT_SPEED_LIMIT,
-    lkas_wheel_action=lkas in (1, 2, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15),
+    lkas_wheel_action=lkas in DELIVERED_ACTIONS,
     lkas_unassigned=saved_lkas is None,
     distance_actions=(_button_action(params, 'DistanceButtonControl'),
                       _button_action(params, 'LongDistanceButtonControl'),

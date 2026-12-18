@@ -58,6 +58,8 @@ class StockCruiseConsumer:
                                source_ns=source_ns, source_valid=source_valid)
     from openpilot.cereal import messaging
     for _ in range(128):
+      if self.socket is None:
+        break
       envelope = messaging.recv_one_or_none(self.socket)
       if envelope is None:
         break

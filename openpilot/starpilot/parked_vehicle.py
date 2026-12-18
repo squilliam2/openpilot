@@ -56,11 +56,12 @@ class ParkedVehicleReader:
     self.closed = False
 
   def poll(self) -> tuple[ParkedSample, ...]:
-    if self.closed:
+    socket = self.socket
+    if self.closed or socket is None:
       return ()
     samples = []
     for _ in range(MAX_PACKETS):
-      message = messaging.recv_one_or_none(self.socket)
+      message = messaging.recv_one_or_none(socket)
       if message is None:
         return tuple(samples)
       # Sample AFTER receiving: a publisher may commit a new packet during recv.

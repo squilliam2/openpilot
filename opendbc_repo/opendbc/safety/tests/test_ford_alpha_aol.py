@@ -106,14 +106,20 @@ def test_long_only_full_activation_does_not_depend_on_a_lateral_command(ford_nat
 
 
 @pytest.mark.parametrize('word', LONG_WORDS)
-@pytest.mark.parametrize('gas,accel', ((3.6, 0.5), (-0.6, 0.5), (0.5, 3.6), (0.5, -3.6)))
-def test_new_long_permission_preserves_existing_accel_gas_and_bus_limits(ford_native, word, gas, accel):
+@pytest.mark.parametrize('gas,accel,accepted', (
+  # Regen extends to raw 300 (-2.00 m/s²). The inactive sentinel is a separate case.
+  (-2.01, 0.5, False), (-2.0, 0.5, True), (-0.6, 0.5, True),
+  (3.5, 0.5, True), (3.51, 0.5, False), (3.6, 0.5, False),
+  (0.5, 3.6, False), (0.5, -3.6, False),
+))
+def test_new_long_permission_preserves_existing_accel_gas_and_bus_limits(ford_native, word, gas, accel, accepted):
   n = ford_native
   select(n, word)
   n.pump(40, main=3)
   n.pump(10, main=4, mask=3)
   assert n.safety.aol_get_permission_mask() == 3 and tx(n, active=True)
   frame = create_acc_msg(n.packer, CanBus(fingerprint=gen_empty_fingerprint()), True, gas, accel, False, False, v_ego_kph=60.0)
-  assert not n.safety.safety_tx_hook(libsafety_py.make_CANPacket(frame[0], frame[2], frame[1]))
+  assert bool(n.safety.safety_tx_hook(libsafety_py.make_CANPacket(frame[0], frame[2], frame[1]))) is accepted
+  assert not n.safety.safety_tx_hook(libsafety_py.make_CANPacket(frame[0], 2, frame[1]))
   frame = create_acc_msg(n.packer, CanBus(fingerprint=gen_empty_fingerprint()), True, 0.5, 0.5, False, False, v_ego_kph=60.0)
   assert not n.safety.safety_tx_hook(libsafety_py.make_CANPacket(frame[0], 2, frame[1]))

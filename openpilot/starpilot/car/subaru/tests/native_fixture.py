@@ -9,42 +9,12 @@ import pytest
 from opendbc.safety.tests.libsafety import libsafety_py
 
 
-@pytest.fixture(scope='module')
-def subaru_native_pair(tmp_path_factory):
+COMPILE_TIMEOUT = 120
+
+
+def build_subaru_pandad_bridge(tmp_path_factory):
   root = Path(__file__).resolve().parents[5]
-  temporary = tmp_path_factory.mktemp('subaru-native')
-  library = temporary / 'libsafety.so'
-  bridge = temporary / 'pandad-order'
-  subprocess.run(
-    [
-      'cc',
-      '-fPIC',
-      '-Wall',
-      '-Wextra',
-      '-Werror',
-      '-nostdlib',
-      '-fno-builtin',
-      '-std=gnu11',
-      '-Wfatal-errors',
-      '-Wno-pointer-to-int-cast',
-      '-g',
-      '-O0',
-      '-DALLOW_DEBUG',
-      '-fsanitize=undefined',
-      '-fno-sanitize-recover=undefined',
-      '-I',
-      str(root / 'opendbc_repo'),
-      '-c',
-      str(root / 'opendbc_repo/opendbc/safety/tests/libsafety/safety.c'),
-      '-o',
-      str(temporary / "libsafety.o"),
-    ],
-    check=True,
-    timeout=35,
-  )
-  subprocess.run(
-    ['cc', '-shared', str(temporary / 'libsafety.o'), '-o', str(library), '-fsanitize=undefined', '-fno-sanitize-recover=undefined'], check=True, timeout=35
-  )
+  bridge = tmp_path_factory.mktemp('subaru-pandad') / 'pandad-order'
   generated = [root / ('openpilot/cereal/gen/cpp/' + name + '.capnp.c++') for name in ('log', 'car', 'custom', 'deprecated')]
   subprocess.run(
     [
@@ -73,7 +43,48 @@ def subaru_native_pair(tmp_path_factory):
       str(bridge),
     ],
     check=True,
-    timeout=35,
+    timeout=COMPILE_TIMEOUT,
+  )
+  return bridge
+
+
+@pytest.fixture(scope='module')
+def subaru_native_pair(tmp_path_factory, subaru_pandad_bridge):
+  # A unique shared library path keeps native safety state local to the module.
+  root = Path(__file__).resolve().parents[5]
+  temporary = tmp_path_factory.mktemp('subaru-native')
+  library = temporary / 'libsafety.so'
+  bridge = subaru_pandad_bridge
+  subprocess.run(
+    [
+      'cc',
+      '-fPIC',
+      '-Wall',
+      '-Wextra',
+      '-Werror',
+      '-nostdlib',
+      '-fno-builtin',
+      '-std=gnu11',
+      '-Wfatal-errors',
+      '-Wno-pointer-to-int-cast',
+      '-g',
+      '-O0',
+      '-DALLOW_DEBUG',
+      '-fsanitize=undefined',
+      '-fno-sanitize-recover=undefined',
+      '-I',
+      str(root / 'opendbc_repo'),
+      '-c',
+      str(root / 'opendbc_repo/opendbc/safety/tests/libsafety/safety.c'),
+      '-o',
+      str(temporary / "libsafety.o"),
+    ],
+    check=True,
+    timeout=COMPILE_TIMEOUT,
+  )
+  subprocess.run(
+    ['cc', '-shared', str(temporary / 'libsafety.o'), '-o', str(library), '-fsanitize=undefined', '-fno-sanitize-recover=undefined'],
+    check=True, timeout=COMPILE_TIMEOUT,
   )
   original = {key: vars(libsafety_py).get(key) for key in ('libsafety', 'libpath')}
   with pytest.MonkeyPatch.context() as environment:

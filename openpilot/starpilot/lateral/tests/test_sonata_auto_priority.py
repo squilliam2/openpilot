@@ -45,7 +45,9 @@ def test_priority_only_for_the_selected_sonata_controller():
   with saved() as (cp, params):
     assert sonata_auto_priority(cp, params)
     tune = cp.lateralTuning.torque
-    factor, friction = sonata_learning_seed(cp, params)
+    seed = sonata_learning_seed(cp, params)
+    assert seed is not None
+    factor, friction = seed
     assert factor == pytest.approx(tune.latAccelFactor * 1.04) and friction == pytest.approx(tune.friction * 1.10)
   with saved(ControllerMode.STARPILOT) as (cp, params):
     assert not sonata_auto_priority(cp, params)

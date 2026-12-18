@@ -492,6 +492,8 @@ class StableRouteSelector:
     if self.rows is None:
       self._load()
     assert self.rows is not None
+    # Count only windows with actual samples. Missing rows are not evidence of a quiet steering wheel.
+    samples = {key: row for key in keys if (row := self.rows.get(key)) and key not in getattr(self, 'signaled', ())}
     observations, profiles, unavailable = [], [], []
     chatter = wander = 0
     checked: set[str] = set()
@@ -500,7 +502,7 @@ class StableRouteSelector:
     for run in runs:
       if not self.permitted():
         raise ValueError('Parked observation analysis cancelled')
-      available = tuple(key for key in run if self.rows.get(key) is not None and key not in getattr(self, 'signaled', ()))
+      available = tuple(key for key in run if key in samples)
       unavailable.extend(key for key in run if key not in available)
       if not available:
         continue
@@ -527,13 +529,13 @@ class StableRouteSelector:
       # A wander trial is judged on the drive's own wander rate inside one speed zone (offroad_worker.wander_measure):
       # Never treat a fragment too short to classify as quiet driving.
       report.update(center_motion_counts=counts,
-                    center_motion_checked_demands=[round(fmean(abs(s.desired_la) for s in self.rows[k]), 4) for k in keys if k in motion_checked],
+                    center_motion_checked_demands=[round(fmean(abs(s.desired_la) for s in samples[k]), 4) for k in keys if k in motion_checked],
                     center_motion_demands=[round(row['mean_demand'], 4) for _, row in observations if row.get('overcorrection')],
-                    center_run_demands=[round(fmean(abs(s.desired_la) for s in self.rows[k]), 4) for k in keys if k in checked],
+                    center_run_demands=[round(fmean(abs(s.desired_la) for s in samples[k]), 4) for k in keys if k in checked],
                     center_wander_demands=[round(row['mean_demand'], 4) for _, row in observations if row['bucket'] == 'center_wander'],
-                    center_motion_checked_speeds=[round(fmean(s.v_ego for s in self.rows[k]), 2) for k in keys if k in motion_checked],
+                    center_motion_checked_speeds=[round(fmean(s.v_ego for s in samples[k]), 2) for k in keys if k in motion_checked],
                     center_motion_speeds=[round(row['speed_mps'], 2) for _, row in observations if row.get('overcorrection')],
-                    center_run_speeds=[round(fmean(sample.v_ego for sample in self.rows[key]), 2) for key in keys if key in checked],
+                    center_run_speeds=[round(fmean(sample.v_ego for sample in samples[key]), 2) for key in keys if key in checked],
                     center_wander_speeds=[round(row['speed_mps'], 2) for _, row in observations if row['bucket'] == 'center_wander'])
     return report
 

@@ -194,6 +194,12 @@
       "body": "\n  version @0 :UInt16;\n  sourceReceipt @1 :AutomaticLearningSourceReceipt;\n  trial @2 :LiveTrackingTrial;\n  restore @3 :LiveTrackingRestore;\n"
     }
   },
+  "reviewed_struct_additions": {
+    "opendbc_repo/opendbc/car/car.capnp": {
+      "after": "  radarDelay @74 :Float32;",
+      "line": "  hyundaiCameraRadarTracks @78 :UInt8;  # 0 = existing parser, 1 = 0x210 bank, 2 = 0x3A5 bank"
+    }
+  },
   "reviewed_enum_additions": {
     "opendbc_repo/opendbc/car/car.capnp": {
       "enum": "SafetyModel",

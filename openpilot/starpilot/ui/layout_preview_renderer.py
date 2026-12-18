@@ -142,7 +142,12 @@ def _chunk(kind: bytes, data: bytes) -> bytes:
   return struct.pack(">I", len(data)) + payload + struct.pack(">I", zlib.crc32(payload) & 0xffffffff)
 
 
-def _straight_rgba(pixels: bytes, *, bgra: bool = False) -> bytes:
+# RLSW ignores GL's separate alpha factors. Drawing on transparent black
+# stores A*A/255, even when the color channels are correctly premultiplied.
+_SOFTWARE_COVERAGE = np.rint(np.sqrt(np.arange(256) * 255)).astype(np.uint8)
+
+
+def _straight_rgba(pixels: bytes, *, bgra: bool = False, squared_alpha: bool = False) -> bytes:
   """PNG uses straight alpha; the transparent GL scratch target stores premultiplied RGB."""
   values = np.frombuffer(pixels, dtype=np.uint8).reshape(-1, 4).copy()
   if bgra:
@@ -151,6 +156,10 @@ def _straight_rgba(pixels: bytes, *, bgra: bool = False) -> bytes:
   values[alpha == 0, :3] = 0
   translucent = (alpha > 0) & (alpha < 255)
   colors = values[translucent, :3].astype(np.uint16)
+  if squared_alpha:
+    # Recover single-layer opacity. Where layers overlap, coverage must
+    # also be at least the brightest premultiplied channel.
+    alpha[translucent] = np.maximum(_SOFTWARE_COVERAGE[alpha[translucent]], colors.max(axis=1))
   coverage = alpha[translucent, None].astype(np.uint16)
   values[translucent, :3] = np.minimum(255, (colors * 255 + coverage // 2) // coverage)
   return values.tobytes()
@@ -491,7 +500,7 @@ class _Canvas:
         rl.image_format(image, rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8)
         if not software:
           rl.image_flip_vertical(image)
-        data = _straight_rgba(bytes(image.data[:width * height * 4]), bgra=software)
+        data = _straight_rgba(bytes(image.data[:width * height * 4]), bgra=software, squared_alpha=software)
       finally:
         rl.unload_image(image)
       # StarPort widgets with nothing to show keep the editor's sketch.

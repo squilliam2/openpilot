@@ -163,13 +163,14 @@ def camera(monkeypatch):
   view.close = Mock()
   view._name = 'camerad'
   view._stream_type = cameraview.VisionStreamType.VISION_STREAM_NARROW_ROAD
-  view.client = CameraClient('active', events, frames=[object()] * 1000)
-  view.client.connected = True
-  view._target_client = CameraClient('target', events, frames=[object()])
-  view._target_client.connected = True
+  active = CameraClient('active', events, frames=[object()] * 1000)
+  target = CameraClient('target', events, frames=[object()])
+  active.connected = target.connected = True
+  monkeypatch.setattr(view, 'client', active, raising=False)
+  monkeypatch.setattr(view, '_target_client', target, raising=False)
   view._target_stream_type = cameraview.VisionStreamType.VISION_STREAM_WIDE_ROAD
   view._switching = True
-  view.frame = NS(owner=view.client)
+  monkeypatch.setattr(view, 'frame', NS(owner=active), raising=False)
   view.available_streams = [view._stream_type, view._target_stream_type]
   view.texture_y = base_cameraview.rl.Texture()
   view.texture_y.id = 1

@@ -51,12 +51,14 @@ class TestFastAutoTuneRow(unittest.TestCase):
 
   def test_toggle_off_and_on_writes_file_and_runtime_follows(self):
     request = row_change(self.row())
+    assert request is not None
     self.assertEqual(request.value, 'Off')
     self.assertTrue(self.owner.apply(request))
     self.assertEqual(self.path().read_bytes(), b'0')
     self.assertEqual(self.row().value, 'Off')
     self.assertEqual(fast_tune.rate(), fast_tune.NORMAL)
     request = row_change(self.row())
+    assert request is not None
     self.assertEqual(request.value, 'On')
     self.assertTrue(self.owner.apply(request))
     self.assertEqual(self.path().read_bytes(), b'1')
@@ -66,7 +68,9 @@ class TestFastAutoTuneRow(unittest.TestCase):
     # Dec 5: a loose FastAutoTune params file is outside the native key table, so the manager's startup cleanup
     # deleted it at every boot and an Off choice came back On.
     from openpilot.starpilot.tests.manager_start import manager_start
-    self.assertTrue(self.owner.apply(row_change(self.row())))
+    request = row_change(self.row())
+    assert request is not None
+    self.assertTrue(self.owner.apply(request))
     self.assertFalse(Path(self.params.get_param_path('FastAutoTune')).exists())  # never a loose params file
     for _ in range(3):
       manager_start(self.params)
@@ -77,6 +81,7 @@ class TestFastAutoTuneRow(unittest.TestCase):
 
   def test_stale_request_rejected(self):
     request = row_change(self.row())
+    assert request is not None
     self.path().write_bytes(b'0')
     self.assertFalse(self.owner.apply(request))
     self.assertEqual(self.path().read_bytes(), b'0')

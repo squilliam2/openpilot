@@ -32,7 +32,8 @@ class PreviewContractTest(unittest.TestCase):
     # besttest reads the replay relay hint through requestJson (record-history.js), so ./api/cameras/live is not a raw fetch.
     self.assertEqual(sorted(re.findall(r"\bfetch\s*\(\s*[\"']([^\"']+)", scripts)),
                      ['./api/auth/session', './api/bluetooth/uniden', './api/drive-state/action',
-                      './api/drive-state/status', '/_gateway/devices'])
+                      './api/drive-state/status'])
+    self.assertIn('requestJson("/_gateway/devices")', (WEB / 'js/device-picker.js').read_text())
     config = json.loads((WEB / 'data/runtime.json').read_text())
     self.assertEqual(config, {'schemaVersion': 1, 'monitor': 'sample'})
     self.assertIn('./api/ui/layout', scripts)
@@ -46,7 +47,7 @@ class PreviewContractTest(unittest.TestCase):
     self.assertIn('./api/plots/live', scripts)
     self.assertFalse(re.search(r"\bWebSocket\b", scripts))
     xhr_sources = [path.name for path in (WEB / "js").glob("*.js") if re.search(r"\bXMLHttpRequest\b", path.read_text())]
-    self.assertEqual(xhr_sources, ["starport.js"])
+    self.assertEqual(xhr_sources, ["package-install.js"])
     self.assertFalse(re.search(r"[\"']/embed", scripts))
     self.assertFalse(re.search(r"<iframe|createElement\s*\(\s*[\"']iframe", scripts))
     self.assertIn("No operation was attempted.", scripts)

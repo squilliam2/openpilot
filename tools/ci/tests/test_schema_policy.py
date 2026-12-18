@@ -244,7 +244,23 @@ class SchemaPolicyTest(unittest.TestCase):
     self.sync['upstream']['commit'] = '0' * 40
     self.assertTrue(validate(self.schemas, self.policy, self.sync))
 
-  def test_reviewed_native_enum_is_only_permitted_core_extension(self):
+  def test_reviewed_camera_radar_field_is_exact_and_in_car_params(self):
+    path = 'opendbc_repo/opendbc/car/car.capnp'
+    anchor = '  radarDelay @74 :Float32;'
+    line = '  hyundaiCameraRadarTracks @78 :UInt8;  # 0 = existing parser, 1 = 0x210 bank, 2 = 0x3A5 bank'
+    self.assertEqual(self.policy['unchanged_schemas'][path], '098a19d69e8d233ac653503b53761a94824f31812757a11a7ded1589fe1e0788')
+    self.assertEqual(self.policy['reviewed_struct_additions'], {path: {'after': anchor, 'line': line}})
+    block = f'{anchor}\n{line}\n'
+    self.assertEqual(self.schemas[path].count(block.encode()), 1)
+    for replacement in (anchor + '\n', block + line + '\n', block.replace('@78', '@79'),
+                        block.replace('UInt8', 'UInt16'), block.replace('UInt8;', 'UInt8 = 1;'),
+                        f'{line}\n{anchor}\n', block + '  extra @79 :UInt8;\n'):
+      with self.subTest(replacement=replacement):
+        changed = self.schemas.copy()
+        changed[path] = changed[path].replace(block.encode(), replacement.encode())
+        self.assertTrue(any('car.capnp' in err for err in validate(changed, self.policy, self.sync)))
+
+  def test_reviewed_native_enum_additions_are_exact(self):
     path = 'opendbc_repo/opendbc/car/car.capnp'
     self.assertEqual(self.policy['reviewed_enum_additions'],
                      {path: {'enum': 'SafetyModel', 'fields': ['teslaPreap @39;', 'leapmotor @40;']}})

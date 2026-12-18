@@ -2,7 +2,7 @@
 from copy import copy
 
 from openpilot.common.swaglog import cloudlog
-from openpilot.selfdrive.selfdrived.events import EVENTS, ET, EventName
+from openpilot.selfdrive.selfdrived.events import EVENTS, ET, Alert, EventName
 
 
 class BookmarkCounter:
@@ -50,7 +50,10 @@ class BookmarkCounter:
 
   def alert(self, paired: bool):
     event = EventName.userBookmark if paired else EventName.userBookmarkNotPaired
-    alert = copy(EVENTS[event][ET.PERMANENT])
+    template = EVENTS[event][ET.PERMANENT]
+    if not isinstance(template, Alert):
+      raise TypeError("Expected a permanent bookmark alert")
+    alert = copy(template)
     alert.alert_text_1 = f"Bookmark #{self.count} Saved"
     return alert
 
