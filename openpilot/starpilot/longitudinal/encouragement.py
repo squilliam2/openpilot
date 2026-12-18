@@ -141,12 +141,14 @@ class Encouragement:
     self.hesitation_accel: float | None = None
     self.coast_seconds = 0.
     self.stock: Encouragement | None = None
+    self._steady_extra: tuple[int, float, float, float] | None = None
 
   def update(self, sm, cp, *, converge=False, **inputs):
     tune = converge_tune(cp, converge)
     accel, steady_road = self._update(sm, cp, tune, converge=converge, **inputs)
     if tune is DEFAULT_TUNE:
       self.stock = None
+      self._steady_extra = None
       return accel
     # A car with its own tune: the tune is for steady roads only. Everywhere else the answer is the stock
     # calculation, kept running on the same inputs, so help that built up sooner on a straight is not carried
@@ -154,7 +156,33 @@ class Encouragement:
     if self.stock is None:
       self.stock = Encouragement()
     stock_accel, _ = self.stock._update(sm, cp, DEFAULT_TUNE, converge=converge, **inputs)
-    return accel if steady_road else stock_accel
+    if not steady_road or not inputs.get('uncapped', False):
+      self._steady_extra = None
+      return accel if steady_road else stock_accel
+    return self._limit_steady_extra(accel, inputs['model_accel'], inputs['target_speed'], inputs['now_ns'], inputs['dt'],
+                                    min(inputs['mpc_accel'], inputs['cruise_accel']))
+
+  def _limit_steady_extra(self, request: float, model: float, target: float, now_ns: int, dt: float, ceiling: float) -> float:
+    """Only trim positive, optional Sonata assistance. Never carry a request through a reduction."""
+    previous, self._steady_extra = self._steady_extra, None
+    base = max(0., model)
+    if self.boost <= 0. or not math.isfinite(request):
+      return request
+
+    # The accumulated boost can be much larger than the tapered amount being
+    # used. A set-speed tap must not release that reserve in a single frame.
+    limited = request
+    if request > 0. and previous is not None:
+      stamp, old_target, old_raw, old_limited = previous
+      if 0 < now_ns - stamp <= MAX_SOURCE_AGE_NS and (old_limited < old_raw or target > old_target):
+        # A falling, binding MPC or cruise ceiling takes priority. Ordinary
+        # taper as speed catches up must not freeze the ramp indefinitely.
+        withdrawing = target < old_target or (request >= ceiling and request < old_raw)
+        step = 0. if withdrawing else SONATA_HYBRID_TUNE.rate * dt
+        limited = min(request, max(base, old_limited + step))
+
+    self._steady_extra = (now_ns, target, request, limited)
+    return limited
 
   def _update(self, sm, cp, tune, *, now_ns, drive_id, dt, target_speed, model_accel, mpc_accel, cruise_accel,
               lateral_accel, blocked, scale=1.0, converge=False, follow_seconds=None, uncapped=False, slc_limited=False):
