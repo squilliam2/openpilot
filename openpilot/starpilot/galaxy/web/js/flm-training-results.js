@@ -461,7 +461,12 @@ export function offroadView(report) {
   const centerChecks = details['Straight steering checks']
   const motionChecks = details['Straight motion checks']
   return { route: details['Completed drive analyzed'], samples: details['Recorded steering observations'], overall,
-    ...(Array.isArray(centerChecks) && centerChecks.length === 3 && centerChecks.every(stamp) ? { centerChecks } : {}),
+    ...(Array.isArray(centerChecks) && centerChecks.length === 3 && centerChecks.every(stamp) ? {
+      centerChecks,
+      ...(centerChecks[2] > 0 ? {
+        chatterNote: 'These flags show where the wheel reversed repeatedly. Auto Tune checks separate samples before adjusting steering for chatter.',
+      } : {}),
+    } : {}),
     ...(stamp(details['Conflicting straight settings']) && details['Conflicting straight settings'] > 0 ?
       { centerConflicts: details['Conflicting straight settings'] } : {}),
     ...(Array.isArray(motionChecks) && motionChecks.length === 3 && motionChecks.every(stamp) ? { motionChecks } : {}),

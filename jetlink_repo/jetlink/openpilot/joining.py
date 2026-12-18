@@ -50,6 +50,7 @@ import time
 from jetlink import protocol as P
 from jetlink.comma import gadget
 from jetlink.openpilot.model_state import JetlinkModelState
+from jetlink.transport.base import LinkError
 from jetlink.transport.priority import background_thread
 
 # after a join fails or the large model dies mid-drive. Long enough not to
@@ -576,7 +577,7 @@ class JoiningModelState:
         if waiting := getattr(e, 'waiting', None):
           self._report('connect', waiting, getattr(e, 'code', None))
         self._log.warning("jetlink: not joined yet (%s), retrying in %.0fs", e, delay)
-        if self._stop.wait(delay):
+        if self._wait_after_connect_error(e, delay):
           return
         self._rejoin.set()
         continue
@@ -590,13 +591,28 @@ class JoiningModelState:
       self._report('connect', READY, 'ready_waiting_window')
       self._keep_alive()
 
+  def _wait_after_connect_error(self, error: Exception, delay: float) -> bool:
+    """Allow one fresh native USB configuration to interrupt a transport retry.
+
+    The owner records the actual gadget kind. An unrecorded kind is ambiguous
+    during provisioning. Never shorten a model, build or explicit retry timer.
+    This runs only on the join thread. Eligibility for a swap is unchanged.
+    """
+    if (self._replugged or hasattr(error, 'retry_after') or
+        not isinstance(error, (LinkError, TimeoutError)) or gadget.link_state()[0] != 'usb'):
+      return self._stop.wait(delay)
+    return self._wait_for_host_return(time.monotonic() + delay, not gadget.host_attached())
+
   def _wait_out_back_off(self) -> bool:
     """Until the next attempt is due, or a host configures the gadget again
     after it went away. Once per failure streak: a host that flaps, a marginal
     cable, would otherwise cycle the swap and its alerts with no backoff at
     all. True once closed."""
     host_left, self._host_left = self._host_left or not gadget.host_attached(), False
-    while (left := self._rejoin_at - time.monotonic()) > 0:
+    return self._wait_for_host_return(self._rejoin_at, host_left)
+
+  def _wait_for_host_return(self, until: float, host_left: bool) -> bool:
+    while (left := until - time.monotonic()) > 0:
       if self._stop.wait(min(left, REPLUG_POLL)):
         return True
       attached = gadget.host_attached()

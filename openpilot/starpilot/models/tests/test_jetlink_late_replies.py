@@ -47,6 +47,23 @@ class TestLateReplies(unittest.TestCase):
     self.assertEqual(self.client.late_replies.summary(),
                      "late replies 1, GPU mean/max 51.5/51.5 ms, queue max 0.5 ms, server max 52.4 ms")
 
+  def test_older_outstanding_sequence_still_resolves(self):
+    self.send(8)
+    self.send(9)
+    self.queue.reply(8)
+    self.queue.reply(9)
+    self.assertEqual(self.client.infer_end(8)[0], 8)
+    self.assertEqual(self.client.infer_end(9)[0], 9)
+    with self.assertRaises(LinkError):
+      self.client.infer_end(8)
+
+  def test_unknown_sequence_does_not_consume_newest(self):
+    self.send(10)
+    self.queue.reply(10)
+    with self.assertRaises(LinkError):
+      self.client.infer_end(11)
+    self.assertEqual(self.client.infer_end(10)[0], 10)
+
   def test_drain_and_missing_frame(self):
     self.hold(1)
     self.hold(2)

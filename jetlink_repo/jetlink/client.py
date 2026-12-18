@@ -493,7 +493,11 @@ class JetlinkClient:
     off the stream by whatever reads it next. Another frame can go out
     meanwhile, so the camera frame is not dropped waiting for this one.
     """
-    sent = next((f for f in self._in_flight if f.seq == seq), None)
+    # Usually the newest frame, even if a held reply is still outstanding.
+    # Avoid allocating a generator on that path. Older sequences remain valid.
+    sent = self._in_flight[-1] if self._in_flight else None
+    if sent is not None and sent.seq != seq:
+      sent = next((f for f in self._in_flight if f.seq == seq), None)
     if sent is None:
       raise LinkError(f'frame seq {seq} was not sent, or has been read already')
     failing = hold is None

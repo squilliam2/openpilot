@@ -99,7 +99,11 @@ assert.equal(offroadView(completed).samples, 241573)
 const straightReview = structuredClone(completed)
 straightReview.current.details['Straight steering checks'] = [8, 17, 8]
 assert.deepEqual(offroadView(straightReview).centerChecks, [8, 17, 8])
+assert.match(offroadView(straightReview).chatterNote, /separate samples/)
+straightReview.current.details['Straight steering checks'] = [8, 17, 0]
+assert.equal(offroadView(straightReview).chatterNote, undefined)
 straightReview.current.details['Straight steering checks'] = [8, -1, 8]
+assert.equal(offroadView(straightReview).chatterNote, undefined)
 assert.equal(offroadView(straightReview).centerChecks, undefined)
 assert.equal(offroadView(straightReview).centerConflicts, undefined)
 straightReview.current.details['Conflicting straight settings'] = 3
