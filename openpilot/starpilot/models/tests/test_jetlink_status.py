@@ -32,6 +32,10 @@ def test_off_reads_nothing_of_jetlink():
 
 @pytest.mark.parametrize('kw,expected', [
   ({'active': True, 'running': 'running'}, JetlinkStatus('Computer', 'active', 24.6, 'connected')),
+  ({'running': 'running', 'ready': True}, JetlinkStatus('Computer', 'connecting', port='connected')),
+  ({'running': 'running', 'ready': False}, JetlinkStatus('Computer', 'connecting', port='connected')),
+  ({'running': 'running', 'ready': True, 'reason': 'service stopped'}, JetlinkStatus('Computer', 'unavailable', port='connected')),
+  ({'running': 'running', 'ready': True, 'present': False, 'port_state': None}, JetlinkStatus('Computer', 'disconnected')),
   ({'running': 'ready'}, JetlinkStatus('Computer', 'ready', port='connected', offer=True)),
   ({'running': None, 'ready': True}, JetlinkStatus('Computer', 'ready', port='connected')),
   ({'progress': {'stage': 'build', 'frac': .4, 'code': 'build'}}, JetlinkStatus('Computer', 'connected', port='connected', building=True)),

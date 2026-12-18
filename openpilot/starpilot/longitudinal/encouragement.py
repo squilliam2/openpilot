@@ -141,11 +141,11 @@ class Encouragement:
     self.hesitation_accel: float | None = None
     self.coast_seconds = 0.
     self.stock: Encouragement | None = None
-    self._steady_extra: tuple[int, float, float, float] | None = None
+    self._steady_extra: tuple[int, float, float, float, float] | None = None
 
   def update(self, sm, cp, *, converge=False, **inputs):
     tune = converge_tune(cp, converge)
-    accel, steady_road = self._update(sm, cp, tune, converge=converge, **inputs)
+    accel, steady_road, effective_target = self._update(sm, cp, tune, converge=converge, **inputs)
     if tune is DEFAULT_TUNE:
       self.stock = None
       self._steady_extra = None
@@ -155,14 +155,15 @@ class Encouragement:
     # into a curve, a turn or a forecast slowdown.
     if self.stock is None:
       self.stock = Encouragement()
-    stock_accel, _ = self.stock._update(sm, cp, DEFAULT_TUNE, converge=converge, **inputs)
+    stock_accel, _, _ = self.stock._update(sm, cp, DEFAULT_TUNE, converge=converge, **inputs)
     if not steady_road or not inputs.get('uncapped', False):
       self._steady_extra = None
       return accel if steady_road else stock_accel
-    return self._limit_steady_extra(accel, inputs['model_accel'], inputs['target_speed'], inputs['now_ns'], inputs['dt'],
-                                    min(inputs['mpc_accel'], inputs['cruise_accel']))
+    return self._limit_steady_extra(accel, inputs['model_accel'], inputs['target_speed'], effective_target,
+                                    inputs['now_ns'], inputs['dt'], min(inputs['mpc_accel'], inputs['cruise_accel']))
 
-  def _limit_steady_extra(self, request: float, model: float, target: float, now_ns: int, dt: float, ceiling: float) -> float:
+  def _limit_steady_extra(self, request: float, model: float, target: float, effective_target: float,
+                          now_ns: int, dt: float, ceiling: float) -> float:
     """Only trim positive, optional Sonata assistance. Never carry a request through a reduction."""
     previous, self._steady_extra = self._steady_extra, None
     base = max(0., model)
@@ -170,18 +171,20 @@ class Encouragement:
       return request
 
     # The accumulated boost can be much larger than the tapered amount being
-    # used. A set-speed tap must not release that reserve in a single frame.
+    # used. A lead can stop limiting recovery even with cruise unchanged.
+    # Watch the target used by the taper as well as manual set-speed taps.
     limited = request
     if request > 0. and previous is not None:
-      stamp, old_target, old_raw, old_limited = previous
-      if 0 < now_ns - stamp <= MAX_SOURCE_AGE_NS and (old_limited < old_raw or target > old_target):
+      stamp, old_target, old_effective, old_raw, old_limited = previous
+      rising = target > old_target or effective_target > old_effective
+      if 0 < now_ns - stamp <= MAX_SOURCE_AGE_NS and (old_limited < old_raw or rising):
         # A falling, binding MPC or cruise ceiling takes priority. Ordinary
         # taper as speed catches up must not freeze the ramp indefinitely.
-        withdrawing = target < old_target or (request >= ceiling and request < old_raw)
+        withdrawing = target < old_target or effective_target < old_effective or (request >= ceiling and request < old_raw)
         step = 0. if withdrawing else SONATA_HYBRID_TUNE.rate * dt
         limited = min(request, max(base, old_limited + step))
 
-    self._steady_extra = (now_ns, target, request, limited)
+    self._steady_extra = (now_ns, target, effective_target, request, limited)
     return limited
 
   def _update(self, sm, cp, tune, *, now_ns, drive_id, dt, target_speed, model_accel, mpc_accel, cruise_accel,
@@ -266,7 +269,7 @@ class Encouragement:
       self.clear_seconds = self.boost = 0.
       self.hesitation_accel = None
       self.coast_seconds = 0.
-      return model_accel, steady_road
+      return model_accel, steady_road, target_speed
     if model_accel < 0. and not steady_road:
       # Keep the clear-road timer briefly, while yielding the full model deceleration.
       self.boost = 0.
@@ -274,7 +277,7 @@ class Encouragement:
       if self.coast_seconds > MAX_BRIEF_COAST_SECONDS + 1e-9:
         self.clear_seconds = 0.
         self.hesitation_accel = None
-      return model_accel, steady_road
+      return model_accel, steady_road, target_speed
     self.coast_seconds = 0.
     if self.hesitation_accel is None:
       self.hesitation_accel = car.aEgo
@@ -289,7 +292,7 @@ class Encouragement:
     if self.boost == 0. and (speed_gap < hesitation_gap or
                             car.aEgo >= RECOVERY_ACCEL + extra_accel or self.hesitation_accel > hesitation_limit):
       self.clear_seconds = 0.
-      return model_accel, steady_road
+      return model_accel, steady_road, target_speed
     self.clear_seconds += dt
     large_gap = (steady_road or recovery_road) and speed_gap >= LARGE_STEADY_SPEED_GAP
     settle = LARGE_STEADY_SETTLE_SECONDS if large_gap else (tune.settle if steady_road else SETTLE_SECONDS)
@@ -301,7 +304,7 @@ class Encouragement:
     gap_scale = min(1., max(0., (speed_gap - .2) / taper_range))
     turn_scale = min(1., (CONVERGENCE_MAX_LATERAL_ACCEL - abs(lateral_accel)) / .25) if converge else 1.
     bonus = max(0.0, self.boost * gap_scale * turn_scale - max(0., model_accel))
-    return min(model_accel + scale * bonus, mpc_accel, cruise_accel), steady_road
+    return min(model_accel + scale * bonus, mpc_accel, cruise_accel), steady_road, target_speed
 
 
 class NudgePreferences:

@@ -12,7 +12,9 @@ STALE_NS = 2_500_000_000
 # The host's processing time for the last big-model frame (excludes USB); jetlink's runtime record does not carry it
 LATENCY_RECORD = "/dev/shm/jetlink/starpilot_latency.json"
 LATENCY_FRESH_S = 3.
-RUNNING = {'ready': 'ready', 'joining': 'connecting', 'retrying': 'connecting'}
+# A 'running' record without a fresh reply is reconnecting (Status.phase).
+# A cached engine may still be ready on disk. Live replies take priority below.
+RUNNING = {'ready': 'ready', 'joining': 'connecting', 'retrying': 'connecting', 'running': 'connecting'}
 # progress codes (jetlink.openpilot.status.PROGRESS_CODES) while the big model is fetched or built
 BUILDING = ('downloading', 'download', 'upload', 'patch', 'parse', 'convert', 'compile', 'build')
 
@@ -23,7 +25,7 @@ class JetlinkStatus:
   state: str = 'off'  # off, disconnected, connected, connecting, ready, active, unavailable
   latency_ms: float | None = None
   port: str | None = None  # jetlink's port_state: 'connected' (host on the link), 'device' (plugged in), else None
-  offer: bool = False  # joined in modeld and ready: re-engage to switch
+  offer: bool = False  # joined in modeld and waiting for idle controls
   building: bool = False  # the picked model is downloading or building
   model: str = ''  # active or selected big model name on the link
 

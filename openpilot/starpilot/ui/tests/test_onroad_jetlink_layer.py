@@ -51,7 +51,8 @@ def test_native_jetlink_polls_only_while_its_widget_is_showing_onroad():
   (JetlinkStatus('Computer', 'active', 24.6), 'active', False, ('Big model', 'Jetlink', GREEN, 24.6)),
   (JetlinkStatus('Computer', 'ready', offer=True), 'loading', False, ('Small model', 'Big ready · waiting', ACCENT, None)),
   (JetlinkStatus('Computer', 'ready', offer=True), 'failed', False, ('Small model', 'Big ready · waiting', ORANGE, None)),
-  (JetlinkStatus('Computer', 'connecting'), 'failed', False, ('Small model', 'Fell back', ORANGE, None)),
+  (JetlinkStatus('Computer', 'connecting'), 'failed', False, ('Small model', 'Fell back · retrying', ORANGE, None)),
+  (JetlinkStatus('Computer', 'connected'), 'failed', False, ('Small model', 'Fell back', ORANGE, None)),
   (JetlinkStatus('Computer', 'ready'), None, False, ('Small model', 'Jetlink ready', ACCENT, None)),
   (JetlinkStatus('Computer', 'connected', building=True), 'loading', False, ('Small model', 'Jetlink building', ACCENT, None)),
   (JetlinkStatus('Computer', 'disconnected'), 'failed', False, ('Small model', 'Jetlink offline', GRAY, None)),
@@ -118,7 +119,7 @@ def test_big_model_card_uses_abbreviated_model_names_and_tier():
     small='Regret Driven Framework V4 👀📡',
     big='Cinque v3',
   )
-  assert (fallback.title, fallback.detail, fallback.tier) == ('RDF V4', 'Fell back', 'SMALL')
+  assert (fallback.title, fallback.detail, fallback.tier) == ('RDF V4', 'Fell back · retrying', 'SMALL')
 
 
 def test_local_model_names_reads_live_receipts_and_caches():
