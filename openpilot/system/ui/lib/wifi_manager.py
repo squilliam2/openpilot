@@ -7,6 +7,7 @@ import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from enum import IntEnum
+from secrets import token_hex
 from typing import TYPE_CHECKING, Any
 
 from jeepney import DBusAddress, new_method_call
@@ -36,7 +37,6 @@ else:
     Params = None
 
 TETHERING_IP_ADDRESS = "192.168.43.1"
-DEFAULT_TETHERING_PASSWORD = "swagswagcomma"
 SIGNAL_QUEUE_SIZE = 10
 SCAN_PERIOD_SECONDS = 5
 
@@ -426,8 +426,11 @@ class WifiManager:
     # DEACTIVATING clears CONNECTED on CONNECTION_REMOVED, CONNECTION_REMOVED guard),
     # all known race windows are closed.
 
-    # TODO: Handle (FAILED, SSID_NOT_FOUND) and emit for UI to show error
-    #  Happens when network drops off after starting connection
+    if new_state == NMDeviceState.FAILED and change_reason == NMDeviceStateReason.SSID_NOT_FOUND:
+      # A vanished hotspot can fail directly from ACTIVATED. Preserve a newer pending network switch.
+      if prev_state != NMDeviceState.ACTIVATED or self._wifi_state.status != ConnectStatus.CONNECTING:
+        self._set_connecting(None)
+      return
 
     if new_state == NMDeviceState.DISCONNECTED:
       if change_reason == NMDeviceStateReason.NEW_ACTIVATION:
@@ -618,6 +621,10 @@ class WifiManager:
     return dict(reply.body[0])
 
   def _add_tethering_connection(self):
+    # Reuse NetworkManager's saved profile. Only brand new hotspots need a generated passphrase.
+    if self._tethering_ssid in self._connections:
+      return
+
     connection = {
       'connection': {
         'type': ('s', '802-11-wireless'),
@@ -637,7 +644,7 @@ class WifiManager:
         'key-mgmt': ('s', 'wpa-psk'),
         'pairwise': ('as', ['ccmp']),
         'proto': ('as', ['rsn']),
-        'psk': ('s', DEFAULT_TETHERING_PASSWORD),
+        'psk': ('s', token_hex(12)),
       },
       'ipv4': {
         'method': ('s', 'shared'),
@@ -652,7 +659,12 @@ class WifiManager:
     }
 
     settings_addr = DBusAddress(NM_SETTINGS_PATH, bus_name=NM, interface=NM_SETTINGS_IFACE)
-    self._system_router().send_and_get_reply(new_method_call(settings_addr, 'AddConnection', 'a{sa{sv}}', (connection,)))
+    reply = self._system_router().send_and_get_reply(new_method_call(settings_addr, 'AddConnection', 'a{sa{sv}}', (connection,)))
+    if reply.header.message_type == MessageType.error or not reply.body:
+      cloudlog.warning('Failed to create tethering connection')
+      return
+    # The settings screen can request the saved passphrase before NewConnection is delivered.
+    self._connections.setdefault(self._tethering_ssid, reply.body[0])
 
   def connect_to_network(self, ssid: str, password: str, hidden: bool = False):
     self._set_connecting(ssid)

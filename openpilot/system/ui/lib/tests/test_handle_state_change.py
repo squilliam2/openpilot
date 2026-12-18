@@ -4,7 +4,6 @@ Tests the state machine in isolation by constructing a WifiManager with mocked
 DBus, then calling _handle_state_change directly with NM state transitions.
 """
 import queue
-import unittest
 from jeepney.low_level import MessageType
 
 from openpilot.common.parameterized import parameterized
@@ -773,7 +772,6 @@ class TestFullSequences(OpenpilotTestCase):
     wm.process_callbacks()
     cb.assert_called_once_with("Hotspot")
 
-  @unittest.expectedFailure  # "TODO: FAILED(SSID_NOT_FOUND) should emit error for UI"
   def test_ssid_not_found(self, mocker):
     """Network drops off while connected — hotspot turned off.
 
@@ -793,7 +791,7 @@ class TestFullSequences(OpenpilotTestCase):
       → NEED_AUTH(CONFIG, NONE) → PREPARE(NEED_AUTH) → CONFIG
       → FAILED(CONFIG, SSID_NOT_FOUND) → DISCONNECTED(FAILED, NONE)
 
-    The UI error callback mechanism is intentionally deferred — for now just clear state.
+    Clear the failed attempt without prompting for a new password.
     """
     wm = _make_wm(mocker, connections={"GoneNet": "/path/gone"})
     cb = mocker.MagicMock()
@@ -806,6 +804,33 @@ class TestFullSequences(OpenpilotTestCase):
 
     assert wm._wifi_state.status == ConnectStatus.DISCONNECTED
     assert wm._wifi_state.ssid is None
+
+    wm.process_callbacks()
+    cb.assert_not_called()
+    assert wm._connections == {"GoneNet": "/path/gone"}
+
+  def test_hotspot_loss_and_retry(self, mocker):
+    wm = _make_wm(mocker, connections={"Hotspot": "/path/hotspot"})
+    wm._wifi_state = WifiState(ssid="Hotspot", status=ConnectStatus.CONNECTED)
+    fire(wm, NMDeviceState.FAILED, NMDeviceState.ACTIVATED, NMDeviceStateReason.SSID_NOT_FOUND)
+    assert wm._wifi_state == WifiState()
+    fire(wm, NMDeviceState.DISCONNECTED, NMDeviceState.FAILED)
+    wm._get_active_wifi_connection.return_value = ("/path/hotspot", None)
+    fire(wm, NMDeviceState.PREPARE)
+    assert wm._wifi_state == WifiState(ssid="Hotspot", status=ConnectStatus.CONNECTING)
+    fire(wm, NMDeviceState.CONFIG)
+    fire(wm, NMDeviceState.FAILED, NMDeviceState.CONFIG, NMDeviceStateReason.SSID_NOT_FOUND)
+    assert wm._wifi_state == WifiState()
+    assert not wm._callback_queue
+
+  def test_old_hotspot_loss_during_new_activation(self, mocker):
+    wm = _make_wm(mocker, connections={"A": "/path/a", "B": "/path/b"})
+    wm._wifi_state = WifiState(ssid="A", status=ConnectStatus.CONNECTED)
+    wm._set_connecting("B")
+    fire(wm, NMDeviceState.FAILED, NMDeviceState.ACTIVATED, NMDeviceStateReason.SSID_NOT_FOUND)
+    fire(wm, NMDeviceState.DISCONNECTED, NMDeviceState.FAILED, NMDeviceStateReason.NEW_ACTIVATION)
+    assert wm._wifi_state == WifiState(ssid="B", status=ConnectStatus.CONNECTING)
+    assert not wm._callback_queue
 
   def test_failed_then_disconnected_clears_state(self, mocker):
     """After FAILED, NM always transitions to DISCONNECTED to clean up.
@@ -903,3 +928,36 @@ class TestWorkerErrorRecovery(OpenpilotTestCase):
     mock_init.assert_called_once()
     assert wm._wifi_state.ssid == "A"
     assert wm._wifi_state.status == ConnectStatus.CONNECTED
+
+
+class TestTetheringCreation(OpenpilotTestCase):
+  def test_create_once_and_remember_connection_before_notification(self, mocker):
+    wm = _make_wm(mocker)
+    wm._tethering_ssid = "TestHotspot"
+    wm._router_main = mocker.MagicMock()
+    send = wm._router_main.send_and_get_reply
+    send.return_value.body = ('/profile/1',)
+    send.return_value.header.message_type = MessageType.method_return
+    generate = mocker.patch('openpilot.system.ui.lib.wifi_manager.token_hex', return_value='a' * 24)
+    wm._add_tethering_connection()
+    wm._add_tethering_connection()
+    send.assert_called_once()
+    generate.assert_called_once_with(12)
+    assert send.call_args.args[0].body[0]['802-11-wireless-security']['psk'] == ('s', generate.return_value)
+    assert wm._connections == {'TestHotspot': '/profile/1'}
+
+  def test_existing_hotspot_is_unchanged(self, mocker):
+    wm = _make_wm(mocker, connections={'TestHotspot': '/profile/saved'})
+    wm._tethering_ssid = 'TestHotspot'
+    wm._router_main = mocker.MagicMock()
+    wm._add_tethering_connection()
+    wm._router_main.send_and_get_reply.assert_not_called()
+    assert wm._connections == {'TestHotspot': '/profile/saved'}
+
+  def test_failed_creation_does_not_publish_a_profile(self, mocker):
+    wm = _make_wm(mocker)
+    wm._tethering_ssid = 'TestHotspot'
+    wm._router_main = mocker.MagicMock()
+    wm._router_main.send_and_get_reply.return_value.header.message_type = MessageType.error
+    wm._add_tethering_connection()
+    assert not wm._connections
