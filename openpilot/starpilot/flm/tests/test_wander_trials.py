@@ -94,6 +94,10 @@ def run(plan, *, guard='1:both:center', symptoms=WANDER, turn_proposal=False, af
       made = assessment(index, current, step.get('tracking', 'same'), guard, owner, step.get('withdrawn', False))
       made = replace(made, steering_calibration=step.get('calibration', {'initial_initial': 150}))
       speed = step.get('speed', 12.)
+      if 'wheel' in step:
+        meta = dict(made.groups[0]['original_metadata'], **step.get('wheel_metadata', {}))
+        rows = [(n, 0, 7_950_000_000, speed, .06, step.get('change', 'other'), n < step['wheel']) for n in range(12)]
+        made = replace(made, wheel_review=({'metadata': meta, 'rows': rows},))
       if 'speed' in step:
         for w in made.groups[0]['qualification_original_windows']:
           w['demand'].update(speed_low=speed, speed_high=speed, goal_rms=.06)
@@ -163,6 +167,29 @@ def test_a_drive_without_less_wander_rolls_the_trial_back_and_the_vote_is_not_re
   assert history[2] == ('rolled_back', 'wander_not_reduced_after_drive', 0)  # straights tracked the same: neutral never retains
   assert all(status == 'collecting' and value == 0 for status, _, value in history[3:])
   assert rows[OWNER.key()]['state'] == 'rolled_back' and rows[OWNER.key()]['sequence'] == 1
+
+
+@pytest.mark.parametrize('change', ['speeding_up', 'slowing_down', 'mixed', 'other'])
+def test_worse_wheel_chatter_can_override_better_wander_but_never_the_reverse(change):
+  loud = dict(LOUD, speed=14., wheel=0, change=change)
+  quiet = dict(QUIET, speed=14., wheel=9, change=change)
+  decisions = []
+  history, rows = run([loud, loud, quiet, loud], decisions=decisions)
+  assert history[2] == ('rolled_back', 'wheel_chatter_increased_after_drive', 0)
+  assert rows[OWNER.key()]['state'] == 'rolled_back'
+  assert decisions[2]['wheel_comparison'] == {'pairs': 12, 'before': 0, 'after': 9, 'new_flags': 9, 'cleared_flags': 0, 'reject': True}
+  history, _ = run([loud, dict(loud, wheel=12), loud])
+  assert history[2] == ('rolled_back', 'wander_not_reduced_after_drive', 0)
+
+
+@pytest.mark.parametrize('extra', [
+  {'wheel_metadata': {'route_scope': 'different'}}, {'wheel_metadata': {'baseline_values': [2., .05, 1.2]}},
+  {'wheel_metadata': {'route_values': tuple((n, 0.) for n in ROUTE_NAMES)}}, {'change': 'speeding_up'}, {'wheel': 6},
+])
+def test_unmatched_or_insufficient_wheel_evidence_leaves_prior_verdict_alone(extra):
+  loud = dict(LOUD, speed=14., wheel=0)
+  history, _ = run([loud, loud, {**QUIET, 'speed': 14., 'wheel': 12, **extra}])
+  assert history[2] == ('accepted_after_drive', 'wander_reduced_after_drive', STEP)
 
 
 def test_a_clear_drop_keeps_the_step_and_the_walk_stops_two_steps_from_its_start():

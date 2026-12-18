@@ -189,6 +189,8 @@ class StatusReport:
         details['Wheel chatter during speed changes'] = [
           [count(f'wheel_checked_{kind}'), count(f'wheel_flagged_{kind}')] for kind in CHANGES
         ]
+        if count('wheel_trial_pairs'):
+          details['Wheel chatter trial'] = [count(f'wheel_trial_{k}') for k in ('pairs', 'before', 'after')]
       if count('center_runs'):
         details['Straight steering checks'] = [count('center_runs'), count('center_wander_events'), count('center_chatter_events')]
         if count('center_conflicting_settings'):

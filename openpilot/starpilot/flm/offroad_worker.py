@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from openpilot.starpilot.flm import sonata_wander_review as wander_review
+from openpilot.starpilot.flm import sonata_wheel_review as wheel_review
 from openpilot.starpilot.flm.offroad_surface import ROUTE_NAMES as NAMES
 from openpilot.starpilot.flm.learned_lifecycle import decode
 from openpilot.starpilot.flm.offroad_cache import AssessmentCache, MAX_CHECKPOINTS, trial_origin, trial_document
@@ -906,6 +907,70 @@ def input_coverage(cohort):
       return 0.0
     references.append(float(value))
   return cohort['whole_windows'] * min(references) ** 2
+
+
+def _wheel_rows(report, metadata, values, scope):
+  """Exact original controller, calibration scope and map. Never rebind archived observations."""
+  if (scope.controller_mode != 'sonata' or scope.controller_domain != 'torque'
+      or metadata.get('route_scope') != scope.key() or not metadata.get('sonata_live_torque')
+      or metadata.get('domain') != 'lateral_acceleration' or metadata.get('controller_mode') != 'sonata'):
+    return ()
+  def setup(source):
+    return _digest({k: v for k, v in source.items() if k != 'route_values'})
+
+  expected = setup(metadata)
+  return [row for group in report.get('wheel_review', ()) if setup(group['metadata']) == expected
+          and _recorded_values(group['metadata']) == values for row in group['rows']]
+
+
+def prefer_wheel_trials(choices, report, current, scope):
+  """Break ties inside the same center fit. Preserve group order and every qualification gate."""
+  if not report.get('wheel_review'):
+    return
+  fits = {}
+  for index, choice in enumerate(choices):
+    group, cohort, proposal = choice
+    if not cohort['cohort'].endswith(':both:center') or proposal.get('notchy_curve_quieting'):
+      continue
+    key = (id(group), _candidate_order(choice))
+    support = 0
+    changed = [k for k, v in proposal['values'].items() if v != current[k]]
+    if len(changed) == 1 and any(tuple(s) == ('center_chatter', 'center') for s in proposal.get('symptoms', ())):
+      name = changed[0]
+      zone = wander_speeds(name)
+      if zone and center_windows_match(name, group, cohort):
+        rows = _wheel_rows(report, group['original_metadata'], current, scope)
+        band = COHORT_BANDS[int(cohort['cohort'].split(':')[0])]
+        support = wheel_review.training_support(rows, name, zone, group, cohort, report['route']['route_id'], band)
+    fits.setdefault(key, []).append((index, support if support >= 2 else 0, choice))
+  for members in fits.values():
+    for (index, _, _), (_, _, choice) in zip(members, sorted(members, key=lambda m: -m[1]), strict=True):
+      choices[index] = choice
+
+
+def wheel_trial_outcome(trial, outcome, report, scope):
+  """A physical regression can veto a favorable comparison, never grant acceptance."""
+  if (outcome['outcome'] not in ('accepted_after_drive', 'retained_after_drive') or not report.get('wheel_review')
+      or not trial.get('cohort', '').endswith(':both:center')):
+    return outcome
+  prior = trial.get('assessment', {})
+  phase = calibration_phase(prior.get('steering_calibration'))
+  if (not prior.get('wheel_review') or phase is None or phase != calibration_phase(report.get('steering_calibration'))
+      or prior['route']['route_id'] == report['route']['route_id']):
+    return outcome
+  changed = [k for k, v in trial['values'].items() if v != trial['previous'][k]]
+  if len(changed) != 1 or (zone := wander_speeds(changed[0])) is None:
+    return outcome
+  name = changed[0]
+  metadata = trial['original_metadata']
+  before = _wheel_rows(prior, metadata, trial['previous'], scope)
+  after = _wheel_rows(report, metadata, trial['values'], scope)
+  if not before or not after:
+    return outcome
+  comparison = wheel_review.compare(before, after, name, zone)
+  if comparison['reject']:
+    outcome = dict(outcome, outcome='rolled_back', reason='wheel_chatter_increased_after_drive')
+  return dict(outcome, wheel_comparison=comparison)
 
 
 def _candidate_order(choice):
@@ -2106,6 +2171,12 @@ class OffroadWorker:
         neutral_drives = min(neutral_drives + 1, 2)
         if neutral_drives == 2:
           outcome = dict(outcome, outcome='retained_after_drive', reason='independent_actual_tracking_stable')
+      if started and counts_as_new_drive and history_complete:
+        outcome = wheel_trial_outcome(trial, outcome, report, scope)
+        if 'wheel_comparison' in outcome:
+          comparison = outcome['wheel_comparison']
+          report['wheel_comparison'] = comparison
+          recorded['analysis_counts'].update({f'wheel_trial_{k}': comparison[k] for k in ('pairs', 'before', 'after')})
       if outcome['outcome'] == 'pending' and (not started or not counts_as_new_drive and not history_limited):
         status, reason = 'ready_for_next_drive', outcome['reason']
         report['unused_recording_review'] = outcome
@@ -2167,6 +2238,7 @@ class OffroadWorker:
       ordinary = [choice for choice in choices if center_eligible(choice[2], choice[0], choice[1])
                   and all(choice[2]['values'][name] == current[name] for name in reserved | conflicts)]
       ordinary.sort(key=_candidate_order)
+      prefer_wheel_trials(ordinary, report, current, scope)
       recommendations_ready()
       # Rank an independently repeated, speed-matched wander vote before single-drive
       # fits. Otherwise a steady supply of turn suggestions can starve straight trials.

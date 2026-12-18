@@ -272,6 +272,7 @@ const REASONS = {
   trial_measurement_inconclusive: "Your saved steering adjustments are kept for the next drive.",
   wander_reduced_after_drive: "Wandering decreased on comparable straight sections. Auto Tune kept the adjustment.",
   wander_not_reduced_after_drive: "Wandering persisted or increased on comparable straight sections. Auto Tune restored the previous tune.",
+  wheel_chatter_increased_after_drive: "Wheel chatter increased on comparable straight sections. Auto Tune restored the previous tune.",
   onroad_quality_guard_withdrew_map: "The steering quality check rejected this adjustment. Auto Tune restored the previous tune.",
   trial_inconclusive_drive_limit: "Three trial drives did not establish an improvement. The prior tune was restored.",
   next_drive_observed_tracking_worse: "Comparable driving showed a steering regression, so the prior tune was restored.",
@@ -413,7 +414,11 @@ function wheelChatter(details) {
   const checks = total(bands, 0), flags = total(bands, 1)
   if (!checks || checks !== total(changes, 0) || flags !== total(changes, 1)) return null
   const group = (rows, labels) => rows.map(([checked, flagged], i) => ({ label: labels[i], checked, flagged }))
+  const trial = details['Wheel chatter trial']
+  const comparable = Array.isArray(trial) && trial.length === 3 && trial.every(stamp) &&
+    trial[0] > 0 && trial[0] <= checks && trial[1] <= trial[0] && trial[2] <= Math.min(trial[0], flags)
   return { checks, flags, matching: total(bands, 2),
+    ...(comparable ? { trial: { pairs: trial[0], before: trial[1], after: trial[2] } } : {}),
     speeds: group(bands, ['30–49 mph', '50–64 mph', '65–80 mph']),
     changes: group(changes, ['Speeding up', 'Slowing down', 'Both', 'Steady or gradual']) }
 }

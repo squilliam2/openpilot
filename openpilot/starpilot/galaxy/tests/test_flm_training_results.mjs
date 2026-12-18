@@ -108,6 +108,13 @@ const wheel = offroadView(wheelReview).wheelChatter
 assert.deepEqual([wheel.checks, wheel.flags, wheel.matching], [14, 4, 3])
 assert.deepEqual(wheel.changes[1], { label: 'Slowing down', checked: 3, flagged: 2 })
 assert.deepEqual(wheel.speeds[1], { label: '50–64 mph', checked: 0, flagged: 0 })
+wheelReview.current.details['Wheel chatter trial'] = [12, 5, 2]
+assert(validTrainingResults(wheelReview))
+assert.deepEqual(offroadView(wheelReview).wheelChatter.trial, { pairs: 12, before: 5, after: 2 })
+for (const invalid of [[], [0, 0, 0], [12, 13, 3], [12, 4, 5], [15, 0, 1]]) {
+  wheelReview.current.details['Wheel chatter trial'] = invalid
+  assert.equal(offroadView(wheelReview).wheelChatter.trial, undefined)
+}
 for (const bad of [[], [[1, 0, 0]], [[8, 3, 4], [0, 0, 0], [6, 1, 1]], [[8, 3, 2], [0, 0, 0], [7, 1, 1]]]) {
   wheelReview.current.details[bySpeed] = bad
   assert.equal(offroadView(wheelReview).wheelChatter, undefined)
@@ -256,7 +263,7 @@ relearning.current.details['Analysis decision'] = 'steering_calibration_changed'
 assert.match(tunerStatus(relearning, true, true).description, /matching, stable steering calibration/)
 assert.match(learningReason('steering_calibration_trial_expired'), /can reassess/)
 assert.match(learningReason('wander_reduced_after_drive'), /kept the adjustment/)
-for (const reason of ['wander_not_reduced_after_drive', 'onroad_quality_guard_withdrew_map'])
+for (const reason of ['wander_not_reduced_after_drive', 'wheel_chatter_increased_after_drive', 'onroad_quality_guard_withdrew_map'])
   assert.match(learningReason(reason), /restored the previous tune/)
 const retained = structuredClone(configured)
 retained.current.details['Saved route configuration state'] = 'retained_after_drive'

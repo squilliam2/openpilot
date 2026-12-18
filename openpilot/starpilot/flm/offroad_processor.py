@@ -97,12 +97,14 @@ class CompletedAssessment:
   route_skips: tuple = ()
   # The live learner state is evidence for comparing trials, never part of a saved tune's identity.
   steering_calibration: dict | None = None
+  wheel_review: tuple = ()
 
   def report(self):
     return {
       'version': 1,
       'route': asdict(self.receipt),
       **({'steering_calibration': self.steering_calibration} if self.steering_calibration else {}),
+      **({'wheel_review': list(self.wheel_review)} if self.wheel_review else {}),
       'groups': list(self.groups),
       'counts': dict(self.counts),
       'automatically_saved': False,
@@ -315,14 +317,17 @@ def _control_reconstructible(control, stamp):
 
 def continuous_control_window(window, timeline, metadata_for, expected):
   """Check ALL original envelopes, including those between tracking samples."""
-  start, end = window.points[0].mono_ns, window.points[-1].mono_ns
+  return _continuous_span(window.points[0].mono_ns, window.points[-1].mono_ns, window.domain, timeline, metadata_for, expected)
+
+
+def _continuous_span(start, end, domain, timeline, metadata_for, expected):
   rows = [(stamp, control) for stamp, control in timeline if start - 30_000_000 <= stamp <= end + 30_000_000]
   return bool(
     rows
     and rows[0][0] <= start
     and rows[-1][0] >= end
     and all(b[0] - a[0] <= 50_000_000 for a, b in zip(rows, rows[1:], strict=False))
-    and all(_control_reconstructible(control, stamp) and metadata_for(control, window.domain) == expected for stamp, control in rows)
+    and all(_control_reconstructible(control, stamp) and metadata_for(control, domain) == expected for stamp, control in rows)
   )
 
 
@@ -550,11 +555,12 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
         # passing metadata, and never interpolate missing controller ticks.
         selected = {}
         run_context = None
+        spans = []
         eligible = {p.mono_ns for p in eligible_points(tuple(points))}
         if steering and points[0].domain == 'lateral_acceleration':
           from openpilot.starpilot.flm.sonata_chatter import add_counts
 
-          add_counts(counts, points, eligible, steering)
+          add_counts(counts, points, eligible, steering, spans=spans)
         for point in points:
           if point.mono_ns not in eligible:
             run_context = None
@@ -582,7 +588,17 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
           selected[context][-1].append(replace(point, context_key=comparison_key))
           run_context = context
         for context, runs in selected.items():
+          metadata = context_metadata[context]
           for qualified in runs:
+            # The displayed counts can include unknown tunes. Only retain original
+            # spans covered in full by one reconstructed Sonata configuration.
+            if spans and metadata.get('sonata_live_torque'):
+              for span in spans:
+                first, last = span[:2]
+                if (qualified[0].mono_ns <= first and last <= qualified[-1].mono_ns
+                    and _continuous_span(first, last, 'lateral_acceleration', timeline, replay_metadata, metadata)):
+                  review = state.setdefault('wheel_review', {})
+                  review.setdefault(context, {'metadata': metadata, 'rows': []})['rows'].append((segment, *span))
             for duration, destination in ((2_000_000_000, segment_windows), (6_000_000_000, stable_windows)):
               for window in whole_windows(tuple(qualified), duration_ns=duration):
                 if continuous_control_window(window, timeline, replay_metadata, context_metadata[context]):
@@ -895,5 +911,6 @@ def _assess_inputs(route, collected, previous, *, permitted, sources=None, route
     receipt, reports, counts, state['cp'], (), route, tuple(quality_stops), tuple(diagnostic), tuple(stable),
     _recorded_tracking(proposal_windows, raw_windows) or _recorded_tracking(raw_windows, raw_windows), sources,
     steering_calibration=state.get('steering_calibration'),
+    wheel_review=tuple(state.get('wheel_review', {}).values()),
   )
 

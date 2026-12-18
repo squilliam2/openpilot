@@ -1,4 +1,4 @@
-"""Parked Sonata center chatter observations. No tuning votes or actuator changes."""
+"""Parked Sonata center chatter observations. A flag never supplies a tuning direction."""
 
 import math
 
@@ -81,7 +81,7 @@ def _speed_change(rows):
   return 'mixed' if up and down else 'speeding_up' if up else 'slowing_down' if down else 'other'
 
 
-def checks(points, eligible, steering):
+def checks(points, eligible, steering, *, spans=None):
   """One ordered original segment and controller context, after normal override buffers."""
   if not points or not steering:
     return
@@ -119,11 +119,15 @@ def checks(points, eligible, steering):
       if 30 <= mean_mph <= 80:
         result = classify([r[:3] for r in rows])
         if result is not None:
-          yield start, BANDS[int(mean_mph >= 50) + int(mean_mph >= 65)], _speed_change(rows), *result
+          change = _speed_change(rows)
+          if spans is not None:
+            demand = sum(abs(r[2]) for r in rows) / SAMPLES
+            spans.append((rows[0][4], stamp, mean_mph * .44704, demand, change, result[0]))
+          yield start, BANDS[int(mean_mph >= 50) + int(mean_mph >= 65)], change, *result
 
 
-def add_counts(counts, points, eligible, steering):
-  for _, band, change, chatter, matched in checks(points, eligible, steering):
+def add_counts(counts, points, eligible, steering, *, spans=None):
+  for _, band, change, chatter, matched in checks(points, eligible, steering, spans=spans):
     for prefix, amount in (('checked', 1), ('flagged', int(chatter)), ('matched', int(matched))):
       key = f'wheel_{prefix}_{band}'
       counts[key] = counts.get(key, 0) + amount

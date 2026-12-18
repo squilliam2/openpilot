@@ -81,3 +81,86 @@ def test_publish_counts_without_a_candidate_or_any_wander_run(tmp_path):
   assert current['details']['Wheel chatter during speed changes'] == [[2, 2], [2, 2], [0, 0], [2, 2]]
   assert not current['details']['Automatic configuration changed']
   assert not current['application']['applied']
+
+
+def test_bound_spans_preserve_actual_first_and_last_samples_and_decisions():
+  points, eligible, steering = segment(58., -.5)
+  spans = []
+  add_counts({}, points, eligible, steering, spans=spans)
+  assert [(s[0], s[1], *s[-2:]) for s in spans] == [
+    (points[i].mono_ns, points[i + 159].mono_ns, 'slowing_down', True) for i in (0, 160)]
+  eligible.remove(points[3].mono_ns)
+  filtered = []
+  add_counts({}, points, eligible, steering, spans=filtered)
+  assert filtered == spans[1:]
+
+
+@pytest.mark.parametrize('train,held,first', [
+  (0, 3, 'original'), (1, 3, 'original'), (2, 0, 'chatter'), (2, 3, 'chatter'),
+])
+def test_only_repeated_training_flags_break_ties_between_existing_fits(train, held, first):
+  from openpilot.starpilot.flm.offroad_surface import ROUTE_NAMES
+  from openpilot.starpilot.flm.offroad_worker import prefer_wheel_trials
+  from openpilot.starpilot.flm.tests.test_wander_trials import OWNER, assessment
+
+  current = dict.fromkeys(ROUTE_NAMES, 0.)
+  data = assessment(1, current, 'same', '1:both:center', OWNER, False)
+  group = data.groups[0]
+  cohort = group['cohorts'][0]
+  route = data.receipt.route_id
+  rows = []
+  for i, w in enumerate(group['selected_original_windows']):
+    w.update(route=route, segment=i, start_ns=1_000_000_000, end_ns=3_000_000_000)
+    w['demand'].update(speed_low=16., speed_high=16., goal_rms=.04)
+    rows.append((i, 0, 7_950_000_000, 16., .04, 'other', i < train or 3 <= i < 3 + held))
+  report = data.report()
+  report['wheel_review'] = [{'metadata': group['original_metadata'], 'rows': rows}]
+  original = {'values': dict(current, center_deadband_fast_deg=.005), 'kind': 'original'}
+  chatter = {'values': dict(current, center_deadband_highway_deg=.005), 'kind': 'chatter', 'symptoms': [['center_chatter', 'center']]}
+  choices = [(group, cohort, p) for p in (original, chatter)]
+  prefer_wheel_trials(choices, report, current, OWNER)
+  assert choices[0][2]['kind'] == first
+  assert {id(c[2]) for c in choices} == {id(original), id(chatter)}
+  # A held-out interval or its buffer excludes the check, even when a
+  # training window also overlaps it.
+  group['selected_original_windows'][3]['segment'] = 0
+  group['selected_original_windows'][3].update(start_ns=9_500_000_000, end_ns=11_500_000_000)
+  rows[3] = (*rows[3][:-1], False)
+  choices = [(group, cohort, p) for p in (original, chatter)]
+  prefer_wheel_trials(choices, report, current, OWNER)
+  assert choices[0][2] is original
+
+
+def test_spare_windows_can_help_only_within_the_training_route_and_speed_band():
+  from openpilot.starpilot.flm.sonata_wheel_review import training_support
+
+  windows = [{'identity': i, 'segment': i, 'route': 'drive', 'start_ns': 0, 'end_ns': 2_000_000_000} for i in (0, 1)]
+  group = {'selected_original_windows': windows}
+  cohort = {'training': {'windows': [0]}, 'heldout': {'windows': [1]}}
+  rows = [(n, 0, 7_950_000_000, 16., .05, 'speeding_up', True) for n in range(1, 4)]
+  def support():
+    return training_support(rows, 'center_deadband_fast_deg', (10., 25.), group, cohort, 'drive', (10., 20.))
+  assert support() == 2
+  rows.append((4, 0, 7_950_000_000, 21., .05, 'other', True))
+  assert support() == 2
+  windows[0]['route'] = 'other'
+  assert support() == 0
+
+
+def test_one_comparison_per_segment_and_no_exposure_across_speed_demand_or_change():
+  from openpilot.starpilot.flm.sonata_wheel_review import compare
+
+  def samples(flag, speed=25., demand=.05, change='other', segments=11):
+    return [(i, t, t + 7_950_000_000, speed, demand, change, flag) for i in range(segments) for t in (0, 8_000_000_000)]
+
+  def result(**kw):
+    return compare(samples(False), samples(True, **kw), 'center_deadband_highway_deg', (15., 100.))
+  assert result()['reject'] and result()['pairs'] == 11
+  assert result(segments=9)['pairs'] == 9 and not result(segments=9)['reject']
+  assert result(speed=30.)['pairs'] == result(demand=.19)['pairs'] == result(change='slowing_down')['pairs'] == 0
+  # A later brake window in the same minute remains usable. Pairing a
+  # steady window first would hide it, while pooling both double-counts it.
+  braking = [(i, 17_000_000_000, 24_950_000_000, 25., .05, 'slowing_down', True) for i in range(11)]
+  rows = samples(False) + braking
+  matched = compare(rows, samples(False) + [(*r[:-1], False) for r in braking], 'center_deadband_highway_deg', (15., 100.))
+  assert matched['pairs'] == matched['cleared_flags'] == 11 and not matched['reject']
