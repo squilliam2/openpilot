@@ -126,3 +126,63 @@ def test_recorded_or_unverified_input_is_untouched(source):
       params.put('CarParamsPersistent', prior.to_bytes(), block=True)
     card.Car.save_previous_car_params(SimpleNamespace(params=params, CP=fresh), VehicleStartupPreferences())
     assert fresh.to_dict() == before
+
+def test_sonata_classic_long_firmware_order_is_stable_before_publication():
+  from opendbc.car import gen_empty_fingerprint
+  platform = CAR.HYUNDAI_SONATA_HYBRID
+  fingerprints = gen_empty_fingerprint()
+  fingerprints[0][0x391] = 8
+
+  def start(order, previous=None):
+    fresh = CarInterface.get_params(platform, fingerprints, [], True, False, False)
+    fresh.carVin = '12345678901234567'
+    fresh.carFw = sonata(order).to_dict()['carFw']
+
+    def synthetic_car(*args, pre_create_hook, **kwargs):
+      return CarInterface(pre_create_hook(fresh, platform, fingerprints, fresh.carFw))
+
+    with OpenpilotPrefix(), patch.object(card, 'REPLAY', False), patch.object(card, 'get_car', synthetic_car), \
+         patch.object(card.Car, 'startup_diagnostic_admission', return_value=True), \
+         patch.object(card.messaging, 'recv_one_retry', return_value=SimpleNamespace(can=[object()])), \
+         patch.object(card, 'can_comm_callbacks', return_value=(list, lambda *_: pytest.fail('Unexpected CAN send'))):
+      params = Params()
+      params.put_bool('OpenpilotEnabledToggle', True, block=True)
+      params.put_bool('AlphaLongitudinalEnabled', True, block=True)
+      if previous is not None:
+        put_cache(params, 'CarParamsPersistent', previous, block=True)
+      instance = card.Car()
+      owner = instance.vehicle_startup.owner
+      assert owner is not None and owner.label == 'Classic LONG' and owner.published
+      with CarParams.from_bytes(params.get('CarParams')) as published:
+        assert owner.prepared_for(published)
+        return published.as_builder()
+
+  first = start((0, 1, 2, 3))
+  shuffled = (3, 2, 0, 1)
+  second = start(shuffled, first)
+  assert first.to_dict() == second.to_dict()
+
+  # Reject a near match in the previous route, even if the firmware is a permutation.
+  prior = first.as_reader().as_builder()
+  prior.safetyConfigs[0].safetyParam ^= 1
+  unmatched = start(shuffled, prior)
+  assert unmatched.to_dict()['carFw'] == sonata(shuffled).to_dict()['carFw']
+  assert unmatched.to_dict()['safetyConfigs'] == first.to_dict()['safetyConfigs']
+
+  # Any change after preparation must still fail at the original publication guard.
+  archive = card.Car.save_previous_car_params
+
+  for field in ('firmware', 'order', 'safety'):
+    def change_after_prepare(instance, *args, field=field, **kwargs):
+      archive(instance, *args, **kwargs)
+      assert instance.vehicle_startup.owner.prepared_for(instance.CP)
+      if field == 'firmware':
+        instance.CP.carFw[0].fwVersion = b'changed'
+      elif field == 'order':
+        instance.CP.carFw = sonata(shuffled).to_dict()['carFw']
+      else:
+        instance.CP.safetyConfigs[0].safetyParam ^= 1
+
+    with patch.object(card.Car, 'save_previous_car_params', change_after_prepare), \
+         pytest.raises(RuntimeError, match='Classic LONG CP differs from its prepared startup decision'):
+      start(shuffled, first)

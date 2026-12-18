@@ -102,6 +102,13 @@ def alpha_long_requested(params, *, is_release: bool, openpilot_enabled: bool = 
   return openpilot_enabled and not is_release and params.get_bool("AlphaLongitudinalEnabled")
 
 
+def _aol_qualified(cp, settings, policy):
+  return bool(settings is not None and
+              (policy.full_axis_runtime_required or policy.physical_stalk_owner or independent_axis_requested(
+                settings, include_auxiliary=policy.intent_supported and not policy.explicit_latch)) and
+              policy.intent_supported and not cp.passive)
+
+
 class Car(VehicleKeepalive):
   CI: CarInterfaceBase
   RI: RadarInterfaceBase
@@ -308,6 +315,9 @@ class Car(VehicleKeepalive):
           cp = prepare_closed_course(cp, alpha_long_allowed and not REPLAY)
         from openpilot.starpilot.car.ford.longitudinal_preferences import prepare_release_long as prepare_ford_release_long
         cp = prepare_ford_release_long(cp, self.params, is_release=is_release, enabled=openpilot_enabled_toggle)
+        if (not REPLAY and startup_requested and cp.openpilotLongitudinalControl and
+            cp.carFingerprint == HYUNDAI_CAR.HYUNDAI_SONATA_HYBRID):
+          self._prepare_sonata_firmware_order(cp, startup_preferences)
         prepared = self.vehicle_startup.prepare(cp, interfaces[candidate], self.can_callbacks,
                                             requested=startup_requested,
                                             admission=self.startup_diagnostic_admission, defer_until_controls=True)
@@ -409,10 +419,7 @@ class Car(VehicleKeepalive):
       self.pm.sock['aolIntentWire'] = messaging.pub_sock('aolIntentWire')
     initialize_aol_preference(self.CP)
     self.aol_settings = read_settings(self.params) if self.aol_replay else None
-    self.aol_qualified = bool(self.aol_settings is not None and
-                              (aol_policy.full_axis_runtime_required or aol_policy.physical_stalk_owner or independent_axis_requested(self.aol_settings,
-                                include_auxiliary=aol_policy.intent_supported and not aol_policy.explicit_latch)) and
-                              aol_policy.intent_supported and not self.CP.passive)
+    self.aol_qualified = _aol_qualified(self.CP, self.aol_settings, aol_policy)
     self.aol_card_intent = (create_aol_intent(self.CP, self.aol_settings, aol_policy)
                             if self.aol_qualified and self.aol_settings is not None else None)
     self.distance_personality_tracker = ButtonTracker() if aol_policy.distance_personality else None
@@ -449,9 +456,9 @@ class Car(VehicleKeepalive):
       if self.stock_slc is not None and 'controlsState' not in subscribed_services:
         subscribed_services.append('controlsState')
         self.sm = messaging.SubMaster(subscribed_services)
-    # Finalize the Sonata firmware order before feedback capture hashes CarParams.
+    # Archive the previous route, but never reorder a prepared owner's CarParams.
     if not self.ioniq6_previous_cp_saved:
-      self.save_previous_car_params(startup_preferences)
+      self.save_previous_car_params(startup_preferences if self.vehicle_startup.owner is None else None)
 
     self.learning_stamp_observer = None
     self.learning_send_mono_ns = self.learning_send_committed_mono_ns = 0
@@ -1409,6 +1416,29 @@ class Car(VehicleKeepalive):
 
   def update_vehicle_state_context(self, state):
     update_startup_state_context(self, state, clock_pair_ns)
+
+  def _prepare_sonata_firmware_order(self, cp, startup_preferences):
+    # Classic LONG snapshots carFw before interface construction. Compare against the
+    # previous publication on a detached copy with the expected final AOL markers.
+    prev_cp = get_cache(self.params, "CarParamsPersistent")
+    if prev_cp is None or len(cp.carFw) < 2:
+      return
+    from openpilot.starpilot.car.hyundai.sonata_firmware import retain_firmware_order
+    projected = cp.as_reader().as_builder()
+    policy = aol_policy_for(projected)
+    settings = read_settings(self.params) if self.aol_replay or policy.full_axis_runtime_required else None
+    if _aol_qualified(projected, settings, policy):
+      config = hyundai_aol_safety_config(projected)
+      if config is None:
+        return
+      config.safetyParam |= policy.safety_param_addition
+      projected.alternativeExperience |= policy.alternative_experience_addition
+    with car.CarParams.from_bytes(prev_cp) as previous:
+      retain_firmware_order(projected, previous, startup_preferences)
+    # Only the permutation of newly discovered records can flow back into this boot.
+    ordered = projected.to_dict()['carFw']
+    if ordered != cp.to_dict()['carFw']:
+      cp.carFw = ordered
 
   def save_previous_car_params(self, startup_preferences=None):
     prev_cp = get_cache(self.params, "CarParamsPersistent")
