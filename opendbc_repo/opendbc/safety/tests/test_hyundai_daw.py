@@ -179,7 +179,7 @@ def test_classic_advisory_forwarding_fails_open_without_exact_live_replacement(c
   safety.set_timer(1_010_000)
   incoming = bytearray(source(False, 1))
   if change == 'opaque':
-    incoming[2] ^= 1  # a payload bit outside the two rolling fields
+    incoming[0] ^= 1
   elif change == 'length':
     incoming.pop()
   elif change == 'reset':
@@ -235,46 +235,3 @@ def test_classic_current_physical_frame_renews_source_before_forwarding(mode, wo
   assert not safety.get_controls_allowed()
   safety.set_timer(1_190_001)
   assert safety.safety_fwd_packet_hook(incoming) == 0
-
-
-@pytest.mark.parametrize('mode,word', [(structs.CarParams.SafetyModel.hyundai, 0),
-  (structs.CarParams.SafetyModel.hyundai, 0xC02), (structs.CarParams.SafetyModel.hyundaiLegacy, 0)])
-@pytest.mark.parametrize('status', (1, 2, 3))
-@pytest.mark.parametrize('roll', [(0, 1), (0, 2), (0, 3), (4, 1), (4, 2), (4, 3), (5, 0x10), (0, 3, 4, 1), (0, 1, 5, 0x10)])
-def test_classic_rolling_low_bits_do_not_release_the_advisory(mode, word, status, roll):
-  # 2022 Sonata Hybrid (routes 00000021/22): byte 0 bits 0-1 and byte 4 bits 0-1 roll on their own while the
-  # camera holds an advisory. A roll used to make the frame differ from the accepted replacement, so that one
-  # original frame reached the cluster and showed the coffee-break popup.
-  # Route 00000023: byte 5 bit 4 flipped twice during one advisory (0x881 <-> 0x891) with the same result.
-  safety, _ = setup(False, word)
-  assert safety.set_safety_hooks(mode, word) == 0
-  safety.init_tests()
-  safety.set_timer(1_000_000)
-  owner = DawSource(params(False))
-  original = source(False, status)
-  safety.safety_rx_hook(packet(0x53E, original, 2))
-  owner.update([(BASE, [(0x53E, original, 2)])])
-  addr, output, bus = advisory_candidate(owner, BASE)
-  assert safety.safety_tx_hook(packet(addr, output, bus))
-  safety.set_timer(1_010_000)
-  rolled = bytearray(original)
-  for index, bits in zip(roll[::2], roll[1::2], strict=True):
-    rolled[index] ^= bits
-  incoming = packet(0x53E, bytes(rolled), 2)
-  assert safety.safety_fwd_packet_hook(incoming) == -1
-  safety.safety_rx_hook(incoming)
-  # The stale replacement is refused; the one copied from the rolled source is accepted and keeps blocking.
-  assert not safety.safety_tx_hook(packet(addr, output, bus))
-  owner.update([(BASE + 10_000_000, [(0x53E, bytes(rolled), 2)])])
-  _, renewed, _ = advisory_candidate(owner, BASE + 10_000_000)
-  safety.set_timer(1_020_000)
-  assert safety.safety_tx_hook(packet(addr, renewed, bus))
-  assert safety.safety_fwd_packet_hook(incoming) == -1
-  # Higher payload bits still fail open, and the advisory is never hidden without a live replacement.
-  for index, bits in ((0, 4), (4, 4), (1, 1), (5, 8)):
-    other = bytearray(rolled)
-    other[index] ^= bits
-    assert safety.safety_fwd_packet_hook(packet(0x53E, bytes(other), 2)) == 0, (index, bits)
-  safety.set_timer(1_120_001)
-  assert safety.safety_fwd_packet_hook(incoming) == 0
-  assert not safety.get_controls_allowed()

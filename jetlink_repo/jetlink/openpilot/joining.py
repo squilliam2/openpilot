@@ -464,6 +464,9 @@ class JoiningModelState:
     measured = trips.summary() if trips is not None else {}
     try:
       leave(reason, drops=self._drops, lags=self._lags, **measured)
+      late = getattr(client, 'late_replies', None)
+      if late is not None and late.count:
+        self._log.warning("jetlink: %s", late.summary())
     except Exception:
       self._log.exception("jetlink: could not say why the link is left")
 

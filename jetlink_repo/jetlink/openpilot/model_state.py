@@ -298,6 +298,12 @@ class JetlinkModelState:
       if held:
         self._last_hold_logged = t4
         note = f', held ({self.trips.held} so far{", not sent" if frame.seq is None else ""})'
+        # This hold has no timings of its own yet. Label the last response,
+        # and report only matched late replies in the separate counters.
+        note += f", last reply frame {getattr(self.client, 'last_reply_frame', None)}"
+        late = getattr(self.client, 'late_replies', None)
+        if late is not None:
+          note += f", {late.summary()}"
       # persisted on the comma so a drive can separate server execution from
       # receive stalls once the Jetson is offline; server total excludes USB
       gpu_us, queue_us, total_us = self.client.last_timings

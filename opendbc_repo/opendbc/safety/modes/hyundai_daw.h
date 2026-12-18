@@ -118,12 +118,8 @@ static bool hyundai_daw_fwd(const CANPacket_t *msg) {
   if (blocked) {
     const uint8_t status = msg->data[5] & 7U;
     blocked = (status >= 1U) && (status <= 3U);
-    // The camera changes a few bits independently of the advisory (byte 0 bits 0-1, the sign-recognition
-    // add-info in byte 4 bits 0-1, and byte 5 bit 4 beside the advisory status, e.g. 2022 Sonata Hybrid). The
-    // accepted replacement copies them from the newest source within one control frame; such a change alone must
-    // not release the advisory to the cluster.
     for (unsigned int i = 0U; i < 6U; i++) {
-      const uint8_t mask = (i == 5U) ? 0xE8U : (((i == 0U) || (i == 4U)) ? 0xFCU : 0xFFU);
+      const uint8_t mask = (i == 5U) ? 0xF8U : 0xFFU;
       blocked &= (msg->data[i] & mask) == (hyundai_daw_last_classic_tx[i] & mask);
     }
   }

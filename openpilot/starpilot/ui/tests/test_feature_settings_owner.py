@@ -65,8 +65,8 @@ class FeatureSettingsOwnerTests(FeatureSettingsOwnerFixture):
       ("lane", "LaneCenteringStrength", "LaneCentering"),
       ("profiles", "profile:stopped_gap", "profile:global_acceleration"),
       ("lane_change", "lane_change:width", "lane_change:delay"),
-      ("lane_change", "conditional:cem:signal_lane_width_m", "lane_change:auto"),
-      ("conditional/cem", "conditional:cem:speed_mps", "conditional:cem:lead"),
+      ("lane_change", "lane_change:speed", "lane_change:auto"),
+      ("profiles", "conditional:cem:model_stop_s", "conditional:cem:stop_lights"),
     ):
       state = snapshot(page)
       rows = {row.key: row for row in state.rows}
@@ -78,7 +78,10 @@ class FeatureSettingsOwnerTests(FeatureSettingsOwnerFixture):
       self.assertEqual(state.row_level(rows[key]), SettingLevel.SIMPLE)
     for page in ("slc", "curve", "wheel", "data", "power"):
       state = snapshot(page)
-      self.assertTrue(all(state.row_level(row) == SettingLevel.SIMPLE for row in state.rows))
+      advanced_keys = {"SLCVisionMinimumMPH"} if page == "slc" else set()
+      self.assertEqual({row.key for row in state.rows if state.row_level(row) == SettingLevel.ADVANCED}, advanced_keys)
+      for row in state.rows:
+        self.assertEqual(state.row_level(row), SettingLevel.ADVANCED if row.key in advanced_keys else SettingLevel.SIMPLE)
 
   def test_bolt_wheel_menu_exposes_only_received_buttons(self):
     from opendbc.car.gm.tests.test_bolt_pedal import params

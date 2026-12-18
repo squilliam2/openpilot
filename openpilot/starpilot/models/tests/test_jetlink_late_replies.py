@@ -1,0 +1,83 @@
+from types import SimpleNamespace
+import struct
+import time
+import unittest
+
+from jetlink import protocol as P
+from jetlink.client import JetlinkClient, Sent
+from jetlink.transport.base import LinkError, LinkTimeout, Message
+
+
+class Queue:
+  def __init__(self):
+    self.messages = []
+
+  def recv(self, timeout):
+    if not self.messages:
+      raise LinkTimeout("no message")
+    return self.messages.pop(0)
+
+  def reply(self, seq, gpu=30000, frame=None):
+    header = P.pack_infer_resp(seq + 10 if frame is None else frame, P.Status.OK, gpu, 500, gpu + 900)
+    self.messages.append(Message(P.Msg.INFER_RESP, seq, 0, memoryview(header + struct.pack('<f', seq))))
+
+
+class TestLateReplies(unittest.TestCase):
+  def setUp(self):
+    self.queue = Queue()
+    self.client = JetlinkClient(self.queue)
+    self.client.spec = SimpleNamespace(reply_nelem=1, output_nelem=1, hidden_range=None)
+
+  def send(self, seq):
+    self.client._in_flight.append(Sent(seq, seq + 10, 0, time.monotonic()))
+
+  def hold(self, seq):
+    self.send(seq)
+    self.assertIsNone(self.client.infer_end(seq, hold=0))
+    self.assertFalse(self.client.dead)
+
+  def test_next_inference_matches_only_the_delayed_reply(self):
+    self.hold(1)
+    self.send(2)
+    self.queue.reply(1, 51500)
+    self.queue.reply(2, 28100)
+    self.assertEqual(self.client.infer_end(2)[0], 2)
+    self.assertEqual(self.client.last_timings, (28100, 500, 29000))
+    self.assertEqual(self.client.last_reply_frame, 12)
+    self.assertEqual(self.client.late_replies.summary(),
+                     "late replies 1, GPU mean/max 51.5/51.5 ms, queue max 0.5 ms, server max 52.4 ms")
+
+  def test_drain_and_missing_frame(self):
+    self.hold(1)
+    self.hold(2)
+    self.queue.reply(2)
+    self.assertEqual(self.client.drain(), 1)
+    self.assertEqual(self.client.frames_lost, 1)
+    self.assertFalse(self.client._held_seqs)
+    self.hold(3)
+    self.queue.reply(3, 31000)
+    self.assertEqual(self.client.drain(), 1)
+    self.assertEqual(self.client.late_replies.summary(),
+                     "late replies 2, GPU mean/max 30.5/31.0 ms, queue max 0.5 ms, server max 31.9 ms")
+
+  def test_malformed_reply_still_abandons_link(self):
+    self.hold(7)
+    self.queue.reply(7, frame=5)
+    with self.assertRaises(LinkError):
+      self.client.drain()
+    self.assertTrue(self.client.dead)
+    self.assertEqual(self.client.late_replies.count, 0)
+
+  def test_drain_alone_does_not_mean_late(self):
+    self.send(4)
+    self.queue.reply(4)
+    self.assertEqual(self.client.drain(), 1)
+    self.assertEqual(self.client.late_replies.count, 0)
+    self.assertEqual(self.client.last_reply_frame, 14)
+
+  def test_deadline_without_hold_still_abandons_link(self):
+    self.send(3)
+    with self.assertRaises(LinkError):
+      self.client.infer_end(3, deadline=0)
+    self.assertTrue(self.client.dead)
+    self.assertFalse(self.client._held_seqs)

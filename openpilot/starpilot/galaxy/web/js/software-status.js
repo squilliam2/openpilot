@@ -233,12 +233,12 @@ export class SoftwareStatusFeed {
         typeof message === "string" && /^Your comma cannot be reached(?:\. Check your connection and try again\.?)?$/i.test(message.trim()))
       if (!response.ok || deviceUnreachable) {
         const error = new Error(payload?.error || payload?.message || "Software request failed. Refresh to try again.")
+        error.statusUnavailable = response.status === 503 &&
+          ["Software status is unavailable", "Updater status is unavailable", "Software updates are unavailable"].includes(payload?.error)
         error.connectionLost = deviceUnreachable || [502, 504].includes(response.status) ||
-          response.status === 503 && !payload?.code &&
-          !["Software status is unavailable", "Updater status is unavailable"].includes(payload?.error)
+          response.status === 503 && !payload?.code && !error.statusUnavailable
         error.rejected = !error.connectionLost && response.status >= 400 && response.status < 500
-        error.startupUnavailable = body === null && response.status === 503 &&
-          ["Software status is unavailable", "Updater status is unavailable"].includes(payload?.error)
+        error.startupUnavailable = body === null && error.statusUnavailable
         throw error
       }
       if (!validSoftwareSnapshot(payload)) {
@@ -344,7 +344,10 @@ export class SoftwareStatusFeed {
             this.cancelPreparation()
           }
         }
-        if (!(body === null && (this.connectionLost || error?.startupUnavailable) && this.deferUpdateStatus())) {
+        if (error?.statusUnavailable && this.data) {
+          if (body === null) this.updateStatusMisses++
+          this.error = ""
+        } else if (!(body === null && this.connectionLost && this.deferUpdateStatus())) {
           this.updateStatusMisses = 0
           this.error = error?.message || "Software request failed. Refresh to try again."
         }
@@ -453,7 +456,7 @@ export const SoftwarePage = {
       if (this.backgroundProgress) return null
       if (progress?.active) return progress
       if (progress?.failed) return null
-      if (this.initialChecking || this.busy || this.pending) return {
+      if (this.initialChecking || this.status === "loading" || this.busy || this.pending) return {
         active: true, percent: null, label: this.operations?.request?.action === "check" ?
           "Checking for updates" : this.requestMessage(this.operations?.request) || "Reading update status", detail: "" }
       return null
@@ -481,7 +484,7 @@ export const SoftwarePage = {
         return { tone: "warn", message: "Waiting for the device to confirm the last action…" }
       if (!this.error && this.refreshingStatus)
         return { tone: "info", message: "Reconnecting to the updater…" }
-      if (!this.error && (this.initialChecking || this.metadataProgress)) return null
+      if (!this.error && (this.initialChecking || this.status === "loading" || this.metadataProgress)) return null
       const error = this.error || (request?.state === "failed" ? this.requestMessage(request) : "") ||
         (progress?.failed ? progress.detail || progress.label : "")
       if (error) return { tone: "danger", message: error }
@@ -764,9 +767,9 @@ export const SoftwarePage = {
           <GxNotice v-if="updateBanner" :tone="updateBanner.tone">{{ updateBanner.message }}</GxNotice>
           <div v-if="updateProgress" class="gx-update-progress" role="status">
             <div class="gx-update-progress__heading"><span>{{ updateProgress.label }}</span><span v-if="updateProgress.percent !== null">{{ Math.round(updateProgress.percent) }}%</span></div>
-            <div v-if="updateProgress.active || updateProgress.percent !== null" class="gx-update-progress__track" role="progressbar" :aria-label="updateProgress.label"
+            <div v-if="updateProgress.active || updateProgress.percent !== null" class="gx-update-progress__track gx-progress" role="progressbar" :aria-label="updateProgress.label"
               aria-valuemin="0" aria-valuemax="100" :aria-valuenow="updateProgress.percent ?? undefined">
-              <div class="gx-update-progress__fill" :class="{'gx-update-progress__fill--indeterminate': updateProgress.active && updateProgress.percent === null}"
+              <div class="gx-update-progress__fill gx-progress__fill" :class="{'gx-update-progress__fill--indeterminate': updateProgress.active && updateProgress.percent === null}"
                 :style="updateProgress.percent !== null ? {width: updateProgress.percent + '%'} : {}"></div>
             </div><p v-if="updateProgress.detail" class="gx-note">{{ updateProgress.detail }}</p>
           </div>
@@ -777,8 +780,8 @@ export const SoftwarePage = {
           </div>
           <div v-if="backgroundProgress" class="gx-update-progress" role="status" aria-live="polite">
             <div class="gx-update-progress__heading"><span>Background download · {{ backgroundProgress.label }}</span><span v-if="backgroundProgress.percent !== null">{{ Math.round(backgroundProgress.percent) }}%</span></div>
-            <div class="gx-update-progress__track" role="progressbar" aria-label="Background update download" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="backgroundProgress.percent ?? undefined">
-              <div class="gx-update-progress__fill" :class="{'gx-update-progress__fill--indeterminate': backgroundProgress.percent === null}" :style="backgroundProgress.percent !== null ? {width: backgroundProgress.percent + '%'} : {}"></div>
+            <div class="gx-update-progress__track gx-progress" role="progressbar" aria-label="Background update download" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="backgroundProgress.percent ?? undefined">
+              <div class="gx-update-progress__fill gx-progress__fill" :class="{'gx-update-progress__fill--indeterminate': backgroundProgress.percent === null}" :style="backgroundProgress.percent !== null ? {width: backgroundProgress.percent + '%'} : {}"></div>
             </div><p v-if="backgroundProgress.detail" class="gx-note">{{ backgroundProgress.detail }}</p>
           </div>
           <p v-if="data?.updater.lastCheckedAt || stagedDownloadAt" class="gx-note">
@@ -827,7 +830,7 @@ export const SoftwarePage = {
                       <input type="radio" name="software-version" :value="entry.hash" :checked="entry.hash === (version || data.installed.commit)" @change="version=entry.hash" :disabled="actionDisabled" />
                       <span class="gx-version-content">
                         <strong>{{ entry.subject.trim() || shortCommit(entry.hash) }}</strong>
-                        <small class="gx-version-meta">{{ entry.date ? reported(entry.date) + ' · ' : '' }}<a v-if="repositoryUrl" class="gx-link" :href="repositoryUrl + '/commit/' + entry.hash" target="_blank" rel="noopener noreferrer" title="View commit on GitHub" @click.stop>{{ shortCommit(entry.hash) }}</a><span v-else>{{ shortCommit(entry.hash) }}</span><span v-if="entry.hash === data.installed.commit && branchChanging"> · {{ data.installed.branch }}</span><span v-if="entry.hash === data.installed.commit" class="gx-version-badge gx-version-badge--installed">Installed</span><span v-else-if="entry.hash === previousVersion?.hash" class="gx-version-badge gx-version-badge--downloaded">Previous version</span><span v-else class="gx-version-badge" :class="{ 'gx-version-badge--downloaded': downloadedVersions.has(entry.hash) }">{{ downloadedVersions.has(entry.hash) ? 'Downloaded' : 'Not downloaded' }}</span></small>
+                        <small class="gx-version-meta">{{ entry.date ? reported(entry.date) + ' · ' : '' }}<a v-if="repositoryUrl" class="gx-link" :href="repositoryUrl + '/commit/' + entry.hash" target="_blank" rel="noopener noreferrer" title="View commit on GitHub" @click.stop>{{ shortCommit(entry.hash) }}</a><span v-else>{{ shortCommit(entry.hash) }}</span><span v-if="entry.hash === data.installed.commit && branchChanging"> · {{ data.installed.branch }}</span><span v-if="entry.hash === data.installed.commit" class="gx-version-badge gx-version-badge--installed gx-pill">Installed</span><span v-else-if="entry.hash === previousVersion?.hash" class="gx-version-badge gx-version-badge--downloaded gx-pill">Previous version</span><span v-else class="gx-version-badge gx-pill" :class="{ 'gx-version-badge--downloaded': downloadedVersions.has(entry.hash) }">{{ downloadedVersions.has(entry.hash) ? 'Downloaded' : 'Not downloaded' }}</span></small>
                       </span>
                     </label>
                   </li>

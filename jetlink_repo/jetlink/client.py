@@ -58,6 +58,29 @@ StopFn = Callable[[], bool]
 RAW_PRED_ENV = 'SEND_RAW_PRED'
 
 
+class LateReplies:
+  """Server times from validated replies to frames whose hold expired.
+
+  Collected when the reply is read, including in drain(). Time spent waiting
+  for the next drain is not transport latency. Do not time that interval.
+  """
+  def __init__(self):
+    self.count = self.gpu_sum = self.gpu_max = self.queue_max = self.total_max = 0
+
+  def record(self, gpu_us: int, queue_us: int, total_us: int) -> None:
+    self.count += 1
+    self.gpu_sum += gpu_us
+    self.gpu_max = max(self.gpu_max, gpu_us)
+    self.queue_max = max(self.queue_max, queue_us)
+    self.total_max = max(self.total_max, total_us)
+
+  def summary(self) -> str:
+    if not self.count:
+      return 'late replies 0'
+    return (f'late replies {self.count}, GPU mean/max {self.gpu_sum / self.count / 1e3:.1f}/{self.gpu_max / 1e3:.1f} ms, '
+            f'queue max {self.queue_max / 1e3:.1f} ms, server max {self.total_max / 1e3:.1f} ms')
+
+
 class Sent(NamedTuple):
   """A frame sent and not yet answered."""
   seq: int
@@ -105,6 +128,9 @@ class JetlinkClient:
     # frames sent and not yet answered, oldest first. More than one after a
     # reply a frame gave up on (infer_end with hold)
     self._in_flight: deque[Sent] = deque()
+    self.last_reply_frame: int | None = None
+    self.late_replies = LateReplies()
+    self._held_seqs: set[int] = set()  # subset of _in_flight, removed on reply or loss
     # seqs sent with no reply wanted (leave): an ERROR to one is not this link's
     self._no_reply_wanted: set[int] = set()
     # frames the server never answered this session, for the log: a lost
@@ -479,6 +505,7 @@ class JetlinkClient:
       msg = self._expect(P.Msg.INFER_RESP, seq, hold)
     except LinkTimeout as e:
       if not failing:
+        self._held_seqs.add(seq)
         return None
       self.dead = True
       raise LinkError(f"no answer for frame in {self.deadline:.1f}s; link abandoned") from e
@@ -529,12 +556,16 @@ class JetlinkClient:
       # frame that fell out of its session (a hello between), or whose
       # datagrams did not all arrive, is not coming
       skipped = self._in_flight.popleft()
+      self._held_seqs.discard(skipped.seq)
       log.warning('frame %d (seq %d) was never answered', skipped.frame_id, skipped.seq)
       self.frames_lost += 1
     if not self._in_flight:
       self.dead = True
       raise LinkError(f'inference response seq {msg.seq} answers no frame sent')
     _, frame_id, flags, _ = self._in_flight.popleft()
+    was_held = bool(self._held_seqs) and msg.seq in self._held_seqs
+    if was_held:
+      self._held_seqs.remove(msg.seq)
     if msg.payload.nbytes < P.INFER_RESP_SIZE:
       self.dead = True
       raise LinkError('inference response is missing its header')
@@ -573,6 +604,9 @@ class JetlinkClient:
                   receive['prepare'] * 1e3, receive['read_wait'] * 1e3, receive['handoff'] * 1e3,
                   gpu_us / 1e3, queue_us / 1e3, total_us / 1e3)
     self.last_output = _whole_output(self.spec, np.frombuffer(msg.payload, np.float32, n, P.INFER_RESP_SIZE), whole)
+    self.last_reply_frame = fid
+    if was_held:
+      self.late_replies.record(gpu_us, queue_us, total_us)
     return self.last_output
 
   def infer(self, warped: np.ndarray, packed: np.ndarray, frame_id: int = 0,
