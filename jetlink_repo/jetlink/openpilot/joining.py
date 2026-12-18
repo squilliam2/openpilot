@@ -573,6 +573,8 @@ class JoiningModelState:
         # expected while the Jetson boots, so no stack trace. A failure that
         # knows when it is worth asking again says so (link.ModelMissing), and
         # what the panel should show meanwhile
+        if self._stop.is_set():
+          return
         delay = getattr(e, 'retry_after', REJOIN_DELAY)
         if waiting := getattr(e, 'waiting', None):
           self._report('connect', waiting, getattr(e, 'code', None))
@@ -750,7 +752,7 @@ class JoiningModelState:
       close()
 
 
-def join(parts, cam_w: int, cam_h: int, small) -> JoiningModelState:
+def join(parts, cam_w: int, cam_h: int, small, *, pending_usb: bool = False) -> JoiningModelState:
   """The model modeld runs: the small model now, the Jetson once it is there.
   Returns straight away; the join runs in the background.
 
@@ -770,7 +772,8 @@ def join(parts, cam_w: int, cam_h: int, small) -> JoiningModelState:
     # the gadget first, so the Jetson enumerates while the warp loads. Left to
     # the join thread the bind lands ~3 s later, behind the small model's
     # first frame, and can stall a frame by hundreds of ms
-    links.present_early(link, background_thread)
+    if not pending_usb:
+      links.present_early(link, background_thread)
     cached = parts.spec.load()
     if cached is not None:
       img_h, img_w = cached.model_hw
@@ -799,6 +802,12 @@ def join(parts, cam_w: int, cam_h: int, small) -> JoiningModelState:
     return JetlinkModelState(client, spec, warp, face=face, log=parts.log, event=op.event)
 
   def connect(should_stop=None):
+    # jetlinkd alone configures USB. A missing endpoint, a setup failure
+    # or a different owner mode must never cause us to claim the device.
+    # Use the normal join retry timer. No polling on the frame thread.
+    if pending_usb and (parts.settings.mode() != 'usb' or not parts.enabled('usb') or
+                        not gadget.link_configured() or gadget.link_state()[0] != 'usb' or gadget.built_for_ios()):
+      raise LinkError('waiting for the native USB interface')
     return links.open_link(parts, link, should_stop)
 
   return JoiningModelState(small, connect, build, prepare, reset_small=lambda: ready['reset_small'](),

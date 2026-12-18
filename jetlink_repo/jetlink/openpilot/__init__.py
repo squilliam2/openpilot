@@ -65,6 +65,7 @@ class Jetlink:
     self._log = parts.log
     # prepare() said yes in this process, so attach() may join modeld
     self._prepared = False
+    self._pending_usb = False
     # what -> the last failure logged reading it; cleared by a read that works
     self._failures: dict[str, str] = {}
     # when this process asked for the Jetson to power off, until it was taken
@@ -140,15 +141,19 @@ class Jetlink:
     from jetlink.openpilot.status import NO_WARP
     from jetlink.openpilot.warp import init_device
     self._prepared = False
+    self._pending_usb = False
     if not self.enabled():
       return False
-    # the link is not worth waiting for: attach() joins in the background.
-    # enabled() is the setting alone, so this is where a device that cannot
-    # present a gadget at all says so; nothing here would ever reach a Jetson
+    # modeld only calls prepare once. jetlinkd can still be creating the USB
+    # endpoints on its first step. Prepare the warp on schedule, then let the
+    # background joiner wait for the owner without blocking the small model.
     if not gadget.link_configured():
-      self._log.warning("jetlink: no usable gadget (%s), staying on the small model",
-                        gadget.gadget_error() or 'not set up')
-      return False
+      if self._mode() != 'usb':
+        self._log.warning("jetlink: no usable gadget (%s), staying on the small model",
+                          gadget.gadget_error() or 'not set up')
+        return False
+      self._pending_usb = True
+      self._log.warning("jetlink: waiting for USB setup in the background (%s)", gadget.gadget_error() or 'not set up')
     # the warp is a build product and nothing compiles one at runtime, so one
     # missing now stays missing, and saying no keeps modeld on the plain small
     # model; the offroad alert has said why
@@ -177,7 +182,7 @@ class Jetlink:
       return None
     from jetlink.openpilot.joining import join
     try:
-      return join(self._parts, cam_w, cam_h, small)
+      return join(self._parts, cam_w, cam_h, small, pending_usb=self._pending_usb)
     except Exception:
       self._log.exception("jetlink load failed")
       return small
