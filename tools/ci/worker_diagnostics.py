@@ -1,4 +1,5 @@
 """Durable test identities and native fault stacks; never changes test outcomes."""
+import atexit
 import faulthandler
 import hashlib
 import json
@@ -26,6 +27,9 @@ def initialize(warning_action=None):
   # faulthandler bounds native dumps to 100 threads and 100 frames per thread.
   # Its separate fd remains open when per-test stdout/stderr capture is lost.
   faulthandler.enable(file=_FAULT, all_threads=True)
+  # Exit handlers run in reverse order. Stop native writes before releasing the file descriptor.
+  atexit.register(_FAULT.close)
+  atexit.register(faulthandler.disable)
   _STATE = {'pid': _PID, 'batch': [], 'active_test': None, 'phase': 'initialized'}
   update()
 
