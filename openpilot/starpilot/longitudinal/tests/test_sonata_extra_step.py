@@ -215,3 +215,38 @@ def test_radar_noise_on_a_distant_lead_does_not_hold_back_the_help():
   # (without the deadband 0.008 m/s^2 less, every frame the lead seemed nearer freezing the help)
   still, shaken = lead_at(0.), lead_at(1.)
   assert np.mean(shaken[101:]) == pytest.approx(np.mean(still[101:]), abs=.002)
+
+
+@pytest.mark.parametrize('field', ['mpc_accel', 'cruise_accel'])
+@pytest.mark.parametrize('strength', [.5, 1., 2.])
+def test_fixed_target_release_of_a_binding_ceiling_is_rate_limited(field, strength):
+  def release(tick, sm, args):
+    if 102 <= tick < 110:
+      args[field] = .06
+
+  values = run_step(model=.025, change=0., scale=strength, drop=release)
+  assert values[101] > .06
+  assert values[102:110] == pytest.approx([.06] * 8)
+  assert values[110] == pytest.approx(.06 + strength * STEP)
+  assert all(0. <= b - a <= strength * STEP + 1e-8 for a, b in zip(values[109:-1], values[110:], strict=True))
+  assert values[-1] == pytest.approx(values[101])
+
+
+@pytest.mark.parametrize('interrupt', ['brake', 'model', 'blocked', 'ceiling'])
+def test_ceiling_release_never_interferes_with_model_or_withdrawal(interrupt):
+  def release(tick, sm, args):
+    if tick == 101:
+      args['mpc_accel'] = .06
+    elif tick == 103:
+      if interrupt == 'brake':
+        args['model_accel'] = -.85
+      elif interrupt == 'model':
+        args['model_accel'] = .32
+      elif interrupt == 'blocked':
+        args['blocked'] = True
+      else:
+        args['cruise_accel'] = .04
+
+  values = run_step(model=.025, change=0., drop=release)
+  assert values[102] == pytest.approx(.06 + STEP)
+  assert values[103] == pytest.approx({'brake': -.85, 'model': .32, 'blocked': .025, 'ceiling': .04}[interrupt])

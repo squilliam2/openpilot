@@ -11,7 +11,7 @@ SERIAL = "010002000300040005000600"
 
 @pytest.fixture(params=["linux", "darwin"])
 def usb_device(monkeypatch, request):
-  monkeypatch.setattr("panda.sys.platform", request.param)
+  monkeypatch.setattr("sys.platform", request.param)
   device = Mock()
   device.getVendorID.return_value = 0x3801
   device.getProductID.return_value = 0xddee
@@ -30,7 +30,7 @@ def usb_device(monkeypatch, request):
   handle.controlRead.side_effect = control_read
   context = Mock()
   context.getDeviceList.return_value = [device]
-  monkeypatch.setattr("panda.usb1.USBContext", Mock(return_value=context))
+  monkeypatch.setattr("usb1.USBContext", Mock(return_value=context))
   return device, response
 
 

@@ -94,7 +94,7 @@ def _adapter_class():
       """The plan agreement test that lets a link that comes back mid-drive take over without a disengagement
       (jetlink_shadow), or None for Jetlink's rule: switch at the next disengagement."""
       from openpilot.starpilot.models import jetlink_shadow
-      return jetlink_shadow.plans_agree if jetlink_shadow.enabled() else None
+      return jetlink_shadow.PlanAgreement(self) if jetlink_shadow.enabled() else None
 
     def shadow_strain(self):
       """Why the comma is short of time for that warm-up right now (the driver monitoring model below its rate), asked

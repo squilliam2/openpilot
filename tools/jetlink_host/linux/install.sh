@@ -44,12 +44,12 @@ done
 in_wsl() { grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; }
 
 if [ "$uninstall" = 1 ]; then
-  $SYSTEMCTL disable --now jetlink-keepawake.service jetlink-host-perf.service 2>/dev/null || true
+  "$SYSTEMCTL" disable --now jetlink-keepawake.service jetlink-host-perf.service 2>/dev/null || true
   rm -f "$UNIT_DIR/jetlink-keepawake.service" "$UNIT_DIR/jetlink-host-perf.service" "$DROPIN_DIR/60-starpilot-host.conf"
   rmdir "$DROPIN_DIR" 2>/dev/null || true
   rm -rf "$LIBEXEC"
-  $SYSTEMCTL daemon-reload
-  $SYSTEMCTL try-restart jetlink-server.service 2>/dev/null || true
+  "$SYSTEMCTL" daemon-reload
+  "$SYSTEMCTL" try-restart jetlink-server.service 2>/dev/null || true
   echo "Removed. $SETTINGS is kept; delete it by hand if you like."
   exit 0
 fi
@@ -77,20 +77,20 @@ EOF
   chmod 644 "$SETTINGS"
 fi
 
-$SYSTEMCTL daemon-reload
-$SYSTEMCTL enable jetlink-host-perf.service
+"$SYSTEMCTL" daemon-reload
+"$SYSTEMCTL" enable jetlink-host-perf.service
 if in_wsl; then
   # Windows decides when this laptop sleeps, not logind in the WSL VM.
-  $SYSTEMCTL disable --now jetlink-keepawake.service 2>/dev/null || true
+  "$SYSTEMCTL" disable --now jetlink-keepawake.service 2>/dev/null || true
   echo "WSL2: keep the laptop awake from Windows with tools/jetlink_host/windows/jetlink-keepawake.ps1."
 else
   command -v systemd-inhibit >/dev/null || { echo "systemd-inhibit is missing; keep-awake needs systemd's logind." >&2; exit 1; }
-  $SYSTEMCTL enable --now jetlink-keepawake.service
-  $SYSTEMCTL restart jetlink-keepawake.service
+  "$SYSTEMCTL" enable --now jetlink-keepawake.service
+  "$SYSTEMCTL" restart jetlink-keepawake.service
 fi
 
-if $SYSTEMCTL is-enabled --quiet jetlink-server.service 2>/dev/null || $SYSTEMCTL is-active --quiet jetlink-server.service 2>/dev/null; then
-  $SYSTEMCTL restart jetlink-server.service
+if "$SYSTEMCTL" is-enabled --quiet jetlink-server.service 2>/dev/null || "$SYSTEMCTL" is-active --quiet jetlink-server.service 2>/dev/null; then
+  "$SYSTEMCTL" restart jetlink-server.service
   echo "Restarted jetlink-server with real-time scheduling and split plans for new builds."
 else
   echo "jetlink-server is not installed or enabled yet; these apply once it is."

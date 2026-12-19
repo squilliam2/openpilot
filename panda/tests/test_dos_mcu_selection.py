@@ -82,10 +82,13 @@ def test_default_flash_uses_detected_mcu_image_and_static_flash_target(tmp_path,
 
 
 def test_pandad_signature_binds_detected_mcu_and_rejects_wrong_packet_hashes(tmp_path):
+  from openpilot.starpilot.panda_wake import FirmwareChoice, firmware_path
+
   tree = ast.parse((ROOT / 'openpilot/selfdrive/pandad/pandad.py').read_text())
   functions = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in {'get_expected_signature', 'flash_panda'}]
   mcu = constants().McuType
   for target in (mcu.F4, mcu.H7):
+    (tmp_path / target.config.app_fn).write_bytes(b'mocked firmware')
     for versions in ((11, 22), (0, 0), (11, 23)):
       device = SimpleNamespace(get_mcu_type=lambda: target, is_internal=lambda: True, bootstub=False,
                                get_version=lambda: 'current', get_signature=lambda: b'correct',
@@ -96,7 +99,9 @@ def test_pandad_signature_binds_detected_mcu_and_rejects_wrong_packet_hashes(tmp
       class Mismatch(Exception):
         pass
       env = {'os': os, 'FW_PATH': str(tmp_path), 'McuType': mcu, 'Panda': factory,
-             'PandaProtocolMismatch': Mismatch, 'cloudlog': Mock(), 'HARDWARE': Mock()}
+             'PandaProtocolMismatch': Mismatch, 'cloudlog': Mock(), 'HARDWARE': Mock(),
+             'FirmwareChoice': FirmwareChoice, 'DEFAULT_FIRMWARE_CHOICE': FirmwareChoice(), 'firmware_path': firmware_path,
+             'PACKET_VERSIONS': (factory.HEALTH_PACKET_VERSION, factory.CAN_PACKET_VERSION)}
       exec(compile(ast.fix_missing_locations(ast.Module(body=functions, type_ignores=[])), '<current-wrapper>', 'exec'), env)
       if versions == (11, 22):
         env['flash_panda']('serial')

@@ -121,6 +121,30 @@ class TestLateReplies(unittest.TestCase):
     self.assertEqual(self.client.last_timings, (24000, 500, 24900))
     self.assertEqual(self.client.late_replies.count, 0)
 
+  def test_drain_discards_retired_reply_without_touching_live_frame(self):
+    self.hold(1)
+    self.client.seq = 1
+    self.client.hello()
+    self.send(3)
+    self.queue.reply(1, 59000)
+    self.assertEqual(self.client.drain(), 0)
+    self.assertEqual(self.client.unanswered, 1)
+    self.assertFalse(self.client.dead)
+    self.assertIsNone(self.client.last_output)
+    self.assertIsNone(self.client.last_reply_frame)
+    self.assertEqual(self.client.frames_lost, 0)
+    self.queue.reply(3, 23000)
+    self.assertEqual(self.client.drain(), 1)
+    self.assertEqual(self.client.last_reply_frame, 13)
+    self.assertEqual(self.client.last_timings, (23000, 500, 23900))
+
+  def test_drain_still_rejects_unissued_reply(self):
+    self.send(1)
+    self.queue.reply(9)
+    with self.assertRaises(LinkError):
+      self.client.drain()
+    self.assertTrue(self.client.dead)
+
   def test_malformed_reply_still_abandons_link(self):
     self.hold(7)
     self.queue.reply(7, frame=5)

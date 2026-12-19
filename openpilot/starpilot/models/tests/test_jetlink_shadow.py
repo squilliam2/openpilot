@@ -406,3 +406,89 @@ class TestDriverMonitoringRate:
     assert isinstance(jetlink_shadow.strain_check(), jetlink_shadow.DriverMonitoringRate)
     monkeypatch.setenv("JETLINK_ENGAGED_SWAP", "0")
     assert jetlink_shadow.strain_check() is None
+
+
+def test_invalid_car_control_never_allows_a_switch(joined):
+  from openpilot.starpilot.models.tests.jetlink_fixture import rule
+  op = rule()
+  op._sm.valid['carControl'] = False
+  assert op.in_control()
+  state, _, _ = joined(FakeBig(), in_control=True, agree=jetlink_shadow.PlanAgreement(op), strained=lambda: None)
+  state._ask_in_control = op.in_control
+  out = frames(state, joining.SMALL_WARMUP_FRAMES + joining.SHADOW_MIN_FRAMES + 1)
+  assert all(o['who'] == 'small' for o in out)
+
+
+def test_camera_loss_at_handover(joined):
+  state = warm(joined)
+  state.frame_drop_ratio = 1.0
+  assert frames(state, 1)[0]['who'] == 'small'
+
+
+def warm(joined, **kwargs):
+  state, _, _ = joined(FakeBig(), in_control=True, **kwargs)
+  frames(state, joining.SMALL_WARMUP_FRAMES + joining.SHADOW_MIN_FRAMES)
+  assert state._promote_why is not None
+  return state
+
+
+def test_lane_begins_on_handover_frame(joined):
+  state = warm(joined)
+  assert frames(state, 1, desire(3))[0]['who'] == 'small'
+
+
+def test_monitoring_strain_on_handover_frame(joined):
+  rate = [None]
+  state = warm(joined, strained=lambda: rate[0])
+  rate[0] = 'driver monitoring at 12 Hz'
+  assert frames(state, 1)[0]['who'] == 'small'
+
+
+def test_action_disagreement():
+  a, b = plan(), plan()
+  a['action'] = np.asarray([[0., 0.]])
+  b['action'] = np.asarray([[1., -2.]])
+  assert not jetlink_shadow.plans_agree(a, b, desire())
+
+
+def test_nan_desire():
+  invalid = desire(0)
+  invalid['desire_pulse'][1] = np.nan
+  assert not jetlink_shadow.plans_agree(plan(), plan(), invalid)
+
+
+def test_incomplete_desire():
+  assert not jetlink_shadow.plans_agree(plan(), plan(), {'desire_pulse': np.array([0., 1.])})
+
+
+@pytest.mark.parametrize("key", ["action", "desired_curvature", "planplus"])
+def test_unsupported_action_head_requires_disengagement(key):
+  extra = dict(plan(), **{key: np.zeros((1, 2))})
+  assert not jetlink_shadow.plans_agree(plan(), extra, desire())
+  assert not jetlink_shadow.plans_agree(extra, plan(), desire())
+
+
+def test_adapter_requires_valid_controls_across_handover(joined, monkeypatch):
+  from openpilot.starpilot.models.tests.jetlink_fixture import rule, AXES_IDLE
+  monkeypatch.setattr("openpilot.starpilot.aol.wire.decode_intent", lambda value: object())
+  op = rule({"selfdriveState": SimpleNamespace(enabled=True, active=True)},
+            {"aolIntentWire": b"live", "aolAxisState": AXES_IDLE})
+  state = warm(joined, agree=jetlink_shadow.PlanAgreement(op))
+  state._ask_in_control = op.in_control
+  op._sm.valid["carControl"] = False
+  assert frames(state, 1)[0]["who"] == "small"
+  assert state._promote_why is None and state._shadow_agreed == 0
+  op._sm.valid["carControl"] = True
+  assert all(out["who"] == "small" for out in frames(state, joining.SHADOW_AGREE_FRAMES))
+  assert frames(state, 1)[0]["who"] == "big"
+
+
+@pytest.mark.parametrize("n", [0, 2])
+def test_ambiguous_batch_size_does_not_agree(n):
+  batch = {"plan": np.repeat(plan()["plan"], n, axis=0)}
+  assert not jetlink_shadow.plans_agree(batch, plan(), desire())
+
+
+def test_conflicting_maneuver_input_does_not_agree():
+  ambiguous = {"desire": desire(3)["desire_pulse"], **desire(0)}
+  assert not jetlink_shadow.plans_agree(plan(), plan(), ambiguous)

@@ -404,7 +404,7 @@ class JoiningModelState:
       self._log.warning("jetlink: modeld dropped %.2f %% of camera frames behind the large model, "
                         "the small model drives from this one", self._frame_drop_ratio * 100)
       self._demote(BEHIND)
-    self._maybe_swap()
+    self._maybe_swap(inputs)
     if self._shadow is not None:
       return self._run_shadow(bufs, transforms, inputs, after_enqueue)
     if self._active is self._small:
@@ -588,17 +588,32 @@ class JoiningModelState:
       self._log.warning("jetlink: large model %s, the small model drives from the next", big.behind)
     return result
 
-  def _maybe_swap(self) -> None:
+  def _maybe_swap(self, inputs) -> None:
     """Build the large model state from a join that has landed and swap it in,
     on this thread, which is where everything tinygrad touches must happen.
     Its first frame resets the host's history. A build that fails is backed
     off like a demote, or one that fails the same way every time is a connect
     and a build per second for the drive."""
     if self._shadow is not None:
-      if self._promote_why is not None or not self._in_control:
-        # earned on the last frame, or a window: the warm model swaps in now,
-        # the way a ready one would
-        self._promote(self._promote_why or "nothing is in control")
+      if not self._in_control:
+        self._promote("nothing is in control")
+      elif self._promote_why is not None:
+        # The agreement belongs to the previous frame. A dropped frame,
+        # monitoring slowdown or new maneuver can invalidate it right now.
+        if self._strain():
+          self._end_shadow(STRAINED)
+          return
+        ready = getattr(self._agree, "ready", None)
+        try:
+          allowed = ready is None or ready(inputs)
+        except Exception:
+          self._log.exception("jetlink: could not recheck the handover")
+          allowed = False
+        if allowed:
+          self._promote(self._promote_why)
+          return
+        self._promote_why = None
+        self._shadow_agreed = 0
       return
     if self._joined is None or self._small_frames < SMALL_WARMUP_FRAMES:
       return

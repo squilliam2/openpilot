@@ -2,8 +2,8 @@
 
 A link that comes back mid-drive (a lost link, a laptop that slept) used to wait for a full disengagement. With this
 test the large model warms up beside the small one, which keeps driving and publishing, and takes over only after
-its history is warm and the two plans have agreed for a run of frames: the car is already on the plan it switches
-to, so the switch is not felt. Both models' outputs are modeld's parsed dicts.
+its history is warm and two comparable plans agreed for a run of frames. Direct-action models must wait for a
+disengagement. Both models' outputs are modeld's parsed dictionaries.
 
 JETLINK_ENGAGED_SWAP=0 in modeld's environment keeps the upstream rule: switch only at a disengagement.
 
@@ -35,8 +35,6 @@ MAX_LATERAL_ACCEL = 0.25
 MAX_ACCEL = 0.35
 # below this the yaw rate says little about the path, and the plan's speed sets the scale
 MIN_SPEED = 1.0
-# desires a switch must not land in: turns, lane changes and the keep-left/right that close one
-ACTIVE_DESIRES = slice(1, 7)
 
 
 def enabled() -> bool:
@@ -48,17 +46,11 @@ def _plan(outputs) -> np.ndarray | None:
   if plan is None:
     return None
   plan = np.asarray(plan)
-  if plan.ndim == 3:
+  if plan.dtype.kind not in 'iuf':
+    return None
+  if plan.ndim == 3 and plan.shape[0] == 1:
     plan = plan[0]
   return plan if plan.shape == (len(T_IDXS), ModelConstants.PLAN_WIDTH) else None
-
-
-def _desire_active(inputs) -> bool:
-  for name, value in (inputs or {}).items():
-    if name.startswith("desire"):
-      desire = np.asarray(value).reshape(-1)
-      return desire.size >= ACTIVE_DESIRES.stop and bool((desire[ACTIVE_DESIRES] > 0.5).any())
-  return False
 
 
 def difference(small, big) -> dict[str, float] | None:
@@ -76,13 +68,49 @@ def difference(small, big) -> dict[str, float] | None:
   }
 
 
-def plans_agree(small, big, inputs=None) -> bool:
-  """Do the small and the large model plan the same path and speed closely enough to switch between them now?"""
-  if _desire_active(inputs):
-    return False
-  gap = difference(small, big)
-  return gap is not None and (gap["offset_m"] < MAX_OFFSET_M and gap["lateral_accel"] < MAX_LATERAL_ACCEL and
-                              gap["accel"] < MAX_ACCEL)
+class PlanAgreement:
+  """Require valid control evidence and a quiet maneuver input even on the frame that takes over."""
+
+  def __init__(self, adapter=None):
+    self.adapter = adapter
+
+  def ready(self, inputs):
+    if not isinstance(inputs, dict) or "desire_pulse" not in inputs:
+      return False
+    if any(isinstance(key, str) and key.startswith("desire") and key != "desire_pulse" for key in inputs):
+      return False
+    desire = np.asarray(inputs["desire_pulse"])
+    if (desire.shape != (ModelConstants.DESIRE_LEN,) or desire.dtype.kind not in 'biuf' or
+        not np.isfinite(desire).all() or desire[0] not in (0, 1) or np.any(desire[1:] != 0)):
+      return False
+    if self.adapter is not None:
+      # Stock.in_control returns True on read failure, the same value it
+      # returns when engaged. Only fresh observations support a handover.
+      op = self.adapter
+      if op._in_control_error is not None or op._sm is None or op._aol is None:
+        return False
+      for reader in (op._sm, op._aol):
+        if not reader.all_alive() or not reader.all_valid():
+          return False
+      from openpilot.starpilot.aol.wire import decode_intent
+      if decode_intent(op._aol["aolIntentWire"]) is None:
+        return False
+    return True
+
+  def __call__(self, small, big, inputs=None) -> bool:
+    if not self.ready(inputs):
+      return False
+    # Catalog generations can use different action units or replace the
+    # plan. Plan agreement cannot establish actual command agreement here.
+    for outputs in (small, big):
+      if not isinstance(outputs, dict) or any(key in outputs for key in ("action", "desired_curvature", "planplus")):
+        return False
+    gap = difference(small, big)
+    return gap is not None and (gap["offset_m"] < MAX_OFFSET_M and gap["lateral_accel"] < MAX_LATERAL_ACCEL and
+                                gap["accel"] < MAX_ACCEL)
+
+
+plans_agree = PlanAgreement()
 
 
 # the driver monitoring model: its service, its rate (driverStateV2, 20 Hz), and the rate below which a warm-up stops

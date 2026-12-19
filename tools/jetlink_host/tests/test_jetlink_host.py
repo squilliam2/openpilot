@@ -645,7 +645,8 @@ foreach ($name in 'New-ScheduledTaskAction', 'New-ScheduledTaskTrigger', 'New-Sc
 # Test-Admin asks Windows; here it says yes
 $copy = Join-Path $Data 'install.ps1'
 Set-Content -Path $copy -Value ((Get-Content -Raw $Script) -replace 'function Test-Admin \{', "function Test-Admin {`n  return `$true")
-try { & $copy -Install } catch { "install threw: $($_.Exception.Message)" }
+# Keep Write-Host status lines in the log section, separate from the call trace.
+try { & $copy -Install 6>$null } catch { "install threw: $($_.Exception.Message)" }
 $global:calls
 '== log'
 Get-Content (Join-Path $Data 'StarPilot/jetlink-keepawake.log')
@@ -669,7 +670,9 @@ def test_keepawake_ps1_survives_usbipd_stderr_and_errors(tmp_path):
   assert log.count('usbipd list failed (exit 1): usbipd: error: the usbipd service is not running') == 1
   # the watcher kept going past usbipd throwing and Enter-Hold throwing
   assert 'watch ended: end of test after 4 rounds' in sections['watch']
-  assert 'attaches 2' in sections['watch']
+  # The first list fails. All three later rounds attach before Enter-Hold,
+  # including the one where saving the power settings fails.
+  assert 'attaches 3' in sections['watch']
   assert 'error, trying again: a file Windows holds' in log
   # usbipd before 4.2 has no policy command: it binds by port and installs the task
   install = sections['install on usbipd 4.1']

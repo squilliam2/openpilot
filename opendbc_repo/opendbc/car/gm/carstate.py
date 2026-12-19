@@ -82,6 +82,7 @@ class CarState(CarStateBase):
     self.bolt_pedal_gear_ts_nanos = 0
     self.bolt_acc_dashboard_paddle = (0, False)
     self.bolt_pedal_main_ts_nanos = 0
+    self.volt_ascm_pedal_reversed = False
     self.pedal_sensor_counter = None
     self.pedal_packer = CANPacker(DBC[CP.carFingerprint][Bus.pt]) if CP.flags & GMFlags.PEDAL_LONG.value else None
     self.stock_acc_status_ts_nanos = 0
@@ -333,6 +334,8 @@ class CarState(CarStateBase):
     if not hybrid and is_volt_longitudinal(self.CP):
       # Observe only actual resume/driver sources, using the finalized brake owner.
       alternate = alternate_gateway_brake or (
+        self.camera_pedal_profile is not None and self.camera_pedal_profile.topology == "ascm" and
+        self.camera_pedal_profile.brake_source == BrakeSource.F1) or (
         volt_camera_removed and bool(self.CP.flags & GMFlags.NO_ACCELERATOR_POS_MSG))
       c9 = self.CP.networkLocation == NetworkLocation.fwdCamera and not (
         control_word & (GMSafetyFlags.ASCM_INTERCEPT | GMSafetyFlags.SDGM) and
@@ -537,6 +540,11 @@ class CarState(CarStateBase):
         state_ok = state == 0 or (state == 8 and bolt_pedal_profile and not removed_pedal and
                                   self.CP.carFingerprint == CAR.CHEVROLET_BOLT_CC_2022_2023)
         self.pedal_sensor_healthy = bool(counter_changed and state_ok and tracks_valid and checksum_valid)
+        # ASCM resume commands drive the higher-voltage track first. Never try
+        # to learn or swap outputs from a reversed sensor pair during a drive.
+        if (self.pedal_sensor_healthy and self.CP.carFingerprint == CAR.CHEVROLET_VOLT_ASCM and
+            self.camera_pedal_profile is not None and self.camera_pedal_profile.longitudinal and first < second):
+          self.volt_ascm_pedal_reversed = True
       elif sensor_ts < self.pedal_sensor_ts_nanos:
         self.pedal_sensor_healthy = False
         self.pedal_sensor_ts_nanos = 0

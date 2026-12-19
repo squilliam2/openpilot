@@ -181,7 +181,7 @@ class Encouragement:
     self.hesitation_accel: float | None = None
     self.coast_seconds = 0.
     self.stock: Encouragement | None = None
-    self._steady_extra: tuple[int, float, float, float, float] | None = None
+    self._steady_extra: tuple[int, float, float, float, float, bool] | None = None
     # how fast the help may grow this frame (m/s^3), Boost Strength included: the boost's own build rate
     self.build_rate = 0.
 
@@ -202,7 +202,7 @@ class Encouragement:
       sent = accel if steady_road else stock_accel
       # What was sent, against what the steady road would have asked: a steady frame after a curve, a turn or a
       # capped frame then climbs from what the car was given instead of taking the whole stored help at once.
-      self._steady_extra = ((inputs['now_ns'], inputs['target_speed'], effective_target, accel, sent)
+      self._steady_extra = ((inputs['now_ns'], inputs['target_speed'], effective_target, accel, sent, False)
                             if math.isfinite(accel) and math.isfinite(sent) else None)
       return sent
     return self._limit_steady_extra(accel, inputs['model_accel'], inputs['target_speed'], effective_target,
@@ -225,16 +225,19 @@ class Encouragement:
     # Watch the target used by the taper as well as manual set-speed taps.
     limited = request
     if request > 0. and previous is not None:
-      stamp, old_target, old_effective, old_raw, old_limited = previous
+      stamp, old_target, old_effective, old_raw, old_limited, was_bound = previous
       rising = target > old_target + TARGET_DEADBAND or effective_target > old_effective + TARGET_DEADBAND
-      if 0 < now_ns - stamp <= MAX_SOURCE_AGE_NS and (old_limited < old_raw or rising):
+      # A binding MPC or cruise ceiling clips the request before this limiter sees it.
+      # Even at a fixed target, its release can expose the entire stored boost in one frame.
+      released = was_bound and request > old_limited + step
+      if 0 < now_ns - stamp <= MAX_SOURCE_AGE_NS and (old_limited < old_raw or rising or released):
         # A falling, binding MPC or cruise ceiling takes priority. Ordinary
         # taper as speed catches up must not freeze the ramp indefinitely.
         withdrawing = (target < old_target - TARGET_DEADBAND or effective_target < old_effective - TARGET_DEADBAND or
                        (request >= ceiling and request < old_raw))
         limited = min(request, max(base, old_limited + (0. if withdrawing else step)))
 
-    self._steady_extra = (now_ns, target, effective_target, request, limited)
+    self._steady_extra = (now_ns, target, effective_target, request, limited, request >= ceiling)
     return limited
 
   def _update(self, sm, cp, tune, *, now_ns, drive_id, dt, target_speed, model_accel, mpc_accel, cruise_accel,

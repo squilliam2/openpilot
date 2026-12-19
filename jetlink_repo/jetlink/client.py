@@ -129,6 +129,7 @@ class JetlinkClient:
     # frames sent and not yet answered, oldest first. More than one after a
     # reply a frame gave up on (infer_end with hold)
     self._in_flight: deque[Sent] = deque()
+    self._retired_seqs: set[int] = set()
     self.last_reply_frame: int | None = None
     self.late_replies = LateReplies()
     self._held_seqs: set[int] = set()  # subset of _in_flight, removed on reply or loss
@@ -283,6 +284,9 @@ class JetlinkClient:
       client['link'] = link
     # a new session: frames of the old one still unanswered will not be, and
     # its last output is nothing the new model may publish
+    # A held response can cross HELLO on a reused stream. Keep only the
+    # preceding session's pending sequence numbers, never its outputs.
+    self._retired_seqs = {f.seq for f in self._in_flight}
     self._in_flight.clear()
     self._held_seqs.clear()
     # A lag fallback may reuse this client. Nothing received from the
@@ -605,6 +609,11 @@ class JetlinkClient:
         self.dead = True
         raise
       if msg.msg_type == P.Msg.INFER_RESP:
+        # As in _expect, a retired reply must not consume current frames.
+        # Keep strict handling for unknown replies and for live sequences.
+        if msg.seq in self._retired_seqs and not any(f.seq == msg.seq for f in self._in_flight):
+          self._retired_seqs.discard(msg.seq)
+          continue
         self._take_reply(msg)
         answered += 1
       else:

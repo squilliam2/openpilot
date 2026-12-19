@@ -296,6 +296,9 @@ def test_classic_rolling_low_bits_do_not_release_the_advisory(mode, word, status
 def test_classic_rest_request_is_never_accepted_or_forwarded(mode, word, level):
   # Route 00000032: camera 0x881 -> 0x891 for 20 s. The host may not send the request and, while an exact live
   # replacement exists, the camera's own frame carrying it is not forwarded at any attention level.
+  # The marked classic LONG profile has zero transmit authority in release.
+  # Detect the library capability independently of the packet under test.
+  debug = libsafety_py.libsafety.set_safety_hooks(structs.CarParams.SafetyModel.allOutput, 0) == 0
   safety, _ = setup(False, word)
   safety.set_alternative_experience(32 if word & 0x800 else 0)
   assert safety.set_safety_hooks(mode, word) == 0
@@ -309,6 +312,11 @@ def test_classic_rest_request_is_never_accepted_or_forwarded(mode, word, level):
   _, output, _ = owner.command(BASE)[0]
   assert not output[5] & 0x10
   assert not safety.safety_tx_hook(packet(0x53E, bytes([*output[:5], output[5] | 0x10]), 0))
+  if word == 0xC06 and not debug:
+    assert not safety.safety_tx_hook(packet(0x53E, output, 0))
+    safety.set_timer(1_010_000)
+    assert safety.safety_fwd_packet_hook(packet(0x53E, camera, 2)) == 0
+    return
   assert safety.safety_tx_hook(packet(0x53E, output, 0))
   safety.set_timer(1_010_000)
   assert safety.safety_fwd_packet_hook(packet(0x53E, camera, 2)) == -1
