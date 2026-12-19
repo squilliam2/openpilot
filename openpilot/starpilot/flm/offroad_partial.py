@@ -166,7 +166,7 @@ def walk_partial_route(root, route, *, permitted, consume, on_progress=None, on_
 def analyze_partial(root, route_id, previous, *, permitted, on_progress=None, selected_segment=None, on_segment=None):
   from functools import partial
 
-  from openpilot.starpilot.flm.offroad_processor import collect_route_inputs, _assess_inputs
+  from openpilot.starpilot.flm.offroad_processor import collect_route_inputs, assess_recording
 
   route = partial_inventory(root, route_id, permitted=permitted, selected_segment=selected_segment)
   before = source_revisions(root, route) if selected_segment is not None else None
@@ -174,7 +174,7 @@ def analyze_partial(root, route_id, previous, *, permitted, on_progress=None, se
                                 isolate_segments=True, on_progress=on_progress)
   _reading_progress(on_progress, 'checking', inputs.counts['original_segments_reviewed'], len(inputs.receipt.segments))
   inputs.counts.update(evidence_drives=0, evidence_windows=0)
-  assessment = _assess_inputs(route, inputs, previous, permitted=permitted)
+  assessment = assess_recording(route, inputs, previous, permitted=permitted)
   if before is not None and (source_revisions(root, route) != before or not permitted()):
     raise RouteInputCancelled('Selected segment changed before review completed')
   return assessment

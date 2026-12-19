@@ -98,12 +98,15 @@ class CompletedAssessment:
   # The live learner state is evidence for comparing trials, never part of a saved tune's identity.
   steering_calibration: dict | None = None
   wheel_review: tuple = ()
+  # Original mixed measurements can still veto a trial. They never support it.
+  full_calibration_drive: "CompletedAssessment | None" = field(default=None, repr=False, compare=False)
 
   def report(self):
     return {
       'version': 1,
       'route': asdict(self.receipt),
       **({'steering_calibration': self.steering_calibration} if self.steering_calibration else {}),
+      **({'all_steering_calibration': self.full_calibration_drive.steering_calibration} if self.full_calibration_drive else {}),
       **({'wheel_review': list(self.wheel_review)} if self.wheel_review else {}),
       'groups': list(self.groups),
       'counts': dict(self.counts),
@@ -462,6 +465,9 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
         metadata['sonata_live_torque'] = True
     return metadata
 
+  from openpilot.starpilot.flm.sonata_calibration import PhaseCoverage, delay_at
+
+  coverage = PhaseCoverage()
   shared_views = 0
 
   def consume(segment, events):
@@ -492,15 +498,16 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
     controls = []
     applied_count = 0
     timeline = []
+    phase_rows = []
     point_count = 0
-    delay = None
+    previous_delay = delay = None
     active = False
     for index, event in enumerate(events):
       if index % 128 == 0 and not permitted():
         raise ValueError('Parked analysis cancelled')
       kind = event.which()
       if kind == 'lateralDelay':
-        delay = (int(event.logMonoTime), str(event.lateralDelay.status)) if event.valid else None
+        previous_delay, delay = delay, (int(event.logMonoTime), str(event.lateralDelay.status)) if event.valid else None
       if kind == 'carControl':
         active = bool(event.valid and event.carControl.latActive)
         counts['recorded_lateral_request_rows'] += 1
@@ -519,17 +526,21 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
         companions[kind] = event
       elif kind == 'starpilotLateralState':
         timeline.append((int(event.logMonoTime), None))
+        phase = None
         if event.valid and event.starpilotLateralState.learningEvidence.version == 1:
           try:
             control = read_control(event)
             state['context'] = (control.controller_mode, control.controller_revision, control.baseline_revision)
             if active and control.controller_mode == 'sonata':
               torque = event.starpilotLateralState.torqueTuning
-              if torque.version and delay is not None and 0 <= int(event.logMonoTime) - delay[0] <= 500_000_000:
+              known_delay = delay_at(int(event.logMonoTime), delay, previous_delay if sonata else None)
+              if torque.version and known_delay is not None:
                 # Keep the count bounded to four states. A mixed drive cannot establish a calibration baseline.
-                phase = ('learned' if torque.learned else 'initial') + ('_estimated' if delay[1] == 'estimated' else '_initial')
+                phase = ('learned' if torque.learned else 'initial') + ('_estimated' if known_delay[1] == 'estimated' else '_initial')
                 phases = state.setdefault('steering_calibration', {})
                 phases[phase] = phases.get(phase, 0) + 1
+                if known_delay[1] not in ('unestimated', 'estimated'):
+                  phase = None  # An invalid delay cannot establish a handover.
             controls.append(control)
             timeline[-1] = (int(event.logMonoTime), control)
             counts['original_control_metadata_rows'] += 1
@@ -537,6 +548,7 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
             counts['invalid_control_metadata'] += 1
         else:
           counts['omitted_control_metadata'] += 1
+        phase_rows.append((int(event.logMonoTime), phase))
       elif kind == 'drivingModelData':
         plans.append((int(event.logMonoTime), bool(event.drivingModelData.big) if event.valid else None))
       elif kind == 'logMessage':
@@ -598,6 +610,9 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
       raise ValueError('Original controller metadata order changed')
     if any(b[0] <= a[0] for a, b in zip(timeline, timeline[1:], strict=False)):
       raise ValueError('Original controller envelope order changed')
+    if sonata:
+      coverage.observe_segment(segment, phase_rows)
+      state['sonata_phase_coverage'] = coverage
     times = tuple(header for header, _ in timeline)
     plans.sort(key=lambda plan: plan[0])
     plans = [t for t, _ in plans], [big for _, big in plans]
@@ -771,7 +786,7 @@ def analyze_latest(params, root, previous, *, permitted, selected_route=None, ev
   if on_progress is not None:
     from openpilot.starpilot.flm.offroad_route import _reading_progress
     _reading_progress(on_progress, 'checking', len(collected.receipt.segments), len(collected.receipt.segments))
-  single = _assess_inputs(route, collected, previous, permitted=permitted)
+  single = assess_recording(route, collected, previous, permitted=permitted)
   if evidence_bank is None:
     return single
   if not callable(history_identity):
@@ -781,6 +796,16 @@ def analyze_latest(params, root, previous, *, permitted, selected_route=None, ev
   identity = history_identity(collected.state['cp'])
   if identity is None:
     return single  # Review this recording without pooling unidentified physical cars.
+  from openpilot.starpilot.flm.sonata_calibration import HYBRID
+  from openpilot.starpilot.flm.offroad_findings import calibration_phase
+
+  if str(getattr(single.cp, 'carFingerprint', '')) == HYBRID:
+    # Old history does not bind calibration. Split drives keep only their
+    # own exact native windows. Independent, same-phase drive votes remain.
+    phase = calibration_phase(single.steering_calibration)
+    if phase is None or single.full_calibration_drive is not None:
+      return single
+    identity = hashlib.sha256(repr(('sonata_calibration_v1', identity, phase)).encode()).hexdigest()
   skips = []
   try:
     history = evidence_bank.retain(collected, route, identity, permitted=permitted)
@@ -804,6 +829,28 @@ def analyze_latest(params, root, previous, *, permitted, selected_route=None, ev
       skips.append(('Stored steering history', str(error)[:160]))
   result = _assess_inputs(route, pooled, previous, permitted=permitted, sources=sources, route_order=order)
   return replace(result, single_drive=single, recorded_tracking=single.recorded_tracking, route_skips=tuple(skips))
+
+
+def assess_recording(route, collected, previous, *, permitted):
+  from openpilot.starpilot.flm.sonata_calibration import separate_calibration
+
+  settled = separate_calibration(collected)
+  if settled is None:
+    return _assess_inputs(route, collected, previous, permitted=permitted)
+  if not permitted():
+    raise RouteInputCancelled('Parked authority lost before calibration assessment')
+  prior = previous(collected.state['cp']) if callable(previous) else previous
+  whole = _assess_inputs(route, collected, prior, permitted=permitted)
+  selected = _assess_inputs(route, settled, prior, permitted=permitted)
+  # Never label a short tail as a new baseline. Existing independent
+  # training and validation requirements must hold within this phase.
+  if not any(group['original_metadata'].get('controller_mode') == 'sonata'
+             and group['original_metadata'].get('domain') == 'lateral_acceleration'
+             and all(3 <= len(roles.get(role, {}).get('windows', ())) <= 12
+                     for roles in (c, c.get('qualification_roles', c)) for role in ('training', 'heldout'))
+             for group in selected.groups for c in group['cohorts']):
+    return whole
+  return replace(selected, full_calibration_drive=whole)
 
 
 def _assess_inputs(route, collected, previous, *, permitted, sources=None, route_order=None):

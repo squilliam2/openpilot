@@ -184,6 +184,15 @@ straightReview.current.details['Conflicting straight settings'] = 3
 assert.equal(offroadView(straightReview).centerConflicts, 3)
 straightReview.current.details['Conflicting straight settings'] = -1
 assert.equal(offroadView(straightReview).centerConflicts, undefined)
+assert.equal(offroadView(straightReview).calibrationChecks, undefined)
+straightReview.current.details['Steering checks after calibration'] = [18, 166, 18]
+assert(validTrainingResults(straightReview))
+assert.deepEqual(offroadView(straightReview).calibrationChecks, { segment: 18, tracking: 166, wheel: 18 })
+for (const bad of [[2, 3], [0, 0, 1], [0, 1, -1], [0, 1.5, 3], ['1', 2, 3]]) {
+  straightReview.current.details['Steering checks after calibration'] = bad
+  assert.equal(offroadView(straightReview).calibrationChecks, undefined)
+}
+delete straightReview.current.details['Steering checks after calibration']
 assert.equal(offroadView(straightReview).motionChecks, undefined)
 straightReview.current.details['Straight motion checks'] = [2, 3, 4]
 assert(validTrainingResults(straightReview))

@@ -11,7 +11,7 @@ from openpilot.starpilot.flm.offroad_route import RouteReceipt
 
 
 def collect(calibration_by_segment, samples=(600, 600), *, service='liveCalibration', valid=True, live_baseline=None, missing=None, plans=None,
-            receipts=None):
+            receipts=None, phases=None):
   route = {'routeId': 'calibration-fixture'}
   receipt = RouteReceipt(route['routeId'], 'd' * 64, (), 'a' * 64, 1, 2, 3, ())
   cp = structs.CarParams.new_message(carFingerprint='HYUNDAI_SONATA_HYBRID' if live_baseline else '').as_reader()
@@ -28,7 +28,7 @@ def collect(calibration_by_segment, samples=(600, 600), *, service='liveCalibrat
       manual=False, override=False, fault=False, saturated=False, limited=False, native_required=False,
     )
 
-  def tracking_events(stamp):
+  def tracking_events(stamp, segment, i):
     def row(**payload):
       return log.Event.new_message(valid=True, logMonoTime=stamp, **payload).as_reader()
 
@@ -37,8 +37,17 @@ def collect(calibration_by_segment, samples=(600, 600), *, service='liveCalibrat
     if missing != 'carControl':
       yield row(carControl={'enabled': True, 'latActive': True, 'actuators': {'torque': .1, 'curvature': .1 / 25**2}})
     yield row(carOutput={'actuatorsOutput': {'torque': .1}})
-    yield row(starpilotLateralState={'learningEvidence': {'version': 1}})
+    state = {'learningEvidence': {'version': 1}}
+    if phases:
+      torque, delay = phases[segment].split('_')
+      if i % 25 == 0:
+        yield row(lateralDelay={'status': 'estimated' if delay == 'estimated' else 'unestimated'})
+      state['torqueTuning'] = {'version': 1, 'learned': torque == 'learned'}
+    yield row(starpilotLateralState=state)
     torque = {'active': True, 'desiredLateralAccel': .1, 'actualLateralAccel': .09}
+    if phases:
+      import math
+      torque.update(desiredLateralAccel=.12 * math.sin(i * .04), actualLateralAccel=.10 * math.sin((i - 12) * .04))
     yield row(controlsState={'lateralControlState': {'torqueState': torque}})
 
   def walk(root, selected, *, permitted, consume):
@@ -54,7 +63,7 @@ def collect(calibration_by_segment, samples=(600, 600), *, service='liveCalibrat
           row = event(service, stamp, SimpleNamespace(calStatus=status))
           row.valid = valid
           events.append(row)
-        events.extend(tracking_events(stamp))
+        events.extend(tracking_events(stamp, segment, i))
         if plans is not None and i % 5 == 0 and plans(stamp) is not None:  # modeld's 20 Hz drivingModelData
           events.append(log.Event.new_message(valid=True, logMonoTime=stamp, drivingModelData={'big': plans(stamp)}).as_reader())
         if receipts is not None and i % 500 == 0 and receipts(stamp) is not None:  # modeld's load receipt, every 5 s

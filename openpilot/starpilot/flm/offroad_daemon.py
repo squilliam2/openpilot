@@ -301,6 +301,11 @@ class StatusReport:
         )
       except (TypeError, ValueError, OverflowError):
         pass
+    if ('completed_route' in value and 'calibration_handover_segment' in counts and count('calibration_tracking_windows')
+        and len(details) < 64):
+      details['Steering checks after calibration'] = [
+        count('calibration_handover_segment'), count('calibration_tracking_windows'), count('calibration_wheel_checks'),
+      ]
     current = {
       'enabled': value.get('enabled'),
       'status': value['status'],

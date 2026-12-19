@@ -432,6 +432,11 @@ export const FlmPage = {
         <section class="gx-card gx-tuner__drive gx-card--featured" :data-tone="review.tone" aria-label="Drive review">
           <div class="gx-tuner__drive-mark" aria-hidden="true"><i class="bi" :class="review.tone === 'saved' ? 'bi-check2-circle' : review.count ? 'bi-lightbulb' : 'bi-speedometer2'"></i></div>
           <div class="gx-tuner__drive-copy"><p class="gx-tuner__eyebrow">COMPLETED DRIVE REVIEW</p><h3>{{ review.title }}</h3><p>{{ review.description }}</p><p class="gx-tuner__summary"><template v-if="current?.status === 'unavailable'">Latest review incomplete · </template><template v-else><template v-if="offroad?.evidenceDrives > 1">{{ offroad.evidenceDrives }} drives in your steering history · </template>{{ review.count }} {{ review.count === 1 ? 'finding' : 'findings' }} · </template><template v-if="offroad">{{ savedSummary }}</template><template v-else-if="trackingValues">{{ amount(acceptedCount) }} accepted · saving not confirmed</template><template v-else>Saved tune not reported</template></p><p v-if="offroad?.earlierDrive" class="gx-tuner__caption" data-role="retained-drive-findings">These suggestions come from an earlier drive. Newer driving is reviewed separately.</p><p v-if="offroad?.centerChecks" class="gx-tuner__caption">Near-straight stretches checked {{ offroad.centerChecks[0] }} · Slow wander flags {{ offroad.centerChecks[1] }} · Center chatter flags {{ offroad.centerChecks[2] }}. Checks may overlap.</p>
+            <p v-if="offroad?.calibrationChecks" class="gx-tuner__caption" data-role="calibration-checks">
+              Steering calibration changed in segment {{ offroad.calibrationChecks.segment }}.
+              Auto Tune kept {{ offroad.calibrationChecks.tracking }} tracking windows and {{ offroad.calibrationChecks.wheel }} wheel checks from later segments.
+              The chatter totals cover the full review.
+            </p>
             <p v-if="offroad?.chatterNote" class="gx-tuner__caption" data-role="center-chatter-note">{{ offroad.chatterNote }}</p>
             <details v-if="offroad?.wheelChatter" class="gx-tuner__disclosure gx-disclosure" data-role="wheel-chatter">
               <summary>Center chatter · {{ offroad.wheelChatter.flags }} of {{ offroad.wheelChatter.checks }} eight-second checks</summary>

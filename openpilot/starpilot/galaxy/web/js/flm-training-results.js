@@ -510,7 +510,10 @@ export function offroadView(report) {
   const centerChecks = details['Straight steering checks']
   const motionChecks = details['Straight motion checks']
   const chatter = wheelChatter(details)
+  const settled = details['Steering checks after calibration']
   return { route: details['Completed drive analyzed'], samples: details['Recorded steering observations'], overall,
+    ...(Array.isArray(settled) && settled.length === 3 && settled.every(stamp) && settled[1] > 0 ?
+      { calibrationChecks: { segment: settled[0], tracking: settled[1], wheel: settled[2] } } : {}),
     ...(chatter ? { wheelChatter: chatter } : {}),
     ...(Array.isArray(centerChecks) && centerChecks.length === 3 && centerChecks.every(stamp) ? {
       centerChecks,

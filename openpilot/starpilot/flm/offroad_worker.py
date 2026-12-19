@@ -352,6 +352,14 @@ def assess_next_drive(trial, assessment, scope, *, trial_started=True, recorded_
       'outcome': 'pending', 'reason': 'recording_repeats_previous_trial_evidence',
       'counts_as_new_drive': False, 'observed_only': True, 'causal_road_benefit_proven': False, 'comparisons': [],
     }
+  whole = getattr(assessment, 'full_calibration_drive', None)
+  if whole is not None:
+    # Narrowing to one phase must never erase a rollback that the original
+    # mixed drive would have triggered. A whole-drive check cannot grant credit.
+    original = assess_next_drive(trial, whole, scope, trial_started=trial_started, recorded_backlog=recorded_backlog,
+                                 previous_segments=previous_segments)
+    if original['outcome'] == 'rolled_back':
+      return original
   before = trial['original_metadata']
   # A learner restart, or the first handover to the fitted parameters, can change tracking by itself.
   # Do not infer a stable starting state from missing data, including older receipts.
@@ -543,9 +551,17 @@ def wander_ledger(cache, row):
 
 
 def _motion_conflicts(report, current):
-  return {name for proof in report.get('observed_profile_reports', ())
-          if not proof.get('unknown_recorded_tune') and proof.get('source_baseline') == current
-          for name in proof.get('center_motion_conflicts', ()) if name in NAMES and wander_speeds(name) is not None}
+  conflicts = {name for proof in report.get('observed_profile_reports', ())
+               if not proof.get('unknown_recorded_tune') and proof.get('source_baseline') == current
+               for name in proof.get('center_motion_conflicts', ()) if name in NAMES and wander_speeds(name) is not None}
+  return conflicts | set(report.get('whole_drive_conflicts', ()))
+
+
+def _weak_speeds(proofs, current):
+  for proof in proofs:
+    if not proof.get('unknown_recorded_tune') and proof.get('source_baseline') == current:
+      events = Counter(proof.get('center_wander_speeds', ())) - Counter(proof.get('center_motion_speeds', ()))
+      yield from events
 
 
 def straight_trial_controls(report, current, recommendations, voted):
@@ -563,13 +579,9 @@ def straight_trial_controls(report, current, recommendations, voted):
     # classifier withheld a mixed vote, a separate chatter profile must not
     # quietly soften that same band. Keep the finding available for review.
     if 'center_chatter' in voted.get(name, ()) and item['target'] is not None and item['target'] > current[name]:
-      for proof in report.get('observed_profile_reports', ()):
-        if proof.get('unknown_recorded_tune') or proof.get('source_baseline') != current:
-          continue
-        events = Counter(proof.get('center_wander_speeds', ())) - Counter(proof.get('center_motion_speeds', ()))
-        if any(zone[0] <= speed < zone[1] for speed in events):
-          conflicts.add(name)
-          break
+      events = _weak_speeds(report.get('observed_profile_reports', ()), current)
+      if any(zone[0] <= speed < zone[1] for speed in (*events, *report.get('whole_drive_weak_speeds', ()))):
+        conflicts.add(name)
   return reserved, conflicts
 
 
@@ -1471,6 +1483,14 @@ class OffroadWorker:
       report['observed_profile_reports'] = observed_profile_reports(
         own, self.root, current, scope, self.params, selector=observations, raw_observed=raw_observed, permitted=self.permitted,
       )
+      if (whole := own.full_calibration_drive) is not None:
+        # Recheck the original independent run selection. An opposite vote
+        # before the handover may veto a setting but cannot count in its favor.
+        whole_selector = StableRouteSelector(whole, self.root, current, scope, permitted=self.permitted)
+        proofs = observed_profile_reports(whole, self.root, current, scope, self.params, selector=whole_selector,
+                                          raw_observed=(), permitted=self.permitted)
+        report['whole_drive_conflicts'] = sorted(_motion_conflicts({'observed_profile_reports': proofs}, current))
+        report['whole_drive_weak_speeds'] = sorted(_weak_speeds(proofs, current))
       centers = [p for p in report['observed_profile_reports'] if p.get('center_runs')]
       if centers:
         counts = {'center_runs': sum(len(p['center_runs']) for p in centers),
@@ -1885,7 +1905,9 @@ class OffroadWorker:
             independent = None
             stable = proposal.get('policy') == 'original_stable_recommended_bounded_route_v1'
             provider = self.stable_prior_provider if stable else self.prior_provider
-            if provider is not None and not truncated_tail and not wander_vote:
+            # The prior provider does not carry per-window learner state.
+            # Preserve separate original roles wholly inside the selected phase.
+            if provider is not None and not truncated_tail and not wander_vote and assessment.full_calibration_drive is None:
               independent = provider(assessment, group, cohort, self.root, permitted=self.permitted)
             if independent is not None and row is not None and independent.receipt.source_sha256 in row['route_sha256s']:
               independent = None
