@@ -9,12 +9,14 @@ model loads before the first modelV2; this one joins onto a modelV2 the small
 model already publishes, and can leave and come back. Each fork's selfdrived
 calls SwapEvents.update once a tick and maps the flags onto its own events.
 
-It swaps in only while nothing is in control, so the driver is told once when
-it is ready (offer) and re-engages to use it. For a second after a swap nothing
-engages (no_entry) while the big model builds its history and proves it keeps
-up (the joining model hands back on a held frame in that second), and the chime
-at the end of it says the driver can. When it leaves, the small model drives on
-and the driver is told (link_lost); nothing disengages.
+It swaps in at once while nothing is in control, and while engaged only after a
+warm-up beside the small model whose plans agree (joining.py), so the driver is
+told once when it is ready (offer); a re-engage uses it at once. For a second
+after a swap nothing engages (no_entry) while the big model builds its history
+and proves it keeps up (the joining model hands back on a held frame in that
+second), and the chime at the end of it says the driver can. When it leaves,
+the small model drives on and the driver is told (link_lost); nothing
+disengages.
 
 The fork's own chime on a rising modelV2.big, a native big model's, must not
 fire for a joined one, or it says engage now at the start of the no-entry
@@ -41,7 +43,7 @@ SWITCHING_S = 1.
 
 
 class Flags(NamedTuple):
-  offer: bool       # ready while something is in control: re-engage to switch
+  offer: bool       # ready while something is in control: it switches after a warm-up, or at a re-engage
   link_lost: bool   # it fell while in control; the small model drives on
   no_entry: bool    # the second after a swap: refuse an engagement
   chime: bool       # the end of that second: the big model drives, engage now

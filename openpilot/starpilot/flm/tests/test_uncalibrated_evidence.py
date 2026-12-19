@@ -10,7 +10,8 @@ from openpilot.starpilot.flm import offroad_processor as processor
 from openpilot.starpilot.flm.offroad_route import RouteReceipt
 
 
-def collect(calibration_by_segment, samples=(600, 600), *, service='liveCalibration', valid=True, live_baseline=None, missing=None):
+def collect(calibration_by_segment, samples=(600, 600), *, service='liveCalibration', valid=True, live_baseline=None, missing=None, plans=None,
+            receipts=None):
   route = {'routeId': 'calibration-fixture'}
   receipt = RouteReceipt(route['routeId'], 'd' * 64, (), 'a' * 64, 1, 2, 3, ())
   cp = structs.CarParams.new_message(carFingerprint='HYUNDAI_SONATA_HYBRID' if live_baseline else '').as_reader()
@@ -54,6 +55,10 @@ def collect(calibration_by_segment, samples=(600, 600), *, service='liveCalibrat
           row.valid = valid
           events.append(row)
         events.extend(tracking_events(stamp))
+        if plans is not None and i % 5 == 0 and plans(stamp) is not None:  # modeld's 20 Hz drivingModelData
+          events.append(log.Event.new_message(valid=True, logMonoTime=stamp, drivingModelData={'big': plans(stamp)}).as_reader())
+        if receipts is not None and i % 500 == 0 and receipts(stamp) is not None:  # modeld's load receipt, every 5 s
+          events.append(log.Event.new_message(valid=True, logMonoTime=stamp, logMessage=receipts(stamp)).as_reader())
       consume(segment, events)
     return receipt
 

@@ -13,35 +13,54 @@ from openpilot.starpilot.models.tests import test_laboratory_runner as load_fixt
 
 
 class TestCoherentOutput(unittest.TestCase):
+  # jetlink's make_coherent allocates through the QCOM device's iface (tinygrad since 2026-11: KGSLIface.alloc/free,
+  # what this repo's tinygrad has) and falls back to QCOMDevice._gpu_alloc/_gpu_free on an older tinygrad.
+  @staticmethod
+  def _device(api, memory, events=None):
+    if api == 'iface':
+      device = Mock(spec=['iface'])
+      device.iface = Mock(spec=['alloc', 'free'])
+      alloc, free = device.iface.alloc, device.iface.free
+    else:
+      device = Mock(spec=['_gpu_alloc', '_gpu_free'])
+      alloc, free = device._gpu_alloc, device._gpu_free
+    if events is None:
+      alloc.return_value = memory
+    else:
+      alloc.side_effect = lambda *a, **k: (events.append('coherent'), memory)[1]
+    return device, alloc, free
+
   def test_allocation_order_and_kernel_flags(self):
     from jetlink.openpilot.warp import COHERENT_WRITEBACK
-    output = Mock(device='QCOM', nbytes=64)
-    memory = SimpleNamespace(meta=[SimpleNamespace(flags=COHERENT_WRITEBACK)])
-    device = Mock()
-    events = []
-    output.ensure_allocated.side_effect = lambda: events.append('allocated')
-    device._gpu_alloc.side_effect = lambda *a, **k: (events.append('coherent'), memory)[1]
-    output.deallocate.side_effect = lambda: events.append('freed')
-    output.allocate.side_effect = lambda **k: events.append('bound')
-    with patch('tinygrad.device.Device', {'QCOM': device}):
-      laboratory_runner._coherent_camera_output(output)
-    self.assertEqual(events, ['allocated', 'coherent', 'freed', 'bound'])
-    device._gpu_alloc.assert_called_once_with(64, flags=COHERENT_WRITEBACK)
-    output.allocate.assert_called_once_with(opaque=memory)
+    for api in ('iface', 'legacy'):
+      with self.subTest(api=api):
+        output = Mock(device='QCOM', nbytes=64)
+        memory = SimpleNamespace(meta=[SimpleNamespace(flags=COHERENT_WRITEBACK)])
+        events = []
+        device, alloc, free = self._device(api, memory, events)
+        output.ensure_allocated.side_effect = lambda events=events: events.append('allocated')
+        output.deallocate.side_effect = lambda events=events: events.append('freed')
+        output.allocate.side_effect = lambda events=events, **k: events.append('bound')
+        with patch('tinygrad.device.Device', {'QCOM': device}):
+          laboratory_runner._coherent_camera_output(output)
+        self.assertEqual(events, ['allocated', 'coherent', 'freed', 'bound'])
+        alloc.assert_called_once_with(64, flags=COHERENT_WRITEBACK)
+        free.assert_not_called()
+        output.allocate.assert_called_once_with(opaque=memory)
 
   def test_refused_flags_keep_old_storage(self):
     from jetlink.openpilot.warp import COHERENT_WRITEBACK
-    for flags in (0, COHERENT_WRITEBACK & ~(1 << 31), COHERENT_WRITEBACK & ~(3 << 26)):
-      with self.subTest(flags=flags):
-        output = Mock(device='QCOM', nbytes=64)
-        memory = SimpleNamespace(meta=[SimpleNamespace(flags=flags)])
-        device = Mock()
-        device._gpu_alloc.return_value = memory
-        with patch('tinygrad.device.Device', {'QCOM': device}), self.assertRaisesRegex(RuntimeError, 'kept back'):
-          laboratory_runner._coherent_camera_output(output)
-        device._gpu_free.assert_called_once_with(memory)
-        output.deallocate.assert_not_called()
-        output.allocate.assert_not_called()
+    for api in ('iface', 'legacy'):
+      for flags in (0, COHERENT_WRITEBACK & ~(1 << 31), COHERENT_WRITEBACK & ~(3 << 26)):
+        with self.subTest(api=api, flags=flags):
+          output = Mock(device='QCOM', nbytes=64)
+          memory = SimpleNamespace(meta=[SimpleNamespace(flags=flags)])
+          device, alloc, free = self._device(api, memory)
+          with patch('tinygrad.device.Device', {'QCOM': device}), self.assertRaisesRegex(RuntimeError, 'kept back'):
+            laboratory_runner._coherent_camera_output(output)
+          free.assert_called_once_with(memory)
+          output.deallocate.assert_not_called()
+          output.allocate.assert_not_called()
 
   def test_missing_optional_allocator_refuses_before_touching_storage(self):
     original = builtins.__import__

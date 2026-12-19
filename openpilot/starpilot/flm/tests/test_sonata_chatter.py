@@ -169,25 +169,6 @@ def test_spare_windows_can_help_only_within_the_training_route_and_speed_band():
   assert support() == 0
 
 
-def test_one_comparison_per_segment_and_no_exposure_across_speed_demand_or_change():
-  from openpilot.starpilot.flm.sonata_wheel_review import compare
-
-  def samples(flag, speed=25., demand=.05, change='other', segments=11):
-    return [(i, t, t + 7_950_000_000, speed, demand, change, flag) for i in range(segments) for t in (0, 8_000_000_000)]
-
-  def result(**kw):
-    return compare(samples(False), samples(True, **kw), 'center_deadband_highway_deg', (15., 100.))
-  assert result()['reject'] and result()['pairs'] == 11
-  assert result(segments=9)['pairs'] == 9 and not result(segments=9)['reject']
-  assert result(speed=30.)['pairs'] == result(demand=.19)['pairs'] == result(change='slowing_down')['pairs'] == 0
-  # A later brake window in the same minute remains usable. Pairing a
-  # steady window first would hide it, while pooling both double-counts it.
-  braking = [(i, 17_000_000_000, 24_950_000_000, 25., .05, 'slowing_down', True) for i in range(11)]
-  rows = samples(False) + braking
-  matched = compare(rows, samples(False) + [(*r[:-1], False) for r in braking], 'center_deadband_highway_deg', (15., 100.))
-  assert matched['pairs'] == matched['cleared_flags'] == 11 and not matched['reject']
-
-
 def test_missing_center_runs_are_unavailable():
   from openpilot.starpilot.flm.offroad_stable_bridge import StableRouteSelector
   from openpilot.starpilot.flm.offroad_surface import ROUTE_NAMES

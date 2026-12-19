@@ -21,6 +21,7 @@ from openpilot.starpilot.flm.offroad_store import KEY, MAX_BYTES, NAMESPACE, Rou
 from openpilot.starpilot.flm.offroad_surface import REVISION, ROUTE_NAMES, STOP_REASONS, stop_marker
 from openpilot.starpilot.flm.offroad_worker import (WANDER_CHANCE, WANDER_OPEN_MPS, WANDER_PENDING_DRIVES, wander_ledger, wander_measure,
                                                     wander_plan, wander_reduced, wander_rollback_values, wander_speeds)
+from openpilot.starpilot.flm.sonata_wheel_review import VETO
 from openpilot.starpilot.flm.tests import test_offroad_coordinate_policy as policy_tests
 from openpilot.starpilot.flm.tests.test_offroad_backend import scope
 from openpilot.starpilot.saved_source import read_saved
@@ -31,6 +32,7 @@ NAME, STEP = 'friction_threshold_mid', -.005  # acts from 5 to 15 m/s: straight 
 WANDER = (('center_wander', 'center'),)
 MIXED = (('center_wander', 'center'), ('low_speed_unwillingness', 'left'))
 LOUD, QUIET, ABSENT = {'events': 6}, {'events': 0}, {'events': 0, 'tracking': 'absent'}
+COMMA = 'small:ch3:84905ee2bbbbb042'  # a driving model identity from modeld's load receipt
 
 
 def sha(text):
@@ -99,7 +101,9 @@ def run(plan, *, guard='1:both:center', symptoms=WANDER, turn_proposal=False, af
       speed = step.get('speed', 12.)
       if 'wheel' in step:
         meta = dict(made.groups[0]['original_metadata'], **step.get('wheel_metadata', {}))
-        rows = [(n, 0, 7_950_000_000, speed, .06, step.get('change', 'other'), n < step['wheel']) for n in range(12)]
+        model = step.get('model', COMMA)  # False: rows saved before the driving model was recorded
+        rows = [(n, 0, 7_950_000_000, speed, .06, step.get('change', 'other'), n < step['wheel'], *(() if model is False else (model,)))
+                for n in range(12)]
         made = replace(made, wheel_review=({'metadata': meta, 'rows': rows},))
       if 'speed' in step:
         for w in made.groups[0]['qualification_original_windows']:
@@ -178,22 +182,74 @@ def test_worse_wheel_chatter_can_override_better_wander_but_never_the_reverse(ch
   loud = dict(LOUD, speed=14., wheel=0, change=change)
   quiet = dict(QUIET, speed=14., wheel=9, change=change)
   decisions = []
-  history, rows = run([loud, loud, quiet, loud], decisions=decisions)
+  history, _ = run([loud, loud, quiet, loud], decisions=decisions)
   assert history[2] == ('rolled_back', 'wheel_chatter_increased_after_drive', 0)
-  assert rows[OWNER.key()]['state'] == 'rolled_back'
-  assert decisions[2]['wheel_comparison'] == {'pairs': 12, 'before': 0, 'after': 9, 'new_flags': 9, 'cleared_flags': 0, 'reject': True}
+  assert history[3][:2] == ('ready_for_next_drive', 'pooled_agreement_trial_configured_for_next_drive')  # one retry
+  comparison = decisions[2]['wheel_comparison']
+  assert {k: comparison[k] for k in ('before_checks', 'before_flags', 'after_checks', 'after_flags', 'before_minutes', 'after_minutes', 'rise',
+                                     'matched_rise', 'verdict', 'reject')} == {
+    'before_checks': 12, 'before_flags': 0, 'after_checks': 12, 'after_flags': 9, 'before_minutes': 12, 'after_minutes': 12, 'rise': .75,
+    'matched_rise': .75, 'verdict': VETO, 'reject': True}
   history, _ = run([loud, dict(loud, wheel=12), loud])
   assert history[2] == ('rolled_back', 'wander_not_reduced_after_drive', 0)
 
 
 @pytest.mark.parametrize('extra', [
   {'wheel_metadata': {'route_scope': 'different'}}, {'wheel_metadata': {'baseline_values': [2., .05, 1.2]}},
-  {'wheel_metadata': {'route_values': tuple((n, 0.) for n in ROUTE_NAMES)}}, {'change': 'speeding_up'}, {'wheel': 6},
+  {'wheel_metadata': {'route_values': tuple((n, 0.) for n in ROUTE_NAMES)}}, {'change': 'speeding_up'}, {'wheel': 3},
+  {'model': 'big'}, {'model': 'small'}, {'model': 'small:ch2:0123456789abcdef'}, {'model': False}, {'model': None},
 ])
 def test_unmatched_or_insufficient_wheel_evidence_leaves_prior_verdict_alone(extra):
   loud = dict(LOUD, speed=14., wheel=0)
   history, _ = run([loud, loud, {**QUIET, 'speed': 14., 'wheel': 12, **extra}])
   assert history[2] == ('accepted_after_drive', 'wander_reduced_after_drive', STEP)
+
+
+def test_a_trial_proposed_from_rows_saved_before_the_driving_model_was_recorded_is_never_vetoed():
+  # The trial's own before-drive report is immutable. Its seven-field rows cannot show which model drove.
+  loud = dict(LOUD, speed=14., wheel=0)
+  decisions = []
+  history, _ = run([loud, dict(loud, model=False), {**QUIET, 'speed': 14., 'wheel': 12}], decisions=decisions)
+  assert history[2] == ('accepted_after_drive', 'wander_reduced_after_drive', STEP)
+  comparison = decisions[2]['wheel_comparison']
+  assert not comparison['reject'] and comparison['before_checks'] == comparison['after_checks'] == 0
+
+
+def test_a_first_wheel_veto_allows_one_retry_and_a_second_from_the_same_tune_rejects_the_step():
+  # One pair of drives can differ by chance: only a repeated veto from the same tune blocks the step.
+  loud, chatter = dict(LOUD, speed=14., wheel=0), dict(QUIET, speed=14., wheel=9)
+
+  def ledger(params, cache):
+    votes = wander_ledger(cache, saved_rows(params)[OWNER.key()])
+    assert [vote[:2] for vote in votes['rejected']] == [[NAME, -1]] and 'wheel' not in votes
+
+  history, rows = run([loud, loud, chatter, loud, chatter, loud, loud], after=ledger)
+  assert history[2] == history[4] == ('rolled_back', 'wheel_chatter_increased_after_drive', 0)
+  assert history[3] == ('ready_for_next_drive', 'pooled_agreement_trial_configured_for_next_drive', STEP)
+  assert all(status == 'collecting' and value == 0 for status, _, value in history[5:])
+  # A retry that is not vetoed again keeps its ordinary verdict.
+  history, _ = run([loud, loud, chatter, loud, {**QUIET, 'speed': 14., 'wheel': 0}])
+  assert history[4] == ('accepted_after_drive', 'wander_reduced_after_drive', STEP)
+
+
+def test_a_wheel_veto_blocks_the_same_change_only_once_confirmed():
+  from openpilot.starpilot.flm.offroad_worker import WHEEL_VETO, _digest, rejected_trial_change
+
+  previous = dict.fromkeys(ROUTE_NAMES, 0.)
+  trial = {'kind': 'next_drive_trial', 'parameter': NAME, 'delta': STEP, 'values': dict(previous, **{NAME: STEP}), 'previous': previous}
+  outcome = {'kind': 'next_drive_outcome', 'outcome': 'rolled_back', 'reason': WHEEL_VETO, 'trial_analysis_sha256': 'trial'}
+  documents = {'trial': trial, 'outcome': outcome}
+  cache = SimpleNamespace(get=lambda digest: documents[digest])
+  row = {'analysis_sha256': 'outcome', 'state': 'rolled_back', 'values': previous}
+  proposal = {'parameter': NAME, 'delta': STEP}
+  assert not rejected_trial_change(cache, row, proposal)  # also a row rolled back by the earlier paired rule
+  assert wander_ledger(cache, row)['wheel'] == [[NAME, -1, _digest(sorted(previous.items()))]]
+  trial['wander_ledger'] = wander_ledger(cache, row)  # the retry carries the first veto
+  assert rejected_trial_change(cache, row, proposal)
+  assert wander_ledger(cache, row)['rejected'] == [[NAME, -1, _digest(sorted(previous.items()))]] and 'wheel' not in wander_ledger(cache, row)
+  outcome['reason'] = 'wander_not_reduced_after_drive'  # other measured rollbacks block as before
+  del trial['wander_ledger']
+  assert rejected_trial_change(cache, row, proposal)
 
 
 def test_a_clear_drop_keeps_the_step_and_the_walk_stops_two_steps_from_its_start():

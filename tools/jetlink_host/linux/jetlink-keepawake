@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# Keeps a Linux laptop that serves Jetlink awake, lid closed included, while
+# the comma is on its USB bus, and for a grace period after the comma leaves
+# (a gadget rebuild, a comma reboot, a stop for fuel) so the link comes back
+# without anyone opening the lid.
+#
+# It holds a logind block inhibitor on sleep, idle and the lid switch. The lid
+# switch lock is a low-level one, which logind always honours: closing the lid
+# then does nothing at all, whatever HandleLidSwitch* says. With no comma for
+# the grace period the lock is let go and the laptop sleeps as it normally
+# would, so it does not cook in a bag.
+#
+# Run by jetlink-keepawake.service. Settings, from
+# /etc/jetlink/starpilot-host.env:
+#   JETLINK_AWAKE_GRACE_S  seconds to stay awake after the comma leaves (900)
+#   JETLINK_AWAKE_POLL_S   how often to look at the bus (2)
+set -u
+
+VID=${JETLINK_VID:-1209}
+PID=${JETLINK_PID:-0001}
+GRACE_S=${JETLINK_AWAKE_GRACE_S:-900}
+POLL_S=${JETLINK_AWAKE_POLL_S:-2}
+SYS_USB=${JETLINK_SYS_USB:-/sys/bus/usb/devices}
+INHIBIT=${JETLINK_INHIBIT:-systemd-inhibit}
+
+holder=''
+last_seen=0
+
+log() { echo "$*"; }
+
+# The comma's gadget presents 1209:0001 (pid.codes' test allocation) while
+# its Jetlink setting is USB, whether or not a model is running yet.
+comma_present() {
+  local d
+  for d in "$SYS_USB"/*; do
+    [ -r "$d/idVendor" ] || continue
+    if [ "$(cat "$d/idVendor" 2>/dev/null)" = "$VID" ] && [ "$(cat "$d/idProduct" 2>/dev/null)" = "$PID" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+holding() { [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; }
+
+hold() {
+  holding && return 0
+  "$INHIBIT" --what=sleep:idle:handle-lid-switch --mode=block \
+    --who='Jetlink (StarPilot)' --why='the comma is connected: keep serving its model with the lid closed' \
+    sleep infinity &
+  holder=$!
+  log "comma on the bus: holding the laptop awake (lid closed included)"
+}
+
+release() {
+  holding || { holder=''; return 0; }
+  kill "$holder" 2>/dev/null
+  wait "$holder" 2>/dev/null
+  holder=''
+  log "no comma for ${GRACE_S}s: the laptop may sleep again"
+}
+
+trap 'release; exit 0' TERM INT
+
+step() {
+  local now
+  now=$(date +%s)
+  if comma_present; then
+    last_seen=$now
+    hold
+  elif holding && [ $((now - last_seen)) -ge "$GRACE_S" ]; then
+    release
+  fi
+}
+
+while :; do
+  step
+  sleep "$POLL_S" &
+  wait $!
+done

@@ -1,0 +1,215 @@
+#!/usr/bin/env bash
+# start|stop: while jetlink-server runs, keep the laptop quick to answer a frame,
+# and put everything back when it stops.
+# watch: real-time scheduling for jetlink-server's threads while it serves.
+#
+# start saves each value it changes in /run/jetlink-host-perf/saved and stop
+# writes them back, so a crash or a reboot never leaves the laptop changed
+# for good (/run is empty after a boot). stop also puts the server's threads
+# back to normal scheduling, if a watch that ended left any at real time.
+#
+# Always:
+#   energy_performance_preference=performance on every CPU policy that has one
+#   (intel_pstate or amd-pstate in active mode). A frame arrives every 50 ms
+#   and is done in about 35; on a balanced or power-saving preference the cores
+#   ramp up again for each one, which is the jitter the frame budget can't
+#   afford. This does not raise any power limit.
+# Optional, from /etc/jetlink/starpilot-host.env:
+#   JETLINK_PERF_PLATFORM_PROFILE=performance  /sys/firmware/acpi/platform_profile
+#     (raises the laptop's power limits and fan curve; leave unset to stay at
+#     the power limit you chose, such as 45 W)
+#   JETLINK_PERF_GPU_CLOCKS=MIN,MAX  nvidia-smi --lock-gpu-clocks MIN,MAX (MHz);
+#     stops the GPU clocking down in the 15 ms gap between frames. Not every
+#     laptop GPU allows it; a refusal is logged and ignored.
+#   JETLINK_PERF_MAX_CSTATE_US=N  disables CPU idle states whose exit latency
+#     is over N microseconds (for example 100). Costs a few watts.
+#
+# watch runs until it is stopped, and looks at jetlink-server every second.
+# While the server builds or loads an engine it serves no frames, and a build
+# is minutes of full CPU in a thread of its own process: then every thread
+# runs at normal scheduling. Otherwise its threads run at round-robin real
+# time 20, so no other app can delay a frame. Threads the server lowered
+# itself (its web page, at nice 19) stay normal. A build shows as the
+# server's jetlink-build thread, or as a staging directory in
+# $JETLINK_CACHE_DIR/engines (from /etc/jetlink/server.env) made since the
+# server started. A kernel that refuses real time is logged once and not
+# asked again. When watch stops, every thread is normal again.
+set -u
+
+STATE_DIR=${JETLINK_PERF_STATE_DIR:-/run/jetlink-host-perf}
+SAVED="$STATE_DIR/saved"
+SYS_CPU=${JETLINK_SYS_CPU:-/sys/devices/system/cpu}
+PROFILE_FILE=${JETLINK_PLATFORM_PROFILE_FILE:-/sys/firmware/acpi/platform_profile}
+PROC=${JETLINK_PROC:-/proc}
+SYSTEMCTL=${JETLINK_SYSTEMCTL:-systemctl}
+CHRT=${JETLINK_CHRT:-chrt}
+RT_PRIORITY=${JETLINK_RT_PRIORITY:-20}
+RT_POLL_S=${JETLINK_RT_POLL_S:-1}
+ENGINES=${JETLINK_CACHE_DIR:+$JETLINK_CACHE_DIR/engines}
+HZ=$(getconf CLK_TCK 2>/dev/null || echo 100)
+
+log() { echo "$*"; }
+
+# Writes VALUE to PATH after saving what PATH held, once per start.
+set_saved() {
+  local path=$1 value=$2 old
+  [ -w "$path" ] || return 1
+  old=$(cat "$path" 2>/dev/null) || return 1
+  [ "$old" = "$value" ] && return 0
+  if ! grep -q -F -x -- "$path" <(cut -f1 "$SAVED" 2>/dev/null); then
+    printf '%s\t%s\n' "$path" "$old" >>"$SAVED"
+  fi
+  echo "$value" >"$path" 2>/dev/null
+}
+
+start() {
+  mkdir -p "$STATE_DIR"
+  : >>"$SAVED"
+  local f n=0
+  for f in "$SYS_CPU"/cpufreq/policy*/energy_performance_preference; do
+    [ -e "$f" ] || continue
+    set_saved "$f" performance && n=$((n + 1))
+  done
+  log "energy_performance_preference=performance on $n CPU policies"
+
+  if [ -n "${JETLINK_PERF_PLATFORM_PROFILE:-}" ] && [ -e "$PROFILE_FILE" ]; then
+    if grep -qw -- "$JETLINK_PERF_PLATFORM_PROFILE" "${PROFILE_FILE}_choices" 2>/dev/null; then
+      set_saved "$PROFILE_FILE" "$JETLINK_PERF_PLATFORM_PROFILE" && log "platform_profile=$JETLINK_PERF_PLATFORM_PROFILE"
+    else
+      log "platform_profile has no '$JETLINK_PERF_PLATFORM_PROFILE' (choices: $(cat "${PROFILE_FILE}_choices" 2>/dev/null))"
+    fi
+  fi
+
+  if [ -n "${JETLINK_PERF_MAX_CSTATE_US:-}" ]; then
+    local s lat d=0
+    for s in "$SYS_CPU"/cpu[0-9]*/cpuidle/state*; do
+      [ -r "$s/latency" ] || continue
+      lat=$(cat "$s/latency")
+      if [ "$lat" -gt "$JETLINK_PERF_MAX_CSTATE_US" ]; then
+        set_saved "$s/disable" 1 && d=$((d + 1))
+      fi
+    done
+    log "disabled $d CPU idle states slower than ${JETLINK_PERF_MAX_CSTATE_US} us to leave"
+  fi
+
+  if [ -n "${JETLINK_PERF_GPU_CLOCKS:-}" ] && command -v nvidia-smi >/dev/null; then
+    if nvidia-smi --lock-gpu-clocks="$JETLINK_PERF_GPU_CLOCKS" >/dev/null 2>&1; then
+      touch "$STATE_DIR/gpu-clocks-locked"
+      log "GPU clocks locked to $JETLINK_PERF_GPU_CLOCKS MHz"
+    else
+      log "this GPU or driver refused --lock-gpu-clocks; left as it was"
+    fi
+  fi
+}
+
+stop() {
+  if [ -f "$SAVED" ]; then
+    local path value
+    while IFS=$'\t' read -r path value; do
+      [ -n "$path" ] && echo "$value" >"$path" 2>/dev/null
+    done <"$SAVED"
+    rm -f "$SAVED"
+  fi
+  if [ -f "$STATE_DIR/gpu-clocks-locked" ]; then
+    nvidia-smi --reset-gpu-clocks >/dev/null 2>&1 || true
+    rm -f "$STATE_DIR/gpu-clocks-locked"
+  fi
+  # a watch that was killed, or ended without its trap, may have left the
+  # server's threads at real time; a build must not find them there
+  watch_once normal
+  log "put the laptop's power settings back"
+}
+
+# jetlink-server's main PID in $server, and when it started (seconds since
+# the epoch) in $server_start; false while it is not running.
+server=''
+server_ticks=''
+server_start=0
+find_server() {
+  local line f btime
+  if [ -n "$server" ] && read -r line 2>/dev/null <"$PROC/$server/stat"; then
+    read -ra f <<<"${line##*) }"
+    [ "${f[19]}" = "$server_ticks" ] && return 0
+  fi
+  server=$($SYSTEMCTL show -p MainPID --value jetlink-server.service 2>/dev/null)
+  if [ -z "$server" ] || [ "$server" = 0 ] || ! read -r line 2>/dev/null <"$PROC/$server/stat"; then
+    server=''
+    return 1
+  fi
+  read -ra f <<<"${line##*) }"
+  server_ticks=${f[19]}
+  btime=$(awk '$1 == "btime" { print $2 }' "$PROC/stat" 2>/dev/null)
+  server_start=$((${btime:-0} + server_ticks / HZ))
+}
+
+# One look at the server: its threads to real time, or to normal while it
+# builds or loads an engine, or when $1 is "normal".
+mode=''
+# The server whose threads chrt could not make real time (a kernel that
+# refuses it): not asked again, rather than once a second for every thread.
+refused=''
+watch_once() {
+  local want=${1:-} t line comm f d i
+  local -a tids=() nices=() prios=() policies=()
+  find_server || return 0
+  for t in "$PROC/$server"/task/*; do
+    read -r line 2>/dev/null <"$t/stat" || continue
+    comm=${line#*(}
+    comm=${comm%)*}
+    read -ra f <<<"${line##*) }"
+    [ "$comm" = jetlink-build ] && want=normal
+    tids+=("${t##*/}")
+    nices+=("${f[16]}")
+    prios+=("${f[37]}")
+    policies+=("${f[38]}")
+  done
+  if [ -z "$want" ] && [ -n "$ENGINES" ]; then
+    for d in "$ENGINES"/tmp*; do
+      [ -d "$d" ] && [ "$(stat -c %Y "$d" 2>/dev/null || echo 0)" -ge "$server_start" ] && want=normal
+    done
+  fi
+  want=${want:-rt}
+  # policy 0 is SCHED_OTHER and 2 SCHED_RR; only those, and only RR at our
+  # priority, are ours to change
+  for i in "${!tids[@]}"; do
+    if [ "$want" = rt ] && [ "${nices[i]}" -le 0 ] && [ "${policies[i]}" = 0 ]; then
+      [ "$refused" = "$server" ] && continue
+      # a thread that ended in between is no refusal
+      if ! $CHRT -r -p "$RT_PRIORITY" "${tids[i]}" >/dev/null 2>&1 && [ -e "$PROC/$server/task/${tids[i]}" ]; then
+        refused=$server
+      fi
+    elif { [ "$want" = normal ] || [ "${nices[i]}" -gt 0 ]; } && [ "${policies[i]}" = 2 ] && [ "${prios[i]}" = "$RT_PRIORITY" ]; then
+      $CHRT -o -p 0 "${tids[i]}" >/dev/null 2>&1
+    fi
+  done
+  [ "$want" = rt ] && [ "$refused" = "$server" ] && want=refused
+  if [ -z "${1:-}" ] && [ "$want/$server" != "$mode" ]; then
+    mode="$want/$server"
+    case "$want" in
+      rt) log "jetlink-server $server serves: its threads run at round-robin real time $RT_PRIORITY" ;;
+      refused) log "jetlink-server $server: this kernel refused real-time scheduling for its threads (chrt -r); they stay normal" ;;
+      *) log "jetlink-server $server builds or loads an engine: normal scheduling until it is done" ;;
+    esac
+  fi
+}
+
+# The poll's sleep, for the trap to end; not $!, which set -u refuses
+# before the first sleep starts.
+sleeper=''
+watch() {
+  trap '[ -n "$sleeper" ] && kill "$sleeper" 2>/dev/null; watch_once normal; log "jetlink-server is at normal scheduling again"; exit 0' TERM INT
+  while :; do
+    watch_once
+    sleep "$RT_POLL_S" &
+    sleeper=$!
+    wait "$sleeper"
+  done
+}
+
+case "${1:-}" in
+  start) start ;;
+  stop) stop ;;
+  watch) watch ;;
+  *) echo "usage: $0 start|stop|watch" >&2; exit 2 ;;
+esac
+exit 0

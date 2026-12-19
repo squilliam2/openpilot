@@ -344,6 +344,63 @@ class TestJetlinkAdapterValidation(unittest.TestCase):
             self.assertFalse(flags.no_entry or flags.link_lost or flags.settling)
           self.assertEqual(drive.big_model_ready_t, 0.)
 
+  def test_an_engaged_takeover_is_attributed_from_its_first_frame(self):
+    # StarPilot's shadow: a Jetlink model that takes over while engaged writes its record before its first frame, and
+    # a hand-back before the next scheduled poll still reads as Jetlink's, not as a failed native big model
+    drive = jetlink_drive()
+    drive.enabled = drive.active = True
+    drive.jetlink_hooks.runtime = lambda: SimpleNamespace(state='ready', active=False)
+    drive.sm['modelV2'].big = False
+    for _ in range(7):
+      update_jetlink_swaps(drive, True)
+    self.assertNotEqual(drive._jetlink_runtime_ticks, 0)  # between scheduled polls
+    drive.jetlink_hooks.runtime = lambda: SimpleNamespace(state='running', active=True)
+    drive.sm['modelV2'].big = True
+    update_jetlink_swaps(drive, True)
+    self.assertFalse(drive.update_big_model_status())
+    drive.sm['modelV2'].big = False
+    update_jetlink_swaps(drive, True)
+    self.assertFalse(drive.update_big_model_status())
+    self.assertNotIn(EventName.bigModelFailed, drive.events.names)
+
+  def test_a_record_written_frames_after_the_takeover_still_attributes_it(self):
+    # the record is written by modeld's record thread, a few frames after the first big frame can reach selfdrived
+    from openpilot.selfdrive.selfdrived.helpers import RISING_EDGE_POLLS
+    for late in (1, 3, RISING_EDGE_POLLS - 1):
+      with self.subTest(late=late):
+        drive = jetlink_drive()
+        drive.enabled = drive.active = True
+        runtime = {'state': 'ready', 'active': False}
+        drive.jetlink_hooks.runtime = lambda runtime=runtime: SimpleNamespace(**runtime)
+        drive.sm['modelV2'].big = False
+        for _ in range(7):
+          update_jetlink_swaps(drive, True)
+        drive.sm['modelV2'].big = True
+        for _ in range(late):
+          update_jetlink_swaps(drive, True)
+          self.assertFalse(drive.update_big_model_status())
+        runtime.update(state='running', active=True)
+        update_jetlink_swaps(drive, True)
+        self.assertFalse(drive.update_big_model_status())
+        drive.sm['modelV2'].big = False
+        update_jetlink_swaps(drive, True)
+        self.assertFalse(drive.update_big_model_status())
+        self.assertNotIn(EventName.bigModelFailed, drive.events.names)
+
+  def test_reads_after_a_takeover_stop_once_attributed(self):
+    drive = jetlink_drive()
+    drive.enabled = drive.active = True
+    reads = []
+    drive.jetlink_hooks.runtime = lambda: reads.append(1) or SimpleNamespace(state='running', active=True)
+    drive.sm['modelV2'].big = False
+    for _ in range(7):
+      update_jetlink_swaps(drive, True)
+    drive.sm['modelV2'].big = True
+    reads.clear()
+    for _ in range(10):
+      update_jetlink_swaps(drive, True)
+    self.assertEqual(len(reads), 1)
+
   def test_runtime_gap_does_not_supply_demotion_provenance(self):
     drive = jetlink_drive()
     drive.enabled = drive.active = True

@@ -1722,3 +1722,494 @@ Upstream merged with these fixes (StarPilot testing 11fec82a94, 42c03a3ff9 and 4
     signal waits, two Ford alert-timing tests). The Ford tests pass 3 of 3 run alone.
   - Real-solver suites: left turns 578, humps 688, wander and Auto Tune 174, all passing.
   - Hyundai and CAN suites: no new failures; 4 fixed by upstream.
+
+## Dec 18: routes 32 and 38 (Jetlink on the laptop, switching big models, the coffee-break popup, highway steering, Converge, cut-ins, curves)
+
+Two drives, downloaded and read: route 00000032 (25 min, 26 segments, all full logs) and route 00000038 (2 h 19 min,
+140 segments, of which 41 are only qlogs: 5, 7-9, 11-17, 19-33, 35-45 and 49-52). StarPilot testing f438c344 was
+merged first (de442c49).
+
+### Which model drove when
+
+- **Route 32**: the small model the whole drive. Jetlink tried to join all the way through. Every 30-60 s it tried
+  again: "only 0 of 32 bytes arrived in time", twice "host dropped the gadget configuration". The laptop never answered.
+- **Route 38**: the big model was the one the JetlinkModel setting names Impala 1.2. Its ONNX (1c0b59d6) is the file
+  Jetlink's own index lists as Impala 1.3 (December 17); the index has no 1.2 entry.
+
+  | Time | Model | What happened |
+  | --- | --- | --- |
+  | 0:00-20:30 | small | The swap waited while openpilot or lateral was in control, including 15:46-17:16 when only lateral was on. When the link became ready is not in the logs: segments 19-33 are qlogs only, and the retries stop after 6:50. |
+  | 20:30-22:19 | big | Swapped in at the first moment nothing was in control. |
+  | 22:19-24:21 | small | Handed back; the qlog does not show why. |
+  | 24:21-63:30 | big | A 0.3 s try at 24:21, then big from 24:23. |
+  | 63:30-79:31 | small | The link dropped. Every 50 s the comma re-plugged the USB gadget: "no jetson attached within 45 s", "half enumerated". |
+  | 79:31-139:07 | big | Rejoined by itself. Handed back after 5 late frames in a row. |
+  | 139:07-end | small, then big | Three quick rejoins: two fell behind within 0.35 s; the third was still driving when the log ends. |
+
+  The comma's logs cannot tell whether the laptop slept at 63:30; its failures then were the laptop's USB side not
+  answering at all, where route 32's link answered but sent nothing.
+
+### Latency: the laptop side, not the GPU's 45 W and not the comma
+
+Jetlink's telemetry on route 38 (RTX 2080 Super Max-Q, TensorRT 11.3, power limit 45 W):
+
+- **GPU:** 30.4 ms per frame (p95 30.7 ms, max 33.4). Clock about 1,460 MHz, load 61%, 51 C.
+  - Power p50 34 W, p95 41 W; at or above 45 W 2.4% of the time (max 55 W).
+- **On the comma:** a frame took 36.6 ms (p99 about 41 ms) of its 50 ms. 0.77% of frames were held (late past 46 ms).
+- **Late frames do not follow the GPU.** The share of late frames does not track clock, power, load or temperature
+  (|r| ≤ 0.03).
+- **Where late frames lose the time.** In the 344 late frames the inference wall seen from the comma (send to result)
+  was 47 ms, against 36.6 ms for the frame before, while the GPU's own time stayed about 30 ms. The time is lost
+  between the comma sending the frame and getting the answer back: the USB link and the laptop around the GPU.
+
+The likely cause is the laptop's CPU being busy with other programs (which fits "Jetlink runs fine if nothing else is
+running"); the comma's logs do not show the laptop's CPU, so this is not proven. 45 W is enough for an Impala-size
+model. What helps is the laptop setup below and the split plans, and `bench.sh` measures it on the laptop itself.
+
+### Jetlink 0.11.1, the laptop setup and the comma's downloads
+
+- **Jetlink 0.11.1** (`jetlink_repo`, synced from upstream). The comma warps and sends the camera frame ahead of the
+  request ("early warp"). The host can split the TensorRT plan, so the vision part starts as soon as the image is there.
+- **Early warp on in StarPilot.** It needed two pieces:
+  - Jetlink's own camera clients (`jetlink_adapter.camera_clients`);
+  - a lock around the small model's warp (`runner.WARP_GUARD`), so Jetlink's warp thread and a hand-back never
+    dispatch the JIT at the same time.
+- **`tools/jetlink_host/` (new, run once on the laptop; README there):**
+  - **Linux:**
+    - keeps the laptop awake, lid closed included, while the comma is plugged in, and for 15 minutes after;
+    - runs `jetlink-server` at nice -10 and its threads at real-time priority (SCHED_RR 20) while it serves frames,
+      put back to normal while it builds or loads an engine (a TensorRT build is minutes of CPU at RT otherwise);
+    - sets the CPU energy preference to performance while it runs;
+    - sets `JETLINK_TRT_SPLIT=1`;
+    - `resplit.sh` prepares the downloaded models again as split plans, keeping each old engine until its new one is
+      built (a failed or interrupted build puts the old one back);
+    - `bench.sh` measures idle, busy and busy-with-the-new-scheduling on the laptop itself.
+  - **Windows with WSL2:** a sign-in task does the keep-awake and re-attaches the comma to WSL (usbipd) whenever it
+    reconnects. usbipd's messages on stderr no longer stop it (Windows PowerShell treats them as errors), and an error
+    in one round is logged and the next round tries again. Not run on Windows here: checked by static tests only.
+- **Model downloads on the comma: not on cellular** (`fetch.network_block`; also not with no route; Wi-Fi, Ethernet
+  and unknown interfaces are allowed). A big model is most of a gigabyte. The laptop downloads its own copy, and the
+  next Wi-Fi resumes the pieces already downloaded. The rule is checked before any request goes out (the download's
+  own check came about a second in, by when a fast LTE link had pulled about 5 MB), and a run that waits for Wi-Fi
+  says "waiting", not "failed".
+- **Our edits to the vendored Jetlink.** `jetlink_repo` is upstream 4fc882e8 (0.11.1) plus local edits in 11 files.
+  `tools/vendor/sync.py` carries them through its three-way merge on the next update, but review them then:
+  - `joining.py`, `model_state.py`, `link.py`, `events.py`, `status.py`: the engaged rejoin (the warm-up beside the
+    small model, below) and stopping Jetlink during a USB host wait (Codex's 9d978119) or after a Wi-Fi dial;
+  - `client.py`: late-reply timings, and a held frame's log line names the reply whose timings it shows;
+  - `fetch.py`, `models.py`, `provision.py`: no downloads on cellular, checked before any request, "waiting" not
+    "failed";
+  - `comma/owner.py`, `openpilot/__init__.py`: Codex's USB interface that comes up after modeld (9d978119) and the
+    parked USB host recheck (ae849063), plus `link_step`'s optional `offroad` argument.
+
+### The big model comes back while engaged
+
+Before, a link that came back while openpilot or AOL was in control waited for a disengagement. That is why AOL and
+cruise had to be off to connect, and why route 38's first swap waited until 20:30, the first moment nothing was in
+control.
+
+Now (`jetlink_repo/jetlink/openpilot/joining.py`; the plan and load checks are `starpilot/models/jetlink_shadow.py`):
+
+- **Warm-up beside the small model.** A link that is ready while something is in control starts the big model beside
+  the small one. The small model keeps driving and publishing. The big model's early warp waits until it drives.
+- **Taking over.** After at least 60 frames (3 s of history) and then 10 frames in a row whose plans agree, each
+  answered in time, the big model drives from the next frame. Agree means:
+  - 1 s ahead, the paths are less than 0.3 m apart;
+  - lateral acceleration over 0.2-1.5 s differs by less than 0.25 m/s^2 on average;
+  - acceleration over the first second differs by less than 0.35 m/s^2 on average;
+  - no turn or lane change is in progress.
+
+  At the takeover the big model's late-frame count and its late-reply tally start afresh, and selfdrived reads Jetlink's record every tick from
+  the first big frame until it shows Jetlink driving (0.2 s at most), so a quick hand-back is not taken for a failed
+  big model.
+- **The laptop's first answer.** It carries the history reset and can be slow (a Mac's is about 100 ms; this laptop's
+  took 32-51 ms on routes 32 and 38). Until it arrives one frame is out at a time, and the late-frame count starts
+  there. Before, frames queued behind a slow first answer and every warm-up on such a host ended at frame 4.
+- **Ending the warm-up, keeping the link.**
+  - The comma short of time: the driver monitoring model under 18 Hz over the last 2 s (selfdrived's floor is 16 Hz),
+    or modeld dropping a camera frame. Every driver monitoring message is counted, on a socket of its own: it
+    publishes on both sides of modeld's frame (on routes 32 and 38, 17-33 % of frames saw two messages or none), so
+    reading the newest one per frame counted a steady 20 Hz as 13-17 Hz and would have blocked every warm-up. On the
+    routes' own timing the count never blocks at 20 Hz and catches 17 Hz within a frame or two. Jetlink's author
+    measured sending frames during the small model at about 9 ms of every frame, enough to starve driver monitoring.
+    After 3 such ends the drive waits for a disengagement.
+  - Plans that do not agree within 20 s.
+  - Either way it tries again after 15 s, doubling each time up to 4 min.
+- **Ending it as a demotion:** a failed or non-finite answer, or falling behind by the hold rules (a late frame among
+  frames 4-20, 5 in a row, or more than 20 in 10 s).
+- A disengagement swaps the warm model in at once.
+- Galaxy's Jetlink line reads "ready to switch" while a ready link waits (it read "re-engage to switch"); during a
+  warm-up the card shows "Fell back · retrying".
+- `JETLINK_ENGAGED_SWAP=0` in modeld's environment keeps the old rule.
+- **Not yet tried on the car.** It runs both models for up to 20 s; the checks above end it at the first sign of
+  strain.
+
+### Switching big models in Galaxy without deleting
+
+Under Jetlink, Active Big is the model the laptop runs, so there is nothing to download on the comma.
+
+- Galaxy lists every model in Jetlink's own index (Impala and others StarPilot's catalog does not have), and each says
+  whether the laptop has it prepared.
+- **"Use with Jetlink"** picks one. Nothing is deleted: the laptop keeps every model it prepared.
+- **The false "prepared".** Jetlink calls the link prepared when *any* big model is built on the laptop: the last one
+  built drives until the new pick is ready. Galaxy now says "{model} is not prepared on the laptop yet. {model still
+  driving} drives until it is".
+- Favorites and the Randomizer are for StarPilot's catalog models, so their controls are off on rows only Jetlink's
+  index lists.
+- The model index refreshes with the catalog while Jetlink picks the big model.
+
+### Coffee-break popup (route 32, 8:28-8:48)
+
+- **What the camera sent.** LKAS12 (0x53E) byte 5 bit 4 is the camera's rest-recommendation request. It went
+  0x81 -> 0x91 -> 0x81 for 20 s, and that is what pops up "Consider taking a break".
+- **Why the earlier panda fix missed it.** It hid the attention level (bits 0-2) but copied bit 4 from the camera as an
+  unrelated bit.
+- **Now.** `opendbc/car/hyundai/daw.py` clears it at every level, and the panda's `safety/modes/hyundai_daw.h` refuses
+  an openpilot frame with it set and replaces the camera's frame with openpilot's cleared copy while that copy is
+  current (100 ms); without it, the camera's frame passes unchanged. The DAW tests (392) pass. The panda firmware is
+  rebuilt in this commit, and the comma flashes it at the next start. Turning off Driver Attention Warning in the
+  car's settings also stops the popup, with no firmware.
+
+### Holding the set speed: the dash reads 1-2 mph high
+
+True speed holds the set speed on a free road. Two examples:
+
+| Route | Set | True speed (median) | Dash |
+| --- | --- | --- | --- |
+| 32 | 117.5 km/h = 73.0 mph | 73.0 mph | 75 |
+| 38 | 108 km/h = 67.1 mph | 67.1 mph | 68 |
+
+- **Why the dash reads high.** The cluster's speed (`CF_Clu_VehicleSpeed`, km/h) is shown in mph as
+  floor(km/h x 0.621 + 0.621), like the car's own speedometer. That is 1.0-1.8 mph over true speed at 60-80 mph, and the
+  onroad screen shows the same value.
+- **Why the set speed is in km/h steps.** openpilot keeps it in km/h: 120 km/h is 74.6 mph and shows as 75.
+- **Real overshoot is downhill.** It is Coast Downhills with Downhill Speed Surplus at 6 mph (Galaxy). Set it to 0-1 to
+  stay at the set speed downhill.
+- **"Sits at 70, then catches up."** 87 of 91 such stretches were behind a slower lead.
+
+### Not engaging before e1da7ae
+
+- Codex's 65d6773 (`retain_firmware_order`) reordered `CarParams.carFw` after Classic LONG had taken its startup
+  snapshot of CarParams.
+- `seal_publication` then found CarParams different from the prepared decision and raised, and card crashed at start:
+  no engagement.
+- Fixed in e1da7ae. Neither route ran an affected commit (route 32 ran 86396c1, route 38 e1da7ae), so the crash
+  itself is not in these logs.
+
+### Alpha long: gentler help toward the set speed, cut-ins, curves
+
+The results below come from replaying route 32 and route 38 from 53:00 (the part with full logs: 10.2 and 55.6 min
+with openpilot in control, of about 105 min on route 38) through the real planner in a closed loop on the car's
+measured response. Open loop, the replay reproduces the logged Converge help at r = 0.995-1.000 and the planned
+acceleration at r = 0.96-0.98. The counts of cut-ins, the worst case and the curve speeds come straight from the logs.
+
+- **"Requests a lot of speed" was Converge To Set Speed.**
+  - On the small model, 52-62% of the positive acceleration was Converge's help: the model asked for 0.05-0.10 m/s^2
+    while the plan sent 0.36-0.60. 99.8-100% of the requests above 0.4 came with more than 0.2 of help.
+  - "Then brakes" rests on 2 boost-then-brake sequences (58:03 on the big model, 65:12 on the small), none on route 32.
+  - The Sonata ceiling is now 0.40 m/s^2, with 0.20 extra far under the set speed, built at 0.20 m/s^3. Before, it
+    was 0.6 + 0.4, the stock values (`SONATA_HYBRID_TUNE` in `encouragement.py`). The same ceiling bounds the stock
+    path off steady roads (`stock_tune`).
+  - Boost Strength in Galaxy still scales it.
+- **Cut-ins (`starpilot/longitudinal/adjacent_gate.py`, new; plannerd subscribes to `radarTracks` for this car
+  only).**
+  - 36 cut-ins on the two drives (35 on route 38); 9 needed 0.5 m/s^2 or more of braking, all on route 38.
+  - In at least 8 of those 9 the radar had tracked the car in the next lane before it moved over. In 2 (58:03 and
+    65:20) Converge was adding help meanwhile (up to 0.54 m/s^2); in the other 6 it added nothing.
+  - Worst case, route 38 at 58:03: Converge added up to 0.54 m/s^2 (plan 0.60, model 0.1) while a car in the right
+    lane was 44-52 m ahead and about 2 m/s slower. It moved over 26 m ahead, and the car braked at -2.1 m/s^2
+    (74 -> 61 mph).
+  - Now, while a car 1 m/s or more slower is ahead in either next lane, help is capped at 0.10 m/s^2 (before Boost
+    Strength): help above it drops to it, and below it, it does not grow on a steady road. "Ahead" means within 2 s or
+    30 m, whichever is farther, and 1.6-4.8 m from the planned path. The help is capped, not reset, so it carries on
+    once the car is passed.
+  - The radar cannot tell which neighbor will move over (offset and drift look the same before a cut-in as at any
+    other time), so every slower neighbor in reach caps the help.
+  - Nothing here brakes. Missing or stale radar tracks change nothing.
+- **Result, route 38:**
+
+  | | before | now |
+  | --- | --- | --- |
+  | time above 0.4 m/s^2 | 2.57% | 1.48% |
+  | 99th-percentile request | 0.60 | 0.47 m/s^2 |
+  | speed up then brake within 5 s | 4.3/h | 3.2/h |
+  | total braking | 471 mph | 449 mph |
+  | following gap the car was closer than 0.1% of the time | 0.59 s | 0.73 s |
+
+  Route 32: time above 0.4 m/s^2 2.05% -> 0.41%; 99th-percentile request 0.60 -> 0.40.
+- **Result, the 35 cut-ins replayed (of the 36 in the logs):**
+
+  | | before | now |
+  | --- | --- | --- |
+  | mean hardest braking, the 12 that reached -0.5 in the replay (-3 to +15 s) | -0.94 m/s^2 | -0.88 m/s^2 |
+  | total braking | 149 mph | 141 mph |
+  | shortest time to collision | 4.7 s | 7.0 s |
+  | worst cut-in (58:03) | -2.14 m/s^2 | -1.53 m/s^2 |
+- **The price: more time under the set speed on a clear road.** Counted on the same frames for every version (the
+  clear road of the unchanged replay: 11.9 min on route 38, 8.1 on route 32):
+  - 2+ mph under on 15.9% of the clear-road time instead of 10.3%. The mean shortfall is 1.0 mph instead of 0.7.
+  - Route 32: 8.4% instead of 5.5%.
+  - A 0.35 ceiling was gentler still, but (without the cut-in cap) 14.0% under against 12.8% for 0.40.
+  - Raise Boost Strength if the climb back feels slow.
+  - The caps alone, without the cut-in cap, made speed-up-then-brake more frequent (4.3 to 5.4 an hour); the 3.2 above
+    is with both.
+- **Not changed:** the stock MPC's -0.8 to -1.1 m/s^2 for a slower lead 85-108 m ahead (relaxed follow 1.75 s).
+- **Curves (`starpilot/curve_speed/target.py`, Sonata Hybrid only).** The Curve Speed Controller slowed the car for
+  gentle curves it can take at the set speed. Its 15-25 mph slowdowns were on tight curves (radius 93-161 m) that would
+  need 4.3 m/s^2 or more at the set speed; those still slow it. Two changes:
+  - **A low comfort value.** For gentle highway curves the learned comfort was still the 1.5-1.8 m/s^2 starting
+    value: on route 32's 476 m sweeper at a 73 mph set speed the target dipped to 64.7-65.5 mph and the car slowed to
+    66.5. Gentle curves now allow at least 2.2 m/s^2 for a radius over 333 m and 2.0 at 167 m. That fades out by a
+    133 m radius, where the learned value takes over.
+  - **A tightness margin it did not need.** Any curve tighter than a 250 m radius at least 30 m ahead was taken as
+    1.23 times tighter than the model predicts. Measured against the curvature then driven, neither model
+    under-predicted by anything near that (route 32's means reach 1.10 at most). That margin is off for this car.
+  - **Result, scored with the real code over route 38's curves:**
+    - more than 10 mph under the set speed: 165 s -> 129 s;
+    - more than 15 mph under: 125 s -> 112 s.
+  - The route 32 sweeper is no longer slowed in the scoring (route 32's speed reconstruction is rougher: median error
+    2.1 m/s against 0.48 on route 38).
+  - Tight curves (radius 93-161 m) change little: +0.8 to +2.4 mph.
+  - Pressing the gas through a curve still teaches the controller a higher comfort.
+
+### Codex's four commits on besttest (checked, kept with fixes)
+
+Codex pushed 71f03f2c, 69b8c515, 6e8a81d0 and be6cd956 while this work was in progress. This commit builds on them
+(a fast-forward). Each was reviewed, tested in its own tree and replayed on routes 32 and 38.
+
+- **71f03f2c (its merge of StarPilot testing): two regressions, now undone.**
+  - It replaced the coffee-break fix in `hyundai_daw.h` with upstream's mask, deleted the test for it and flipped
+    another test to expect the leak. With upstream's mask the camera's frames whose low bits roll are forwarded
+    (22 extra advisory frames on route 38), and with the rest-request bit now cleared (above) route 32's whole 20 s
+    request (200 frames) would pass too. Its firmware was upstream's unchanged. The branch's mask and its tests are
+    back, and the firmware is rebuilt from this tree; its only safety-source difference from upstream is still
+    `hyundai_daw.h`.
+  - Galaxy's Long Auto Tune page lost its button and pill styling when upstream's f438c344 unified Galaxy's styles
+    (its colors no longer existed and two shared classes were dropped). Restored, and its history bars now use the
+    shared progress bar.
+  - Kept: its test-fixture fixes, the planner provenance hash, the prebuilt receipt and its late-reply attribution.
+    A new link session now also clears the held-frame set and the late-reply count.
+- **69b8c515 (retry as soon as the laptop configures the comma's USB gadget again): kept, one fix.**
+  - It only shortens the 5 s pause after a failed connect when the laptop re-enumerates during it. It does not
+    change the route 32 or route 38 failures (route 32: the laptop enumerated but its server never answered; route
+    38 at 63:30-79:31: the laptop stayed half-enumerated through every pause). Replayed, it saves at most a few
+    seconds.
+  - It shared the once-per-run replug flag with the backoff after a lost link, so once it had used it, a later short
+    link lost to a replug waited out the whole backoff. It now has its own flag, cleared when a connect succeeds.
+- **6e8a81d0 (no jump on a set-speed tap): kept.** A 1 mph tap released the stored help in one frame (0.16-0.29
+  m/s^2); it now climbs 0.02 m/s^2 per frame.
+- **be6cd956 (the same when a lead pulls away): kept, reworked.** Its trigger also held back help that was still
+  building (39 of 42 trims on route 38), at a fixed 0.02 m/s^2 a frame. Now:
+  - the climb is as fast as the help itself builds, fast recovery and Boost Strength included;
+  - it carries across a frame off the steady road (one such frame released the whole reserve) and through
+    speed-limit following (which stepped);
+  - target changes under 0.1 m/s (radar noise on a distant lead) are ignored.
+
+  On the replays the two versions drive the same: route 38 differs on 1.6% of the frames, by 0.6 mph at most, and the
+  time under the set speed is 15.9% with either (route 32 is identical). An earlier count here (19.7% against 20.2%)
+  compared different stretches of road. The rework is for the cases above, which `test_sonata_extra_step.py` covers
+  (15 new or changed cases, which fail on the previous version).
+- **Also after both merges:** a Sonata firmware module was missing from the Tesla card's preimport list
+  (`test_preap_card_io` failed). Added.
+
+### Codex's rounds 2 and 3 on besttest (be6cd956..062ceee7: checked, kept, a few fixes)
+
+Codex pushed 21 more commits while this work was in progress (round 2 ending at b1b71a43, round 3 at 062ceee7), then
+e5f7c18f (round 4, below). This commit builds on e5f7c18f (a fast-forward). Each area was reviewed and then checked
+independently.
+
+- **None of it changes how the Sonata Hybrid steers or brakes on the road.** The lateral code is unchanged.
+  b1b71a43's card.py change is comments only, its planner change is redundant, and its Palisade, Tesla, StarPort and
+  controller-binding guards do not run on this car.
+- **9d978119 (Jetlink when the comma's USB interface comes up after modeld): kept.** Correct, and it composes with
+  the engaged rejoin: a test now drives that path with openpilot engaged through the warm-up to the handover. It does
+  not touch what failed on routes 32 and 38 (the laptop's server never answering hello; route 38's 15 minutes of
+  half-enumeration): both remain open.
+  - Its tests needed jetlink 0.11 fixture updates. Combined with this work, stopping Jetlink now also cancels after a
+    Wi-Fi dial, not only during a USB wait.
+- **ae849063 (parked USB host recheck): kept.** A test now drives whole owner steps (USB, Wi-Fi, USB) to guard the
+  hand-merged `Owner.step`.
+- **a01b69f1 (StarPilot testing through 71b8064d, 15 commits): kept.** Resolved correctly; no panda or safety source
+  changes, so the firmware built here still matches its sources. What reaches this car:
+  - the classic Hyundai cluster-outage frames (ff412dd6): when CLU11 drops out with alpha long active, inactive LKAS11
+    and SCC frames continue for up to 2.2 s with continuous counters. It never triggers on routes 32 and 38 (longest
+    CLU11 gap 41 ms). Upstream's test did not cover the Sonata Hybrid; a test for it, across apply, outage and apply,
+    is added;
+  - e842f122: with "set speed to the limit on engage" on, engaging while an automatic map-limit update is pending sets
+    the new limit (off by default);
+  - label changes on the driving-mode widget.
+- **d3eff385, 1d843878 (center chatter in Galaxy's parked review and in center-trial selection): kept, the rollback
+  rule changed.** The chatter count is display-only and right. Most flags follow an oscillating request from the plan
+  (route 38: 26.7% of checks under Jetlink, 5.2% under the comma model). The new rule that rolls back a center trial
+  when chatter rises compared one drive with the next as if every eight-second check were independent: with the tune
+  unchanged it rolled back 70% (two one-hour drives) to 98% (two-hour drives) of the time on the owner's own drives.
+  The rule is replaced (`recorded_model_matched_rate_margin_v3`):
+  - each check now carries the driving model's recorded identity (modeld's load receipt), and checks of different
+    models never compare;
+  - a trial is rolled back only when, on one recorded model, both its whole chatter rate and its rate within matching
+    speed, speed change and steering demand rose by at least 15 points (one-sided 95% bound, the minute as the unit,
+    10 minutes a side);
+  - a first rollback allows one more try from the same tune; a second rules the change out.
+
+  Resampled from the owner's drives with the tune unchanged, it rolls back at most 3% of the time in every zone and
+  drive length (up to 5.7% in the fast center deadband when one drive is ten times the other). Before, route 38 to
+  route 32 on the comma model rolled back 68-100% of drive pairs of one to four hours.
+  It still catches a large rise (+25 points on the comma model: 81-100% of drives of an hour or more), not a small
+  one, and Galaxy says so. Jetlink's big model records no identity, so its minutes never compare: on Jetlink drives
+  the veto does nothing, as before 1d843878. Galaxy shows the counts, the minutes and why it did or did not roll back.
+- **b1b71a43's Auto Tune parts:** the split of offroad_worker.py is a pure move; archived settings are validated without
+  losing old outcomes.
+- **2dba05e0 restores the live steering learner.** A stale pin on modeld.py (since 41ca7d33) had made the learner's
+  live capture refuse to start; routes 32 and 38 ran with it refused. Fixed by Codex; kept.
+- **Round 3, the rest: kept.** The sound-pack download no longer refuses a retry right after a cancel (60 of 300 before,
+  0 after, in a stress run); the comma's hotspot gets a random 24-character password only when it has no profile yet
+  (an existing one is never replaced; Jetlink does not use it); the worker fault log closes cleanly. One lint error in
+  its new test fixed.
+- **Galaxy:** the new chatter disclosure uses the shared disclosure style.
+
+### Codex's round 4 on besttest (e5f7c18f: checked, kept, one caption reworded)
+
+- **Sonata Hybrid cluster speed when the speed unit changes: kept, no effect on this car's drives.** CLU15 is in km/h
+  (1.017x the wheel speed in km/h on both routes), and the cached sample is now re-read when CLU11's unit bit flips, so
+  a km/h number is never read as mph for up to 210 ms. The unit bit was mph in all 371,003 CLU11 frames of routes 32 and
+  38, and replaying every log through the old and new code gives the same `vEgoCluster` on every frame. It only feeds
+  the speed shown on screen here: the Speed Limit Controller, its one driving reader, was off on every frame. The new
+  firmware test matches the car's recorded firmware; fingerprinting is unchanged.
+- **The parked chatter recheck at the full sample rate: kept, display only.** It reruns the band-level wheel and torque
+  test on every recorded sample (about 100 per second) to catch fast vibration that looks like slow wobble at 20 per
+  second. Auto Tune's inputs are identical with and without it (the same rows, flags and trial comparison, checked on
+  both routes). It confirmed 13 of 13 flags on route 32 and 78 of 79 on route 38; the one left was a check at the edge
+  of its limits, not vibration, so the Galaxy caption now says either can be the reason. It reruns only the band test,
+  not the peak and excursion gates, and rejects aliasing only below half the recorded rate (the docstring says so).
+- **Jetlink: a new session clears the last one's reply timings and telemetry: kept.** On route 38, after each of the 3
+  rejoins that reused the client, the first frame logged the old session's GPU telemetry; this removes that. It
+  composes with this work's reply-frame change (both are cleared together).
+- **Noted, not changed:**
+  - a reply to an old session's frame that arrives after the new session's hello kills the link in `drain()` (the
+    other read path drops it). This predates the commit, and whether the laptop's server can send one is unknown;
+  - the parked status report can now hold 63 of its 64 details in the fullest case; one more would drop the whole
+    report;
+  - the diagnostic history keeps the first 64 counts, so the 3 new ones make it likelier that the wheel-trial counts
+    are cut there (Galaxy's parked report reads them all).
+
+### Highway steering: what the drives show, and why the tune stays
+
+**The drives.** These are 20 s windows with openpilot steering, nothing pressed and no curve. The table gives the
+lateral acceleration in m/s^2 RMS, split by frequency (medians):
+
+| 60-83 mph | small, route 38 (85) | big, route 38 (125) | small, route 32 (34) |
+| --- | --- | --- | --- |
+| request <0.5 / 0.5-1.5 / 1.5-5 Hz | .105 / .020 / .004 | .076 / .044 / .009 | .096 / .021 / .004 |
+| car <0.5 / 0.5-1.5 / 1.5-5 Hz | .077 / .023 / .007 | .064 / .036 / .010 | .089 / .023 / .007 |
+| lane position std | 9.0 cm | 5.5 cm | 6.4 cm |
+
+- **The visible back-and-forth (0.5-1.5 Hz, one swing every 0.7-2 s) on the big model is asked for by the model.** It
+  asks for twice the small model's, and the car follows with a little less than asked (0.036 for 0.044).
+- **On the small model the car moves more than asked** at 0.5-5 Hz (0.023 for 0.020, 0.007 for 0.004). That is the
+  road, the wind and the controller.
+- **The big model held the lane tighter on route 38** (5.5 cm against 9.0 cm). But route 32's small-model highway was
+  6.4 cm, so the road and the traffic matter as much as the model.
+
+**The simulator.** It is closed-loop and runs the real Sonata controller:
+
+- the highway wobble suite: 288 cases with each model's request jitter, wind gusts and truck buffets;
+- the broad suites: 935 cases and 243 scenarios.
+
+What I tried:
+
+- **A search over the center tapers, the friction deadband at highway speed, P/I/D at 45 and 67 mph, and the request
+  smoothing.** The highway suite liked its best result: steering-torque rate 11-14% lower on straights. The broad suites
+  rejected it:
+  - lane centering in 35-45 mph curves 16% worse;
+  - lane centering on highway straights about 5% worse;
+  - overall 1.748 against 1.650 (lower is better).
+
+  Widening the friction deadband at highway speed changed nothing (0.2%).
+- **Four narrower versions.** Each cuts the torque rate, but each costs lane centering, curves or maneuvers somewhere:
+
+  | | torque rate, small / big | wheel wobble, small / big | lane position, small / big | worst cost | overall |
+  | --- | --- | --- | --- | --- | --- |
+  | center output taper 0.088 -> 0.118, less D at 45-67 mph | -7.2% / -5.7% | +0.5% / +0.5% | 0.0% / +0.2% | lane changes +2.9%, 55-65 mph curve drift +2.3% | 1.643 |
+  | the same, plus softer P and I at 67 mph | -9.1% / -7.8% | -0.8% / -0.9% | +0.4% / +1.2% | highway straights centering +3.3-4.9%, gusts +3.6% | 1.632 |
+  | less D only | -5.5% / -3.7% | +0.7% / +1.5% | -0.3% / 0.0% | lane changes +3.2%, 55-65 mph curve drift +2.5% | 1.647 |
+  | taper only | -1.7% / -2.1% | -0.2% / -1.0% | +0.2% / +0.5% | winding roads wobble +1.8% | 1.643 |
+
+Every setting that calms the wheel lets the car wander more, and the drives show both. So none is kept: the Sonata
+controller is unchanged. What improves the steering in this commit is more time on the big model:
+
+- the big model rejoins while engaged;
+- the laptop stays awake;
+- the laptop setup.
+
+### The wheel wobbles more when braking: not the hands, and no fix yet
+
+An earlier look said the hands on the wheel explained most of the extra wobble when braking. That was wrong: the
+owner held the wheel because it wobbled. This was re-checked with the hands as a possible reaction, on every braking
+and speeding-up moment at 20 mph and up with openpilot steering (routes 32 and 38, full logs).
+
+- **Hands are not the cause.** With the hands strictly off, the wheel's slow back-and-forth (0.5-1.5 Hz) around
+  highway braking was 1.55x matched hands-off cruising (n=24), 1.8x at 50+ mph (n=16). The earlier look was misled
+  twice:
+  - braking moments held more hands-on time, and hands-on driving is 2.4x calm whether or not the car brakes;
+  - in hard braking the column's 8-25 Hz vibration read as a grip.
+- **Holding the wheel fits a reaction or an anticipation.** Where a hand came on during braking, the wheel was already
+  1.6-1.8x calm in the 3 s before braking (1.1-1.4x where the hands stayed off), and a hand is placed four times as
+  often while braking as when calm. The logs cannot show each grab's reason. Once on, the hands add 10-15%.
+- **Where it happens:** mostly at 50+ mph, braking where a curve starts or ends (20 of 30 hands-off highway brake
+  onsets) or braking hard for traffic (route 38 58:04, a cut-in at 2.2 m/s^2). Below about 45 mph there is no clear
+  change, and moderate braking on a straight road shows none. Timed from the start of braking, the wobble rises no
+  more than at curve transitions without braking, so the braking itself is not shown to cause it: it is higher
+  around these moments.
+- **What moves the wheel:**
+  - about half is openpilot following the model's request, whose slow wiggle is 1.25-1.3x at brake onsets. The
+    controller passes it through: its speed-dependent parts carry 1-3%;
+  - the other half is the wheel moving more than commanded, around curve transitions and in hard braking. Its physical
+    cause is unknown. Candidates: steering friction, and the friction brakes in hard stops (40-93 kW asked against
+    about 39 kW of motor).
+  - Ruled out: torque steer, ABS/ESP/VSM (never active), loss of grip, the roll and offset estimates, StarPilot's
+    curvature changes between the model and the controller.
+- **Speeding up:** moderate acceleration with the hands off adds nothing (1.00x, n=21). Hard acceleration (1 m/s^2 and
+  more) happened only with the hands on, mostly in merges and lane changes, so these drives cannot separate it.
+- **Nothing ships.** Eleven candidates cut the request's look-ahead, the friction term, the gain or the damping while
+  braking at speed, near center. In the simulator the best removed much of the braking wobble, but:
+  - replayed through the real controller with the logged drives, it cut the steering command by only 7-9% at the 30
+    hands-off highway brake onsets (13-18% in the 6 hard ones), and the wheel would move less than that;
+  - it also softened steering with no braking disturbance at all, so it is a general softening, not a targeted fix;
+  - braking hard into a sharp curve, it tracked worse (median peak path error 74 cm to 97-135 cm). Gating it on the
+    undelayed request did not remove that.
+- **Next:** a drive with full logs (route 38 has 41 qlog-only minutes) with some hands-off highway braking, on a
+  straight road and through curves, would settle what the braking itself adds. A buzz or shudder through the wheel in
+  firm stops would make a front rotor and tire-balance check worth doing; its link to the slow wobble is not shown.
+
+### Why Auto Tune did not fix the chatter
+
+Auto Tune did notice the quick back-and-forth on both drives. Run over them the way Auto Tune reads a drive, it found
+22 chatter windows on route 32 (mid 11, fast 5, highway 6) and 21 on route 38 (fast 3, highway 8, and 10 of sustained
+tracking oscillation). It drafted a small softening of the straight-road center: +0.024 on the center taper and the
+center deadbands for those speeds. It was not allowed to try it, for two reasons:
+
+- **The car's own steering calibration was still settling partway through both drives.** On route 32 the
+  steering-delay estimate switched from its initial value; on route 38 the torque learner finished learning. Auto Tune
+  won't test a change from a drive on a moving calibration, and it won't count that drive toward a later change.
+- **The same speeds also showed slow wander** (the gentle weave): 7 independent wander votes on route 32 and 22 on
+  route 38, mostly at 52-77 mph. Wander needs the opposite fix, a firmer center, so Auto Tune held the settings both
+  would move (8 on route 32, 6 on route 38: the center tapers, the center deadbands and the friction thresholds).
+
+The suggestions are still listed in Galaxy, and they can be applied by hand while parked. Auto Tune only changes a
+setting itself when at least two drives on a settled calibration agree, with no slow wander in the same speeds. The
+simulator measures chatter and wander on the same car, and it found no setting that lowers one without raising the
+other (above).
+
+### Checks
+
+- **Results with this work, against Codex's trees alone:** nothing new fails.
+  - On e5f7c18f: opendbc Hyundai 10751 passed; Hyundai safety 2578; Auto Tune 4210 (with the wheel-chatter rule);
+    Jetlink 183; Galaxy Python 1632 and node 116 of 116. The browser check cannot start ChromeDriver here, in either
+    tree.
+  - On 062ceee7 (e5f7c18f changes none of these): longitudinal, models and car state 2923 passed; AOL 15027; lateral,
+    controls, car and audio 2492.
+  - Failing in both trees, so not this work: 4 Ioniq 6 long-only tests; the UI CI suite without a display (17
+    failures and 1 error here, 18 and 1 in Codex's tree).
+- **Lint:** no new findings. Four of Codex's are fixed, three of them in the vendored Jetlink.
+- **Prebuilt receipt** computed from the committed files and checked.
+- **Panda firmware:** no panda or safety source changed after its rebuild, so it still matches.

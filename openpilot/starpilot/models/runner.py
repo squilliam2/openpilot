@@ -4,6 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import threading
 from typing import Any, TYPE_CHECKING
 import weakref
 
@@ -27,6 +28,9 @@ SUPPORTED_VERSIONS = frozenset(f"v{version}" for version in range(8, 17))
 REQUIRED_OUTPUTS = frozenset(("plan", "lane_lines", "lane_lines_prob", "road_edges", "lead", "lead_prob",
                               "meta", "desire_pred", "pose", "wide_from_device_euler", "road_transform"))
 BEHAVIOR_COND = float(os.getenv("BEHAVIOR_COND", "1.0"))
+# Jetlink's early warp dispatches the small model's warp from its own thread (jetlink_warp.CatalogWarp) while the large
+# model drives, and a hand-back runs it on the frame loop at once: one JIT dispatch at a time (warp_frames)
+WARP_GUARD = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -316,20 +320,22 @@ class CatalogModelState:
 
   def warp_frames(self, pointers: tuple[int, int], tfm: np.ndarray, big_tfm: np.ndarray) -> Tensor:
     """Enqueue the camera warp of the frames at these addresses, on the inputs its JIT was captured with.
-    run() calls it, and so does Jetlink's link (jetlink_warp) on the frames the large model drives."""
-    if self._mapped_camera_transforms:
-      # The host writes these buffers directly, including when Jetlink owns the preceding warp.
-      Device[self.warp_device].synchronize()
-    self.npy["tfm"][:] = tfm
-    self.npy["big_tfm"][:] = big_tfm
-    frames = {}
-    for name, pointer in zip(self.vision_input_names, pointers, strict=True):
-      key = (name, pointer)
-      if key not in self._blob_cache:
-        self._blob_cache[key] = Tensor.from_blob(pointer, (self.frame_buf_size,), dtype="uint8", device=self.warp_device)
-      frames[name] = self._blob_cache[key]
-    return self.warp_enqueue(**{key: self.input_queues[key] for key in self.warp_input_keys},
-                             frame=frames["img"], big_frame=frames["big_img"])
+    run() calls it, and so does Jetlink's link (jetlink_warp) on the frames the large model drives, from the frame
+    loop or from its early warp's thread: the guard keeps the two from dispatching the JIT at the same time."""
+    with WARP_GUARD:
+      if self._mapped_camera_transforms:
+        # The host writes these buffers directly, including when Jetlink owns the preceding warp.
+        Device[self.warp_device].synchronize()
+      self.npy["tfm"][:] = tfm
+      self.npy["big_tfm"][:] = big_tfm
+      frames = {}
+      for name, pointer in zip(self.vision_input_names, pointers, strict=True):
+        key = (name, pointer)
+        if key not in self._blob_cache:
+          self._blob_cache[key] = Tensor.from_blob(pointer, (self.frame_buf_size,), dtype="uint8", device=self.warp_device)
+        frames[name] = self._blob_cache[key]
+      return self.warp_enqueue(**{key: self.input_queues[key] for key in self.warp_input_keys},
+                               frame=frames["img"], big_frame=frames["big_img"])
 
   def enqueue(self, bufs: dict, transforms: dict[str, np.ndarray], inputs: dict[str, np.ndarray],
           after_enqueue: Callable[[], None] | None = None, *, shared_warp: SharedCameraWarp | None = None,

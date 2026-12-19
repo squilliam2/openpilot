@@ -523,6 +523,8 @@ def test_prepublication_classic_owner_preserves_real_boot_and_independent_axes(i
   (CAR.KIA_XCEED_PHEV, False, True),
   (CAR.HYUNDAI_KONA_EV, True, True),
   (CAR.KIA_NIRO_PHEV_2022, True, False),
+  (CAR.HYUNDAI_SONATA_HYBRID, False, True),
+  (CAR.HYUNDAI_SONATA_HYBRID, True, True),
 ])
 def test_classic_cluster_timeout_replaces_only_inactive_frames(identity, fca, aol):
   from opendbc.car import gen_empty_fingerprint
@@ -610,3 +612,58 @@ def test_classic_cluster_timeout_replaces_only_inactive_frames(identity, fca, ao
         assert not data[1] and not data[2] & 16 and not data[3] & 128
   assert ci.CC.frame == 0 and ci.CC.cluster_loss_ticks == 200
   assert ci.CC.legacy_fca11 == bool(fw)
+
+
+@pytest.mark.parametrize('fca, aol', [(False, True), (True, True), (True, False)])
+def test_sonata_hybrid_cluster_outage_keeps_host_counters_continuous(fca, aol):
+  # The 2022 Sonata Hybrid sends CLU15 every 200 ms (routes 32 and 38), so Classic LONG control stops on the
+  # same tick the CLU11 replacement starts. LKAS11 and SCC12 run on frame + cluster_loss_ticks: across
+  # apply -> cluster loss -> apply each must advance by exactly one, with no missing tick at either edge.
+  from opendbc.car import gen_empty_fingerprint
+  from opendbc.car.hyundai.classic_long_aol import aol_word
+  from opendbc.car.hyundai.ecu_startup import Outcome
+
+  fp = gen_empty_fingerprint()
+  if aol:
+    fp[0][0x391] = 8
+  if fca:
+    fp[0][0x38D] = 8
+  cp = CarInterface.get_params(CAR.HYUNDAI_SONATA_HYBRID, fp, [], True, False, False)
+  owner = CarInterface.startup_owner(cp, (list, list), requested=True)
+  cp = owner.cp
+  if aol:
+    cp.safetyConfigs[0].safetyParam = aol_word(cp)
+    cp.alternativeExperience = 32
+  ci = CarInterface(cp)
+  owner.ci = ci
+  owner.outcome = Outcome.SENT_UNCONFIRMED
+  owner.published = owner.handed_off = True
+  panda = SimpleNamespace(faults=[], safetyRxChecksInvalid=False, controlsAllowed=False)
+  disabled = structs.CarControl.new_message().as_reader()
+
+  phases, lkas, scc12 = [], [], []
+  for tick in range(-140, 200):
+    now = 10_000_000_000 + tick * 10_000_000
+    packets = [pkt for pkt in classic_frames(ci, tick) if pkt[0] != 0x52A or tick % 20 == 0]
+    if 20 < tick < 120:
+      packets = [pkt for pkt in packets if pkt[0] not in (0x4F1, 0x52A)]
+    ci.update([(now, packets)])
+    if tick < 0:
+      continue
+    if owner.before_control(configured=True, sources_current=owner.sources_current(ci, now), control_current=True):
+      phases.append('apply')
+      _, frames = ci.apply(disabled, now)
+    else:
+      phases.append('loss')
+      frames = owner.cluster_loss_frames(ci, now, panda)
+      assert frames, tick
+    lkas += [data[4] >> 4 for addr, data, bus in frames if addr == 0x340 and bus == 0]
+    scc12 += [data[7] & 15 for addr, data, bus in frames if addr == 0x421 and bus == 0]
+
+  loss = [i for i, phase in enumerate(phases) if phase == 'loss']
+  assert loss and loss == list(range(loss[0], loss[-1] + 1)) and phases[-1] == 'apply'
+  assert len(lkas) == len(phases)
+  assert all((b - a) % 16 == 1 for a, b in zip(lkas, lkas[1:], strict=False))
+  assert abs(len(scc12) - len(phases) / 2) <= 1
+  assert all((b - a) % 15 == 1 for a, b in zip(scc12, scc12[1:], strict=False))
+  assert ci.CC.cluster_loss_ticks == len(loss)

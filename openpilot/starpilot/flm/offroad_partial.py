@@ -8,7 +8,7 @@ import time
 
 from openpilot.starpilot.flm.log_decode import decode_full_rlog_segment, LogDecodeError, LogDecodeCancelled, TruncatedLogFrame
 from openpilot.starpilot.flm.offroad_route import (
-  LOCAL_ID, MAX_TOTAL_BYTES, MAX_ANALYSIS_SECONDS, RETAIN, PartialRouteReceipt,
+  LOCAL_ID, MAX_TOTAL_BYTES, MAX_ANALYSIS_SECONDS, REVIEW_ONLY, REVIEW_RETAIN, PartialRouteReceipt,
   RouteInputError, RouteInputCancelled, route_reader, source_revisions, _reading_progress,
 )
 from openpilot.starpilot.galaxy.drive_analysis import _route_names, _closed_source, _Incomplete
@@ -105,7 +105,7 @@ def walk_partial_route(root, route, *, permitted, consume, on_progress=None, on_
         if receipts[-1][1] in seen:
           omitted.append((number, 'Original segment bytes already reviewed'))
           continue
-        events = decode_full_rlog_segment(raw, codec, cancelled=lambda: not allowed(), retain=RETAIN)
+        events = decode_full_rlog_segment(raw, codec, cancelled=lambda: not allowed(), retain=REVIEW_RETAIN)
         cp, start, end, clock, endings = None, None, 0, None, []
         for event in events:
           kind, stamp = event.which(), int(event.logMonoTime)
@@ -120,7 +120,7 @@ def walk_partial_route(root, route, *, permitted, consume, on_progress=None, on_
             clock = stamp, int(event.clocks.wallTimeNanos)
           elif kind == 'sentinel' and str(event.sentinel.type) in ('endOfSegment', 'endOfRoute'):
             endings.append(str(event.sentinel.type))
-          if kind not in ('initData', 'carParams', 'sentinel') and stamp > 0:
+          if kind not in ('initData', 'carParams', 'sentinel', *REVIEW_ONLY) and stamp > 0:
             start = stamp if start is None else min(start, stamp)
             end = max(end, stamp)
         if selected_segment is None and 'endOfRoute' in endings and number != len(route['segments']) - 1:

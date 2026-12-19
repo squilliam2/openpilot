@@ -4,10 +4,11 @@ from dataclasses import replace
 import math
 import time
 
+from opendbc.car.hyundai.values import CAR as HYUNDAI_CAR
 from openpilot.cereal.services import SERVICE_LIST
 from openpilot.common.realtime import DT_MDL
 from openpilot.starpilot.curve_speed.runtime import Frame, INPUT_MAX_AGE_NS, MODEL_MAX_AGE_NS, Runtime
-from openpilot.starpilot.curve_speed.target import CurveProfile
+from openpilot.starpilot.curve_speed.target import DEFAULT_SHAPE, SONATA_HYBRID_SHAPE, CurveProfile, CurveShape
 from openpilot.starpilot.lead_tracking import FILTER_THRESHOLD, FILTER_TIME_S, LeadDetector
 
 CLOCK_PAIR_MAX_SKEW_NS = 5_000_000
@@ -24,6 +25,13 @@ def clock_pair_ns() -> tuple[int, int] | None:
   except OSError:
     return None
   return ((before + after) // 2, boot) if 0 <= after - before <= CLOCK_PAIR_MAX_SKEW_NS else None
+
+
+def curve_shape(CP) -> CurveShape:
+  """Envelope corrections measured for this car; every other car keeps the default envelope."""
+  if getattr(CP, 'carFingerprint', None) == HYUNDAI_CAR.HYUNDAI_SONATA_HYBRID:
+    return SONATA_HYBRID_SHAPE
+  return DEFAULT_SHAPE
 
 
 def _fresh(sm, service: str, now_ns: int) -> bool:
@@ -83,6 +91,7 @@ class CurveHost:
   def sample(self, sm, CP, now_ns: int, *, drive_id: int = 0, event=None, follow_time_s: float | None = None,
              cruise_ceiling_mps: float | None = None):
     frame = frame_from_submaster(sm, CP, now_ns, drive_id=drive_id)
+    self.runtime.shape = curve_shape(CP)
     if cruise_ceiling_mps is not None:
       if not math.isfinite(cruise_ceiling_mps) or cruise_ceiling_mps <= 0:
         frame = replace(frame, inputs_fresh=False)

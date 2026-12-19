@@ -27,8 +27,8 @@ class Queue:
       raise LinkTimeout("no message")
     return self.messages.pop(0)
 
-  def reply(self, seq, gpu=30000, frame=None):
-    header = P.pack_infer_resp(seq + 10 if frame is None else frame, P.Status.OK, gpu, 500, gpu + 900)
+  def reply(self, seq, gpu=30000, frame=None, status=P.Status.OK):
+    header = P.pack_infer_resp(seq + 10 if frame is None else frame, status, gpu, 500, gpu + 900)
     self.messages.append(Message(P.Msg.INFER_RESP, seq, 0, memoryview(header + struct.pack('<f', seq))))
 
 
@@ -135,6 +135,18 @@ class TestLateReplies(unittest.TestCase):
     self.assertEqual(self.client.drain(), 1)
     self.assertEqual(self.client.late_replies.count, 0)
     self.assertEqual(self.client.last_reply_frame, 14)
+
+  def test_a_non_finite_reply_labels_its_own_timings(self):
+    self.send(5)
+    self.queue.reply(5)
+    self.assert_reply(5)
+    self.send(6)
+    self.queue.reply(6, 44000, status=P.Status.NOT_FINITE)
+    with self.assertRaises(P.NotFinite):
+      self.client.infer_end(6)
+    self.assertFalse(self.client.dead)
+    self.assertEqual(self.client.last_timings, (44000, 500, 44900))
+    self.assertEqual(self.client.last_reply_frame, 16)
 
   def test_deadline_without_hold_still_abandons_link(self):
     self.send(3)

@@ -17,6 +17,7 @@ from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.personality_accel_boost import PersonalityAccelBoost
+from openpilot.starpilot.longitudinal.adjacent_gate import AdjacentGate, eligible as adjacent_gate_eligible
 from openpilot.starpilot.longitudinal.encouragement import Encouragement
 from openpilot.starpilot.longitudinal.traffic_coast import TrafficCoast, supported as traffic_coast_supported
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
@@ -167,6 +168,7 @@ class LongitudinalPlanner:
     self.personality_accel_boost = PersonalityAccelBoost(dt)
     self.personality_boost_scale = 1.0
     self.encouragement = Encouragement()
+    self.adjacent_gate = AdjacentGate() if adjacent_gate_eligible(CP) else None
     self.plan_drive_id = 0
     self.throttle_gate = ModelThrottleGate()
     self.ioniq6_throttle_gate_enabled = ioniq6_long_eligible(CP)
@@ -611,6 +613,9 @@ class LongitudinalPlanner:
               for health in ('alive', 'valid', 'freq_ok') for service in ('modelV2', 'carState', 'radarState'))
     )
     converge = experimental_speed_nudge is True
+    # Hold Converge help low while a slower car is just ahead in the next lane (adjacent_gate); radar-track cars only.
+    neighbor_hold = bool(converge and self.adjacent_gate is not None and
+                         self.adjacent_gate.update(sm, now_ns=sample_now_ns, drive_id=drive_id))
     convergence_blocked = converge and (self.force_stop_plan.should_stop or
                                         self.force_stop_plan.approach_distance_m > 0.0 or
                                         downhill_error is not None or
@@ -623,7 +628,7 @@ class LongitudinalPlanner:
                      if self.CP.steerRatio > 0 and self.CP.wheelbase > 0 else math.inf),
       blocked=bool(boost_blocked or convergence_blocked or
                    not (converge or traffic_mode is True) or self.personality_boost_scale == 0.0),
-      scale=self.personality_boost_scale, converge=converge,
+      scale=self.personality_boost_scale, converge=converge, neighbor=neighbor_hold,
       follow_seconds=float(self.mpc.params[0, 4]) if converge else None,
       uncapped=ceiling.effective_mps is None and navigation_target is None,
       slc_limited=ceiling.effective_mps is not None and navigation_target is None)

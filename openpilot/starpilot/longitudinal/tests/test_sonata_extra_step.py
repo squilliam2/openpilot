@@ -1,11 +1,21 @@
 """Regression coverage for releasing a tapered Sonata extra boost."""
 import pytest
 
-from openpilot.starpilot.longitudinal.encouragement import Encouragement, SONATA_HYBRID_TUNE
+import numpy as np
+
+from openpilot.starpilot.longitudinal.encouragement import Encouragement, MAX_BOOST, SONATA_HYBRID_TUNE
 from openpilot.starpilot.longitudinal.tests.test_encouragement import frame, sonata
 
+# The values below were set with the full 0.6 m/s^2 boost. Help on a steady road scales with the car's ceiling
+# (SONATA_HYBRID_TUNE.max_boost); the ramp after a set-speed increase still moves one step per frame.
+SCALE = SONATA_HYBRID_TUNE.max_boost / MAX_BOOST
+# The ramp moves as fast as the boost itself builds: on a steady road at the tune's rate, plus the fast-recovery rate
+# when far under the target (lead_release below is 5 m/s under, past FAST_RECOVERY_FULL_GAP).
+STEP = SONATA_HYBRID_TUNE.rate * .05
+LEAD_STEP = (SONATA_HYBRID_TUNE.rate + SONATA_HYBRID_TUNE.recovery_rate) * .05
 
-def run_step(*, model=.10, change=.44704, drop=None, alternating=False, coast=False):
+
+def run_step(*, model=.10, change=.44704, drop=None, alternating=False, coast=False, **overrides):
   owner, cp, plan = Encouragement(), sonata(), []
   for tick in range(132):
     sm, now = frame(tick)
@@ -16,7 +26,7 @@ def run_step(*, model=.10, change=.44704, drop=None, alternating=False, coast=Fa
     sm['modelV2'].orientationRate.z = [0.] * 33
     args = {'now_ns': now, 'drive_id': 1, 'dt': .05, 'target_speed': 33.50 + (change if tick >= 100 else 0.),
             'model_accel': model, 'mpc_accel': .8, 'cruise_accel': .8, 'lateral_accel': 0., 'blocked': False,
-            'converge': True, 'uncapped': True}
+            'converge': True, 'uncapped': True, **overrides}
     if tick > 100 and drop is not None:
       drop(tick, sm, args)
     plan.append(owner.update(sm, cp, **args))
@@ -27,19 +37,19 @@ def run_step(*, model=.10, change=.44704, drop=None, alternating=False, coast=Fa
 def test_preloaded_boost_does_not_jump_on_a_one_mph_increase(model):
   # The stronger model request can mask the same accumulated reserve.
   values = run_step(model=model)
-  assert values[99] == pytest.approx(max(model, .20))
-  assert values[100] == pytest.approx(values[99] + SONATA_HYBRID_TUNE.rate * .05)
-  assert values[-1] == pytest.approx(.4980266667)
-  assert all(0. <= b - a <= SONATA_HYBRID_TUNE.rate * .05 + 1e-8 for a, b in zip(values[99:-1], values[100:], strict=True))
+  assert values[99] == pytest.approx(max(model, .20 * SCALE))
+  assert values[100] == pytest.approx(values[99] + STEP)
+  assert values[-1] == pytest.approx(.4980266667 * SCALE)
+  assert all(0. <= b - a <= STEP + 1e-8 for a, b in zip(values[99:-1], values[100:], strict=True))
 
 
 def test_display_rounding_and_constant_target_do_not_pulse_boost():
-  assert run_step(change=0., alternating=True)[99:] == pytest.approx([.20] * 33)
+  assert run_step(change=0., alternating=True)[99:] == pytest.approx([.20 * SCALE] * 33)
 
 
 def test_tapered_coast_leaves_braking_untouched_and_still_limits_next_step():
   values = run_step(model=-.03, coast=True)
-  assert values[99] == pytest.approx(-.01, abs=1e-5)
+  assert values[99] == pytest.approx(-.03 + .02 * SCALE, abs=1e-5)
   assert 0. <= values[100] <= .020001
   assert values[101] <= values[100] + .020001
 
@@ -66,17 +76,18 @@ def test_step_does_not_delay_withdrawal(reason):
       sm.alive['modelV2'] = False
 
   values = run_step(drop=drop)
-  assert values[100] == pytest.approx(.22)
+  assert values[100] == pytest.approx(.20 * SCALE + STEP)
   assert values[101] == pytest.approx(-1. if reason == 'model' else .10)
 
 
 @pytest.mark.parametrize('field', ['mpc_accel', 'cruise_accel'])
 def test_falling_ceiling_takes_precedence(field):
   def drop(tick, sm, args):
-    args[field] = max(.15, .45 - .02 * (tick - 101))
+    # Starts below the request (the 0.332 m/s^2 the taper asks for here), so it binds from the first frame.
+    args[field] = max(.15, .45 * SCALE - .02 * (tick - 101))
 
   values = run_step(drop=drop)
-  assert values[100] == pytest.approx(.22)
+  assert values[100] == pytest.approx(.20 * SCALE + STEP)
   assert all(b <= a + 1e-8 for a, b in zip(values[100:116], values[101:117], strict=True))
   assert values[116] == pytest.approx(.15)
 
@@ -91,7 +102,7 @@ def test_partial_undo_during_ramp_does_not_release_the_reserve():
     args['target_speed'] = 33.50 + .44704
 
   values = run_step(change=2 * .44704, drop=lower)
-  assert values[100] == pytest.approx(.22)
+  assert values[100] == pytest.approx(.20 * SCALE + STEP)
   assert values[101] <= values[100]
   assert values[102] <= values[101] + .020001
 
@@ -120,11 +131,10 @@ def lead_release(*, source='leadOne', vanish=True, model=.10, interrupt=None):
 def test_lead_release_at_fixed_cruise(source, vanish, model):
   values = lead_release(source=source, vanish=vanish, model=model)
   # The effective speed used by the taper rises even though set speed is unchanged.
-  assert values[99] == pytest.approx(.21149425 + min(model, 0.), abs=1e-5)
-  step = SONATA_HYBRID_TUNE.rate * .05
-  assert values[100] == pytest.approx(values[99] + step)
-  assert all(0. <= b - a <= step + 1e-8 for a, b in zip(values[99:-1], values[100:], strict=True))
-  assert values[-1] == pytest.approx(1. + min(model, 0.))
+  assert values[99] == pytest.approx(.21149425 * SCALE + min(model, 0.), abs=1e-5)
+  assert values[100] == pytest.approx(values[99] + LEAD_STEP)
+  assert all(0. <= b - a <= LEAD_STEP + 1e-8 for a, b in zip(values[99:-1], values[100:], strict=True))
+  assert values[-1] == pytest.approx(SONATA_HYBRID_TUNE.max_boost + SONATA_HYBRID_TUNE.recovery_extra + min(model, 0.))
 
 
 def test_returning_close_lead_and_model_brake_take_priority():
@@ -151,6 +161,57 @@ def test_one_frame_dropout_does_not_continue_ramping_on_a_tightening_limit():
     lead.present, lead.dRel = True, 72.
 
   values = lead_release(model=-.08, interrupt=back)
-  assert values[100] == pytest.approx(values[99] + .02)
+  assert values[100] == pytest.approx(values[99] + LEAD_STEP)
   assert values[101] == pytest.approx(values[100])
-  assert values[102] == pytest.approx(values[101] + .02)
+  # With the lower ceiling the tapered request toward the returned lead can be under one more step.
+  assert values[101] < values[102] <= values[101] + LEAD_STEP + 1e-8
+
+
+@pytest.mark.parametrize('strength', [.5, 2.])
+def test_the_step_follows_boost_strength(strength):
+  # Boost Strength scales the help, so it scales how fast the help may grow as well
+  values = run_step(scale=strength)
+  assert values[100] == pytest.approx(values[99] + strength * STEP)
+  assert all(b - a <= strength * STEP + 1e-8 for a, b in zip(values[99:-1], values[100:], strict=True))
+
+
+def test_a_frame_off_the_steady_road_does_not_release_the_reserve():
+  # One frame in a bend right after the tap gets the stock answer; the steady road after it climbs from there
+  def bend(tick, sm, args):
+    if tick == 101:
+      args['lateral_accel'] = 1.
+
+  values = run_step(drop=bend)
+  assert values[101] < values[100]
+  assert all(b - a <= STEP + 1e-8 for a, b in zip(values[101:-1], values[102:], strict=True))
+  assert values[-1] > values[101] + 10 * STEP
+
+
+@pytest.mark.parametrize('capped_before', [True, False])
+def test_a_speed_limit_cap_ramps_the_same(capped_before):
+  # Following a speed limit (slc_limited) is a steady road too, and leaving it at the tap carries the limiter over
+  def leave(tick, sm, args):
+    if not capped_before:
+      return
+    args['uncapped'], args['slc_limited'] = True, False
+
+  values = run_step(drop=leave, uncapped=False, slc_limited=True) if capped_before else \
+    run_step(uncapped=False, slc_limited=True)
+  assert values[100] == pytest.approx(values[99] + STEP)
+  assert all(b - a <= STEP + 1e-8 for a, b in zip(values[99:-1], values[100:], strict=True))
+
+
+def test_radar_noise_on_a_distant_lead_does_not_hold_back_the_help():
+  # A distant lead (71 m, 0.5 m/s slower) whose measured distance jitters by a metre
+  def lead_at(jitter):
+    noise = iter(np.random.default_rng(0).normal(0., 1., 54).tolist())
+
+    def place(sm, args):
+      lead = sm['radarState'].leadOne
+      lead.present, lead.dRel = True, 71. + jitter * next(noise)
+    return lead_release(vanish=False, interrupt=place)
+
+  # The request itself follows the noisy distance both ways; on average it must not be held below the still lead's
+  # (without the deadband 0.008 m/s^2 less, every frame the lead seemed nearer freezing the help)
+  still, shaken = lead_at(0.), lead_at(1.)
+  assert np.mean(shaken[101:]) == pytest.approx(np.mean(still[101:]), abs=.002)

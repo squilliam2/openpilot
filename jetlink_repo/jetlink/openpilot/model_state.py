@@ -120,6 +120,8 @@ class Frame:
   seq: int | None = None
   sent: float = 0.0
   telemetry: bool = False
+  # the host already has this frame's image (ahead.AheadWarp)
+  preloaded: bool = False
 
 
 class JetlinkModelState:
@@ -137,8 +139,22 @@ class JetlinkModelState:
 
   prev_desire: np.ndarray  # for tracking the rising edge of the pulse
 
-  def __init__(self, client, spec, warp, *, face, log, event):
+  def __init__(self, client, spec, warp, *, face, log, event, ahead=None):
     self._log = log
+    # warps each frame before camerad publishes it and sends it ahead, when
+    # the host and the cameras allow (ahead.AheadWarp); None is every frame
+    # warped and sent whole when modeld brings it
+    self.ahead = ahead
+    # StarPilot: nothing goes ahead while this model warms up beside the small
+    # one (joining's shadow), which runs the same warp on the frame loop
+    self.ahead_paused = False
+    # StarPilot: warming up beside the small model (joining's shadow). Until
+    # the host's first answer, which carries the history reset and can take a
+    # Mac ~100 ms, one frame is out at a time: frames sent behind it would
+    # queue at the host and the first one held after SETTLING_FRAMES would
+    # read as behind. The settling and proving count starts at that answer
+    self.warming = False
+    self._transforms: dict | None = None
     # (name, **fields): a structured log line, cloudlog.event on a comma
     self._event = event
     self.face = face
@@ -173,6 +189,13 @@ class JetlinkModelState:
     # prev_feat too
     self.packed = np.zeros(spec.packed_nelem, dtype=np.float32)
     self.npy = {k: self.packed[at].reshape(shape) for k, (at, shape) in spec.packed_layout.items()}
+    # Inputs beyond the three (spec.ModelSpec.extra_input_names, behavior_cond):
+    # what comma's modeld gives them at the model's commit (spec.input_values,
+    # link.extra_input_values), kept until modeld's own inputs bring a value,
+    # as its ModelState keeps one
+    self.extra_inputs = tuple(spec.extra_inputs or ())
+    for name in self.extra_inputs:
+      self.npy[name][:] = spec.input_values[name]
 
     self.prev_desire = np.zeros(face.desire_len, dtype=np.float32)
     self.parser = face.parser()
@@ -222,7 +245,26 @@ class JetlinkModelState:
     the rest of the inputs. send() puts it on the link and end() waits for
     its answer."""
     t0 = time.perf_counter()
-    self.warp.start(_address(bufs['img']), _address(bufs['big_img']), transforms['img'], transforms['big_img'])
+    early = None
+    if self.ahead is not None:
+      early = self.ahead.take(bufs, transforms, self._frame_id + 1)
+      if self.ahead.off() is not None:
+        # A frame read too early may be in the host's history: start it over.
+        # Not when none ever went ahead (a camera whose timing would not
+        # measure, seconds into a drive): the history is then modeld's own
+        # frames, and a reset would cost the driver the model for nothing.
+        if self.ahead.used:
+          self._need_reset = True
+        self._log.warning("jetlink: frames warp when camerad publishes them from here: %s", self.ahead.summary())
+        # its thread is gone with the reason: nothing left to ask each frame, or to stop
+        self.ahead = None
+    if early is None:
+      self.warp.start(_address(bufs['img']), _address(bufs['big_img']), transforms['img'], transforms['big_img'])
+    elif getattr(early, 'output', None) is not None:
+      # a verifying run (ahead.verifying): the warp again, the way it always was, against what went ahead
+      self.warp.start(_address(bufs['img']), _address(bufs['big_img']), transforms['img'], transforms['big_img'])
+      self.warp.wait()
+      self.ahead.compare(early, self.warp.output)
     t1 = time.perf_counter()
     # the GPU is warping; nothing below is an input to it
     self.client.drain()
@@ -236,11 +278,16 @@ class JetlinkModelState:
     self.prev_desire[:] = desire
     self.npy['traffic_convention'][:] = inputs['traffic_convention']
     self.npy['action_t'][:] = inputs['action_t']
+    for name in self.extra_inputs:
+      if name in inputs:
+        self.npy[name][:] = np.asarray(inputs[name], dtype=np.float32).reshape(-1)
 
     # free again once infer_begin returns: the gadget's io_submit and the
     # cable's sendmsg have copied it by then, before the next warp writes it
-    self.warp.wait()
-    self._frame = Frame(t0, t1, time.perf_counter())
+    if early is None:
+      self.warp.wait()
+    self._transforms = transforms
+    self._frame = Frame(t0, t1, time.perf_counter(), preloaded=early is not None)
 
   def send(self, want_telemetry: bool = False) -> None:
     """The prepared frame to the host. It asks for the server's telemetry
@@ -252,24 +299,39 @@ class JetlinkModelState:
     plan one frame old a late reply publishes, where waiting stalls the frame
     loop on a host that is behind."""
     frame = self._frame
+    if self.warming and self.client.last_output is None and self._first_unanswered():
+      frame.seq, frame.sent = None, time.perf_counter()   # not sent: end() has nothing to hold or count
+      return
     self._frame_id += 1
     frame.telemetry = want_telemetry or time.monotonic() - self._last_logged >= TELEMETRY_PERIOD
     try:
-      frame.seq = self.client.infer_begin(self.warp.output, self.packed, self._frame_id, reset=self._need_reset,
-                                          want_state=frame.telemetry, skip_if_busy=self._can_hold)
+      # the image went ahead (ahead.AheadWarp), or goes in the request as it always has
+      frame.seq = self.client.infer_begin(None if frame.preloaded else self.warp.output, self.packed, self._frame_id,
+                                          reset=self._need_reset, want_state=frame.telemetry, skip_if_busy=self._can_hold,
+                                          preloaded=frame.preloaded)
     except Exception:
       self._log.warning("jetlink: frame %d send failed: %s", self._frame_id, getattr(self.client.t, 'last_send', {}))
       raise
     frame.sent = time.perf_counter()
     if frame.seq is not None:
       self._need_reset = False
+    if self.ahead is not None and not self.ahead_paused and (self._can_hold or not getattr(self.client.t, 'datagrams', False)):
+      # This frame is with the kernel: the warp is free for the next one.
+      # Over a phone's cable a frame ahead goes as datagrams, and its request
+      # after it: a piece lost is the frame lost. So only once there is an
+      # output to hold in its place, as for a frame sent whole there.
+      self.ahead.plan(self._transforms, self._frame_id + 1)
 
-  def end(self, after_enqueue: Callable[[], None] | None = None) -> dict[str, np.ndarray]:
+  def end(self, after_enqueue: Callable[[], None] | None = None, *, shadow: bool = False) -> dict[str, np.ndarray] | None:
     """The sent frame's output, as modeld blocks on a chestnut's, but not past
     HOLD_FRAME once there is an output to publish again: a frame that long
     is a dropped camera frame. Only a stall past the client's deadline, or an
     output that is not finite, raises, into the joining state's demotion to
-    the small model."""
+    the small model.
+
+    StarPilot: `shadow` is a frame of a model warming up beside the small
+    one, which drives. It never waits past HOLD_FRAME, with an output to hold
+    or without, and a frame with no answer and none before it is None."""
     frame, self._frame = self._frame, None
     # publish health while the Jetson works
     if after_enqueue is not None:
@@ -279,15 +341,26 @@ class JetlinkModelState:
       model_output = None   # not sent (see send): held
     else:
       try:
-        model_output = self.client.infer_end(frame.seq, hold=self._hold_left(frame) if self._can_hold else None)
+        hold = self._hold_left(frame) if self._can_hold or (shadow and HOLD_FRAME) else None
+        model_output = self.client.infer_end(frame.seq, hold=hold)
       except NotFinite:
         # answered, so the leave's summary counts it
         self.trips.record(time.perf_counter() - frame.t0, self.client.last_timings[2])
         raise
     t4 = time.perf_counter()
     held = self.held = model_output is None
+    if held and self.warming and self.client.last_output is None:
+      # warming, before the host's first answer: no output to hold and none to prove the host by yet
+      self.behind = None
+      return None
     self.behind = self._note_hold(held)
     self.trips.record(t4 - frame.t0, self.client.last_timings[2])
+    if self.ahead is not None and not held:
+      # by what became of the frame (used ahead, replaced, whole), for the early warp's report
+      self.ahead.timed(self.client.last_timings[2], int((t4 - frame.t0) * 1e9))
+    if held and self.client.last_output is None:
+      # a warming model's frame (shadow) with no answer yet and none before it: nothing to parse
+      return None
     outputs = self._outputs(self.client.last_output if held else model_output)
     # a frame past the budget is a dropped camera frame; send against reply
     # says which end it was. Held frames are a steady few on a marginal host,
@@ -311,9 +384,9 @@ class JetlinkModelState:
       # over the cable: how frames go, how many never came back, and what the
       # kernel dropped on the way in (softnet), since the link came up
       drops = getattr(self.client.t, 'net_drops', lambda: None)()
-      cable = (f"; frames {'as datagrams' if self.client.t.datagrams else 'on the stream'}, " +
+      cable = (f"; frames {'as datagrams' if self.client.t.datagrams else 'on the stream'}, "
                f"{self.client.frames_lost} lost, net drops {drops}" if drops is not None else '')
-      self._log.warning("jetlink: frame %d warp %.1f data %.1f send %.1f wait %.1f ms%s; " +
+      self._log.warning("jetlink: frame %d warp %.1f data %.1f send %.1f wait %.1f ms%s; "
                         "server gpu %.1f queue %.1f total %.1f ms; ffs maxima prepare %.1f read_wait %.1f handoff %.1f ms%s",
                         self._frame_id, (frame.t1 - frame.t0) * 1e3, (frame.t2 - frame.t1) * 1e3,
                         (frame.sent - frame.t2) * 1e3, (t4 - waiting_from) * 1e3,
@@ -328,6 +401,14 @@ class JetlinkModelState:
     self.send(after_enqueue is not None)
     return self.end(after_enqueue)
 
+  def _first_unanswered(self) -> bool:
+    """StarPilot: is a warming model's first frame still out? Replies that have
+    arrived are read first. One out past the client's deadline is not
+    waited on here: the next send finds the link gone (infer_begin)."""
+    self.client.drain()
+    waiting = self.client.waiting_for()
+    return 0. < waiting <= self.client.deadline
+
   @property
   def _can_hold(self) -> bool:
     """Is there an output to publish again instead of waiting (HOLD_FRAME)?"""
@@ -337,6 +418,13 @@ class JetlinkModelState:
   def _hold_left(frame) -> float:
     """What is left of the hold for `frame`, from its warp's start."""
     return HOLD_FRAME - (time.perf_counter() - frame.t0)
+
+  def forget_holds(self) -> None:
+    """StarPilot: a model that warmed up beside the small one (the shadow) and
+    now drives starts its hand-back count afresh. What it held while it shared
+    the comma with the small model says little about it driving alone."""
+    self._holds.clear()
+    self._holds_in_a_row = 0
 
   def _note_hold(self, held: bool) -> str | None:
     """Why the large model should hand back after this frame, if it should:
@@ -383,8 +471,25 @@ class JetlinkModelState:
     self._parsed = (model_output, outputs_dict)
     return outputs_dict
 
+  def stop_ahead(self, wait: bool = True) -> None:
+    """The early warp's thread stops: this model is retired, whether or not
+    its link is kept for the next join, and a thread left running would go
+    on putting a frame on that link and holding the cameras and the warp.
+    `wait=False` is the frame loop's, as it hands the model back: nothing
+    more goes ahead from here, and the thread is waited out later."""
+    ahead = self.ahead
+    if ahead is None:
+      return
+    if not wait:
+      ahead.stop()
+      return
+    self.ahead = None
+    ahead.close()
+    self._log.warning("jetlink: frames warped ahead of the publish: %s", ahead.summary())
+
   def close(self) -> None:
     """Let go of the link; the joining state calls this on a model it retires."""
+    self.stop_ahead()
     self.client.close()
 
 

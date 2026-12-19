@@ -134,10 +134,38 @@ for (const bad of [[], [0, 0, 0], [2, 3, 0], [4, 4, 4], [4, 0, 1], [5, 1, 1], [2
   assert.deepEqual(offroadView(wheelReview).wheelChatter.trial, { pairs: 12, before: 5, after: 2 })
 }
 delete wheelReview.current.details[higherRate]
+// Saved by the earlier paired comparison: shown as before, never as the same-model comparison.
+assert.equal(offroadView(wheelReview).wheelChatter.comparison, undefined)
 for (const invalid of [[], [0, 0, 0], [12, 13, 3], [12, 4, 5], [15, 0, 1]]) {
   wheelReview.current.details['Wheel chatter trial'] = invalid
   assert.equal(offroadView(wheelReview).wheelChatter.trial, undefined)
 }
+delete wheelReview.current.details['Wheel chatter trial']
+// One recorded driving model at the setting's speeds: checks and flags before, then with the trial, their minutes, the verdict.
+wheelReview.current.details['Wheel chatter trial comparison'] = [120, 6, 14, 4, 24, 12, 3]
+assert(validTrainingResults(wheelReview))
+assert.deepEqual(offroadView(wheelReview).wheelChatter.comparison, { verdict: 'withinDrives', beforeChecks: 120, beforeFlags: 6, beforeRate: 5,
+  beforeMinutes: 24, afterChecks: 14, afterFlags: 4, afterRate: 29, afterMinutes: 12 })
+assert.equal(offroadView(wheelReview).wheelChatter.trial, undefined)
+for (const [code, verdict] of [[1, 'noRise'], [2, 'noMatchedRise'], [4, 'vetoed']]) {
+  wheelReview.current.details['Wheel chatter trial comparison'] = [120, 6, 14, 4, 24, 12, code]
+  assert.equal(offroadView(wheelReview).wheelChatter.comparison.verdict, verdict)
+}
+// Too few minutes on one recorded model (none at all, or a few on one side): only the minutes there were.
+for (const few of [[0, 0, 0, 0, 0, 0, 0], [120, 6, 0, 0, 24, 0, 0], [12, 1, 14, 4, 3, 12, 0]]) {
+  wheelReview.current.details['Wheel chatter trial comparison'] = few
+  assert.deepEqual(offroadView(wheelReview).wheelChatter.comparison, { verdict: 'tooFew', beforeMinutes: few[4], afterMinutes: few[5] })
+}
+for (const invalid of [[], [120, 6, 14, 4], [120, 6, 14, 4, 24, 12], [120, 6, 14, 4, 24, 12, 5], [0, 0, 14, 4, 0, 12, 3],
+  [120, 121, 14, 4, 24, 12, 3], [120, 6, 0, 0, 24, 0, 3], [120, 6, 15, 4, 24, 12, 3], [120, 6, 14, 5, 24, 12, 3],
+  [120, 6, 3, 4, 24, 3, 3], [120, -1, 14, 4, 24, 12, 3], [120.5, 6, 14, 4, 24, 12, 3], [16384 * 60 + 1, 6, 14, 4, 24, 12, 3],
+  [120, 6, 14, 4, 121, 12, 3], [120, 6, 14, 4, 24, 15, 3], [120, 6, 14, 4, 0, 12, 3], [120, 6, 14, 4, 24, 0, 4],
+  [0, 0, 0, 0, 0, 1, 0], [0, 0, 0, 0, 1, 0, 0], [120, 6, 14, 4, 0, 12, 0], [120, 6, 14, 4, 24, 12, '3'], 'x']) {
+  wheelReview.current.details['Wheel chatter trial comparison'] = invalid
+  assert.equal(offroadView(wheelReview).wheelChatter.comparison, undefined)
+  assert.equal(offroadView(wheelReview).wheelChatter.checks, 14)
+}
+delete wheelReview.current.details['Wheel chatter trial comparison']
 for (const bad of [[], [[1, 0, 0]], [[8, 3, 4], [0, 0, 0], [6, 1, 1]], [[8, 3, 2], [0, 0, 0], [7, 1, 1]]]) {
   wheelReview.current.details[bySpeed] = bad
   assert.equal(offroadView(wheelReview).wheelChatter, undefined)

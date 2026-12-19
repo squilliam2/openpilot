@@ -38,8 +38,10 @@ def test_exact_current_advisory_only_transform(status):
     if status == 1:
       expected[7] &= ~0x38
     expected[:2] = hkg_can_fd_checksum(owner.address, None, expected).to_bytes(2, 'little')
-  elif 1 <= status <= 3:
-    expected[5] &= ~7
+  else:
+    if 1 <= status <= 3:
+      expected[5] &= ~7
+    expected[5] &= ~0x10  # the rest-recommendation request is never copied
   assert command == CanData(owner.address, bytes(expected), owner.target_bus)
   assert owner.data == data
   assert owner.command(BASE + 100_000_000)
@@ -170,3 +172,55 @@ def test_actual_ioniq6_controller_keeps_live_source_off_sendcan(alternate):
   assert actual == baseline
   assert all(frame[0] != 0x11A for frame in actual)
   assert cp.to_dict() == before
+
+
+@pytest.mark.parametrize('camera,cluster', [
+  ('000000000885', '000000000885'), ('000000000884', '000000000884'), ('000000000883', '000000000880'),
+  ('000000000882', '000000000880'), ('000000000881', '000000000880'), ('000000000891', '000000000880'),
+  ('000000000894', '000000000884'), ('000000000895', '000000000885'), ('020000000993', '020000000980')])
+def test_classic_rest_request_is_never_copied(camera, cluster):
+  # Route 00000032 (2022 Sonata Hybrid), 508.2-528.2 s: the camera raised byte 5 bit 4 (0x881 -> 0x891) for 20 s while
+  # the attention level was 1, and the cluster showed "Consider taking a break" from the host copy 0x890.
+  owner = DawSource(params(False))
+  owner.update([(BASE, [CanData(0x53E, bytes.fromhex(camera), 2)])])
+  assert owner.command(BASE) == [CanData(0x53E, bytes.fromhex(cluster), 0)]
+
+
+@pytest.mark.parametrize('alpha', [False, True])
+@pytest.mark.parametrize('levels', [(1, 1), (4, 4), (5, 5), (1, 2)])
+def test_sonata_hybrid_rest_request_never_reaches_the_cluster(alpha, levels):
+  # Replays the route 00000032 shape through the real controller and Panda safety: 10 Hz camera frames, 100 Hz host
+  # loop, 1 s at level 5 (as after ignition), 1 s quiet at the drowsy level, 20 s rest request, 2 s quiet. Every
+  # frame the cluster can receive on bus 0 (forwarded camera frames and accepted host copies) must be free of the
+  # rest request and of levels 1-3.
+  from opendbc.safety.tests.libsafety import libsafety_py
+
+  cp = CarInterface.get_params(CAR.HYUNDAI_SONATA_HYBRID, gen_empty_fingerprint(), [], alpha, False, False)
+  safety = libsafety_py.libsafety
+  assert safety.set_safety_hooks(cp.safetyConfigs[-1].safetyModel.raw, cp.safetyConfigs[-1].safetyParam) == 0
+  safety.init_tests()
+  ci = CarInterface(cp)
+  control = structs.CarControl().as_reader()
+  cluster, rejected = [], 0
+  for tick in range(2400):
+    now = BASE + tick * 10_000_000
+    safety.set_timer(tick * 10_000)
+    frames = []
+    if tick % 10 == 0:
+      level, rest = (5, 0) if tick < 100 else (levels[1], 0x10) if 200 <= tick < 2200 else (levels[0], 0)
+      data = bytes.fromhex('0000000008') + bytes([0x80 | rest | level])
+      camera = libsafety_py.make_CANPacket(0x53E, 2, data)
+      if safety.safety_fwd_packet_hook(camera) == 0:
+        cluster.append(data)
+      safety.safety_rx_hook(camera)
+      frames = [CanData(0x53E, data, 2)]
+    ci.update([(now, frames)])
+    for address, data, bus in ci.apply(control, now)[1]:
+      if address == 0x53E:
+        if safety.safety_tx_hook(libsafety_py.make_CANPacket(address, bus, data)):
+          cluster.append(data)
+        else:
+          rejected += 1
+  assert rejected == 0
+  assert len(cluster) > 2000
+  assert all(not frame[5] & 0x10 and not 1 <= frame[5] & 7 <= 3 for frame in cluster)

@@ -31,6 +31,11 @@ RETAIN = frozenset(
     'sentinel',
   )
 )
+# The whole-drive review alone also reads which driving model planned each moment and modeld's
+# recorded identity of it (its load receipt is a log line), for the parked wheel-chatter comparison.
+# They never change a receipt: the original start and end stamps come from RETAIN services only.
+REVIEW_ONLY = ('drivingModelData', 'logMessage')
+REVIEW_RETAIN = RETAIN | set(REVIEW_ONLY)
 # Every drive is reviewed whole regardless of length. The only segment ceiling is the drive
 # scanner's own (16384 one-minute segment folders, more than the device can store), and
 # segments are streamed one at a time, so total bytes are not a memory bound.
@@ -309,13 +314,13 @@ def walk_completed_route(root, route, *, permitted, consume, on_progress=None):
       total += len(raw)
       if total > MAX_TOTAL_BYTES:
         raise ValueError('Completed drive exceeds bounded input size')
-      events = decode_full_rlog_segment(raw, codec, cancelled=lambda: not allowed(), retain=RETAIN)
+      events = decode_full_rlog_segment(raw, codec, cancelled=lambda: not allowed(), retain=REVIEW_RETAIN)
       digest = hashlib.sha256(raw).hexdigest()
       for event in events:
         kind = event.which()
         stamp = int(event.logMonoTime)
         # Repeated initData has the route's original initialization stamp.
-        if kind not in ('initData', 'carParams', 'sentinel') and stamp > 0:
+        if kind not in ('initData', 'carParams', 'sentinel', *REVIEW_ONLY) and stamp > 0:
           source_start = stamp if source_start is None else min(source_start, stamp)
           source_end = max(source_end, stamp)
         if kind == 'carParams':

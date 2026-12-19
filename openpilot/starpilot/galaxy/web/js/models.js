@@ -234,9 +234,11 @@ export function modelActionAllowed(data, action, model = null) {
   if (action === "cancel") return data.downloading === true
   if (action === "delete") return !data.downloading && !!model && !model.builtin && model.deletable !== false &&
     (model.installed || model.partial) && ![data.currentModel, data.activeSmallModel, data.activeBigModel].includes(model.value)
-  if (["exclude", "include"].includes(action)) return !!model
+  // a model only Jetlink's index lists (jetlink:<sha>) is no catalog entry: favorites and the randomizer's pool
+  // hold catalog models, and the preferences save refuses anything else
+  if (["exclude", "include"].includes(action)) return !!model && !model.jetlinkIndex
   if (["enable-randomizer", "disable-randomizer"].includes(action)) return !data.downloading
-  return ["favorite", "unfavorite"].includes(action) ? !!model : action === "refresh" && !data.downloading
+  return ["favorite", "unfavorite"].includes(action) ? !!model && !model.jetlinkIndex : action === "refresh" && !data.downloading
 }
 
 export class ModelManagerFeed {
@@ -549,7 +551,7 @@ export const ModelsPage = {
   computed: {
     currentLabel() { return this.models.find(m => m.value === this.currentModel)?.label || this.currentModel || "" },
     runningModelLabel() {
-      if (!this.selectionUncertain && this.status.jetlink?.active) return "Jetlink remote model"
+      if (!this.selectionUncertain && this.status.jetlink?.active) return this.status.jetlink.model ? `Jetlink · ${this.status.jetlink.model}` : "Jetlink remote model"
       if (this.runtime.status === "unavailable" || this.runtime.status === "stale") return "Status unavailable"
       if (this.runtime.status !== "ready" || !this.runtime.data) return "Checking…"
       const model = this.runtime.data
@@ -833,6 +835,13 @@ export const ModelsPage = {
     },
     actionAvailable(action, model = null) { return !this.selectionUncertain && modelActionAllowed(this.status, action, model) },
     canAction(action, model = null) { return !this.busy && this.actionAvailable(action, model) },
+    // under Jetlink a big model runs on the laptop: what matters is whether the laptop has it prepared, not a
+    // download on the comma
+    jetlinkRow(model) { return this.status.jetlinkBig === true && model?.requiresGpu === true },
+    jetlinkStateLabel(model) {
+      return ({ prepared: "Prepared on laptop", "on comma": "On the comma · laptop prepares it when picked" })[model.jetlinkState] ||
+        "Laptop downloads & prepares it when picked"
+    },
     rowState(model) {
       if ([this.currentModel, this.activeSmallModel, this.activeBigModel].includes(model.value)) return "active"
       if (this.status.downloading) return this.status.downloadAll || this.status.modelToDownload === model.value ? "cancellable" : "busy"
@@ -1016,6 +1025,7 @@ export const ModelsPage = {
                 </GalaxySelect>
               </div>
               <p class="gx-note" role="status"><span class="gx-chip">{{ status.jetlink.state }}</span><span v-if="status.jetlink.model && !status.jetlink.active"> · selected: {{ status.jetlink.model }}</span></p>
+              <p v-if="status.jetlink.standin && status.jetlink.model" class="gx-model-reason">{{ status.jetlink.model }} is not prepared on the laptop yet. {{ status.jetlink.standin }} drives until it is. Park with the laptop connected and online; it downloads and prepares the new model by itself, and keeps the old one.</p>
               <p v-if="status.jetlink.progress">{{ status.jetlink.progress }}</p>
               <p v-if="status.jetlink.reason" class="gx-model-reason">{{ status.jetlink.reason }}</p>
               <p v-if="status.jetlink.chestnut" class="gx-model-reason">Chestnut is connected. Jetlink stays off while Chestnut is fitted.</p>
@@ -1176,9 +1186,10 @@ export const ModelsPage = {
                   <div class="gx-model-item__meta">
                     <span class="gx-model-item__hw" :class="{'gx-model-item__hw--gpu': m.requiresGpu}" :title="hardwareTag(m).title || null"><i aria-hidden="true" class="bi" :class="m.requiresGpu ? 'bi-gpu-card' : 'bi-cpu'"></i> {{ m.requiresGpu ? 'External' : 'On-device' }}</span>
                     <span v-if="m.builtin" class="gx-model-specs"><span class="gx-model-spec">Built-in</span></span>
+                    <span v-if="jetlinkRow(m)" class="gx-chip gx-model-jetlink-state" :class="{'gx-chip--selected': m.jetlinkState === 'prepared'}"><i aria-hidden="true" class="bi bi-usb-symbol"></i> {{ jetlinkStateLabel(m) }}</span>
                   </div>
-                  <p v-if="m.unavailableReason && !downloadStage(m) && !(rowState(m) === 'available' && m.downloadAvailable && m.unavailableReason === 'Download required')" class="gx-model-reason gx-model-card__reason">{{ m.unavailableReason }}</p>
-                  <div v-if="status.randomizer || m.blacklisted" class="gx-model-random" :class="{disabled: !actionAvailable(m.blacklisted ? 'include' : 'exclude', m)}">
+                  <p v-if="m.unavailableReason && !jetlinkRow(m) && !downloadStage(m) && !(rowState(m) === 'available' && m.downloadAvailable && m.unavailableReason === 'Download required')" class="gx-model-reason gx-model-card__reason">{{ m.unavailableReason }}</p>
+                  <div v-if="(status.randomizer || m.blacklisted) && !m.jetlinkIndex" class="gx-model-random" :class="{disabled: !actionAvailable(m.blacklisted ? 'include' : 'exclude', m)}">
                     <span class="gx-row__label">Include in Randomizer</span>
                     <label class="gx-switch"><input type="checkbox" role="switch" :aria-label="'Include ' + m.label + ' in Randomizer'" :checked="!m.blacklisted" :disabled="!actionAvailable(m.blacklisted ? 'include' : 'exclude', m)"
                       @change="$event.target.checked=!m.blacklisted; runAction(m.blacklisted ? 'include' : 'exclude', m)"><span class="gx-switch__track"></span><span class="gx-switch__thumb"></span></label>
@@ -1193,6 +1204,7 @@ export const ModelsPage = {
                     </div>
                     <button v-else-if="downloadStage(m) === 'queued'" type="button" class="gx-btn gx-btn--tonal" disabled><i aria-hidden="true" class="bi bi-hourglass-split"></i> Waiting in the queue</button>
                     <button v-else-if="rowState(m) === 'active'" type="button" class="gx-btn gx-btn--tonal gx-model-item__active-btn" disabled><i aria-hidden="true" class="bi bi-check-lg"></i> {{ activeButtonLabel(m) }}</button>
+                    <button v-else-if="jetlinkRow(m) && m.selectable" type="button" class="gx-btn" :disabled="!actionAvailable('select-big', m)" @click="runAction('select-big', m)"><i aria-hidden="true" class="bi bi-usb-symbol"></i> Use with Jetlink</button>
                     <button v-else-if="m.installed" type="button" class="gx-btn" :disabled="!actionAvailable(m.requiresGpu ? 'select-big' : 'select-small', m)" @click="runAction(m.requiresGpu ? 'select-big' : 'select-small', m)"><i aria-hidden="true" class="bi bi-play-fill"></i> Set Active {{ m.requiresGpu ? 'Big' : 'Small' }}</button>
                     <button v-else-if="m.downloadAvailable" type="button" class="gx-btn gx-btn--tonal" :disabled="!actionAvailable('download', m)" :aria-label="'Download ' + m.label" @click="runAction('download', m)"><i aria-hidden="true" class="bi bi-download"></i> Download · {{ fileSizeText(m) }}</button>
                     <button v-else type="button" class="gx-btn gx-btn--tonal" disabled>Not available yet</button>

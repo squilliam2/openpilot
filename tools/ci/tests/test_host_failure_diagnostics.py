@@ -30,8 +30,8 @@ class TestHostFailureDiagnostics(unittest.TestCase):
     with tempfile.TemporaryDirectory() as directory:
       root = Path(directory)
       diagnostics = root / 'diagnostics'
-      code = ('import faulthandler, os; from tools.ci import worker_diagnostics as d; '
-              'd.initialize(); d.initialize(); assert faulthandler.is_enabled(); print(os.getpid())')
+      code = '; '.join(('import faulthandler, os', 'from tools.ci import worker_diagnostics as d', 'd.initialize()', 'd.initialize()',
+                        'assert faulthandler.is_enabled()', 'print(os.getpid())'))
       result = subprocess.run([sys.executable, '-Walways::ResourceWarning', '-c', code],
                               cwd=root, env=child_environment(root, diagnostics), capture_output=True, text=True, timeout=15)
       self.assertEqual(result.returncode, 0, result.stderr)

@@ -1,0 +1,22 @@
+# StarPilot: keeps the CPU quick to answer frames while jetlink-server runs,
+# runs the server's threads at real-time priority while it serves (not while
+# it builds an engine), and puts the laptop's settings back when it stops.
+# Installed by tools/jetlink_host/linux/install.sh.
+[Unit]
+Description=Jetlink host power settings and real-time scheduling for low latency (StarPilot)
+PartOf=jetlink-server.service
+Before=jetlink-server.service
+
+[Service]
+Type=simple
+# JETLINK_CACHE_DIR, where watch sees a build's staging directory
+EnvironmentFile=-/etc/jetlink/server.env
+EnvironmentFile=-/etc/jetlink/starpilot-host.env
+ExecStartPre=/usr/local/libexec/starpilot-jetlink/jetlink-host-perf start
+ExecStart=/usr/local/libexec/starpilot-jetlink/jetlink-host-perf watch
+ExecStopPost=/usr/local/libexec/starpilot-jetlink/jetlink-host-perf stop
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=jetlink-server.service

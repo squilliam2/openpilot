@@ -89,7 +89,8 @@ class TestJetlinkLifecycle(unittest.TestCase):
       self.addCleanup(jetlink_adapter.hooks.cache_clear)
       with patch('jetlink.openpilot.parts.Parts.chestnut_fitted', return_value=False), \
            patch('openpilot.common.hardware.HARDWARE.get_device_type', return_value='tizi'):
-        for value, mode in ((0, 'off'), (1, 'usb'), (2, 'ios'), (3, 'off'), (-1, 'off')):
+        # 3 is Jetlink's own SSH-only Wi-Fi test mode; StarPilot offers 0-2 and keeps the link off for it (link_on)
+        for value, mode in ((0, 'off'), (1, 'usb'), (2, 'ios'), (3, 'wifi'), (-1, 'off')):
           with self.subTest(value=value):
             params.put('JetlinkMode', value, block=True)
             self.assertIs(type(params.get('JetlinkMode')), int)

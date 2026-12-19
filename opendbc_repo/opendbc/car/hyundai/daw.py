@@ -5,6 +5,13 @@ from opendbc.car.hyundai.values import CAR, HyundaiFlags, is_blended
 
 CANFD_DAW_WORDS = frozenset((0x11, 0x91, 0x811, 0x891, 0x8015, 0x8095, 0x8815, 0x8895))
 
+# Classic LKAS12 (0x53E) byte 5: bits 0-2 are CF_LkasDawStatus, the DAW attention level (5 = attentive .. 1 = drowsy);
+# bit 4 is the camera's rest-recommendation request that makes the cluster pop up "Consider taking a break". The camera
+# holds it for 20 s (2022 Sonata Hybrid route 00000032, 508.2-528.2 s: 0x881 -> 0x891 -> 0x881). It is the CAN FD
+# DAW_WrnMsgSta == 1 counterpart and must never be copied to the cluster.
+CLASSIC_DAW_LEVEL = 0x07
+CLASSIC_DAW_REST_REQUEST = 0x10
+
 
 class DawSource:
   def __init__(self, cp):
@@ -43,6 +50,8 @@ class DawSource:
       if (data[7] >> 3) & 7 == 1:
         data[7] &= ~0x38
       data[:2] = hkg_can_fd_checksum(self.address, None, data).to_bytes(2, 'little')
-    elif 1 <= data[5] & 7 <= 3:
-      data[5] &= ~7
+    else:
+      if 1 <= data[5] & CLASSIC_DAW_LEVEL <= 3:
+        data[5] &= ~CLASSIC_DAW_LEVEL
+      data[5] &= ~CLASSIC_DAW_REST_REQUEST
     return [CanData(self.address, bytes(data), self.target_bus)]

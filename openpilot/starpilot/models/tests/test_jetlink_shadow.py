@@ -1,0 +1,408 @@
+"""A Jetlink link that comes back while openpilot is in control: the large model warms up beside the small one and
+takes over only once their plans agree (jetlink's joining shadow, StarPilot's jetlink_shadow)."""
+import logging
+import threading
+import time
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from jetlink.client import LateReplies
+from jetlink.comma import gadget
+from jetlink.openpilot import joining
+from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
+from openpilot.starpilot.models import jetlink_shadow
+
+LOG = logging.getLogger("test_jetlink_shadow")
+
+
+def plan(offset=0.0, yaw_rate=0.0, accel=0.0, speed=30.0):
+  out = np.zeros((1, ModelConstants.IDX_N, ModelConstants.PLAN_WIDTH), dtype=np.float32)
+  out[0, :, Plan.VELOCITY.start] = speed
+  out[0, :, Plan.POSITION.start + 1] = offset
+  out[0, :, Plan.ORIENTATION_RATE.start + 2] = yaw_rate
+  out[0, :, Plan.ACCELERATION.start] = accel
+  return {"plan": out}
+
+
+def desire(index=0):
+  vec = np.zeros(ModelConstants.DESIRE_LEN, dtype=np.float32)
+  vec[index] = 1
+  return {"desire_pulse": vec}
+
+
+class TestPlansAgree:
+  def test_the_same_plan_agrees(self):
+    assert jetlink_shadow.plans_agree(plan(), plan(), desire())
+
+  @pytest.mark.parametrize("big", [plan(offset=0.5), plan(yaw_rate=0.01), plan(accel=0.6)])
+  def test_a_different_path_or_speed_does_not(self, big):
+    # 0.5 m apart, 0.3 m/s^2 of lateral acceleration at 30 m/s, 0.6 m/s^2 of acceleration
+    assert not jetlink_shadow.plans_agree(plan(), big, desire())
+
+  def test_small_differences_agree(self):
+    assert jetlink_shadow.plans_agree(plan(), plan(offset=0.1, yaw_rate=0.004, accel=0.1), desire())
+
+  @pytest.mark.parametrize("index", [1, 2, 3, 4, 5, 6])
+  def test_never_during_a_turn_or_lane_change(self, index):
+    assert not jetlink_shadow.plans_agree(plan(), plan(), desire(index))
+
+  def test_plans_it_cannot_compare_never_agree(self):
+    assert not jetlink_shadow.plans_agree({}, plan(), desire())
+    assert not jetlink_shadow.plans_agree(plan(), {"plan": np.zeros((1, 10, 15))}, desire())
+    broken = plan()
+    broken["plan"][0, 3, 0] = np.nan
+    assert not jetlink_shadow.plans_agree(plan(), broken, desire())
+
+  def test_the_environment_can_turn_it_off(self, monkeypatch):
+    assert jetlink_shadow.enabled()
+    monkeypatch.setenv("JETLINK_ENGAGED_SWAP", "0")
+    assert not jetlink_shadow.enabled()
+
+
+class FakeSmall:
+  def __init__(self):
+    self.frames = 0
+    self.lat_delay = 0.0
+
+  def run(self, bufs, transforms, inputs, after_enqueue=None):
+    self.frames += 1
+    return {"who": "small", **plan()}
+
+
+class FakeBig:
+  """The parts of JetlinkModelState the joining state drives. `held_at`: shadow frames whose answer is late."""
+  def __init__(self, answer=None, behind_at=None, fail_at=None, held_at=()):
+    self.answer = answer if answer is not None else plan()
+    self.behind_at, self.fail_at, self.held_at = behind_at, fail_at, set(held_at)
+    self.holds_forgotten = 0
+    self.client = SimpleNamespace(dead=False, leave=lambda *a, **k: None, close=lambda: None)
+    self.spec = SimpleNamespace(sha256=None, checkpoint=None)
+    self.trips = None
+    self.lat_delay = 0.0
+    self.chestnut = True
+    self.held = False
+    self.behind = None
+    self.ahead_paused = False
+    self.ended = 0
+    self.shadow_ends = 0
+    self.driven = 0
+    self.closed = False
+
+  def prepare(self, bufs, transforms, inputs):
+    if self.fail_at is not None and self.ended + 1 >= self.fail_at:
+      raise RuntimeError("link gone")
+
+  def send(self, want_telemetry=False):
+    pass
+
+  def end(self, after_enqueue=None, shadow=False):
+    self.ended += 1
+    self.shadow_ends += shadow
+    self.held = self.ended in self.held_at
+    if self.behind_at is not None and self.ended >= self.behind_at:
+      self.behind = "held frame 5 of the first 20"
+    return {"who": "big", **self.answer}
+
+  def run(self, bufs, transforms, inputs, after_enqueue=None):
+    self.driven += 1
+    return {"who": "big", **self.answer}
+
+  def stop_ahead(self, wait=True):
+    pass
+
+  def forget_holds(self):
+    self.holds_forgotten += 1
+
+  def close(self):
+    self.closed = True
+
+
+class Progress:
+  def report(self, *args, **kwargs):
+    pass
+
+  def clear(self):
+    pass
+
+
+@pytest.fixture
+def joined(tmp_path, monkeypatch):
+  monkeypatch.setattr(gadget, "MODELD", tmp_path / "modeld.json")
+  monkeypatch.setattr(gadget, "host_attached", lambda: True)
+  monkeypatch.setattr(gadget, "cc_orientation", lambda: 1)
+  states = []
+
+  def make(big, in_control, agree=jetlink_shadow.plans_agree, strained=None):
+    control = {"value": in_control}
+    built = []
+
+    def build(client, spec):
+      built.append(big)
+      return big
+
+    state = joining.JoiningModelState(FakeSmall(), connect=lambda should_stop=None: (big.client, big.spec), build=build,
+                                      progress=Progress(), log=LOG, in_control=lambda: control["value"], agree=agree,
+                                      strained=strained)
+    states.append(state)
+    deadline = time.monotonic() + 5
+    while state._joined is None:
+      assert time.monotonic() < deadline, "the join never landed"
+      time.sleep(0.01)
+    return state, control, built
+
+  yield make
+  for state in states:
+    state.close()
+
+
+def frames(state, n, inputs=None):
+  return [state.run({}, {}, desire() if inputs is None else inputs) for _ in range(n)]
+
+
+def test_without_an_agreement_test_the_swap_waits_for_a_window(joined):
+  big = FakeBig()
+  state, control, built = joined(big, in_control=True, agree=None)
+  outs = frames(state, 100)
+  assert all(out["who"] == "small" for out in outs) and not built and state._shadow is None
+  control["value"] = False
+  assert frames(state, 1)[0]["who"] == "big"
+
+
+def test_engaged_the_large_model_warms_up_and_takes_over_once_the_plans_agree(joined):
+  big = FakeBig()
+  state, control, _ = joined(big, in_control=True)
+  warm = frames(state, joining.SMALL_WARMUP_FRAMES + joining.SHADOW_MIN_FRAMES)
+  # the small model drives every frame of the warm-up, and the large one sees every one of them
+  assert all(out["who"] == "small" for out in warm)
+  assert big.shadow_ends == joining.SHADOW_MIN_FRAMES
+  # the frame that earned the switch is the small model's, and modeld reads it as the small model's (action
+  # function, modelV2.big): the large model drives from the next frame
+  assert state._shadow is big and state._active is state._small and not state.chestnut
+  assert state._promote_why is not None and big.ahead_paused is True
+  assert frames(state, 1)[0]["who"] == "big" and big.driven == 1
+  assert state._shadow is None and state._active is big and state.chestnut and big.ahead_paused is False
+  # it starts its hand-back count afresh, and the runtime record says running from this frame, not joining
+  assert big.holds_forgotten == 1 and state._output_at >= state._joined_at > 0
+
+
+def test_late_replies_of_the_warm_up_are_not_counted_as_driving(joined):
+  big = FakeBig()
+  big.client.late_replies = LateReplies()
+  big.client.late_replies.record(40_000, 1_000, 45_000)
+  state, control, _ = joined(big, in_control=True)
+  frames(state, joining.SMALL_WARMUP_FRAMES + joining.SHADOW_MIN_FRAMES + 1)
+  assert state._active is big
+  assert big.client.late_replies.count == 0
+
+
+def test_a_late_answer_starts_the_agreement_run_again(joined):
+  late = joining.SHADOW_MIN_FRAMES - 3
+  big = FakeBig(held_at={late})
+  state, control, _ = joined(big, in_control=True)
+  frames(state, joining.SMALL_WARMUP_FRAMES + joining.SHADOW_MIN_FRAMES)
+  assert state._promote_why is None and state._shadow_agreed == 3
+  frames(state, joining.SHADOW_AGREE_FRAMES - 3)
+  assert state._promote_why is not None
+  assert frames(state, 1)[0]["who"] == "big"
+
+
+def test_engaged_plans_that_do_not_agree_never_take_over(joined, monkeypatch):
+  big = FakeBig(answer=plan(offset=1.0))
+  state, control, _ = joined(big, in_control=True)
+  outs = frames(state, joining.SMALL_WARMUP_FRAMES + 3 * joining.SHADOW_MIN_FRAMES)
+  assert all(out["who"] == "small" for out in outs) and state._shadow is big
+  # after SHADOW_MAX_S the link waits SHADOW_RETRY_S, or for a window
+  monkeypatch.setattr(state, "_shadow_since", time.monotonic() - joining.SHADOW_MAX_S - 1)
+  assert frames(state, 1)[0]["who"] == "small"
+  assert state._shadow is None and state._active is state._small
+  assert state._shadow_next > time.monotonic() + joining.SHADOW_RETRY_S - 2
+
+
+def test_a_lane_change_holds_the_switch(joined):
+  big = FakeBig()
+  state, control, _ = joined(big, in_control=True)
+  outs = frames(state, joining.SMALL_WARMUP_FRAMES + 2 * joining.SHADOW_MIN_FRAMES, inputs=desire(3))
+  assert all(out["who"] == "small" for out in outs) and state._shadow is big
+  frames(state, joining.SHADOW_AGREE_FRAMES + 1)
+  assert state._active is big
+
+
+def test_a_window_swaps_the_warming_model_in_at_once(joined):
+  big = FakeBig(answer=plan(offset=1.0))
+  state, control, _ = joined(big, in_control=True)
+  frames(state, joining.SMALL_WARMUP_FRAMES + 5)
+  assert state._shadow is big
+  control["value"] = False
+  assert frames(state, 1)[0]["who"] == "big"
+
+
+def test_a_warming_model_that_falls_behind_is_let_go(joined):
+  big = FakeBig(behind_at=8)
+  state, control, _ = joined(big, in_control=True)
+  outs = frames(state, joining.SMALL_WARMUP_FRAMES + 20)
+  assert all(out["who"] == "small" for out in outs)
+  assert state._shadow is None and state._active is state._small and state._lags == 1
+
+
+def test_a_warming_model_whose_link_fails_is_let_go_and_the_frame_still_runs(joined):
+  big = FakeBig(fail_at=5)
+  state, control, _ = joined(big, in_control=True)
+  outs = frames(state, joining.SMALL_WARMUP_FRAMES + 10)
+  assert all(out["who"] == "small" for out in outs) and len(outs) == state._small.frames
+  assert state._shadow is None and state._drops == 1
+
+
+def test_close_lets_go_of_a_warming_model(joined):
+  big = FakeBig(answer=plan(offset=1.0))
+  state, control, _ = joined(big, in_control=True)
+  frames(state, joining.SMALL_WARMUP_FRAMES + 2)
+  assert state._shadow is big
+  state.close()
+  assert big.closed and state._shadow is None
+
+
+def test_the_warp_guard_keeps_one_dispatch_at_a_time():
+  # the early warp's thread holds the guard through its dispatch; the frame loop's warp waits for it
+  from types import MethodType
+  from openpilot.starpilot.models import runner
+  calls = []
+  small = SimpleNamespace(_mapped_camera_transforms=False, npy={"tfm": np.zeros((3, 3)), "big_tfm": np.zeros((3, 3))},
+                          vision_input_names=("img", "big_img"), _blob_cache={("img", 1): "a", ("big_img", 2): "b"},
+                          warp_input_keys=(), input_queues={}, warp_enqueue=lambda **kw: calls.append(kw) or "warped")
+  small.warp_frames = MethodType(runner.CatalogModelState.warp_frames, small)
+  done = threading.Event()
+  with runner.WARP_GUARD:
+    worker = threading.Thread(target=lambda: (small.warp_frames((1, 2), np.eye(3), np.eye(3)), done.set()))
+    worker.start()
+    assert not done.wait(0.1) and calls == []
+  assert done.wait(2) and calls == [{"frame": "a", "big_frame": "b"}]
+  worker.join(2)
+
+
+def test_a_dropped_camera_frame_ends_the_warm_up_and_keeps_the_link(joined):
+  big = FakeBig(answer=plan(offset=1.0))
+  state, control, _ = joined(big, in_control=True)
+  frames(state, joining.SMALL_WARMUP_FRAMES + 5)
+  assert state._shadow is big
+  state.frame_drop_ratio = 0.005   # one dropped frame, as modeld's filter has it
+  outs = frames(state, 3)
+  assert all(out["who"] == "small" for out in outs) and len(outs) == 3
+  assert state._shadow is None and state._active is state._small and state._strains == 1
+  # not a fault of the link or the host: no drop or lag counted, no backoff, and the next try waits SHADOW_RETRY_S
+  assert state._drops == 0 and state._lags == 0
+  assert joining.SHADOW_RETRY_S - 2 < state._shadow_next - time.monotonic() <= joining.SHADOW_RETRY_S
+
+
+def test_a_strained_comma_never_starts_a_warm_up_and_a_window_still_switches(joined):
+  big = FakeBig()
+  state, control, built = joined(big, in_control=True, strained=lambda: "driver monitoring at 15.0 Hz")
+  outs = frames(state, joining.SMALL_WARMUP_FRAMES + joining.SHADOW_MIN_FRAMES)
+  assert all(out["who"] == "small" for out in outs) and not built and state._shadow is None
+  control["value"] = False
+  assert frames(state, 1)[0]["who"] == "big"
+
+
+def test_strain_mid_warm_up_ends_it_and_tries_back_off_until_the_drive_waits_for_a_window(joined, monkeypatch):
+  big = FakeBig(answer=plan(offset=1.0))
+  strain = {"why": None}
+  state, control, _ = joined(big, in_control=True, strained=lambda: strain["why"])
+  waits = []
+  for _ in range(joining.SHADOW_STRAINS):
+    while state._shadow is None:
+      monkeypatch.setattr(state, "_shadow_next", 0.0)
+      with state._lock:
+        state._joined = (big.client, big.spec)
+      frames(state, 1)
+    strain["why"] = "driver monitoring at 15.0 Hz"
+    frames(state, 1)
+    strain["why"] = None
+    assert state._shadow is None
+    waits.append(state._shadow_next - time.monotonic())
+  # each try waits twice as long as the one before
+  assert waits[1] > 1.8 * waits[0] and waits[2] > 1.8 * waits[1]
+  assert state._strains == joining.SHADOW_STRAINS and state._drops == 0 and state._lags == 0
+  # past SHADOW_STRAINS no warm-up starts this drive, however long it waits
+  monkeypatch.setattr(state, "_shadow_next", 0.0)
+  with state._lock:
+    state._joined = (big.client, big.spec)
+  frames(state, 5)
+  assert state._shadow is None and state._active is state._small
+  control["value"] = False
+  assert frames(state, 1)[0]["who"] == "big"
+
+
+class FakeDmMessages:
+  """The driver monitoring socket: messages queue until a look reads them all out."""
+  def __init__(self):
+    self.pending = 0
+
+  def __call__(self):
+    count, self.pending = self.pending, 0
+    return count
+
+
+class TestDriverMonitoringRate:
+  def run(self, dm_hz, seconds, look_hz=20.0, start=0.0, rate=None, dm=None, now=None, phase=0.0, jitter=0.0):
+    """Looks once per modeld frame (look_hz) while the driver monitoring model publishes at dm_hz, its first message
+    phase seconds after start and each one up to jitter seconds late."""
+    dm = dm or FakeDmMessages()
+    now = now if now is not None else {"t": start}
+    rate = rate or jetlink_shadow.DriverMonitoringRate(read=dm, clock=lambda: now["t"])
+    answers, k = [], 0
+    for i in range(int(seconds * look_hz)):
+      now["t"] = start + i / look_hz
+      while dm_hz and start + phase + k / dm_hz + (jitter if k % 2 else 0.0) <= now["t"]:
+        dm.pending += 1
+        k += 1
+      answers.append(rate())
+    return answers, rate, dm, now
+
+  def test_a_model_at_its_rate_lets_a_warm_up_run_once_counted(self):
+    answers, *_ = self.run(20.0, 4.0)
+    assert answers[0] == "measuring the driver monitoring rate"
+    assert all(answer is None for answer in answers[int(2.1 * 20):])
+
+  @pytest.mark.parametrize("dm_hz", [0.0, 10.0, 15.0, 17.0])
+  def test_a_slow_or_missing_model_stops_it(self, dm_hz):
+    answers, *_ = self.run(dm_hz, 4.0)
+    assert all(answer for answer in answers)
+
+  def test_a_gap_between_looks_starts_the_count_again(self):
+    answers, rate, dm, now = self.run(20.0, 3.0)
+    assert answers[-1] is None
+    # a modeld stall of half a second: the messages in it were not seen one by one
+    answers, *_ = self.run(20.0, 1.0, start=now["t"] + 0.5, rate=rate, dm=dm, now=now)
+    assert answers[0] == "measuring the driver monitoring rate"
+    # and the restarted count needs a full window before it lets a warm-up run again
+    answers, *_ = self.run(20.0, 1.5, start=now["t"] + 0.05, rate=rate, dm=dm, now=now)
+    assert answers[0] == "measuring the driver monitoring rate" and answers[-1] is None
+
+  @pytest.mark.parametrize("jitter", [0.004, 0.012, 0.03])
+  def test_messages_on_both_sides_of_a_look_are_all_counted(self, jitter):
+    # 20 Hz whose messages land just before and just after modeld's frame: two between some looks, none between others
+    # (a reader that keeps only the newest message counts this as 13-17 Hz)
+    answers, *_ = self.run(20.0, 4.0, phase=0.05 - jitter / 2, jitter=jitter)
+    assert all(answer is None for answer in answers[int(2.1 * 20):])
+
+  @pytest.mark.parametrize("dm_hz", [15.0, 17.0])
+  def test_bunched_messages_do_not_hide_a_slow_model(self, dm_hz):
+    answers, *_ = self.run(dm_hz, 4.0, phase=0.02, jitter=0.03)
+    assert all(answer for answer in answers)
+
+  def test_the_real_socket_keeps_every_message(self):
+    from openpilot.cereal import messaging
+    from openpilot.common.prefix import OpenpilotPrefix
+    with OpenpilotPrefix():
+      pm = messaging.PubMaster([jetlink_shadow.DM_SERVICE])
+      read = jetlink_shadow._dm_messages()
+      for _ in range(3):
+        pm.send(jetlink_shadow.DM_SERVICE, messaging.new_message(jetlink_shadow.DM_SERVICE))
+      assert read() == 3
+      assert read() == 0
+
+  def test_off_with_the_environment(self, monkeypatch):
+    assert isinstance(jetlink_shadow.strain_check(), jetlink_shadow.DriverMonitoringRate)
+    monkeypatch.setenv("JETLINK_ENGAGED_SWAP", "0")
+    assert jetlink_shadow.strain_check() is None

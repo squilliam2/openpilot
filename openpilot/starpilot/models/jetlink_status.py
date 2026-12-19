@@ -25,7 +25,9 @@ class JetlinkStatus:
   state: str = 'off'  # off, disconnected, connected, connecting, ready, active, unavailable
   latency_ms: float | None = None
   port: str | None = None  # jetlink's port_state: 'connected' (host on the link), 'device' (plugged in), else None
-  offer: bool = False  # joined in modeld and waiting for idle controls
+  # joined in modeld and not driving: waiting for idle controls or, while engaged, for its next warm-up beside the
+  # small model (jetlink_shadow; during one the record reads joining or retrying, so the state is connecting)
+  offer: bool = False
   building: bool = False  # the picked model is downloading or building
   model: str = ''  # active or selected big model name on the link
 

@@ -170,6 +170,16 @@ assert.equal(modelActionAllowed({ ...managerPayload, isOnroad: true, jetlinkBig:
 assert.equal(modelActionAllowed({ ...managerPayload, isOnroad: true }, "download", missing), false)
 assert.equal(modelActionAllowed({ ...managerPayload, isOnroad: true, downloading: true }, "cancel"), true)
 assert.equal(modelActionAllowed({ ...managerPayload, capabilities: {} }, "favorite", small), false)
+// a model only Jetlink's index lists is no catalog entry: no favorite, no randomizer pool
+const jetlinkOnly = { value: "jetlink:" + "a".repeat(64), label: "Index only", requiresGpu: true, installed: false,
+  selectable: true, downloadAvailable: false, jetlinkIndex: true }
+const withExclusions = { ...managerPayload, capabilities: { ...managerPayload.capabilities, exclusions: true } }
+for (const action of ["favorite", "unfavorite"]) assert.equal(modelActionAllowed(managerPayload, action, jetlinkOnly), false)
+for (const action of ["exclude", "include"]) {
+  assert.equal(modelActionAllowed(withExclusions, action, jetlinkOnly), false)
+  assert.equal(modelActionAllowed(withExclusions, action, big), true)
+}
+assert.equal(modelActionAllowed({ ...managerPayload, jetlinkBig: true }, "select-big", jetlinkOnly), true)
 assert.equal(fitsModelProfile({ ...small, profiles: ["small", "big"] }, "big"), true)
 
 function managerFixture() {
@@ -553,3 +563,23 @@ for (const key of ["sortMode", "userFilter", "communityFilter", "tab", "pairable
 }
 assert.match(ModelsPage.template, /v-for="m in visibleModels"/)
 assert.match(ModelsPage.template, /:aria-expanded="showAllModels"/)
+
+// under Jetlink, a big model's card says whether the laptop has it prepared, and picks it with no download
+{
+  const page = { status: { jetlinkBig: true } }
+  const row = (m) => ModelsPage.methods.jetlinkRow.call(page, m)
+  const label = (m) => ModelsPage.methods.jetlinkStateLabel.call(page, m)
+  assert.equal(row({ requiresGpu: true }), true)
+  assert.equal(row({ requiresGpu: false }), false)
+  assert.equal(ModelsPage.methods.jetlinkRow.call({ status: { jetlinkBig: false } }, { requiresGpu: true }), false)
+  assert.equal(label({ jetlinkState: "prepared" }), "Prepared on laptop")
+  assert.equal(label({ jetlinkState: "on comma" }), "On the comma · laptop prepares it when picked")
+  assert.equal(label({ jetlinkState: "" }), "Laptop downloads & prepares it when picked")
+  assert.ok(ModelsPage.template.includes("Use with Jetlink"))
+  assert.ok(ModelsPage.template.includes("is not prepared on the laptop yet"))
+  const indexed = { value: "jetlink:" + "2".repeat(64), requiresGpu: true, selectable: true, installed: false }
+  assert.equal(modelActionAllowed({ ...managerPayload, isOnroad: false, jetlinkBig: true, models: [indexed] }, "select-big", indexed), true)
+  const running = ModelsPage.computed.runningModelLabel.call({ selectionUncertain: false, status: { jetlink: { active: true, model: "Impala v1.3" } } })
+  assert.equal(running, "Jetlink · Impala v1.3")
+  console.log("Jetlink model cards checks passed")
+}

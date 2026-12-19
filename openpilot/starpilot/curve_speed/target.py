@@ -60,18 +60,59 @@ class Envelope:
   binding_distance_m: float
 
 
-def evaluate(profile: CurveProfile, comfort: LearnedCurve, cruise_mps: float, *, weather_reduction: float = 0.0) -> Envelope:
+FAR_TIGHT_CURVATURE = 0.004  # 1/m: a radius under 250 m
+FAR_TIGHT_DISTANCE = 30.0
+
+
+@dataclass(frozen=True)
+class CurveShape:
+  """Per-car corrections to the approach envelope.
+
+  far_tight_scale: a tight curve (FAR_TIGHT_CURVATURE or more) at least FAR_TIGHT_DISTANCE ahead is taken as this much
+  tighter than the model predicts.
+  comfort_floor: (curvature, lateral accel) knots, increasing curvature. The learned comfort is raised to at least the
+  interpolated value; past the last knot there is no floor. Empty: no floor."""
+  far_tight_scale: float = 1.23
+  comfort_floor: tuple[tuple[float, float], ...] = ()
+
+  def floor(self, curvature: float) -> float:
+    knots = self.comfort_floor
+    if not knots or curvature > knots[-1][0]:
+      return 0.0
+    if curvature <= knots[0][0]:
+      return knots[0][1]
+    for (k0, a0), (k1, a1) in zip(knots, knots[1:], strict=False):
+      if curvature <= k1:
+        return a0 + (a1 - a0) * (curvature - k0) / (k1 - k0)
+    return 0.0
+
+
+DEFAULT_SHAPE = CurveShape()
+# 2022 Sonata Hybrid (routes 00000032 and 00000038, owner: "braking excessively for some curves where it can still
+# comfortably handle the curve at the set speed"). In gentle highway curves the learned comfort was still the
+# 1.5-1.8 m/s^2 prior: on route 32's 476 m sweeper at a 73 mph set speed the target dipped to 64.7-65.5 mph and the
+# car slowed to 66.5. Gentle curves now allow at least 2.2 m/s^2 (a 500 m radius at 74 mph), fading out by a 133 m
+# radius, where the learned value is used. The 15-25 mph slowdowns were on tight curves (radius 93-161 m, 4.3 m/s^2
+# or more at the set speed), which still slow the car. The 1.23 margin (any curve tighter than a 250 m radius at
+# least 30 m ahead is taken as 23 % tighter) is off: measured against the curvature the car then drove, neither model
+# under-predicted those curves by anything near that (route 32's means reach 1.10 at most). Replayed, the tight curves
+# are taken 0.8-2.4 mph faster.
+SONATA_HYBRID_SHAPE = CurveShape(far_tight_scale=1.0, comfort_floor=((0.003, 2.2), (0.006, 2.0), (0.0075, 0.0)))
+
+
+def evaluate(profile: CurveProfile, comfort: LearnedCurve, cruise_mps: float, *, weather_reduction: float = 0.0,
+             shape: CurveShape = DEFAULT_SHAPE) -> Envelope:
   """Approach envelope only. The caller must qualify freshness and ownership."""
   if not finite_number(cruise_mps) or cruise_mps <= 0 or not finite_number(weather_reduction) or not 0 <= weather_reduction <= 1:
     raise ValueError("invalid cruise or weather input")
   result = Envelope(float(cruise_mps), 0.0)
   for curvature, distance in zip(profile.curvatures, profile.distances, strict=True):
     magnitude = abs(curvature)
-    if magnitude >= 0.004 and distance >= 30.0:
-      magnitude *= 1.23
+    if magnitude >= FAR_TIGHT_CURVATURE and distance >= FAR_TIGHT_DISTANCE:
+      magnitude *= shape.far_tight_scale
     magnitude = min(magnitude, MAX_CURVATURE)
     denominator = max(magnitude, 1e-4)
-    lateral = comfort.comfort(magnitude) * (1 - weather_reduction)
+    lateral = max(comfort.comfort(magnitude), shape.floor(magnitude)) * (1 - weather_reduction)
     apex_speed = min(max(math.sqrt(lateral / denominator), MIN_SPEED), math.sqrt(MAX_LATERAL_ACCEL / denominator))
     allowed = math.sqrt(apex_speed**2 + (2 * APPROACH_DECEL) * distance)
     if allowed < result.speed_mps:

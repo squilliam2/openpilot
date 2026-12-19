@@ -18,6 +18,7 @@ from openpilot.starpilot.longitudinal.drive_mode import capable as drive_mode_ca
 from openpilot.starpilot.longitudinal.lane_change_gap import LaneGapPreferences
 from openpilot.starpilot.longitudinal.lead_approach import LeadApproachKey
 from openpilot.starpilot.longitudinal.lead_takeoff_preferences import TakeoffPreferences
+from openpilot.starpilot.longitudinal.adjacent_gate import SERVICE as ADJACENT_GATE_SERVICE, eligible as adjacent_gate_eligible
 from openpilot.starpilot.longitudinal.encouragement import NudgePreferences
 from openpilot.starpilot.longitudinal.enhanced_stop_runtime import EnhancedStopRuntime
 from openpilot.starpilot.longitudinal.stop_resume import collect_resume
@@ -300,6 +301,10 @@ def starpilot_main():
   subscribed_services.extend(optional_slc)
   subscribed_services.append('starpilotNavigation')
   optional_conditional = ['starpilotNavigation'] + optional_slc
+  if adjacent_gate_eligible(CP):
+    # Converge To Set Speed holds its help while a slower car is just ahead in the next lane (adjacent_gate).
+    subscribed_services.append(ADJACENT_GATE_SERVICE)
+    optional_conditional.append(ADJACENT_GATE_SERVICE)
   if downhill_available:
     subscribed_services.append('deviceMotion')
     optional_conditional.append('deviceMotion')

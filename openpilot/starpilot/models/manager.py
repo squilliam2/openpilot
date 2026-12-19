@@ -38,6 +38,8 @@ MAX_ARTIFACT = 2 * 1024 * 1024 * 1024
 MODEL_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}\Z")
 SUPPORTED_VERSIONS = {f"v{version}" for version in range(8, 17)}
 SHA = re.compile(r"[0-9a-f]{64}\Z")
+# Active Big under Jetlink: a model Jetlink's own index lists and StarPilot's catalog does not, by its ONNX's hash
+JETLINK_PREFIX = "jetlink:"
 # The catalog only refreshes from a Models view, so a cache written by the previous build must keep loading offline after an update.
 CACHED_MANIFEST_VERSIONS = (MANIFEST_VERSION - 2, MANIFEST_VERSION - 1, MANIFEST_VERSION)
 SHIPPED_MODELS = Path(__file__).resolve().parents[2] / "selfdrive/modeld/models"
@@ -295,13 +297,23 @@ def onnx_sha256(row: dict) -> str | None:
   return digest if isinstance(digest, str) and SHA.fullmatch(digest) else None
 
 
-def jetlink_active_big(entries: dict[str, dict], pick: dict | None) -> tuple[str, str]:
-  """Active Big while Jetlink runs the big model: the model whose ONNX Jetlink was told to run, and what none
-  means, the Jetlink app's choice, named when it is one StarPilot does not list."""
+def jetlink_active_big(entries: dict[str, dict], pick: dict | None, index: list[dict] | tuple[dict, ...] = ()) -> tuple[str, str]:
+  """Active Big while Jetlink runs the big model: the model whose ONNX Jetlink was told to run, from StarPilot's
+  catalog or else Jetlink's own index, and what none means, the Jetlink app's choice, named when it is one
+  neither lists."""
   sha = pick["sha256"] if pick else None
   mid = next((mid for mid, row in entries.items() if row.get("uses_external_gpu") and onnx_sha256(row) == sha), "") if sha else ""
+  if sha and not mid and any(row["sha256"] == sha for row in index):
+    mid = JETLINK_PREFIX + sha
   name = pick.get("displayName") if pick and not mid else None
   return mid, f"{name} · from the Jetlink app" if isinstance(name, str) and name else "Jetlink app's choice"
+
+
+def jetlink_state(sha: str | None, built: str | None, on_comma: bool = False) -> str:
+  """A big model's state on the Jetlink host, as the comma knows it: 'prepared' for the one built there last
+  (the comma's spec record), 'on comma' for an ONNX the comma holds to hand over, else '' (the host downloads
+  and prepares it, parked, once it is picked)."""
+  return "prepared" if sha and sha == built else "on comma" if on_comma else ""
 
 
 def shipped_default() -> Path | None:
@@ -660,8 +672,10 @@ class ModelManager:
       jetlink = owner.snapshot()
       # with Jetlink running the big model, Active Big is its choice: a model whose ONNX the catalog names
       jetlink_big = owner.chooses_big(jetlink)
-      active_big, big_none = (jetlink_active_big(entries, owner.pick()) if jetlink_big else
+      index = owner.index_models() if jetlink_big and hasattr(owner, "index_models") else []
+      active_big, big_none = (jetlink_active_big(entries, owner.pick(), index) if jetlink_big else
                               (prefs["big"], "None — always use Active Small"))
+      built, on_comma = jetlink.get("builtSha256"), {row["sha256"] for row in index if row.get("onComma")}
       models = []
       for mid, row in entries.items():
         installed, checking = self._snapshot_installed(mid, row)
@@ -678,6 +692,20 @@ class ModelManager:
                        "downloadAvailable": published, "artifactSize": row.get("artifact_size", 0),
                        "unavailableReason": "" if installed else "Checking artifact" if checking else
                        "Download required" if published else f"{GENERATION} download not published"})
+        if requires_gpu and jetlink_big:
+          sha = onnx_sha256(row)
+          models[-1]["jetlinkState"] = jetlink_state(sha, built, sha in on_comma)
+      # the models a Jetlink host runs that StarPilot's catalog does not list (Impala, ...): picked like any other
+      listed = {onnx_sha256(row) for row in entries.values() if row.get("uses_external_gpu")}
+      for row in index:
+        if row["sha256"] in listed:
+          continue
+        models.append({"value": JETLINK_PREFIX + row["sha256"], "label": row["name"], "version": "", "series": row["folder"],
+                       "released": row["released"], "communityFavorite": False, "upstreamMaster": False,
+                       "userFavorite": False, "blacklisted": False, "installed": False, "checking": False, "builtin": False,
+                       "requiresGpu": True, "gpuAvailable": True, "small": False, "selectable": True,
+                       "downloadAvailable": False, "artifactSize": row["size"], "unavailableReason": "",
+                       "jetlinkIndex": True, "jetlinkState": jetlink_state(row["sha256"], built, row.get("onComma", False))})
       count = sum(bool(row["installed"]) for row in models)
       return {"schemaVersion": 1, "models": models, "activeSmallModel": prefs["small"], "activeBigModel": active_big,
               "jetlinkBig": jetlink_big, "bigNoneLabel": big_none, "laboratory": configuration(self.root),
@@ -814,6 +842,17 @@ class ModelManager:
         mid, profile, entries = payload["model"], payload["profile"], catalog(self.root)
         # Jetlink runs a big model's ONNX, so it needs no download here, only the catalog's hash for it
         jetlink = profile == "big" and self.jetlink_owner().chooses_big()
+        if mid.startswith(JETLINK_PREFIX):
+          # a model only Jetlink's index lists: switching between them deletes nothing, the host keeps each one
+          row = next((row for row in self.jetlink_owner().index_models() if JETLINK_PREFIX + row["sha256"] == mid), None)
+          if not jetlink or profile != "big" or row is None:
+            raise ModelError("Jetlink does not list this model; refresh the catalog with the comma online")
+          with state_lock(self.root):
+            self._require_parked()
+            if preferences(self.root)["randomizer"]:
+              raise ModelError("Turn Model Randomizer off before choosing a model")
+            self.jetlink_owner().choose(row["sha256"], row.get("fullName") or row["name"])
+          return {"message": "Model selected for Jetlink"}
         if mid != BUNDLED_CURRENT and not (profile == "big" and mid == ""):
           if mid not in entries or entries[mid].get("uses_external_gpu", False) != (profile == "big"):
             raise ModelError("Model does not match the selected hardware profile")
@@ -864,6 +903,7 @@ class ModelManager:
       raise ModelError("Model catalog is too large")
     data = json.loads(raw)
     validate_manifest(data, online=True)
+    self._refresh_jetlink_index()
     path = self.root / "catalog.json"
     # Replacing an identical file invalidates catalog and model-name caches in every process.
     try:
@@ -873,6 +913,16 @@ class ModelManager:
     except OSError:
       pass
     atomic_json(path, data)
+
+  def _refresh_jetlink_index(self) -> None:
+    """Jetlink's model index too, while Jetlink picks the big model: its list is what Active Big offers then.
+    Never fails the catalog's refresh; the comma's copy stays as it was."""
+    try:
+      owner = self.jetlink_owner()
+      if owner.chooses_big():
+        owner.refresh_index(self.opener)
+    except Exception:
+      pass
 
   def _work(self, action: str, payload: dict, lock) -> None:
     failed = True

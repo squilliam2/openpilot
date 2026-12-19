@@ -429,10 +429,24 @@ function wheelChatter(details) {
   const extra = details['Higher rate wheel checks']
   const rechecked = Array.isArray(extra) && extra.length === 3 && extra.every(stamp) &&
     extra[0] > 0 && extra[0] <= flags && extra[1] <= extra[0] && extra[2] <= Math.min(extra[1], total(bands, 2))
+  // One recorded driving model at the setting's speeds: [checks before, flagged before, checks with the trial, flagged
+  // with the trial, minutes before, minutes with the trial, verdict]. Verdict 0: too few minutes to compare, 1: no rise,
+  // 2: no rise within matching speed, speed change and steering demand, 3: a rise within ordinary differences between
+  // drives, 4: the rise vetoed the trial.
+  const rates = details['Wheel chatter trial comparison']
+  const compared = Array.isArray(rates) && rates.length === 7 && rates.every(stamp) && rates[6] <= 4 &&
+    rates[0] <= MAX_LOCAL_RECORDINGS * 60 && rates[1] <= rates[0] && rates[2] <= checks && rates[3] <= Math.min(rates[2], flags) &&
+    rates[4] <= Math.min(rates[0], MAX_LOCAL_RECORDINGS) && rates[5] <= Math.min(rates[2], MAX_LOCAL_RECORDINGS) &&
+    (rates[0] > 0) === (rates[4] > 0) && (rates[2] > 0) === (rates[5] > 0) && (rates[6] === 0 || rates[4] > 0 && rates[5] > 0)
+  const percent = (part, whole) => Math.round(100 * part / whole)
+  const verdicts = ['tooFew', 'noRise', 'noMatchedRise', 'withinDrives', 'vetoed']
   return { checks, flags, matching: total(bands, 2),
     ...(rechecked ? { higherRate: { checked: extra[0], confirmed: extra[1], matching: extra[2] } } : {}),
     ...(tracking.length ? { tracking } : {}),
     ...(comparable ? { trial: { pairs: trial[0], before: trial[1], after: trial[2] } } : {}),
+    ...(compared ? { comparison: rates[6] === 0 ? { verdict: verdicts[0], beforeMinutes: rates[4], afterMinutes: rates[5] } : { verdict: verdicts[rates[6]],
+      beforeChecks: rates[0], beforeFlags: rates[1], beforeRate: percent(rates[1], rates[0]), beforeMinutes: rates[4],
+      afterChecks: rates[2], afterFlags: rates[3], afterRate: percent(rates[3], rates[2]), afterMinutes: rates[5] } } : {}),
     speeds: group(bands, ['30–49 mph', '50–64 mph', '65–80 mph']),
     changes: group(changes, ['Speeding up', 'Slowing down', 'Both', 'Steady or gradual']) }
 }

@@ -16,6 +16,8 @@ static bool hyundai_daw_counter_seen;
 static bool hyundai_daw_sent;
 static uint8_t hyundai_daw_last_classic_tx[6];
 
+#define HYUNDAI_DAW_CLASSIC_REST_REQUEST 0x10U
+
 static void hyundai_daw_init(bool canfd, bool enabled) {
   hyundai_daw_addr = enabled ? (canfd ? 0x11AU : 0x53EU) : 0U;
   hyundai_daw_bus = canfd ? 1U : 0U;
@@ -59,8 +61,13 @@ static uint8_t hyundai_daw_expected(const uint8_t *data, unsigned int i) {
   uint8_t expected = data[i];
   if ((hyundai_daw_len == 16U) && (i == 7U) && (((expected >> 3U) & 7U) == 1U)) {
     expected &= (uint8_t)~0x38U;
-  } else if ((hyundai_daw_len == 6U) && (i == 5U) && ((expected & 7U) >= 1U) && ((expected & 7U) <= 3U)) {
-    expected &= (uint8_t)~7U;
+  } else if ((hyundai_daw_len == 6U) && (i == 5U)) {
+    // Byte 5: bits 0-2 are the DAW attention level, bit 4 is the camera's rest-recommendation ("Consider taking a
+    // break") popup request. Levels 1-3 are hidden and the popup request is never copied to the cluster.
+    if (((expected & 7U) >= 1U) && ((expected & 7U) <= 3U)) {
+      expected &= (uint8_t)~7U;
+    }
+    expected &= (uint8_t)~HYUNDAI_DAW_CLASSIC_REST_REQUEST;
   } else {
     // Non-advisory payload bits are copied exactly from the current source.
   }
@@ -117,9 +124,15 @@ static bool hyundai_daw_fwd(const CANPacket_t *msg) {
                  (safety_get_ts_elapsed(now, hyundai_daw_tx_ts) <= 100000U);
   if (blocked) {
     const uint8_t status = msg->data[5] & 7U;
-    blocked = (status >= 1U) && (status <= 3U);
+    // A low attention level (1-3) or the rest-recommendation request in byte 5 bit 4 (any level, e.g. 0x891 on the
+    // 2022 Sonata Hybrid) is replaced by the host copy, which clears both.
+    blocked = ((status >= 1U) && (status <= 3U)) || ((msg->data[5] & HYUNDAI_DAW_CLASSIC_REST_REQUEST) != 0U);
+    // The camera changes a few bits independently of the advisory (byte 0 bits 0-1 and the sign-recognition
+    // add-info in byte 4 bits 0-1). The accepted replacement copies them from the newest source within one control
+    // frame; such a change alone, or a change of the level or the rest request the replacement rewrites, must not
+    // release the advisory to the cluster.
     for (unsigned int i = 0U; i < 6U; i++) {
-      const uint8_t mask = (i == 5U) ? 0xF8U : 0xFFU;
+      const uint8_t mask = (i == 5U) ? 0xE8U : (((i == 0U) || (i == 4U)) ? 0xFCU : 0xFFU);
       blocked &= (msg->data[i] & mask) == (hyundai_daw_last_classic_tx[i] & mask);
     }
   }

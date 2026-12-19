@@ -10,6 +10,7 @@ from openpilot.starpilot.flm.offroad_store import MAX_ROUTE_STEP, RouteScope
 from openpilot.starpilot.flm.offroad_surface import ROUTE_NAMES as NAMES
 
 ZERO = dict.fromkeys(NAMES, 0.0)
+# The overall review's list of pooled drives (route, time, found); the count itself is never truncated.
 MAX_LISTED_ROUTES = 64
 WANDER_OPEN_MPS = 1000.0
 

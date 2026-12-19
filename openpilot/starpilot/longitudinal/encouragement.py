@@ -38,6 +38,9 @@ GENTLE_BEND_LATERAL_ACCEL = 1.15
 MIN_STEADY_HESITATION_GAP = .75
 STEADY_TAPER_RANGE = 1.35
 LARGE_STEADY_SPEED_GAP = 1.8
+# A change of target smaller than this from one frame to the next is noise, not a set-speed tap or a lead that let go:
+# on route 38 the lead's recovery speed moved by up to 0.034 m/s a frame (90th percentile) with nothing changing.
+TARGET_DEADBAND = .1
 LARGE_STEADY_SETTLE_SECONDS = .75
 FAST_RECOVERY_MIN_GAP = 2.25
 FAST_RECOVERY_FULL_GAP = 4.0
@@ -59,6 +62,11 @@ class ConvergeTune(NamedTuple):
   settle: float = SETTLE_SECONDS
   steady_taper: float = STEADY_TAPER_RANGE
   rate: float = BOOST_RATE
+  # The car's ceiling on help: largest boost, and the extra (and its build rate) when far under the set speed.
+  # These also bound the stock answer off steady roads (stock_tune), so the car never gets more than this.
+  max_boost: float = MAX_BOOST
+  recovery_extra: float = FAST_RECOVERY_EXTRA_ACCEL
+  recovery_rate: float = FAST_RECOVERY_EXTRA_RATE
 
 
 DEFAULT_TUNE = ConvergeTune()
@@ -67,14 +75,46 @@ DEFAULT_TUNE = ConvergeTune()
 # under, waited 1.5 s, built at 0.25 m/s^3 and started over after every brief coast. The car sat 1-3 mph under
 # for a third of the clear-road time. On a steady road help now begins about 0.9 mph under, sooner and more
 # firmly, which also means a slight model coast (down to MIN_STEADY_MODEL_ACCEL) there is overridden from that
-# smaller gap. The largest boost (MAX_BOOST, scaled by the owner's Boost Strength) is unchanged.
-SONATA_HYBRID_TUNE = ConvergeTune(steady_gap=.4, settle=1.0, steady_taper=.9, rate=.4)
+# smaller gap.
+# Dec 18 (routes 00000032 and 00000038, owner: "it would request a lot of speed and then instantly request braking"):
+# with the full 0.6 m/s^2 boost plus 0.4 fast-recovery extra, 52-62 % of the small model's positive acceleration
+# came from this help (the model itself asked for 0.05-0.10 while the plan sent 0.36-0.60): nearly every request
+# above 0.4 came with more than 0.2 of help. The braking that followed is thinner evidence: 2 boost-then-brake
+# sequences on route 38 (58:03 and 65:12), none on route 32. Replaying route 32 and route 38 from 53:00 (the part with
+# full logs: 10.2 and 55.6 min in control) through the planner in a closed loop on the car's measured response (open
+# loop the replay reproduces the logged help at r 0.995-1.000 and the plan at r 0.96-0.98), help capped at 0.40
+# (fast-recovery extra 0.20, built at 0.20 m/s^3) took the time above 0.4 m/s^2 from 2.6 to 1.6 % (route 32: 2.1 to
+# 0.9 %) and the 99th-percentile request from 0.60 to 0.49 (route 32: 0.40). The caps alone made speed-up-then-brake
+# within 5 s more frequent (4.3 to 5.4 an hour); with the neighbor cap below it was 3.2.
+# A 0.35 cap (extra 0.15) was gentler still (1.4 %, 0.46) but left the car 2+ mph under the set speed on 14.0 % of
+# route 38's clear-road time instead of 12.8 % (10.3 % before; 15.9 % with the neighbor cap too; route 32: 5.5 %
+# before, 8.4 % now), every variant counted on the same frames (the clear road of the unchanged replay, 11.9 min on
+# route 38). The cost is a slower climb back to the set speed. The owner's Boost Strength still scales the boost.
+SONATA_HYBRID_TUNE = ConvergeTune(steady_gap=.4, settle=1.0, steady_taper=.9, rate=.4,
+                                  max_boost=.40, recovery_extra=.20, recovery_rate=.20)
+# While a slower car is just ahead in the next lane (adjacent_gate), help is capped at this much: a likely cut-in
+# (route 38 at 3478 s: 0.54 m/s^2 of help toward a car 44-52 m ahead and 2 m/s slower, which then moved over 26 m
+# ahead, then -2.1 m/s^2). Help above the cap drops to it, help below it does not grow on a steady road, and off
+# steady roads it builds to the cap at most, at the stock rate. Capped, not reset, so it carries on once the car is
+# passed instead of starting over.
+NEIGHBOR_MAX_BOOST = 0.10
+
+
+def neighbor_tune(tune):
+  """The tune while a slower car is just ahead in the next lane: help capped at NEIGHBOR_MAX_BOOST, with no steady-road
+  growth and no fast-recovery extra (off steady roads help builds at BOOST_RATE, up to the cap)."""
+  return tune._replace(max_boost=min(tune.max_boost, NEIGHBOR_MAX_BOOST), recovery_extra=0., rate=0., recovery_rate=0.)
 
 
 def converge_tune(cp, converge):
   if converge and getattr(cp, 'carFingerprint', None) == HYUNDAI_CAR.HYUNDAI_SONATA_HYBRID:
     return SONATA_HYBRID_TUNE
   return DEFAULT_TUNE
+
+
+def stock_tune(tune):
+  """The stock onset (DEFAULT_TUNE) with the car's own ceilings, for roads that are not steady."""
+  return DEFAULT_TUNE._replace(max_boost=tune.max_boost, recovery_extra=tune.recovery_extra, recovery_rate=tune.recovery_rate)
 
 
 def opening_lead(lead, target_speed, follow_seconds):
@@ -142,6 +182,8 @@ class Encouragement:
     self.coast_seconds = 0.
     self.stock: Encouragement | None = None
     self._steady_extra: tuple[int, float, float, float, float] | None = None
+    # how fast the help may grow this frame (m/s^3), Boost Strength included: the boost's own build rate
+    self.build_rate = 0.
 
   def update(self, sm, cp, *, converge=False, **inputs):
     tune = converge_tune(cp, converge)
@@ -155,16 +197,24 @@ class Encouragement:
     # into a curve, a turn or a forecast slowdown.
     if self.stock is None:
       self.stock = Encouragement()
-    stock_accel, _, _ = self.stock._update(sm, cp, DEFAULT_TUNE, converge=converge, **inputs)
-    if not steady_road or not inputs.get('uncapped', False):
-      self._steady_extra = None
-      return accel if steady_road else stock_accel
+    stock_accel, _, _ = self.stock._update(sm, cp, stock_tune(tune), converge=converge, **inputs)
+    if not steady_road or not (inputs.get('uncapped', False) or inputs.get('slc_limited', False)):
+      sent = accel if steady_road else stock_accel
+      # What was sent, against what the steady road would have asked: a steady frame after a curve, a turn or a
+      # capped frame then climbs from what the car was given instead of taking the whole stored help at once.
+      self._steady_extra = ((inputs['now_ns'], inputs['target_speed'], effective_target, accel, sent)
+                            if math.isfinite(accel) and math.isfinite(sent) else None)
+      return sent
     return self._limit_steady_extra(accel, inputs['model_accel'], inputs['target_speed'], effective_target,
-                                    inputs['now_ns'], inputs['dt'], min(inputs['mpc_accel'], inputs['cruise_accel']))
+                                    inputs['now_ns'], self.build_rate * inputs['dt'],
+                                    min(inputs['mpc_accel'], inputs['cruise_accel']))
 
   def _limit_steady_extra(self, request: float, model: float, target: float, effective_target: float,
-                          now_ns: int, dt: float, ceiling: float) -> float:
-    """Only trim positive, optional Sonata assistance. Never carry a request through a reduction."""
+                          now_ns: int, step: float, ceiling: float) -> float:
+    """Only trim positive, optional Sonata assistance. Never carry a request through a reduction.
+
+    step is the most the help may grow this frame: as fast as the boost itself builds, so help that is still building
+    is not held back and only a stored reserve let go at once (a set-speed tap, a lead that let go) is spread out."""
     previous, self._steady_extra = self._steady_extra, None
     base = max(0., model)
     if self.boost <= 0. or not math.isfinite(request):
@@ -176,19 +226,22 @@ class Encouragement:
     limited = request
     if request > 0. and previous is not None:
       stamp, old_target, old_effective, old_raw, old_limited = previous
-      rising = target > old_target or effective_target > old_effective
+      rising = target > old_target + TARGET_DEADBAND or effective_target > old_effective + TARGET_DEADBAND
       if 0 < now_ns - stamp <= MAX_SOURCE_AGE_NS and (old_limited < old_raw or rising):
         # A falling, binding MPC or cruise ceiling takes priority. Ordinary
         # taper as speed catches up must not freeze the ramp indefinitely.
-        withdrawing = target < old_target or effective_target < old_effective or (request >= ceiling and request < old_raw)
-        step = 0. if withdrawing else SONATA_HYBRID_TUNE.rate * dt
-        limited = min(request, max(base, old_limited + step))
+        withdrawing = (target < old_target - TARGET_DEADBAND or effective_target < old_effective - TARGET_DEADBAND or
+                       (request >= ceiling and request < old_raw))
+        limited = min(request, max(base, old_limited + (0. if withdrawing else step)))
 
     self._steady_extra = (now_ns, target, effective_target, request, limited)
     return limited
 
   def _update(self, sm, cp, tune, *, now_ns, drive_id, dt, target_speed, model_accel, mpc_accel, cruise_accel,
-              lateral_accel, blocked, scale=1.0, converge=False, follow_seconds=None, uncapped=False, slc_limited=False):
+              lateral_accel, blocked, scale=1.0, converge=False, follow_seconds=None, uncapped=False, slc_limited=False,
+              neighbor=False):
+    if neighbor:
+      tune = neighbor_tune(tune)
     eligible = False
     model_ns = 0
     steady_road = False
@@ -286,8 +339,8 @@ class Encouragement:
     hesitation_gap = tune.steady_gap if steady_road else MIN_HESITATION_GAP
     recovery_scale = (min(1., max(0., (speed_gap - FAST_RECOVERY_MIN_GAP) /
                                   (FAST_RECOVERY_FULL_GAP - FAST_RECOVERY_MIN_GAP))) if recovery_road else 0.)
-    extra_accel = FAST_RECOVERY_EXTRA_ACCEL * recovery_scale
-    boost_limit = MAX_BOOST + extra_accel
+    extra_accel = tune.recovery_extra * recovery_scale
+    boost_limit = tune.max_boost + extra_accel
     hesitation_limit = RECOVERY_ACCEL + extra_accel if recovery_road else HESITATION_ACCEL
     if self.boost == 0. and (speed_gap < hesitation_gap or
                             car.aEgo >= RECOVERY_ACCEL + extra_accel or self.hesitation_accel > hesitation_limit):
@@ -296,9 +349,11 @@ class Encouragement:
     self.clear_seconds += dt
     large_gap = (steady_road or recovery_road) and speed_gap >= LARGE_STEADY_SPEED_GAP
     settle = LARGE_STEADY_SETTLE_SECONDS if large_gap else (tune.settle if steady_road else SETTLE_SECONDS)
+    build_rate = (tune.rate if steady_road else BOOST_RATE) + tune.recovery_rate * recovery_scale
+    self.build_rate = scale * build_rate
     if (self.clear_seconds > settle and car.aEgo < RECOVERY_ACCEL + extra_accel and
         (not steady_road or speed_gap >= tune.steady_gap)):
-      self.boost += ((tune.rate if steady_road else BOOST_RATE) + FAST_RECOVERY_EXTRA_RATE * recovery_scale) * dt
+      self.boost += build_rate * dt
     self.boost = min(self.boost, boost_limit)
     taper_range = tune.steady_taper if steady_road else 1.8
     gap_scale = min(1., max(0., (speed_gap - .2) / taper_range))

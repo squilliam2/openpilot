@@ -1,0 +1,16 @@
+# StarPilot: keeps the laptop awake, lid closed included, while the comma is
+# plugged in (and for JETLINK_AWAKE_GRACE_S after it leaves). Installed by
+# tools/jetlink_host/linux/install.sh.
+[Unit]
+Description=Keep the laptop awake while the comma is connected (Jetlink)
+After=systemd-logind.service
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/jetlink/starpilot-host.env
+ExecStart=/usr/local/libexec/starpilot-jetlink/jetlink-keepawake
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

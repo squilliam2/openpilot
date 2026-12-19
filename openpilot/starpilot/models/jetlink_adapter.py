@@ -19,6 +19,9 @@ AOL_AXES = ("desiredLateral", "desiredLongitudinal", "lateralActive", "longitudi
 AOL_GRACE_S = 1.
 # CatalogModelState's per-frame camera input, not history
 FRAME_INPUTS = ("mapped_gpu_image",)
+# how long Jetlink's own camera clients may take to connect (camera_clients): once, on modeld's main thread while the
+# joining model is built at start, before the frame loop; only streams camerad already offers are waited for
+CAMERA_CONNECT_S = 5.0
 
 
 def supported_device(device_type=None) -> bool:
@@ -64,6 +67,40 @@ def _adapter_class():
     def model_root(self):
       from openpilot.starpilot.models.manager import ROOT
       return ROOT
+
+    def camera_clients(self):
+      """Jetlink's own VisionIPC clients for the cameras the model reads, (main, extra) as modeld pairs them,
+      connected and conflating: with them Jetlink warps each frame as its rows land, before camerad publishes it,
+      and sends it to the host ahead of the request (jetlink.openpilot.ahead). None leaves every frame on the old
+      path. JETLINK_AHEAD=0 in modeld's environment turns it off."""
+      from msgq.visionipc import VisionIpcClient
+      from openpilot.cereal.visionipc import VisionStreamType
+      available = VisionIpcClient.available_streams("camerad", False)
+      if not available:
+        return None
+      kinds = [VisionStreamType.VISION_STREAM_WIDE_ROAD]
+      if VisionStreamType.VISION_STREAM_NARROW_ROAD in available:
+        kinds.insert(0, VisionStreamType.VISION_STREAM_NARROW_ROAD)
+      clients = [VisionIpcClient("camerad", kind, True) for kind in kinds]
+      end = time.monotonic() + CAMERA_CONNECT_S
+      for client in clients:
+        while not client.connect(False):
+          if time.monotonic() > end:
+            return None
+          time.sleep(0.05)
+      return clients[0], clients[-1]
+
+    def engaged_swap(self):
+      """The plan agreement test that lets a link that comes back mid-drive take over without a disengagement
+      (jetlink_shadow), or None for Jetlink's rule: switch at the next disengagement."""
+      from openpilot.starpilot.models import jetlink_shadow
+      return jetlink_shadow.plans_agree if jetlink_shadow.enabled() else None
+
+    def shadow_strain(self):
+      """Why the comma is short of time for that warm-up right now (the driver monitoring model below its rate), asked
+      before it starts and on every frame of it; None when warm-ups are off."""
+      from openpilot.starpilot.models import jetlink_shadow
+      return jetlink_shadow.strain_check()
 
     def engaged(self, sm) -> bool:
       # openpilot, or aol_in_control(); Stock.in_control() answers True if this raises. AOL's reader is built and

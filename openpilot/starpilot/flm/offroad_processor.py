@@ -418,6 +418,7 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
     if isolate_segments:
       state['context'] = None  # Partial sections cannot inherit metadata across a missing section.
       state['calibrated'] = None
+      state.pop('model_receipt', None)
     baseline_qualified = {}
     # Rows recorded while the camera calibration is not complete (fresh install, recalibrating) come from an
     # uncalibrated driving model: they are never tuning evidence, and windows never span such a gap.
@@ -428,6 +429,13 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
     # Segment-local physical steering observations. Keep these separate from
     # proposal windows, the evidence bank and every controller qualification.
     steering = {}
+    # Which driving model planned each moment (drivingModelData.big: the big model, e.g. Jetlink) and
+    # modeld's recorded identity of it (its load receipt, republished every 5 s; the last one carries over
+    # from the previous segment). Chatter checks compare only within one recorded model; never a tuning input.
+    from openpilot.starpilot.flm.sonata_wheel_review import check_model, model_receipt
+
+    plans = []
+    receipts = [state['model_receipt']] if 'model_receipt' in state else []
     sonata = str(getattr(state['cp'], 'carFingerprint', '')) == 'HYUNDAI_SONATA_HYBRID'
     rows = {}
     controls = []
@@ -478,6 +486,11 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
             counts['invalid_control_metadata'] += 1
         else:
           counts['omitted_control_metadata'] += 1
+      elif kind == 'drivingModelData':
+        plans.append((int(event.logMonoTime), bool(event.drivingModelData.big)))
+      elif kind == 'logMessage':
+        if event.valid and (identity := model_receipt(str(event.logMessage))) is not False:
+          receipts.append((int(event.logMonoTime), identity))
       elif kind == 'starpilotCarState':
         if event.valid and event.starpilotCarState.appliedEvidence.version == 1:
           applied_count += 1
@@ -535,6 +548,12 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
     if any(b[0] <= a[0] for a, b in zip(timeline, timeline[1:], strict=False)):
       raise ValueError('Original controller envelope order changed')
     times = tuple(header for header, _ in timeline)
+    plans.sort()
+    plans = [t for t, _ in plans], [big for _, big in plans]
+    receipts.sort(key=lambda receipt: receipt[0])
+    if receipts:
+      state['model_receipt'] = receipts[-1]
+    receipts = [t for t, _ in receipts], [identity for _, identity in receipts]
     for key, groups in rows.items():
       for points in groups:
         raw = whole_windows(tuple(points))
@@ -561,6 +580,7 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
           from openpilot.starpilot.flm.sonata_chatter import add_counts
 
           add_counts(counts, points, eligible, steering, spans=spans)
+          spans = [(*span, check_model(plans, receipts, *span[:2])) for span in spans]
         for point in points:
           if point.mono_ns not in eligible:
             run_context = None

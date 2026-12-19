@@ -42,7 +42,36 @@ class TestParkedUsb(TestCase):
     for _ in range(steps):
       self.now += .5
       self.clock.return_value = self.now
-      self.proc.link_step(False)
+      # what step() read this step, as step() passes it
+      self.proc.link_step(False, self.settings.offroad())
+
+  def step(self, configured, cc=1, mode='usb'):
+    """One whole owner step, the way jetlinkd runs it."""
+    self.settings.mode.return_value = mode
+    self.device.host_attached.return_value = configured
+    self.device.cc_orientation.return_value = cc
+    self.now += .5
+    self.clock.return_value = self.now
+    self.proc.step()
+
+  def test_whole_steps_and_a_step_without_the_port_breaks_the_observations(self):
+    o = self.proc
+    o.tuned = 'usb'
+    for name in ('steer_draw', 'release_tuning', 'close_link'):
+      setattr(o, name, Mock())
+    self.settings.holds_port.side_effect = lambda mode=None: mode in ('usb', 'ios')
+    # a step set to Wi-Fi between two detached ones: the port was not ours to look at
+    self.step(False, 0)
+    self.step(False, 0, mode='wifi')
+    self.assertFalse(o.usb_absent)
+    self.step(False, 0)
+    self.step(True)
+    self.spawn.assert_not_called()
+    # two in a row, then the host comes back: one check
+    self.step(False, 0)
+    self.step(False, 0)
+    self.step(True)
+    self.spawn.assert_called_once()
 
   def test_unplug_replug_checks_once_and_remains_quiet_after_completion(self):
     self.tick(False, 0, 30)

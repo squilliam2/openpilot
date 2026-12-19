@@ -104,20 +104,37 @@ def jetlink_in_control(owner) -> bool:
                         waiting=sm.frame * DT_CTRL < AOL_GRACE_S)
 
 
+# StarPilot: ticks the runtime record is read on, one a tick, after the big model first shows and until it shows as
+# Jetlink's: the record of a model that took over while engaged is written by modeld's record thread, which can come a
+# few frames after the first big frame. Bounded to a scheduled poll's period
+RISING_EDGE_POLLS = max(round(.2 / DT_CTRL), 1)
+
+
 def update_jetlink_swaps(owner, in_control, state=None):
   """One tick of Jetlink's swap events (a big model that joins mid-drive and can hand back), onto selfdrived's
   events. `state` is the joining model's; without it jetlink reads modeld's runtime record, and a gap in it holds
   the last state rather than reading as a switch."""
   model_ok = owner.sm.seen['modelV2'] and owner.sm.alive['modelV2'] and owner.sm.valid['modelV2']
+  was_big = getattr(owner, '_jetlink_last_model_big', False)
   if model_ok:
     owner._jetlink_last_model_big = bool(owner.sm['modelV2'].big)
   big = getattr(owner, '_jetlink_last_model_big', False)
   if state is None:
     # Own one bounded public-runtime poll instead of duplicating the vendor
     # tracker's poll or reaching into its private cache. A missing record is
-    # unavailable evidence, never a positive hand-back exemption.
+    # unavailable evidence, never a positive hand-back exemption. Also every
+    # tick from the one the big model first shows until the record says it is
+    # Jetlink's (RISING_EDGE_POLLS at most): a Jetlink model that took over
+    # while engaged (StarPilot's shadow) is then attributed within a tick of
+    # its record, and a hand-back before the next poll still reads as Jetlink's
     ticks = getattr(owner, '_jetlink_runtime_ticks', 0)
-    if ticks == 0:
+    unproven = getattr(owner, '_jetlink_unproven_polls', 0)
+    if big and not was_big:
+      unproven = RISING_EDGE_POLLS
+    elif not big or getattr(owner, '_jetlink_model_provenance', False):
+      unproven = 0
+    owner._jetlink_unproven_polls = max(unproven - 1, 0)
+    if ticks == 0 or unproven > 0:
       try:
         runtime = owner.jetlink_hooks.runtime()
       except Exception:

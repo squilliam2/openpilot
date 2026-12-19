@@ -78,7 +78,11 @@ def _corroborated(spectrum):
 
 
 def _higher_rate_check(native):
-  """Check the original timestamps independently of the 20 Hz screen."""
+  """Check the original timestamps independently of the 20 Hz screen.
+
+  Repeats only the in-band rms and alignment test (_corroborated), not classify()'s peak and excursion gates. It
+  rejects vibration that aliases at 20 Hz only below half the native rate (about 50 Hz on the Sonata's ~100 Hz
+  carState/controls stream); vibration near the native rate itself aliases there too."""
   # Require at least 30 Hz on average. A sparse or invalid recording
   # cannot provide additional confirmation of an eight-second flag.
   if len(native) < SAMPLES * 3 // 2:

@@ -141,7 +141,8 @@ def test_one_genuine_counter_predecessor_cannot_hide_newer_hands_off_request():
 @pytest.mark.parametrize('mode,word', [(structs.CarParams.SafetyModel.hyundai, 0),
   (structs.CarParams.SafetyModel.hyundai, 0xC02), (structs.CarParams.SafetyModel.hyundaiLegacy, 0)])
 @pytest.mark.parametrize('status', range(8))
-def test_classic_advisory_forwarding_uses_only_current_accepted_replacement(mode, word, status):
+@pytest.mark.parametrize('rest', [False, True])
+def test_classic_advisory_forwarding_uses_only_current_accepted_replacement(mode, word, status, rest):
   safety, _ = setup(False, word)
   assert safety.set_safety_hooks(mode, word) == 0
   safety.init_tests()
@@ -155,13 +156,17 @@ def test_classic_advisory_forwarding_uses_only_current_accepted_replacement(mode
   addr, output, bus = advisory_candidate(owner, BASE)
   assert safety.safety_tx_hook(packet(addr, output, bus))
   safety.set_timer(1_010_000)
-  incoming = packet(0x53E, source(False, status), 2)
-  expected = -1 if 1 <= status <= 3 else 0
+  current = bytearray(source(False, status))
+  current[5] = (current[5] & ~0x10) | (0x10 if rest else 0)
+  incoming = packet(0x53E, bytes(current), 2)
+  # Levels 1-3 and the rest-recommendation request (byte 5 bit 4) at any level are replaced; levels 0 and 4-7 without
+  # the request keep passing through.
+  expected = -1 if rest or 1 <= status <= 3 else 0
   # Both Panda drivers forward before their RX hook sees the current packet.
   assert safety.safety_fwd_packet_hook(incoming) == expected
   safety.safety_rx_hook(incoming)
   assert safety.safety_fwd_packet_hook(incoming) == expected
-  assert safety.safety_fwd_packet_hook(packet(0x53E, source(False, status), 0)) == 2
+  assert safety.safety_fwd_packet_hook(packet(0x53E, bytes(current), 0)) == 2
   safety.set_timer(1_100_001)
   assert safety.safety_fwd_packet_hook(incoming) == 0
 
@@ -179,7 +184,9 @@ def test_classic_advisory_forwarding_fails_open_without_exact_live_replacement(c
   safety.set_timer(1_010_000)
   incoming = bytearray(source(False, 1))
   if change == 'opaque':
-    incoming[0] ^= 1
+    # a payload bit outside the two rolling fields. Upstream flips incoming[0] here, but this fork's mask
+    # ignores byte 0's low bits (0xFC), so that change is no longer opaque to it
+    incoming[2] ^= 1
   elif change == 'length':
     incoming.pop()
   elif change == 'reset':
@@ -189,7 +196,8 @@ def test_classic_advisory_forwarding_fails_open_without_exact_live_replacement(c
   elif change == 'relay':
     safety.set_relay_malfunction(True)
   elif change in ('hands_off', 'unknown'):
-    incoming = source(False, 4 if change == 'hands_off' else 7)
+    incoming = bytearray(source(False, 4 if change == 'hands_off' else 7))
+    incoming[5] &= ~0x10  # a plain level change without the rest request
   message = packet(0x53E, bytes(incoming), 2)
   expected = -1 if change == 'relay' else 0
   assert safety.safety_fwd_packet_hook(message) == expected
@@ -235,3 +243,74 @@ def test_classic_current_physical_frame_renews_source_before_forwarding(mode, wo
   assert not safety.get_controls_allowed()
   safety.set_timer(1_190_001)
   assert safety.safety_fwd_packet_hook(incoming) == 0
+
+
+@pytest.mark.parametrize('mode,word', [(structs.CarParams.SafetyModel.hyundai, 0),
+  (structs.CarParams.SafetyModel.hyundai, 0xC02), (structs.CarParams.SafetyModel.hyundaiLegacy, 0)])
+@pytest.mark.parametrize('status', (1, 2, 3))
+@pytest.mark.parametrize('roll', [(0, 1), (0, 2), (0, 3), (4, 1), (4, 2), (4, 3), (5, 0x10), (0, 3, 4, 1), (0, 1, 5, 0x10)])
+def test_classic_rolling_low_bits_do_not_release_the_advisory(mode, word, status, roll):
+  # 2022 Sonata Hybrid (routes 00000021/22): byte 0 bits 0-1 and byte 4 bits 0-1 roll on their own while the
+  # camera holds an advisory. A roll used to make the frame differ from the accepted replacement, so that one
+  # original frame reached the cluster and showed the coffee-break popup.
+  # Route 00000023: byte 5 bit 4 flipped twice during one advisory (0x881 <-> 0x891) with the same result.
+  safety, _ = setup(False, word)
+  assert safety.set_safety_hooks(mode, word) == 0
+  safety.init_tests()
+  safety.set_timer(1_000_000)
+  owner = DawSource(params(False))
+  original = source(False, status)
+  safety.safety_rx_hook(packet(0x53E, original, 2))
+  owner.update([(BASE, [(0x53E, original, 2)])])
+  addr, output, bus = advisory_candidate(owner, BASE)
+  assert safety.safety_tx_hook(packet(addr, output, bus))
+  safety.set_timer(1_010_000)
+  rolled = bytearray(original)
+  for index, bits in zip(roll[::2], roll[1::2], strict=True):
+    rolled[index] ^= bits
+  incoming = packet(0x53E, bytes(rolled), 2)
+  assert safety.safety_fwd_packet_hook(incoming) == -1
+  safety.safety_rx_hook(incoming)
+  owner.update([(BASE + 10_000_000, [(0x53E, bytes(rolled), 2)])])
+  _, renewed, _ = advisory_candidate(owner, BASE + 10_000_000)
+  # A stale replacement is refused; the one copied from the rolled source is accepted and keeps blocking. The rest
+  # request is cleared from every replacement, so a roll of only that bit leaves the replacement unchanged.
+  assert bool(safety.safety_tx_hook(packet(addr, output, bus))) == (renewed == output)
+  assert (renewed == output) == (roll == (5, 0x10))
+  safety.set_timer(1_020_000)
+  assert safety.safety_tx_hook(packet(addr, renewed, bus))
+  assert safety.safety_fwd_packet_hook(incoming) == -1
+  # Higher payload bits still fail open, and the advisory is never hidden without a live replacement.
+  for index, bits in ((0, 4), (4, 4), (1, 1), (5, 8)):
+    other = bytearray(rolled)
+    other[index] ^= bits
+    assert safety.safety_fwd_packet_hook(packet(0x53E, bytes(other), 2)) == 0, (index, bits)
+  safety.set_timer(1_120_001)
+  assert safety.safety_fwd_packet_hook(incoming) == 0
+  assert not safety.get_controls_allowed()
+
+
+@pytest.mark.parametrize('mode,word', [(structs.CarParams.SafetyModel.hyundai, 0),
+  (structs.CarParams.SafetyModel.hyundai, 0xC06), (structs.CarParams.SafetyModel.hyundaiLegacy, 0)])
+@pytest.mark.parametrize('level', range(8))
+def test_classic_rest_request_is_never_accepted_or_forwarded(mode, word, level):
+  # Route 00000032: camera 0x881 -> 0x891 for 20 s. The host may not send the request and, while an exact live
+  # replacement exists, the camera's own frame carrying it is not forwarded at any attention level.
+  safety, _ = setup(False, word)
+  safety.set_alternative_experience(32 if word & 0x800 else 0)
+  assert safety.set_safety_hooks(mode, word) == 0
+  safety.init_tests()
+  safety.set_timer(1_000_000)
+  owner = DawSource(params(False))
+  camera = bytes.fromhex('0000000008') + bytes([0x90 | level])
+  assert safety.safety_fwd_packet_hook(packet(0x53E, camera, 2)) == 0  # no replacement yet: fail open
+  safety.safety_rx_hook(packet(0x53E, camera, 2))
+  owner.update([(BASE, [(0x53E, camera, 2)])])
+  _, output, _ = owner.command(BASE)[0]
+  assert not output[5] & 0x10
+  assert not safety.safety_tx_hook(packet(0x53E, bytes([*output[:5], output[5] | 0x10]), 0))
+  assert safety.safety_tx_hook(packet(0x53E, output, 0))
+  safety.set_timer(1_010_000)
+  assert safety.safety_fwd_packet_hook(packet(0x53E, camera, 2)) == -1
+  safety.set_timer(1_110_001)
+  assert safety.safety_fwd_packet_hook(packet(0x53E, camera, 2)) == 0

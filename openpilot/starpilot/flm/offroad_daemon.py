@@ -191,7 +191,10 @@ class StatusReport:
         ]
         if count('wheel_rechecked'):
           details['Higher rate wheel checks'] = [count(k) for k in ('wheel_rechecked', 'wheel_confirmed', 'wheel_request_confirmed')]
-        if count('wheel_trial_pairs'):
+        if 'wheel_trial_verdict' in counts:  # Also published when too few minutes compared (verdict 0).
+          details['Wheel chatter trial comparison'] = [count(f'wheel_trial_{k}') for k in (
+            'before_checks', 'before_flags', 'after_checks', 'after_flags', 'before_minutes', 'after_minutes', 'verdict')]
+        elif count('wheel_trial_pairs'):  # Saved by the earlier paired comparison.
           details['Wheel chatter trial'] = [count(f'wheel_trial_{k}') for k in ('pairs', 'before', 'after')]
         screens = [[band, *(count(f'wheel_gate_{band}_{field}') for field in ('training', 'heldout', 'minimum', 'low_error'))]
                    for band in range(3) if count(f'wheel_gate_{band}_minimum')]

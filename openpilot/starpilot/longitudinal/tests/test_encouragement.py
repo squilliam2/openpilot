@@ -14,9 +14,11 @@ from opendbc.car.toyota.values import CAR as TOYOTA
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
 from openpilot.starpilot.longitudinal.cruise_ceiling import CruiseCeiling, CurveCeiling
 from openpilot.starpilot.longitudinal.encouragement import (BOOST_RATE, DEFAULT_TUNE, Encouragement, MAX_BOOST,
+                                                           FAST_RECOVERY_EXTRA_ACCEL, FAST_RECOVERY_EXTRA_RATE,
                                                            MIN_STEADY_HESITATION_GAP, SOURCES,
                                                            SONATA_HYBRID_TUNE, STEADY_TAPER_RANGE,
-                                                           NudgePreferences, SETTLE_SECONDS, converge_tune, lead_recovery_speed)
+                                                           NudgePreferences, SETTLE_SECONDS, converge_tune, lead_recovery_speed,
+                                                           NEIGHBOR_MAX_BOOST, neighbor_tune, stock_tune)
 from openpilot.starpilot.longitudinal.tests.test_conditional_handoff import Frame, NOW
 from openpilot.starpilot.longitudinal.tests.test_cruise_ceiling import ACTIVE
 
@@ -929,17 +931,22 @@ def hold_speed(params, start_gap, *, seconds=60., interruptions=False, model_acc
 
 
 def test_sonata_tune_is_scoped_to_the_sonata_hybrid_with_convergence_on():
-  assert DEFAULT_TUNE == (MIN_STEADY_HESITATION_GAP, SETTLE_SECONDS, STEADY_TAPER_RANGE, BOOST_RATE)
+  assert DEFAULT_TUNE == (MIN_STEADY_HESITATION_GAP, SETTLE_SECONDS, STEADY_TAPER_RANGE, BOOST_RATE,
+                         MAX_BOOST, FAST_RECOVERY_EXTRA_ACCEL, FAST_RECOVERY_EXTRA_RATE)
+  assert stock_tune(DEFAULT_TUNE) == DEFAULT_TUNE
   assert converge_tune(sonata(), True) is SONATA_HYBRID_TUNE
   assert converge_tune(sonata(), False) is DEFAULT_TUNE
   for factory, car in ((HondaInterface, HONDA.HONDA_CIVIC), (HyundaiInterface, HYUNDAI.HYUNDAI_IONIQ_6),
                        (HyundaiInterface, HYUNDAI.HYUNDAI_SONATA), (ToyotaInterface, TOYOTA.TOYOTA_RAV4_TSS2)):
     assert converge_tune(factory.get_non_essential_params(car), True) is DEFAULT_TUNE
   assert converge_tune(object(), True) is DEFAULT_TUNE
-  # earlier and firmer, never a larger boost: strength stays MAX_BOOST times the owner's Boost Strength
+  # earlier and firmer onset, but a lower ceiling (Dec 18): at most 0.40 (+0.20 far under the set speed) times the
+  # owner's Boost Strength, on steady roads and on the stock path alike
   assert all(new < old for new, old in zip(SONATA_HYBRID_TUNE[:3], DEFAULT_TUNE[:3], strict=True))
   assert SONATA_HYBRID_TUNE.rate > DEFAULT_TUNE.rate
   assert SONATA_HYBRID_TUNE.steady_gap > .2
+  assert (SONATA_HYBRID_TUNE.max_boost, SONATA_HYBRID_TUNE.recovery_extra, SONATA_HYBRID_TUNE.recovery_rate) == (.40, .20, .20)
+  assert stock_tune(SONATA_HYBRID_TUNE) == DEFAULT_TUNE._replace(max_boost=.40, recovery_extra=.20, recovery_rate=.20)
 
 
 # 18, 33, 60, 75 and 90 mph; a straight and a gentle curve (0.5 m/s^2). Under 10 mph no car is helped (existing rule).
@@ -958,15 +965,20 @@ def test_sonata_holds_closer_to_the_set_speed_without_overshoot(start_gap, inter
   def late(rows):
     return sum(row[0] for row in rows[-400:]) / 400
 
-  # brief interruptions (one cycle every 6 s, as the logs show) cost every other car 1.4 mph; the Sonata about 0.7
-  assert mean(tuned) < mean(other) - (.2 if interruptions else .03)
-  assert late(tuned) < .45  # within 1 mph of the set speed
-  assert late(tuned) < late(other)
+  # brief interruptions (one cycle every 6 s, as the logs show) cost every other car 1.4 mph; the Sonata about 0.9.
+  # Without them the gentler Sonata ceiling (Dec 18) settles as close as every other car, within 0.05 mph.
   if interruptions:
+    assert mean(tuned) < mean(other) - .2
+    assert late(tuned) < late(other) - .2
     assert late(other) > .55
+  else:
+    assert mean(tuned) < mean(other) + .025
+    assert late(tuned) < late(other) + .025
+  assert late(tuned) < .45  # within 1 mph of the set speed
   assert min(row[0] for row in tuned) > 0.  # never above the set speed
-  assert max(row[1] for row in tuned) <= MAX_BOOST + 1e-9
-  assert max(row[2] for row in tuned) <= MAX_BOOST + 1e-9
+  # never more help than the Sonata ceiling (these gaps are all under the fast-recovery gap)
+  assert max(row[1] for row in tuned) <= SONATA_HYBRID_TUNE.max_boost + 1e-9
+  assert max(row[2] for row in tuned) <= SONATA_HYBRID_TUNE.max_boost + 1e-9
   # no hunting: once inside 1 mph it stays there until an interruption withdraws the help
   if not interruptions:
     inside = next(index for index, row in enumerate(tuned) if row[0] < .45)
@@ -997,8 +1009,9 @@ def test_sonata_in_tight_curves_turns_and_slowdowns_matches_every_other_car_exac
 @pytest.mark.parametrize('gap', [.5, .6, .9, 1.5])
 def test_help_built_on_a_straight_is_not_carried_into_a_curve_or_slowdown(gap, road):
   # Both cars get identical inputs: ten seconds on a straight, where the Sonata helps sooner, then a tight
-  # curve or a forecast slowdown. From there on the Sonata's answer is every other car's, cycle for cycle.
-  def run(params):
+  # curve or a forecast slowdown. From there on the Sonata's answer is the stock calculation with the Sonata's
+  # lower ceiling (stock_tune), cycle for cycle, and never more than every other car gets.
+  def run(params, tune=None):
     owner, rows, speed = Encouragement(), [], 14.75 - gap
     for tick in range(400):
       sm, now = frame(tick)
@@ -1007,13 +1020,14 @@ def test_help_built_on_a_straight_is_not_carried_into_a_curve_or_slowdown(gap, r
       sm['carState'].vEgo, sm['carState'].aEgo = speed, 0.
       sm['modelV2'].velocity.x = [speed - (min(i / 20, 1.) * 1.5 if changed and road == 'slowing' else 0.) for i in range(33)]
       sm['modelV2'].orientationRate.z = [lateral / speed] * 33
-      rows.append(owner.update(sm, params, now_ns=now, drive_id=1, dt=.05, target_speed=14.75, model_accel=.02,
-                               mpc_accel=.8, cruise_accel=.8, lateral_accel=lateral, blocked=False,
-                               converge=True, uncapped=True))
+      inputs = {'now_ns': now, 'drive_id': 1, 'dt': .05, 'target_speed': 14.75, 'model_accel': .02, 'mpc_accel': .8, 'cruise_accel': .8,
+                'lateral_accel': lateral, 'blocked': False, 'converge': True, 'uncapped': True}
+      rows.append(owner.update(sm, params, **inputs) if tune is None else owner._update(sm, params, tune, **inputs)[0])
     return rows
-  tuned, other = run(sonata()), run(cp())
-  assert max(tuned[:200]) > max(other[:200]) + .02  # the Sonata was helping more on the straight
-  assert tuned[200:] == other[200:]
+  tuned, other, capped = run(sonata()), run(cp()), run(sonata(), stock_tune(SONATA_HYBRID_TUNE))
+  assert sum(tuned[:200]) > sum(capped[:200]) + 5.  # the Sonata was helping more (sooner) on the straight
+  assert tuned[200:] == capped[200:]
+  assert max(tuned[200:]) <= max(other[200:])
 
 
 def test_sonata_without_convergence_matches_every_other_car_exactly():
@@ -1099,3 +1113,53 @@ def test_native_planner_sonata_recovers_a_small_gap_sooner_and_stays_under_every
   tuned, other = run(HYUNDAI.HYUNDAI_SONATA_HYBRID), run(HYUNDAI.HYUNDAI_IONIQ_6)
   assert max(other) == pytest.approx(0., abs=.02)  # 1.3 mph under is below every other car's start gap
   assert tuned[-1] > .1
+
+
+def test_neighbor_holds_help_low_without_resetting_it():
+  """Beside a slower car in the next lane (adjacent_gate) help above NEIGHBOR_MAX_BOOST drops to it and is not
+  reset; every car's tune is capped the same way."""
+  assert neighbor_tune(SONATA_HYBRID_TUNE) == SONATA_HYBRID_TUNE._replace(max_boost=NEIGHBOR_MAX_BOOST, recovery_extra=0.,
+                                                                          rate=0., recovery_rate=0.)
+  assert neighbor_tune(DEFAULT_TUNE).max_boost == NEIGHBOR_MAX_BOOST
+  low = DEFAULT_TUNE._replace(max_boost=.05)
+  assert neighbor_tune(low).max_boost == .05  # never raises a lower cap
+  for params in (sonata(), cp()):
+    owner, boosts, speed = Encouragement(), [], 14.75 - 1.3
+    for tick in range(400):
+      sm, now = frame(tick)
+      sm['carState'].vEgo, sm['carState'].aEgo = speed, 0.
+      sm['modelV2'].velocity.x = [speed] * 33
+      sm['modelV2'].orientationRate.z = [0.] * 33
+      owner.update(sm, params, now_ns=now, drive_id=1, dt=.05, target_speed=14.75, model_accel=.02, mpc_accel=.8,
+                   cruise_accel=.8, lateral_accel=0., blocked=False, converge=True, uncapped=True,
+                   neighbor=200 <= tick < 260)
+      boosts.append(owner.boost)
+    assert boosts[199] > NEIGHBOR_MAX_BOOST + .05
+    assert all(b == pytest.approx(NEIGHBOR_MAX_BOOST) for b in boosts[200:260])
+    assert boosts[-1] > boosts[259] + .05 and min(boosts[260:]) >= NEIGHBOR_MAX_BOOST - 1e-9
+
+
+@pytest.mark.parametrize('steady', [True, False])
+def test_neighbor_help_from_below_the_cap(steady):
+  """Help below NEIGHBOR_MAX_BOOST when the neighbor appears: on a steady road it stays where it is; off one (a bend
+  whose forecast is not steady) it builds at the stock rate, never past the cap."""
+  owner, boosts, speed, since = Encouragement(), [], 14.75 - 1.3, None
+  for tick in range(200):
+    sm, now = frame(tick)
+    sm['carState'].vEgo, sm['carState'].aEgo = speed, 0.
+    sm['modelV2'].velocity.x = [speed] * 33
+    sm['modelV2'].orientationRate.z = [0. if steady else .07] * 33
+    if since is None and owner.boost > 0.:
+      since = tick
+    owner.update(sm, sonata(), now_ns=now, drive_id=1, dt=.05, target_speed=14.75, model_accel=.02, mpc_accel=.8,
+                 cruise_accel=.8, lateral_accel=0., blocked=False, converge=True, uncapped=True, neighbor=since is not None)
+    boosts.append(owner.boost)
+  assert since is not None
+  start = boosts[since - 1]
+  assert 0. < start < NEIGHBOR_MAX_BOOST / 2
+  assert max(boosts[since:]) <= NEIGHBOR_MAX_BOOST + 1e-9
+  if steady:
+    assert all(b == pytest.approx(start) for b in boosts[since:])
+  else:
+    assert boosts[since + 1] - boosts[since] == pytest.approx(BOOST_RATE * .05)
+    assert boosts[-1] == pytest.approx(NEIGHBOR_MAX_BOOST)

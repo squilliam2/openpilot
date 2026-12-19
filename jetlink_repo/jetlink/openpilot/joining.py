@@ -40,6 +40,27 @@ Two rules the swap keeps:
   every frame whether anything is in control (in_control), from openpilot's
   own messages; standstill alone is not enough, longitudinal control may still
   hold the brake.
+
+StarPilot keeps both rules and adds a third way in, for a link that comes back
+while something is in control (a lost link, a host that slept): with the
+fork's agreement test (`agree`), the large model warms up beside the small one
+(the shadow). Each shadow frame goes to the host and the small model still
+drives and publishes; the large model's answer, never waited for past
+HOLD_FRAME, is only compared with it. It drives from the frame after it has run
+SHADOW_MIN_FRAMES and the two plans have agreed, answered in time, for
+SHADOW_AGREE_FRAMES in a row, so it starts from a warm history on a plan the
+car is already on. A model that falls behind, a failed frame or a link that
+goes ends the shadow as it would a swap; plans that do not agree within
+SHADOW_MAX_S end it, keeping the link, and a window that opens meanwhile swaps
+the warm model in at once.
+
+The shadow is what the paragraph above warns of: frames go to the host while
+the small model drives. So it is watched every frame and ends at the first
+sign of strain (STRAINED): a dropped camera frame (SHADOW_DROP_LIMIT, short of
+modeldLagging) or the fork's `strained` check (StarPilot: the driver
+monitoring model below its rate, short of commIssue). Tries back off from
+SHADOW_RETRY_S, and after SHADOW_STRAINS strained ones a drive goes back to
+waiting for a window.
 """
 from __future__ import annotations
 
@@ -49,6 +70,7 @@ import time
 
 from jetlink import protocol as P
 from jetlink.comma import gadget
+from jetlink.openpilot.interface import WIFI_DIAL
 from jetlink.openpilot.model_state import JetlinkModelState
 from jetlink.transport.base import LinkError
 from jetlink.transport.priority import background_thread
@@ -95,8 +117,9 @@ DROP_LIMIT = 0.0075
 # fallback frame would pay (25 dropped frames, commIssue) if the large model
 # drove from frame one. Nothing is in control at a modeld start
 SMALL_WARMUP_FRAMES = 3
-# the panel's line while a ready link waits for the window
-READY = 're-engage to switch'
+# the panel's line while a ready link waits to take over: at once with
+# nothing in control, engaged after a warm-up beside the small model
+READY = 'ready to switch'
 # why a demote happened, as the log says it
 LOST = 'lost jetlink'
 BEHIND = 'jetlink fell behind'
@@ -119,6 +142,27 @@ RECONNECTING = {LOST: ('reconnecting', 'lost'), BEHIND: ('fell behind, reconnect
                 BAD_OUTPUT: ('bad output, reconnecting', 'bad_output')}
 # how long a model name the comma's index did not have stays the sha's
 NAME_RETRY = 30.0
+# StarPilot's shadow (above): frames the large model runs beside the small one
+# before it may drive (three seconds of history), how many in a row their plans
+# must agree, how long it may take, and the wait after plans that did not agree
+SHADOW_MIN_FRAMES = 60
+SHADOW_AGREE_FRAMES = 10
+SHADOW_MAX_S = 20.0
+# the wait after a shadow that ended without a fault, doubled per one in a row
+# and reset by a switch
+SHADOW_RETRY_S = 15.0
+SHADOW_RETRY_MAX_S = 240.0
+# modeld's filtered share of dropped camera frames past which a shadow ends:
+# one dropped frame is ~0.005, so any. selfdrived's modeldLagging is at 0.01
+SHADOW_DROP_LIMIT = 0.002
+# shadows ended for strain in one drive before the drive waits for a window
+SHADOW_STRAINS = 3
+# why a shadow ended without a fault: said to the server as it is
+DISAGREED = 'plans did not agree while engaged'
+RECONNECTING[DISAGREED] = ('waiting for the models to agree', 'disagreed')
+STRAINED = 'the comma was short of time while the large model warmed up'
+RECONNECTING[STRAINED] = ('comma busy, waiting to switch', 'strained')
+SHADOW_ENDS = (DISAGREED, STRAINED)
 
 
 class JoiningModelState:
@@ -131,8 +175,26 @@ class JoiningModelState:
   """
 
   def __init__(self, small, connect, build, prepare=None, reset_small=None, *, progress, log, in_control=None,
-               name=None):
+               name=None, agree=None, strained=None):
     self._small = small
+    # StarPilot: agree(small_outputs, large_outputs, inputs) -> bool, the fork's
+    # test that the two plans match; with it a link ready while something is in
+    # control warms up beside the small model (the shadow) instead of waiting.
+    # strained() -> str | None, why the comma is short of time for one right
+    # now (None while it is not), asked before a shadow starts and every frame
+    # of one; without it only modeld's dropped frames are watched
+    self._agree = agree
+    self._strained = strained
+    self._shadow = None
+    self._shadow_frames = 0
+    self._shadow_agreed = 0
+    self._shadow_since = 0.0
+    self._shadow_next = 0.0
+    # shadows in a row that ended without a fault, and strained ones this drive
+    self._shadow_tries = 0
+    self._strains = 0
+    # set on the frame a shadow earns the switch: the next frame is the large model's
+    self._promote_why: str | None = None
     self._active = small
     self._connect = connect
     self._build = build
@@ -194,6 +256,10 @@ class JoiningModelState:
     # and whether this failure streak has already skipped a backoff for a replug
     self._host_left = False
     self._replugged = False
+    # the same, once per run of failed connects. Its own flag: a connect that
+    # used the replug must not take it from the backoff after a later link
+    # loss, which would then wait the whole backoff with the host back
+    self._connect_replugged = False
 
     # in control until the adapter says otherwise, so a swap can never happen
     # on no information
@@ -335,14 +401,153 @@ class JoiningModelState:
       self._demote(BEHIND)
     elif self._active is not self._small and self._frame_drop_ratio > DROP_LIMIT:
       # modeld is behind the large model; this frame is the small model's
-      self._log.warning("jetlink: modeld dropped %.2f %% of camera frames behind the large model, " +
+      self._log.warning("jetlink: modeld dropped %.2f %% of camera frames behind the large model, "
                         "the small model drives from this one", self._frame_drop_ratio * 100)
       self._demote(BEHIND)
     self._maybe_swap()
+    if self._shadow is not None:
+      return self._run_shadow(bufs, transforms, inputs, after_enqueue)
     if self._active is self._small:
       self._small_frames += 1
       return self._small.run(bufs, transforms, inputs, after_enqueue)
     return self._run_big(bufs, transforms, inputs, after_enqueue)
+
+  # -- StarPilot's shadow -----------------------------------------------------
+
+  def _run_shadow(self, bufs, transforms, inputs, after_enqueue):
+    """One frame of the large model warming up beside the small one: sent
+    first, so the host works while the small model runs, then the small
+    model's frame, which is the one published. The answer is compared, and
+    never waited for past HOLD_FRAME. A comma short of time ends it first."""
+    big = self._shadow
+    strain = self._strain()
+    if strain:
+      self._log.warning("jetlink: %s while the large model warmed up (%d frames), the small model drives on",
+                        strain, self._shadow_frames)
+      self._end_shadow(STRAINED)
+      big = None
+    else:
+      try:
+        big.prepare(bufs, transforms, inputs)
+        big.send()
+      except Exception as e:
+        self._log.exception("jetlink: the warming large model failed, the small model drives on")
+        self._end_shadow(BAD_OUTPUT if isinstance(e, P.NotFinite) else LOST)
+        big = None
+    self._small_frames += 1
+    result = self._small.run(bufs, transforms, inputs, after_enqueue)
+    if big is None:
+      return result
+    try:
+      answer = big.end(shadow=True)
+    except Exception as e:
+      self._log.exception("jetlink: the warming large model failed, the small model drives on")
+      self._end_shadow(BAD_OUTPUT if isinstance(e, P.NotFinite) else LOST)
+      return result
+    if big.behind:
+      self._log.warning("jetlink: the warming large model %s, the small model drives on", big.behind)
+      self._end_shadow(BEHIND)
+      return result
+    self._shadow_frames += 1
+    # only answers in time count, and a late one starts the run again: the
+    # switch lands right after frames the large model kept up on
+    agreed = False
+    if answer is not None and not big.held:
+      try:
+        agreed = bool(self._agree(result, answer, inputs))
+      except Exception:
+        self._log.exception("jetlink: could not compare the two plans")
+    self._shadow_agreed = self._shadow_agreed + 1 if agreed else 0
+    if agreed and self._shadow_frames >= SHADOW_MIN_FRAMES and self._shadow_agreed >= SHADOW_AGREE_FRAMES:
+      # this frame is the small model's, published with its action function
+      # and as small: the large model drives from the next (_maybe_swap)
+      self._promote_why = f"their plans agreed for {self._shadow_agreed} frames in a row"
+    elif time.monotonic() - self._shadow_since > SHADOW_MAX_S:
+      self._log.warning("jetlink: the plans did not agree in %.0f s of warming up (%d frames)",
+                        SHADOW_MAX_S, self._shadow_frames)
+      self._end_shadow(DISAGREED)
+    return result
+
+  def _strain(self) -> str | None:
+    """Why the comma is short of time for a shadow, or None."""
+    if self._frame_drop_ratio > SHADOW_DROP_LIMIT:
+      return f"modeld dropped {self._frame_drop_ratio * 100:.2f} % of camera frames"
+    if self._strained is None:
+      return None
+    try:
+      why = self._strained()
+    except Exception:
+      self._log.exception("jetlink: could not check the comma's load")
+      return "the load check failed"
+    return (why if isinstance(why, str) else "the comma is short of time") if why else None
+
+  def _start_shadow(self, big) -> None:
+    self._shadow = big
+    self._shadow_frames = self._shadow_agreed = 0
+    self._shadow_since = time.monotonic()
+    self._promote_why = None
+    big.ahead_paused = True
+    big.warming = True
+    self._log.warning("jetlink: link ready while in control: the large model warms up beside the small one, "
+                      "which drives until their plans agree")
+
+  def _promote(self, why: str) -> None:
+    """The warm shadow drives from this frame, at the top of run()."""
+    big, self._shadow = self._shadow, None
+    self._promote_why = None
+    big.ahead_paused = big.warming = False
+    # what it held beside the small model, which shared the comma with it,
+    # says little about it driving alone: its hand-back count starts afresh
+    getattr(big, 'forget_holds', lambda: None)()
+    # and its late replies: the summary when the link is left is about driving
+    client = getattr(big, 'client', None)
+    late = getattr(client, 'late_replies', None)
+    if late is not None:
+      if late.count:
+        self._log.warning("jetlink: beside the small model, %s", late.summary())
+      client.late_replies = type(late)()
+    self._log.warning("jetlink: the large model drives after %d frames beside the small one: %s",
+                      self._shadow_frames, why)
+    now = time.monotonic()
+    self._big = big
+    # it has answered all along: the record says running from this frame, not
+    # joining, so selfdrived knows whose model hands back if it does
+    self._joined_at = self._output_at = now
+    self._shadow_tries = 0
+    self._handovers += 1
+    self._active = big
+    self._record.set()
+
+  def _end_shadow(self, why: str) -> None:
+    """The shadow is let go and the small model drives on, as it has. A
+    fault is backed off as a demote is; plans that did not agree and a comma
+    short of time keep the link and wait SHADOW_RETRY_S, doubled per one in a
+    row, or for a window."""
+    big, self._shadow = self._shadow, None
+    self._promote_why = None
+    getattr(big, 'stop_ahead', lambda wait: None)(wait=False)
+    with self._lock:
+      self._retired = (big, why)
+    if why in SHADOW_ENDS:
+      now = time.monotonic()
+      self._shadow_tries += 1
+      wait = min(SHADOW_RETRY_S * 2 ** (self._shadow_tries - 1), SHADOW_RETRY_MAX_S)
+      if why == STRAINED:
+        self._strains += 1
+      if self._strains >= SHADOW_STRAINS:
+        self._log.warning("jetlink: %d shadows ended for the comma's load this drive: the large model switches at "
+                          "the next window", self._strains)
+      else:
+        self._log.warning("jetlink: warming up again in %.0f s, or at the next window", wait)
+      self._shadow_next = now + wait
+      self._rejoin_at = now + REJOIN_DELAY_QUICK
+      self._rejoin.set()
+      return
+    if why in LAGS:
+      self._lags += 1
+    else:
+      self._drops += 1
+    self._back_off()
 
   def _run_big(self, bufs, transforms, inputs, after_enqueue):
     big = self._big
@@ -389,7 +594,17 @@ class JoiningModelState:
     Its first frame resets the host's history. A build that fails is backed
     off like a demote, or one that fails the same way every time is a connect
     and a build per second for the drive."""
-    if self._joined is None or self._in_control or self._small_frames < SMALL_WARMUP_FRAMES:
+    if self._shadow is not None:
+      if self._promote_why is not None or not self._in_control:
+        # earned on the last frame, or a window: the warm model swaps in now,
+        # the way a ready one would
+        self._promote(self._promote_why or "nothing is in control")
+      return
+    if self._joined is None or self._small_frames < SMALL_WARMUP_FRAMES:
+      return
+    shadow = self._in_control
+    if shadow and (self._agree is None or time.monotonic() < self._shadow_next or
+                   self._strains >= SHADOW_STRAINS or self._strain()):
       return
     with self._lock:
       joined, self._joined = self._joined, None
@@ -409,6 +624,10 @@ class JoiningModelState:
         self._retired = (client, NOT_UP)
       self._back_off()
       return
+    if shadow:
+      self._start_shadow(big)
+      return
+    self._shadow_tries = 0
     self._big = big
     self._joined_at = time.monotonic()
     # no wake: the record says the swap with the first answer, which wakes it
@@ -421,6 +640,8 @@ class JoiningModelState:
     the link, moments later. Counted as a lost link or a hand-back for lag,
     and backed off."""
     big, self._big = self._big, None
+    # nothing more of this model's goes ahead on the link, from this frame on
+    getattr(big, 'stop_ahead', lambda wait: None)(wait=False)
     if why in LAGS:
       self._lags += 1
     else:
@@ -444,6 +665,11 @@ class JoiningModelState:
     hello and a model request over it and not a reconnect: a model that fell
     behind, or failed on the comma's side, leaves one. `retired` is the model
     state, or the bare client of a build that failed."""
+    try:
+      # before the goodbye: its thread writes to this link, kept or not
+      getattr(retired, 'stop_ahead', lambda: None)()
+    except Exception:
+      self._log.exception('jetlink: stopping the retired early warp')
     self._leave(retired, LEAVING.get(why, why))
     if not getattr(getattr(retired, 'client', retired), 'dead', True):
       return
@@ -589,21 +815,25 @@ class JoiningModelState:
           return
         self._available = True
         self._joined = (client, spec)
+        self._connect_replugged = False
       self._log.warning("jetlink: link ready, waiting for a window to swap")
       self._report('connect', READY, 'ready_waiting_window')
       self._keep_alive()
 
   def _wait_after_connect_error(self, error: Exception, delay: float) -> bool:
-    """Allow one fresh native USB configuration to interrupt a transport retry.
+    """The pause after a connect that failed on the native USB link: it ends
+    at once if a host configures the gadget again meanwhile, once per run of
+    failed connects. True once closed.
 
-    The owner records the actual gadget kind. An unrecorded kind is ambiguous
-    during provisioning. Never shorten a model, build or explicit retry timer.
-    This runs only on the join thread. Eligibility for a swap is unchanged.
+    Only a link or timeout failure on a gadget the owner recorded as 'usb'
+    qualifies (an unrecorded kind is ambiguous while provisioning); a model,
+    build or explicit retry_after wait always runs its full delay. Runs on
+    the join thread only, and changes nothing about when a swap is allowed.
     """
-    if (self._replugged or hasattr(error, 'retry_after') or
+    if (self._connect_replugged or hasattr(error, 'retry_after') or
         not isinstance(error, (LinkError, TimeoutError)) or gadget.link_state()[0] != 'usb'):
       return self._stop.wait(delay)
-    return self._wait_for_host_return(time.monotonic() + delay, not gadget.host_attached())
+    return self._wait_for_host_return(time.monotonic() + delay, not gadget.host_attached(), '_connect_replugged')
 
   def _wait_out_back_off(self) -> bool:
     """Until the next attempt is due, or a host configures the gadget again
@@ -613,13 +843,14 @@ class JoiningModelState:
     host_left, self._host_left = self._host_left or not gadget.host_attached(), False
     return self._wait_for_host_return(self._rejoin_at, host_left)
 
-  def _wait_for_host_return(self, until: float, host_left: bool) -> bool:
+  def _wait_for_host_return(self, until: float, host_left: bool, once: str = '_replugged') -> bool:
+    """once names the flag that lets a replug cut this wait short one time."""
     while (left := until - time.monotonic()) > 0:
       if self._stop.wait(min(left, REPLUG_POLL)):
         return True
       attached = gadget.host_attached()
-      if attached and host_left and not self._replugged:
-        self._replugged = True
+      if attached and host_left and not getattr(self, once):
+        setattr(self, once, True)
         self._log.warning("jetlink: the host configured the gadget again, retrying now")
         return False
       host_left = host_left or not attached
@@ -745,11 +976,33 @@ class JoiningModelState:
         self._say_leaving(joined[0], P.LEAVE_STOPPED)
       joined[0].close()
     big, self._big = self._big, None
-    close = getattr(big, 'close', None)
-    if close is not None:
-      if first:
-        self._leave(big, P.LEAVE_STOPPED)
-      close()
+    shadow, self._shadow = self._shadow, None
+    for model in (big, shadow):
+      close = getattr(model, 'close', None)
+      if close is not None:
+        if first:
+          self._leave(model, P.LEAVE_STOPPED)
+        close()
+
+
+def _ahead(cameras, client, warp, model_size: tuple[int, int], log):
+  """The early warp for a host that takes frames in parts, over the cameras
+  the join prepared (ahead.prepare); None without either, and the frame loop
+  is then exactly what it was. Light: this runs on a driving frame."""
+  if cameras is None or not getattr(client, 'frame_parts', False):
+    return None
+  if not getattr(getattr(client, 't', None), 'frames_ahead', False):
+    # a link a second thread cannot write to without the frame loop waiting
+    # on it, or one whose frames can pass each other (Transport.frames_ahead)
+    return None
+  from jetlink.openpilot import ahead
+  try:
+    made = ahead.AheadWarp(cameras, warp, client, model_size, log)
+    # off from the start: rows of this camera changed after they were read, earlier this drive
+    return None if made.off() is not None else made
+  except Exception as error:
+    log.warning("jetlink: no early warp here (%s: %s); frames warp when camerad publishes them", type(error).__name__, error)
+    return None
 
 
 def join(parts, cam_w: int, cam_h: int, small, *, pending_usb: bool = False) -> JoiningModelState:
@@ -764,7 +1017,8 @@ def join(parts, cam_w: int, cam_h: int, small, *, pending_usb: bool = False) -> 
   op = parts.op
   face = op.model_face()
   ready: dict = {}
-  link = links.Link(parts.log)
+  # the setting as this modeld starts: a change waits for the next drive
+  link = links.Link(parts.log, dial=WIFI_DIAL if parts.settings.mode() == 'wifi' else None)
 
   def prepare():
     from jetlink.openpilot.interface import FrameWarp, conformance
@@ -792,14 +1046,20 @@ def join(parts, cam_w: int, cam_h: int, small, *, pending_usb: bool = False) -> 
     except Exception:
       link.close()
       raise
-    ready.update(warp=warp, geometry=geometry)
+    from jetlink.openpilot import ahead
+    # over Wi-Fi no frame goes ahead (TcpTransport.frames_ahead): no cameras, no learning frames
+    cameras = None if link.dial is not None else ahead.prepare(op, warp, parts.log)
+    ready.update(warp=warp, geometry=geometry, cameras=cameras)
 
   def build(client, spec):
     img_h, img_w = spec.model_hw
     warp = ready.get('warp') if ready.get('geometry') == (img_w * 2, img_h * 2) else None
     if warp is None:
       raise RuntimeError('no prepared warp for the server model geometry')
-    return JetlinkModelState(client, spec, warp, face=face, log=parts.log, event=op.event)
+    state = JetlinkModelState(client, spec, warp, face=face, log=parts.log, event=op.event)
+    # last: its thread has an owner to stop it from here on
+    state.ahead = _ahead(ready.get('cameras'), client, warp, (img_w * 2, img_h * 2), parts.log)
+    return state
 
   def connect(should_stop=None):
     # jetlinkd alone configures USB. A missing endpoint, a setup failure
@@ -810,6 +1070,11 @@ def join(parts, cam_w: int, cam_h: int, small, *, pending_usb: bool = False) -> 
       raise LinkError('waiting for the native USB interface')
     return links.open_link(parts, link, should_stop)
 
+  # StarPilot: the fork's plan agreement test, for a link ready while in control
+  # (the shadow), and its check of the comma's load while one runs
+  engaged_swap = getattr(op, 'engaged_swap', None)
+  shadow_strain = getattr(op, 'shadow_strain', None)
   return JoiningModelState(small, connect, build, prepare, reset_small=lambda: ready['reset_small'](),
                            progress=parts.progress, log=parts.log, in_control=op.in_control,
-                           name=parts.models.name_for)
+                           name=parts.models.name_for, agree=engaged_swap() if engaged_swap is not None else None,
+                           strained=shadow_strain() if shadow_strain is not None else None)

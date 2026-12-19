@@ -96,7 +96,7 @@ export const LongAutoTunePage = {
       <template v-else>
         <section class="gx-card gx-tuner__section">
           <div class="gx-tuner__section-heading"><div><p class="gx-tuner__eyebrow">LEARNED BASELINE</p>
-            <h3>{{ profile.vehicle.replaceAll('_', ' ') }}</h3></div><span class="gx-tuner__pill">{{ profile.history.length }} matching drives · {{ profile.build.slice(0,8) }}</span></div>
+            <h3>{{ profile.vehicle.replaceAll('_', ' ') }}</h3></div><span class="gx-tuner__pill gx-pill">{{ profile.history.length }} matching drives · {{ profile.build.slice(0,8) }}</span></div>
           <p class="gx-tuner__caption">Select a measurement to compare drives. Each drive counts equally.</p>
           <div class="gx-long__metrics">
             <button v-for="a in areas" :key="a.key" type="button" :aria-pressed="selected === a.key" @click="selected = a.key">
@@ -110,7 +110,7 @@ export const LongAutoTunePage = {
           <p v-if="prior" class="gx-long__summary">Earlier build {{ prior.build.slice(0, 8) }} had a baseline of {{ value(prior.typical) }} {{ area.unit }} over {{ prior.drives }} matching drives.</p>
           <div v-for="row in profile.history" :key="row.time" class="gx-long__row">
             <span>{{ date(row.time) }}<small v-if="row.partial"> · Partial</small></span>
-            <div class="gx-tuner__analysis-track"><span :style="{width: 100 * (row.metrics[selected]?.[1] || 0) / maximum + '%'}"></span></div>
+            <div class="gx-tuner__analysis-track gx-progress"><span class="gx-progress__fill" :style="{width: 100 * (row.metrics[selected]?.[1] || 0) / maximum + '%'}"></span></div>
             <span>{{ value(row.metrics[selected]?.[1]) }} {{ area.unit }}</span>
           </div>
         </section>
@@ -120,7 +120,7 @@ export const LongAutoTunePage = {
           <div v-for="a in options" :key="a.key" class="gx-long__summary"><strong>{{ a.label }}</strong><p>{{ comparison(profile, a) }}</p></div>
           <button class="gx-btn gx-btn--tonal" type="button" @click="go('/driving/profiles')">Review longitudinal profiles</button>
         </section>
-        <details class="gx-tuner__disclosure"><summary>How learning works</summary>
+        <details class="gx-tuner__disclosure gx-disclosure"><summary>How learning works</summary>
           <p>Galaxy uses the median for each drive, then the median across up to 20 drives with matching car, software build and recorded starting settings. Comparisons vary one recorded switch at a time.</p>
           <p>Partial drives contribute only readable segments. Pedal overrides, inactive speed control and signal gaps interrupt measurements. Ignored drives are excluded. Signals are estimates and cannot determine why braking was necessary.</p>
           <p>Learning never changes brake or accelerator commands. Review settings while parked.</p>

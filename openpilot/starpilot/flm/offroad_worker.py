@@ -63,6 +63,9 @@ SETTINGS = tuple(
 )
 
 
+WHEEL_VETO = 'wheel_chatter_increased_after_drive'
+
+
 def _digest(value):
   return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
 
@@ -180,7 +183,21 @@ def rejected_trial_change(cache, row, proposal):
   if timeout:
     return False  # Fresh independent/native qualification still runs below; no old value is restored here.
   trial = trial_document(cache, row['analysis_sha256'])
+  vetoed = wheel_veto_vote(cache, row, trial)
+  if vetoed is not None and vetoed not in trial.get('wander_ledger', {}).get('wheel', ()):
+    return False  # One pair of drives can differ by chance: a first wheel-chatter veto allows one retry.
   return trial['parameter'] == proposal['parameter'] and trial['delta'] == proposal['delta']
+
+
+def wheel_veto_vote(cache, row, trial):
+  """[setting, direction, restored tune] of a trial the wheel-chatter comparison rolled back, else None."""
+  if row['state'] != 'rolled_back' or cache.get(row['analysis_sha256']).get('reason') != WHEEL_VETO:
+    return None
+  changed = [name for name, value in trial['values'].items() if value != trial['previous'][name]]
+  if len(changed) != 1:
+    return None
+  name = changed[0]
+  return [name, 1 if trial['values'][name] > trial['previous'][name] else -1, _digest(sorted(row['values'].items()))]
 
 
 def trial_source_history(cache, digest):
@@ -488,8 +505,18 @@ def wander_ledger(cache, row):
   trial = trial_document(cache, row['analysis_sha256'])
   saved = trial.get('wander_ledger', ledger)
   ledger = {'baseline': dict(saved['baseline']), 'steps': dict(saved['steps']), 'rejected': [list(vote) for vote in saved['rejected']]}
+  # A wheel-chatter veto from one pair of drives is not a measured rejection by itself: remember it, and
+  # reject the step only when a retry from the same tune is vetoed again.
+  vetoed, wheel = wheel_veto_vote(cache, row, trial), [list(vote) for vote in saved.get('wheel', ())]
+  if vetoed is not None and vetoed in wheel:
+    wheel.remove(vetoed)
+    ledger['rejected'] = ([old for old in ledger['rejected'] if old != vetoed] + [vetoed])[-16:]
+  elif vetoed is not None:
+    wheel = (wheel + [vetoed])[-16:]
+  if wheel:
+    ledger['wheel'] = wheel
   tag = trial.get('wander_trial')
-  if tag is not None and row['state'] == 'rolled_back':
+  if tag is not None and row['state'] == 'rolled_back' and vetoed is None:
     # A change in the native learner cannot establish rejection of a route setting.
     result = cache.get(row['analysis_sha256'])
     # Older timeout receipts predate the distinction when no cohort matched.
@@ -501,7 +528,7 @@ def wander_ledger(cache, row):
     # The vote that led here is not repeated while the tune stays exactly as it is now.
     vote = [tag['parameter'], 1 if trial['delta'] > 0 else -1, _digest(sorted(row['values'].items()))]
     ledger['rejected'] = ([old for old in ledger['rejected'] if old != vote] + [vote])[-16:]
-  elif tag is not None:
+  elif tag is not None and row['state'] != 'rolled_back':
     ledger['baseline'].setdefault(tag['parameter'], trial['previous'][tag['parameter']])
     ledger['steps'][tag['parameter']] = ledger['steps'].get(tag['parameter'], 0) + 1
   for name, value in list(ledger['baseline'].items()):
@@ -915,7 +942,13 @@ def prefer_wheel_trials(choices, report, current, scope):
 
 
 def wheel_trial_outcome(trial, outcome, report, scope):
-  """A physical regression can veto a favorable comparison, never grant acceptance."""
+  """A physical regression can veto a favorable comparison, never grant acceptance.
+
+  Only a rise beyond the spread between ordinary drives, on one recorded driving model, both in its whole rate
+  and within matching conditions, vetoes (sonata_wheel_review.compare). A smaller rise is reported with the kept
+  tune. A first veto of a step allows one retry (rejected_trial_change, wander_ledger); a second veto from the
+  same tune rejects it.
+  """
   if (outcome['outcome'] not in ('accepted_after_drive', 'retained_after_drive') or not report.get('wheel_review')
       or not trial.get('cohort', '').endswith(':both:center')):
     return outcome
@@ -935,7 +968,7 @@ def wheel_trial_outcome(trial, outcome, report, scope):
     return outcome
   comparison = wheel_review.compare(before, after, name, zone)
   if comparison['reject']:
-    outcome = dict(outcome, outcome='rolled_back', reason='wheel_chatter_increased_after_drive')
+    outcome = dict(outcome, outcome='rolled_back', reason=WHEEL_VETO)
   return dict(outcome, wheel_comparison=comparison)
 
 
@@ -950,7 +983,6 @@ def _candidate_order(choice):
 # Long drives may omit hundreds of unavailable segments; partial_segments carries the exact counts and
 # the checkpoint document is size-bounded, so only the first omissions are listed (the UI shows 16).
 MAX_LISTED_OMISSIONS = 64
-# The overall review's list of pooled drives (route, time, found); the count itself is never truncated.
 
 
 def _save_route_trial(params, cp, trial, *, expected, authorized):
@@ -1735,7 +1767,8 @@ class OffroadWorker:
         if 'wheel_comparison' in outcome:
           comparison = outcome['wheel_comparison']
           report['wheel_comparison'] = comparison
-          recorded['analysis_counts'].update({f'wheel_trial_{k}': comparison[k] for k in ('pairs', 'before', 'after')})
+          recorded['analysis_counts'].update({f'wheel_trial_{k}': comparison[k] for k in (
+            'before_checks', 'before_flags', 'after_checks', 'after_flags', 'before_minutes', 'after_minutes', 'verdict')})
       if outcome['outcome'] == 'pending' and (not started or not counts_as_new_drive and not history_limited):
         status, reason = 'ready_for_next_drive', outcome['reason']
         report['unused_recording_review'] = outcome
