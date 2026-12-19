@@ -12,6 +12,16 @@ class Queue:
   def __init__(self):
     self.messages = []
 
+  def link_info(self):
+    return {'transport': 'USB'}
+
+  def stop_datagrams(self):
+    pass
+
+  def send_json(self, msg_type, seq, payload):
+    assert msg_type == P.Msg.HELLO_REQ
+    self.messages.append(Message(P.Msg.HELLO_RESP, seq, 0, memoryview(b'{}')))
+
   def recv(self, timeout):
     if not self.messages:
       raise LinkTimeout("no message")
@@ -81,6 +91,35 @@ class TestLateReplies(unittest.TestCase):
     self.assertEqual(self.client.drain(), 1)
     self.assertEqual(self.client.late_replies.summary(),
                      "late replies 2, GPU mean/max 30.5/31.0 ms, queue max 0.5 ms, server max 31.9 ms")
+
+  def test_hello_clears_retired_frames_and_telemetry(self):
+    # The USB client can be reused after a lag fallback. One held reply
+    # arrived late and a second frame was still pending when we left.
+    self.hold(1)
+    self.queue.reply(1)
+    self.assertEqual(self.client.drain(), 1)
+    self.assertEqual(self.client.late_replies.count, 1)
+    self.hold(2)
+    self.client.seq = 2
+    self.client.last_state = {'old_session': True}
+    self.client.hello()
+    self.assertEqual(self.client.seq, 3)
+    self.assertFalse(self.client._held_seqs)
+    self.assertEqual(self.client.unanswered, 0)
+    self.assertEqual(self.client.late_replies.count, 0)
+    self.assertIsNone(self.client.last_reply_frame)
+    self.assertIsNone(self.client.last_output)
+    self.assertIsNone(self.client.last_state)
+    self.assertEqual(self.client.last_timings, (0, 0, 0))
+
+    # The old response can still arrive on the same physical link.
+    self.send(4)
+    self.queue.reply(2, 52000)
+    self.queue.reply(4, 24000)
+    self.assert_reply(4)
+    self.assertEqual(self.client.last_reply_frame, 14)
+    self.assertEqual(self.client.last_timings, (24000, 500, 24900))
+    self.assertEqual(self.client.late_replies.count, 0)
 
   def test_malformed_reply_still_abandons_link(self):
     self.hold(7)

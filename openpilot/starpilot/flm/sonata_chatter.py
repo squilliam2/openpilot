@@ -63,6 +63,10 @@ def classify(rows):
   if not .55 <= _PEAK_BINS[np.argmax(local_spectrum)] <= 2.:
     return False, False
   spectrum[:, ~_FAST] = 0.
+  return _corroborated(spectrum)
+
+
+def _corroborated(spectrum):
   fast = np.fft.irfft(spectrum, n=SAMPLES)
   wheel, delivered, desired = fast
   rms = np.sqrt(np.sum(fast ** 2, axis=1) / (_TAPER @ _TAPER))
@@ -73,6 +77,35 @@ def classify(rows):
   return True, bool(rms[2] >= .005 and _aligned(desired, wheel))
 
 
+def _higher_rate_check(native):
+  """Check the original timestamps independently of the 20 Hz screen."""
+  # Require at least 30 Hz on average. A sparse or invalid recording
+  # cannot provide additional confirmation of an eight-second flag.
+  if len(native) < SAMPLES * 3 // 2:
+    return None
+  data = np.asarray(native, dtype=float)
+  if not np.isfinite(data).all():
+    return None
+  offsets, angle, torque, request, _ = data.T
+  if np.mean(np.abs(request)) > .35 or np.max(np.abs(request)) > .7:
+    return None
+  # A 19 Hz vibration can look exactly like 1 Hz when taking one row
+  # every 50 ms. Project only the 12 tested Fourier bins using every
+  # original timestamp, with elapsed-time weights for uneven spacing.
+  t = (offsets - offsets[0]) * 1e-9
+  centered = t - t.mean()
+  signals = np.stack((angle, torque, -request))
+  signals -= signals.mean(axis=1, keepdims=True)
+  signals -= ((signals @ centered) / (centered @ centered))[:, None] * centered
+  # Same Hann taper, time units and amplitude scale as the 20 Hz FFT.
+  period = PERIOD_NS * 1e-9
+  taper = np.sin(np.pi * t / ((SAMPLES - 1) * period)) ** 2
+  basis = np.exp((-2j * np.pi) * _FREQ[_FAST, None] * t)
+  spectrum = np.zeros((3, len(_FREQ)), dtype=complex)
+  spectrum[:, _FAST] = (signals * (taper * np.gradient(t) / period)) @ basis.T
+  return _corroborated(spectrum)
+
+
 def _speed_change(rows):
   # Average changes over two seconds, using actual sample times. A brake
   # pedal, override or disengagement still excludes the entire window.
@@ -81,13 +114,14 @@ def _speed_change(rows):
   return 'mixed' if up and down else 'speeding_up' if up else 'slowing_down' if down else 'other'
 
 
-def checks(points, eligible, steering, *, spans=None):
+def checks(points, eligible, steering, *, spans=None, counts=None):
   """One ordered original segment and controller context, after normal override buffers."""
   if not points or not steering:
     return
   origin = points[0].mono_ns
   start = origin
   rows = []
+  native = []
   previous = None
   invalid = False
   for point in points:
@@ -95,6 +129,7 @@ def checks(points, eligible, steering, *, spans=None):
     if stamp >= start + WINDOW_NS:
       start = origin + (stamp - origin) // WINDOW_NS * WINDOW_NS
       rows = []
+      native = []
       previous = None
       invalid = False
     if invalid:
@@ -106,6 +141,8 @@ def checks(points, eligible, steering, *, spans=None):
       continue
     previous = stamp
     offset = stamp - start
+    if counts is not None:
+      native.append((offset, pair[0], point.emitted_torque, pair[1], point.speed_mps))
     if offset < len(rows) * PERIOD_NS:
       continue
     if offset >= (len(rows) + 1) * PERIOD_NS:
@@ -123,11 +160,19 @@ def checks(points, eligible, steering, *, spans=None):
           if spans is not None:
             demand = sum(abs(r[2]) for r in rows) / SAMPLES
             spans.append((rows[0][4], stamp, mean_mph * .44704, demand, change, result[0]))
+          # Display only. Both arbitration and the conservative regression
+          # veto must use the same flags and pairs as historical drives.
+          if counts is not None and result[0]:
+            extra = _higher_rate_check(native)
+            if extra is not None:
+              for key, amount in (('wheel_rechecked', 1), ('wheel_confirmed', int(extra[0])),
+                                  ('wheel_request_confirmed', int(result[1] and extra[1]))):
+                counts[key] = counts.get(key, 0) + amount
           yield start, BANDS[int(mean_mph >= 50) + int(mean_mph >= 65)], change, *result
 
 
 def add_counts(counts, points, eligible, steering, *, spans=None):
-  for _, band, change, chatter, matched in checks(points, eligible, steering, spans=spans):
+  for _, band, change, chatter, matched in checks(points, eligible, steering, spans=spans, counts=counts):
     for prefix, amount in (('checked', 1), ('flagged', int(chatter)), ('matched', int(matched))):
       key = f'wheel_{prefix}_{band}'
       counts[key] = counts.get(key, 0) + amount

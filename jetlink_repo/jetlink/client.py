@@ -272,6 +272,13 @@ class JetlinkClient:
     # a new session: frames of the old one still unanswered will not be, and
     # its last output is nothing the new model may publish
     self._in_flight.clear()
+    self._held_seqs.clear()
+    # A lag fallback may reuse this client. Nothing received from the
+    # previous session describes the new model's first frame or latency.
+    self.last_reply_frame = None
+    self.late_replies = LateReplies()
+    self.last_timings = (0, 0, 0)
+    self.last_state = None
     self.last_output = None
     self.frames_lost = 0
     self.t.send_json(P.Msg.HELLO_REQ, seq, {'client': client})

@@ -189,6 +189,8 @@ class StatusReport:
         details['Wheel chatter during speed changes'] = [
           [count(f'wheel_checked_{kind}'), count(f'wheel_flagged_{kind}')] for kind in CHANGES
         ]
+        if count('wheel_rechecked'):
+          details['Higher rate wheel checks'] = [count(k) for k in ('wheel_rechecked', 'wheel_confirmed', 'wheel_request_confirmed')]
         if count('wheel_trial_pairs'):
           details['Wheel chatter trial'] = [count(f'wheel_trial_{k}') for k in ('pairs', 'before', 'after')]
         screens = [[band, *(count(f'wheel_gate_{band}_{field}') for field in ('training', 'heldout', 'minimum', 'low_error'))]

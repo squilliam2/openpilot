@@ -203,3 +203,75 @@ def test_missing_center_runs_are_unavailable():
   assert report['center_run_speeds'] == report['center_motion_checked_speeds'] == []
   assert report['coordinate_candidates'] == []
   assert not report['automatic_application_allowed']
+
+
+def high_rate_segment(f, rate=100, *, phase=0., jitter=False, origin=1_000_000_000, wheel_f=None, torque_f=None, request_f=None):
+  points, steering = [], {}
+  for i in range(8 * rate):
+    if jitter and i % 67 == 35:
+      continue
+    dt = round(2_500_000 * math.sin(i * 1.317)) if jitter else 0
+    offset = i * (1_000_000_000 // rate) + dt
+    stamp = origin + offset
+    t = offset * 1e-9
+    wheel = round(.35 * math.sin(math.tau * (wheel_f or f) * t + phase), 1)
+    torque = .04 * math.sin(math.tau * (torque_f or f) * t + phase)
+    demand = -.09 * math.sin(math.tau * (request_f or f) * t + phase)
+    points.append(SimpleNamespace(mono_ns=stamp, speed_mps=60 * .44704, emitted_torque=torque))
+    steering[stamp] = wheel, demand
+  return points, set(steering), steering
+
+
+@pytest.mark.parametrize('rate,jitter', [(20, False), (50, True), (100, True)])
+@pytest.mark.parametrize('origin', [1_000_000_000, 97_500_010_112_147_007])
+def test_in_band_steering_motion_survives_clock_jitter_and_short_drops(rate, jitter, origin):
+  counts = {}
+  for f in (.55, 1., 2.):
+    add_counts(counts, *high_rate_segment(f, rate, origin=origin, jitter=jitter))
+  assert counts['wheel_matched_50_to_65'] == 3
+  for field in ('wheel_rechecked', 'wheel_confirmed', 'wheel_request_confirmed'):
+    assert counts.get(field, 0) == (3 if rate > 20 else 0)
+
+
+@pytest.mark.parametrize('frequency', [19., 21., 39., 41.])
+def test_high_rate_alias_is_unconfirmed_and_cannot_clear_prior_veto(frequency):
+  counts, spans = {}, []
+  add_counts(counts, *high_rate_segment(frequency), spans=spans)
+  assert counts['wheel_rechecked'] == counts['wheel_flagged_50_to_65'] == 1
+  assert counts['wheel_confirmed'] == counts['wheel_request_confirmed'] == 0
+  assert len(spans) == 1 and spans[0][-1] is True
+
+
+def test_native_clock_confirms_wheel_torque_and_request_separately(tmp_path):
+  counts = {}
+  for field in ('wheel_f', 'torque_f', 'request_f'):
+    add_counts(counts, *high_rate_segment(1., **{field: 21.}))
+  report = StatusReport(path=tmp_path / 'review.json')
+  report.set({'status': 'collecting', 'reason': 'waiting_for_completed_drive', 'completed_route': 'example', 'analysis_counts': counts})
+  report.publish()
+  details = json.loads(report.path.read_bytes())['current']['details']
+  assert details['Wheel chatter by speed'][1] == [3, 3, 3]
+  assert details['Higher rate wheel checks'] == [3, 1, 0]
+
+
+@pytest.mark.parametrize('field', ['wheel', 'request', 'torque', 'speed', 'gap'])
+def test_invalid_intermediate_rows_cannot_confirm_a_flag_or_remove_a_veto(field):
+  points, eligible, steering = high_rate_segment(1.)
+  point = points[251]  # 10 ms after a 20 Hz sample
+  if field == 'wheel':
+    steering[point.mono_ns] = (math.nan, 0.)
+  elif field == 'request':
+    steering[point.mono_ns] = (0., math.inf)
+  elif field == 'torque':
+    point.emitted_torque = -math.inf
+  elif field == 'speed':
+    point.speed_mps = math.nan
+  else:
+    del points[251:256]
+  counts, spans = {}, []
+  add_counts(counts, points, eligible, steering, spans=spans)
+  assert 'wheel_rechecked' not in counts
+  if field == 'gap':
+    assert not counts and not spans
+  else:
+    assert counts['wheel_flagged_50_to_65'] == 1 and spans[0][-1] is True

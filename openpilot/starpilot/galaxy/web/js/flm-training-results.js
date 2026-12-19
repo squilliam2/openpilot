@@ -426,7 +426,11 @@ function wheelChatter(details) {
     })) : []
   const comparable = Array.isArray(trial) && trial.length === 3 && trial.every(stamp) &&
     trial[0] > 0 && trial[0] <= checks && trial[1] <= trial[0] && trial[2] <= Math.min(trial[0], flags)
+  const extra = details['Higher rate wheel checks']
+  const rechecked = Array.isArray(extra) && extra.length === 3 && extra.every(stamp) &&
+    extra[0] > 0 && extra[0] <= flags && extra[1] <= extra[0] && extra[2] <= Math.min(extra[1], total(bands, 2))
   return { checks, flags, matching: total(bands, 2),
+    ...(rechecked ? { higherRate: { checked: extra[0], confirmed: extra[1], matching: extra[2] } } : {}),
     ...(tracking.length ? { tracking } : {}),
     ...(comparable ? { trial: { pairs: trial[0], before: trial[1], after: trial[2] } } : {}),
     speeds: group(bands, ['30–49 mph', '50–64 mph', '65–80 mph']),

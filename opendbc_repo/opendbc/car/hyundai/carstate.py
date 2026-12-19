@@ -253,6 +253,7 @@ class CarState(CarStateBase):
 
     ret = structs.CarState()
     cp_cruise = cp_cam if self.CP.flags & HyundaiFlags.CAMERA_SCC else cp
+    was_metric = self.is_metric
     self.is_metric = cp.vl["CLU11"]["CF_Clu_SPEED_UNIT"] == 0
     speed_conv = CV.KPH_TO_MS if self.is_metric else CV.MPH_TO_MS
 
@@ -270,7 +271,12 @@ class CarState(CarStateBase):
     ret.standstill = cp.vl["WHL_SPD11"]["WHL_SPD_FL"] <= STANDSTILL_THRESHOLD and cp.vl["WHL_SPD11"]["WHL_SPD_RR"] <= STANDSTILL_THRESHOLD
 
     self.cluster_speed_counter += 1
-    if self.cluster_speed_counter > CLUSTER_SAMPLE_RATE:
+    # CLU15 stays in km/h on the Sonata Hybrid. CLU11 can change units
+    # between polls, so never multiply a cached mph number by KPH_TO_MS
+    # (or vice versa). A cached zero is valid in either unit.
+    refresh_units = (self.is_metric != was_metric and self.cluster_speed != 0 and
+                     self.CP.carFingerprint == CAR.HYUNDAI_SONATA_HYBRID)
+    if self.cluster_speed_counter > CLUSTER_SAMPLE_RATE or refresh_units:
       self.cluster_speed = cp.vl["CLU15"]["CF_Clu_VehicleSpeed"]
       self.cluster_speed_counter = 0
 

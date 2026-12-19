@@ -435,7 +435,11 @@ export const FlmPage = {
             <p v-if="offroad?.chatterNote" class="gx-tuner__caption" data-role="center-chatter-note">{{ offroad.chatterNote }}</p>
             <details v-if="offroad?.wheelChatter" data-role="wheel-chatter">
               <summary>Center chatter · {{ offroad.wheelChatter.flags }} of {{ offroad.wheelChatter.checks }} eight-second checks</summary>
-              <p class="gx-tuner__caption">A flag means the wheel and steering torque oscillated together.<template v-if="offroad.wheelChatter.flags"> The steering request also oscillated in {{ offroad.wheelChatter.matching }} {{ offroad.wheelChatter.matching === 1 ? 'check' : 'checks' }}.</template></p>
+              <p class="gx-tuner__caption">Each flag marks a possible oscillation of the wheel and steering torque at 20 samples per second.<template v-if="offroad.wheelChatter.flags"> The steering request also oscillated in {{ offroad.wheelChatter.matching }} {{ offroad.wheelChatter.matching === 1 ? 'check' : 'checks' }}.</template></p>
+              <p v-if="offroad.wheelChatter.higherRate" class="gx-tuner__caption" data-role="wheel-higher-rate">
+                <strong>Higher sample rate</strong> · {{ offroad.wheelChatter.higherRate.confirmed }} of {{ offroad.wheelChatter.higherRate.checked }} rechecked flags also showed wheel and torque oscillation.
+                The request matched in {{ offroad.wheelChatter.higherRate.matching }}. Fast vibration can look like slow wobble at 20 samples per second. This extra check does not change tuning.
+              </p>
               <p class="gx-tuner__caption"><strong>By speed</strong> · <template v-for="(item, index) in offroad.wheelChatter.speeds" :key="item.label">{{ index ? ' · ' : '' }}{{ item.label }} {{ item.checked ? item.flagged + '/' + item.checked : '—' }}</template></p>
               <p class="gx-tuner__caption"><strong>By speed change</strong> · <template v-for="(item, index) in offroad.wheelChatter.changes" :key="item.label">{{ index ? ' · ' : '' }}{{ item.label }} {{ item.checked ? item.flagged + '/' + item.checked : '—' }}</template></p>
               <p v-if="offroad.wheelChatter.trial" class="gx-tuner__caption"><strong>Trial comparison</strong> · {{ offroad.wheelChatter.trial.pairs }} matched pairs · {{ offroad.wheelChatter.trial.before }} flags before, {{ offroad.wheelChatter.trial.after }} with the trial.</p>

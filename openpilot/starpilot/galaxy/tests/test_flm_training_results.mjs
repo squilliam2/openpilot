@@ -123,6 +123,17 @@ assert.deepEqual(wheel.speeds[1], { label: '50–64 mph', checked: 0, flagged: 0
 wheelReview.current.details['Wheel chatter trial'] = [12, 5, 2]
 assert(validTrainingResults(wheelReview))
 assert.deepEqual(offroadView(wheelReview).wheelChatter.trial, { pairs: 12, before: 5, after: 2 })
+const higherRate = 'Higher rate wheel checks'
+assert.equal(wheel.higherRate, undefined)
+wheelReview.current.details[higherRate] = [4, 2, 1]
+assert(validTrainingResults(wheelReview))
+assert.deepEqual(offroadView(wheelReview).wheelChatter.higherRate, { checked: 4, confirmed: 2, matching: 1 })
+for (const bad of [[], [0, 0, 0], [2, 3, 0], [4, 4, 4], [4, 0, 1], [5, 1, 1], [2, -1, 0], [2, 1, .5]]) {
+  wheelReview.current.details[higherRate] = bad
+  assert.equal(offroadView(wheelReview).wheelChatter.higherRate, undefined)
+  assert.deepEqual(offroadView(wheelReview).wheelChatter.trial, { pairs: 12, before: 5, after: 2 })
+}
+delete wheelReview.current.details[higherRate]
 for (const invalid of [[], [0, 0, 0], [12, 13, 3], [12, 4, 5], [15, 0, 1]]) {
   wheelReview.current.details['Wheel chatter trial'] = invalid
   assert.equal(offroadView(wheelReview).wheelChatter.trial, undefined)
