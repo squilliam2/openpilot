@@ -115,6 +115,8 @@ LAUNCH_STEEP_PITCH = 0.15  # rad, about a 15 % climb
 # A positive request below LAUNCH_SPEED[-1] rises at most this fast, from LAUNCH_STEP (available at once).
 LAUNCH_RISE = 1.2  # m/s^3
 LAUNCH_STEP = 0.35
+# Classic SCC14 advertises 3 m/s³ in PID. SCC12 sends every second controller tick.
+PID_SEND_RISE = 3.0 * 2 * DT_CTRL
 
 
 def eligible(cp):
@@ -122,20 +124,42 @@ def eligible(cp):
 
 
 class SonataLaunch:
-  """Upper bound on positive acceleration requests at low speed. Never changes a request at or below zero."""
+  """Limit launch and the first positive step out of a rolling ramp. Never changes a request at or below zero."""
 
   def __init__(self):
     self.output = 0.0
     self.stalled = 0.0
     self.stall_extra = 0.0
+    self._limited = False
+    self._release_target = 0.0
 
   def update(self, accel: float, speed: float, active: bool, state, measured: float = 0.0,
-             pitch: float | None = None) -> float:
+             pitch: float | None = None, *, lash_limited: bool = False, clear: bool = False) -> float:
+    limited, self._limited = self._limited, False
+    release, self._release_target = self._release_target, 0.0
     if (not active or state not in (LongCtrlState.pid, LongCtrlState.starting) or not math.isfinite(accel) or
-        not math.isfinite(speed) or accel <= 0.0 or speed >= LAUNCH_SPEED[-1]):
+        not math.isfinite(speed) or accel <= 0.0):
       # Passing through keeps the last value, so the rise limit continues from it; zero or braking clears it.
       self.output = max(accel, 0.0) if active and math.isfinite(accel) else 0.0
       self.stalled = self.stall_extra = 0.0
+      return accel
+    if speed >= LAUNCH_SPEED[-1]:
+      self.stalled = self.stall_extra = 0.0
+      if clear and state == LongCtrlState.pid:
+        # A brake-to-drive or launch ramp can release its whole backlog
+        # in one send. Split only the excess above a normal PID step,
+        # tapering back to zero correction for a full lash-band rise.
+        # A second tick covers the other SCC12 phase. A new higher request
+        # cancels it and any reduction takes priority immediately.
+        rise = accel - self.output
+        if lash_limited:
+          self._limited = True
+        elif accel <= release:
+          accel = min(accel, self.output)
+        elif limited and PID_SEND_RISE < rise < LASH_HIGH:
+          self._release_target = accel
+          accel -= .5 * min(rise - PID_SEND_RISE, LASH_HIGH - rise)
+      self.output = accel
       return accel
     table = float(np.interp(max(speed, 0.0), LAUNCH_SPEED, LAUNCH_ACCEL))
     if speed < LAUNCH_CREEP_END and accel > table:
@@ -153,6 +177,7 @@ class SonataLaunch:
     # The initial allowance is one-shot. Reapplying it after the lash ramp creates a second surge.
     initial = self.output if self.output > 0.0 else LAUNCH_STEP
     self.output = min(accel, ceiling, initial + LAUNCH_RISE * DT_CTRL)
+    self._limited = clear and state == LongCtrlState.pid and (lash_limited or self.output < accel)
     return self.output
 
 

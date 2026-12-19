@@ -18,6 +18,7 @@ from __future__ import annotations
 import os
 import time
 from collections import deque
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -68,11 +69,46 @@ def difference(small, big) -> dict[str, float] | None:
   }
 
 
+def _valid_action_inputs(inputs) -> bool:
+  """Also required on the frame after the last successful comparison."""
+  try:
+    vectors = [np.asarray(inputs[key]) for key in ("action_t", "lateral_control_params", "prev_action")]
+    if any(v.shape != (2,) or v.dtype.kind not in 'iuf' or not np.isfinite(v).all() for v in vectors):
+      return False
+    lat_t, long_t = vectors[0].tolist()
+    speed, delay = vectors[1].tolist()
+    return speed >= 0 and 0 <= delay < lat_t <= T_IDXS[-1] and 0 < long_t <= T_IDXS[-1]
+  except (KeyError, TypeError, ValueError, OverflowError):
+    return False
+
+
+def _actions_agree(adapter, small, big, inputs) -> bool:
+  """Compare both modeld action converters at this frame's speed and delays.
+  Mean yaw rate misses initial rate and interpolated heading. Mean acceleration
+  misses initial acceleration and predicted velocity."""
+  try:
+    lat_t, long_t = map(float, inputs["action_t"])
+    speed = float(inputs["lateral_control_params"][0])
+    lat_accel, accel = map(float, inputs["prev_action"])
+    scale = max(MIN_SPEED, speed) ** 2
+    previous = SimpleNamespace(desiredCurvature=lat_accel / scale, desiredAcceleration=accel)
+    args = previous, lat_t, long_t, speed
+    a = adapter._small_action(small, *args)
+    b = adapter.action_function()(big, *args)
+    return (a.shouldStop == b.shouldStop and abs(a.desiredCurvature - b.desiredCurvature) * scale < MAX_LATERAL_ACCEL and
+            abs(a.desiredAcceleration - b.desiredAcceleration) < MAX_ACCEL)
+  except Exception:
+    # Unsupported, malformed or unavailable action contract. The small
+    # model keeps control, just as for a failed plan comparison.
+    return False
+
+
 class PlanAgreement:
   """Require valid control evidence and a quiet maneuver input even on the frame that takes over."""
 
-  def __init__(self, adapter=None):
+  def __init__(self, adapter=None, *, check_actions=False):
     self.adapter = adapter
+    self.check_actions = check_actions
 
   def ready(self, inputs):
     if not isinstance(inputs, dict) or "desire_pulse" not in inputs:
@@ -82,6 +118,8 @@ class PlanAgreement:
     desire = np.asarray(inputs["desire_pulse"])
     if (desire.shape != (ModelConstants.DESIRE_LEN,) or desire.dtype.kind not in 'biuf' or
         not np.isfinite(desire).all() or desire[0] not in (0, 1) or np.any(desire[1:] != 0)):
+      return False
+    if self.check_actions and not _valid_action_inputs(inputs):
       return False
     if self.adapter is not None:
       # Stock.in_control returns True on read failure, the same value it
@@ -106,8 +144,9 @@ class PlanAgreement:
       if not isinstance(outputs, dict) or any(key in outputs for key in ("action", "desired_curvature", "planplus")):
         return False
     gap = difference(small, big)
-    return gap is not None and (gap["offset_m"] < MAX_OFFSET_M and gap["lateral_accel"] < MAX_LATERAL_ACCEL and
-                                gap["accel"] < MAX_ACCEL)
+    if gap is None or not (gap["offset_m"] < MAX_OFFSET_M and gap["lateral_accel"] < MAX_LATERAL_ACCEL and gap["accel"] < MAX_ACCEL):
+      return False
+    return not self.check_actions or _actions_agree(self.adapter, small, big, inputs)
 
 
 plans_agree = PlanAgreement()

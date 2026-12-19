@@ -487,7 +487,7 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
         else:
           counts['omitted_control_metadata'] += 1
       elif kind == 'drivingModelData':
-        plans.append((int(event.logMonoTime), bool(event.drivingModelData.big)))
+        plans.append((int(event.logMonoTime), bool(event.drivingModelData.big) if event.valid else None))
       elif kind == 'logMessage':
         if event.valid and (identity := model_receipt(str(event.logMessage))) is not False:
           receipts.append((int(event.logMonoTime), identity))
@@ -548,7 +548,7 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
     if any(b[0] <= a[0] for a, b in zip(timeline, timeline[1:], strict=False)):
       raise ValueError('Original controller envelope order changed')
     times = tuple(header for header, _ in timeline)
-    plans.sort()
+    plans.sort(key=lambda plan: plan[0])
     plans = [t for t, _ in plans], [big for _, big in plans]
     receipts.sort(key=lambda receipt: receipt[0])
     if receipts:

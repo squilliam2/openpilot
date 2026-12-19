@@ -10,6 +10,7 @@ from openpilot.starpilot.flm.sonata_wander_review import affected
 
 POLICY = 'recorded_model_matched_rate_margin_v3'
 FAMILIES = ('small', 'big')
+MAX_PLAN_GAP_NS = 150_000_000  # three 20 Hz periods, including jitter
 # modeld's own load receipt names the driving model exactly: '<variant>:<model id>:<artifact sha256 prefix>'.
 # Only checks with such an identity compare. Jetlink's big model has no recorded identity: while it drives,
 # modeld publishes 'identity unavailable', and Jetlink's hello line names the server's engine before the pick.
@@ -68,12 +69,16 @@ def model_receipt(raw):
 def driving_model(stamps, bigs, first, last):
   """'big' or 'small' when one driving model family produced every recorded plan in a check, else None."""
   lo, hi = bisect_left(stamps, first), bisect_right(stamps, last)
-  # modeld publishes at 20 Hz. Require at least half of that, so a gap, a restart or
-  # a dropped link can never pass as one model.
-  if (hi - lo) * 100_000_000 < last - first:
+  # Require half the usual 20 Hz rate AND local coverage. A full-rate burst
+  # on either side of a link loss can hide a multi-second hole in the average.
+  if hi <= lo or (hi - lo) * 100_000_000 < last - first:
+    return None
+  if stamps[lo] - first > MAX_PLAN_GAP_NS or last - stamps[hi - 1] > MAX_PLAN_GAP_NS:
+    return None
+  if any(not 0 < stamps[i] - stamps[i - 1] <= MAX_PLAN_GAP_NS for i in range(lo + 1, hi)):
     return None
   kinds = set(bigs[lo:hi])
-  return FAMILIES[kinds.pop()] if len(kinds) == 1 else None
+  return FAMILIES[kinds.pop()] if len(kinds) == 1 and None not in kinds else None
 
 
 def check_model(plans, receipts, first, last):
@@ -89,7 +94,7 @@ def check_model(plans, receipts, first, last):
     return family
   identity = identities[at]
   if (identity is None or identity.startswith('chestnut:') != (family == 'big')
-      or any(other != identity for other in identities[at + 1:end])):
+      or any(stamps[i] - stamps[i - 1] > RECEIPT_STALE_NS or identities[i] != identity for i in range(at + 1, end))):
     return family
   return identity
 
