@@ -2,8 +2,10 @@
 
 A link that comes back mid-drive (a lost link, a laptop that slept) used to wait for a full disengagement. With this
 test the large model warms up beside the small one, which keeps driving and publishing, and takes over only after
-its history is warm and two comparable plans agreed for a run of frames. Direct-action models must wait for a
-disengagement. Both models' outputs are modeld's parsed dictionaries.
+its history is warm and their plans agreed for a run of frames. A model that commands from a head the plan does not
+show (an action head, v9's desired curvature, planplus) must also agree on the command itself, each model's own action
+function reading its own units; without those functions it waits for a disengagement. Both models' outputs are
+modeld's parsed dictionaries.
 
 JETLINK_ENGAGED_SWAP=0 in modeld's environment keeps the upstream rule: switch only at a disengagement.
 
@@ -35,6 +37,8 @@ MAX_LATERAL_ACCEL = 0.25
 MAX_ACCEL = 0.35
 # below this the yaw rate says little about the path, and the plan's speed sets the scale
 MIN_SPEED = 1.0
+# outputs whose command the plan does not show: modeld's action function reads them before (or besides) the plan
+COMMAND_HEADS = ("action", "desired_curvature", "planplus")
 
 
 def enabled() -> bool:
@@ -73,6 +77,13 @@ class PlanAgreement:
 
   def __init__(self, adapter=None):
     self.adapter = adapter
+    # the two models' own action functions (modeld's get_action_from_model, each in its own units), given by jetlink's
+    # joining as a warm-up starts (bind); the command check of a direct-action model needs them
+    self._actions = None
+
+  def bind(self, small, big) -> None:
+    """The small and the warming large model, as a warm-up starts. Never raises: it runs on modeld's frame thread."""
+    self._actions = tuple(getattr(model, "get_action_from_model", None) for model in (small, big))
 
   def ready(self, inputs):
     if not isinstance(inputs, dict) or "desire_pulse" not in inputs:
@@ -89,25 +100,86 @@ class PlanAgreement:
       op = self.adapter
       if op._in_control_error is not None or op._sm is None or op._aol is None:
         return False
-      for reader in (op._sm, op._aol):
-        if not reader.all_alive() or not reader.all_valid():
-          return False
-      from openpilot.starpilot.aol.wire import decode_intent
-      if decode_intent(op._aol["aolIntentWire"]) is None:
+      if not op._sm.all_alive() or not op._sm.all_valid():
         return False
+      # AOL's services count once heard: a car without AOL (AlwaysOnLateral off, or no AOL runtime) never publishes
+      # its intent, and selfdrived publishes the axis state on some cars without it. engaged() reads an intent not
+      # heard after AOL_GRACE_S as AOL not in control; inside that grace nothing is known yet
+      from openpilot.starpilot.models.jetlink_adapter import AOL_GRACE_S, AOL_SERVICES
+      aol = op._aol
+      heard = [service for service in AOL_SERVICES if aol.seen[service]]
+      if len(heard) < len(AOL_SERVICES) and time.monotonic() - op._aol_since < AOL_GRACE_S:
+        return False
+      if heard and (not aol.all_alive(heard) or not aol.all_valid(heard)):
+        return False
+      if "aolIntentWire" in heard:
+        from openpilot.starpilot.aol.wire import decode_intent
+        if decode_intent(aol["aolIntentWire"]) is None:
+          return False
     return True
+
+  def commands_agree(self, small, big, inputs) -> bool:
+    """Do the two models command the same curvature and acceleration this frame, each read by its own action function
+    (the units of its generation, planplus and v9's curvature included)? Raw commands: modeld smooths both from the
+    same previous action, so the step at a switch is the smoothed share of this difference, and the rest follows
+    within a second."""
+    if self._actions is None or None in self._actions:
+      return False
+    try:
+      lat_t, long_t = (float(t) for t in np.asarray(inputs["action_t"], dtype=np.float64).reshape(-1)[:2])
+      v_ego = float(np.asarray(inputs["lateral_control_params"], dtype=np.float64).reshape(-1)[0])
+      if not np.isfinite((lat_t, long_t, v_ego)).all() or min(lat_t, long_t) <= 0:
+        return False
+      # from a zero previous action and again from a unit one: the difference recovers each model's raw command
+      # through any smoothing (out = a * raw + (1 - a) * previous)
+      raw = []
+      for action, outputs in zip(self._actions, (small, big), strict=True):
+        zero = action(outputs, _Previous(0., 0.), lat_t, long_t, v_ego)
+        unit = action(outputs, _Previous(1., 1.), lat_t, long_t, v_ego)
+        command = []
+        for field in ("desiredCurvature", "desiredAcceleration"):
+          a0, a1 = float(getattr(zero, field)), float(getattr(unit, field))
+          share = 1. - (a1 - a0)
+          if not np.isfinite((a0, a1)).all() or share <= 1e-3:
+            # below MIN_LAT_CONTROL_SPEED the curvature is the previous one for both: nothing to compare
+            command.append(None)
+          else:
+            command.append(a0 / share)
+        raw.append(command)
+    except Exception:
+      return False
+    (curvature_s, accel_s), (curvature_b, accel_b) = raw
+    if accel_s is None or accel_b is None:
+      return False
+    if (curvature_s is None) != (curvature_b is None):
+      return False
+    speed = max(v_ego, MIN_SPEED)
+    lateral = 0. if curvature_s is None else abs(curvature_s - curvature_b) * speed ** 2
+    return lateral < MAX_LATERAL_ACCEL and abs(accel_s - accel_b) < MAX_ACCEL
 
   def __call__(self, small, big, inputs=None) -> bool:
     if not self.ready(inputs):
       return False
-    # Catalog generations can use different action units or replace the
-    # plan. Plan agreement cannot establish actual command agreement here.
-    for outputs in (small, big):
-      if not isinstance(outputs, dict) or any(key in outputs for key in ("action", "desired_curvature", "planplus")):
-        return False
+    if not isinstance(small, dict) or not isinstance(big, dict):
+      return False
     gap = difference(small, big)
-    return gap is not None and (gap["offset_m"] < MAX_OFFSET_M and gap["lateral_accel"] < MAX_LATERAL_ACCEL and
-                                gap["accel"] < MAX_ACCEL)
+    if gap is None or not (gap["offset_m"] < MAX_OFFSET_M and gap["lateral_accel"] < MAX_LATERAL_ACCEL and
+                           gap["accel"] < MAX_ACCEL):
+      return False
+    # Catalog generations can use different action units or replace the
+    # plan. Plan agreement alone cannot establish command agreement there.
+    if any(key in outputs for outputs in (small, big) for key in COMMAND_HEADS):
+      return self.commands_agree(small, big, inputs)
+    return True
+
+
+class _Previous:
+  """modeld's previous action, as the action functions read it."""
+  __slots__ = ("desiredCurvature", "desiredAcceleration")
+
+  def __init__(self, curvature, acceleration):
+    self.desiredCurvature = curvature
+    self.desiredAcceleration = acceleration
 
 
 plans_agree = PlanAgreement()

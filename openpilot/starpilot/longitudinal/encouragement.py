@@ -202,7 +202,9 @@ class Encouragement:
       sent = accel if steady_road else stock_accel
       # What was sent, against what the steady road would have asked: a steady frame after a curve, a turn or a
       # capped frame then climbs from what the car was given instead of taking the whole stored help at once.
-      self._steady_extra = ((inputs['now_ns'], inputs['target_speed'], effective_target, accel, sent, False)
+      # A ceiling that clipped what was sent counts as binding too, so it may clear on the first steady frame.
+      self._steady_extra = ((inputs['now_ns'], inputs['target_speed'], effective_target, accel, sent,
+                             sent >= min(inputs['mpc_accel'], inputs['cruise_accel']))
                             if math.isfinite(accel) and math.isfinite(sent) else None)
       return sent
     return self._limit_steady_extra(accel, inputs['model_accel'], inputs['target_speed'], effective_target,

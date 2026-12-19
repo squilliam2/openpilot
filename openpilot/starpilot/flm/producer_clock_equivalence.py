@@ -20,7 +20,7 @@ PRODUCER_SOURCE_HASHES = (
   ('openpilot', 'system/camerad/cameras/camera_common.cc', 'bd9a416a6ee21047b4deec6df04276d8717cd92fe14de43f3e9daff86b62bb8f'),
   ('openpilot', 'selfdrive/modeld/modeld.py', '52d03abe4aae75755c88b759345f16e1b4b17877700b376a15ed5c439a9aac72'),
   ('openpilot', 'starpilot/car/gm/model_smoothing.py', '1511413c76c32c815b83bb02f3454f743e046a09b8b654187fed3e1042d6949f'),
-  ('openpilot', 'starpilot/car/volkswagen/model_smoothing.py', '50bd49cc18ceef6b044ce71a4ab6e31a4ba6f1ecb9b4a6a521ff9c50f05e438d'),
+  ('openpilot', 'starpilot/car/volkswagen/model_smoothing.py', '07a3f7a5fe42afaacfe411ba55239a07d47ad7d4e3150272b8bd4fe3079dd269'),
   ('openpilot', 'starpilot/car/hyundai/model_smoothing.py', '28b1b8c64dd2d8e83f1bc71d39de7f797741d0911b39b7184a6e2d7d34d75243'),
   ('openpilot', 'selfdrive/modeld/fill_model_msg.py', 'b3916c34d1073d0c26a7a8adc51e7b148f63a1ac68b388226170fd0f8b8b56b4'),
   ('openpilot', 'system/sensord/sensord.py', '7c79ab07d775622a43001e5a9b9ccc9a7bafb065940185849b33eefc2fd26420'),

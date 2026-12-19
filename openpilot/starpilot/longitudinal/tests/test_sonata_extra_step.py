@@ -250,3 +250,19 @@ def test_ceiling_release_never_interferes_with_model_or_withdrawal(interrupt):
   values = run_step(model=.025, change=0., drop=release)
   assert values[102] == pytest.approx(.06 + STEP)
   assert values[103] == pytest.approx({'brake': -.85, 'model': .32, 'blocked': .025, 'ceiling': .04}[interrupt])
+
+
+def test_ceiling_release_on_the_first_steady_frame_is_rate_limited():
+  # Off a steady road the stock answer is sent; a ceiling that clipped it and clears on the first steady frame must
+  # not hand over the whole stored help at once either (3.5 m/s under: both instances have built their help).
+  def release(tick, sm, args):
+    if 102 <= tick < 110:
+      args['mpc_accel'] = .06
+      args['lateral_accel'] = 1.05
+
+  values = run_step(model=.025, change=0., target_speed=36.5, drop=release)
+  assert values[101] > .4
+  assert values[102:110] == pytest.approx([.06] * 8)
+  assert .06 < values[110] <= .06 + LEAD_STEP + 1e-8
+  assert all(0. <= b - a <= LEAD_STEP + 1e-8 for a, b in zip(values[109:-1], values[110:], strict=True))
+  assert values[-1] == pytest.approx(values[101])

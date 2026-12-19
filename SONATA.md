@@ -1795,8 +1795,11 @@ model. What helps is the laptop setup below and the split plans, and `bench.sh` 
 - **Our edits to the vendored Jetlink.** `jetlink_repo` is upstream 4fc882e8 (0.11.1) plus local edits in 11 files.
   `tools/vendor/sync.py` carries them through its three-way merge on the next update, but review them then:
   - `joining.py`, `model_state.py`, `link.py`, `events.py`, `status.py`: the engaged rejoin (the warm-up beside the
-    small model, below) and stopping Jetlink during a USB host wait (Codex's 9d978119) or after a Wi-Fi dial;
-  - `client.py`: late-reply timings, and a held frame's log line names the reply whose timings it shows;
+    small model, below; `joining.py` also checks the takeover again on the frame that takes over, from Codex's
+    75a837b3, and hands both models' action functions to the agreement test) and stopping Jetlink during a USB host
+    wait (Codex's 9d978119) or after a Wi-Fi dial;
+  - `client.py`: late-reply timings, a held frame's log line names the reply whose timings it shows, and a reply to a
+    frame an earlier session left unanswered is dropped instead of ending the link (Codex's 75a837b3);
   - `fetch.py`, `models.py`, `provision.py`: no downloads on cellular, checked before any request, "waiting" not
     "failed";
   - `comma/owner.py`, `openpilot/__init__.py`: Codex's USB interface that comes up after modeld (9d978119) and the
@@ -1817,7 +1820,19 @@ Now (`jetlink_repo/jetlink/openpilot/joining.py`; the plan and load checks are `
   - 1 s ahead, the paths are less than 0.3 m apart;
   - lateral acceleration over 0.2-1.5 s differs by less than 0.25 m/s^2 on average;
   - acceleration over the first second differs by less than 0.35 m/s^2 on average;
-  - no turn or lane change is in progress.
+  - no turn or lane change is in progress;
+  - openpilot's messages (and AOL's, on a car that publishes them) are fresh and valid;
+  - for a model that steers from an action head (Scarab, the shipped default, and the other v14-v16 catalog models),
+    the commands agree too, each read by the model's own action function: under 0.25 m/s^2 of lateral acceleration
+    and 0.35 m/s^2 of acceleration apart. Plans alone say nothing about those commands. 75a837b3 had such models
+    wait for a disengagement instead, yet still ran 20 s warm-ups that could never switch (after 15 s, then doubling
+    to every 4 min: 17 in an engaged hour). This car's small model is Scarab: modeld's `modeld.loaded` line on
+    routes 32 and 38 names ch3 (sha 84905ee2). Something was in control for 98.5-99 % of both routes (route 38:
+    2.3 h in 5 unbroken stretches, the longest 60 min), so a link back at a random engaged moment would wait a
+    median of 12-19 min for a disengagement. Route 38's two returns while in control each got one within 17 s.
+
+  The frame that takes over checks the load, the lane change and the messages again; if one fails, the run of
+  agreeing frames starts over within the same 20 s.
 
   At the takeover the big model's late-frame count and its late-reply tally start afresh, and selfdrived reads Jetlink's record every tick from
   the first big frame until it shows Jetlink driving (0.2 s at most), so a quick hand-back is not taken for a failed
@@ -2213,3 +2228,124 @@ other (above).
 - **Lint:** no new findings. Four of Codex's are fixed, three of them in the vendored Jetlink.
 - **Prebuilt receipt** computed from the committed files and checked.
 - **Panda firmware:** no panda or safety source changed after its rebuild, so it still matches.
+
+## Dec 19: Codex's round 5 (75a837b3) and StarPilot bf9552cc (the Volkswagen panda change)
+
+Codex merged StarPilot testing through 740235a0 into besttest with its own changes (75a837b3). One more upstream
+commit, bf9552cc, came after it and conflicted only in the built panda firmware. Both were checked against routes 32
+and 38 and merged here.
+
+### Codex's round 5 on besttest (75a837b3: checked, kept, three fixes)
+
+- **Converge: stored help climbs back as a cruise or MPC ceiling clears: kept, one gap closed.** When the previous
+  steady-road frame's help was clipped by the MPC or cruise ceiling, the help now climbs back at the rate it builds
+  (0.020-0.030 m/s^2 a frame at 100 % Boost Strength) instead of arriving at once: a 0.06 to 0.54 m/s^2 jump in one
+  frame becomes about 0.9 s of climb, at a cost of about 0.4 mph for a moment. It only ever lowers help; braking, a
+  lower ceiling, a block and the model's own request pass on the same frame. The gap: a ceiling that cleared on the
+  first steady frame after a curve, turn, forecast slowdown or capped frame still let the whole help through in one
+  frame (+0.37 m/s^2 in a synthetic case), because that path stored the ceiling as not binding. It is now stored as
+  binding when what was sent sat at the ceiling, with a test. Replaying routes 32 and 38 closed-loop (63 and 10 active
+  minutes) gives the same acceleration on every frame for 1769fea9, 75a837b3 and the fix: the new limit never acted on
+  these drives. The rest of the planner and MPC changes in the merge are upstream's (the EV6 stopped-lead gap and the
+  Ioniq 6 damping), gated to those cars; for the Sonata they add only a `stoppedLeadGap` log line every 5 s.
+  - Noted, not changed: while the slower-neighbor hold is on, a ceiling that clears keeps help at the clipped value
+    until the hold ends (conservative); and if the released ceiling still binds and keeps falling, help stays at the
+    first step, by the existing falling-ceiling rule.
+- **Jetlink: the switch to the big model while engaged works again for this car's small model.** Codex's change kept
+  any model that steers from an action head (or v9's curvature, or planplus) on the small model until a
+  disengagement, because similar plans do not prove similar commands. This car's small model is Scarab (ch3, catalog
+  v16), which has an action head: `modeld.loaded` names it on both routes. So a link that came back while openpilot or
+  AOL was in control could never switch, yet 20 s warm-ups kept starting (17 in an engaged hour), each with a fresh
+  handshake, and Galaxy's panel flipped between "connecting" and "waiting for the models to agree". Something was in
+  control for 98.5-99 % of both routes, and a link back at a random moment would have waited a median of 12-19 min
+  for a disengagement. Now, for those models, the commands must agree as well as the plans: each model's own action
+  function reads its command, and they must be within 0.25 m/s^2 of lateral acceleration and 0.35 m/s^2 of
+  acceleration. That is stricter than before Codex's change, which switched on plans alone. A probe with the real
+  timings: one warm-up, then the big model drove 71,937 of 72,000 frames. Not tried on the car yet, and how often
+  Scarab and Impala agree that closely on these roads is unknown (the logs hold one model per frame); if they rarely
+  do, warm-ups end without a switch, as before. The check costs about 0.16 ms per warm-up frame on a PC, not measured
+  on the comma.
+  - Also kept: the switching frame rechecks the load, lane change and messages (sound: a failed recheck restarts the
+    run of agreeing frames inside the same 20 s); and an old session's reply after a new hello is dropped instead of
+    ending the link. That one now also survives a hello retried before any frame, which forgot the first hello's
+    frames. Over USB the laptop answers in order, so this only mattered for a phone's datagrams.
+  - Fixed for other cars: Codex's freshness check required AOL's messages, which a car without AOL never publishes,
+    so such a car could never switch while engaged. AOL's messages now count once heard; this car hears them at 100 Hz
+    (ready on 99.99 % of engaged frames either way).
+  - Noted: an error message (not a reply) addressed to a retired frame still ends the link; JETLINK.md now points
+    laptops to Jetlink 0.11.2, whose protocol is the same as the comma's 0.11.1 (only the version string differs in
+    the Python package).
+- **Hyundai, radar and the coffee-break test: kept, no change on this car; the test tightened.** Replaying both
+  routes through CarState, CarController and the radar with 1769fea9's and 75a837b3's Hyundai code gives the same car
+  state on all 741,943 frames, the same sent CAN on every control frame, the same radar tracks (148,344 publications)
+  and the same cut-in decisions. Upstream's radar edit only renames a lookup for this radar. Codex's edit to the
+  coffee-break safety test lets it pass on a release safety build (the safety-release suite runs it), where this
+  car's profile (hyundai 0xC06) is denied outright. But it chose that branch by which library was loaded, so a release
+  build that gave the profile authority without the coffee-break replacement would also have passed. The branch now
+  requires the profile to be denied (no RX checks), and the test catches that case on both builds. The car runs a
+  debug panda build, where the full checks apply: replaying route 32's CAN, all 200 rest-request camera frames are
+  blocked and none of the comma's own copies carries the request.
+- **The rest (setting descriptions, Galaxy, generic steering modes, Panda device selection, the Windows host test):
+  kept.** Codex's resolutions equal a plain three-way merge of both sides, and no test or assertion from either side
+  was lost. The two Panda device tests failed on 1769fea9 (a missing module) and pass again.
+
+### StarPilot bf9552cc: the Volkswagen panda change, merged with the firmware rebuilt
+
+- **What it is.** One new commit on StarPilot testing ("Isolate gateway MQB cruise engagement for the closed-course
+  Alpha Long trial"). It is on GitHub; the GitLab mirror still stops at 750e5d53. For a Volkswagen MQB on openpilot
+  longitudinal through the gateway, on a non-release build, card sets a new safety-param bit (0x40). With that bit
+  the panda clears the Set and Resume bits in the copy of the driver's cruise buttons it forwards to the radar side
+  and redoes the checksum, so the car's own cruise cannot engage alongside openpilot's; the car and openpilot still
+  read the real buttons. The older F4 panda's CAN driver (bxcan) gains the same rewrite path the H7 driver already
+  had, and the VW AOL policy in pandad accepts the new parameter values.
+- **Why it conflicted.** Only in the built firmware. Both sides rebuilt all 17 panda images and their bootstubs and
+  stamped them with their own version (`DEV-be6cd956` here, `DEV-0b9677be` upstream), and git cannot merge binaries.
+  Every source file merged without a conflict. This branch's one panda-side source change since the last merge is
+  the coffee-break change in `hyundai_daw.h`; upstream's are the VW and bxcan files.
+- **Taking upstream's images would have dropped the coffee-break fix.** The functions of this branch's
+  `hyundai_daw.h` occur in 75a837b3's H7 images and not in bf9552cc's, which carry upstream's version.
+- **So the firmware was rebuilt from the merged sources**, with the same compiler, flags and debug signing as the
+  panda build:
+  - rebuilding bf9552cc's own sources gives its 17 committed images and bootstubs byte for byte, and rebuilding
+    75a837b3's gives this branch's byte for byte, so the build matches both sides;
+  - the merged firmware sources differ from bf9552cc's in one file, `hyundai_daw.h`;
+  - the new version is `DEV-75a837b3-Pf38f504f-DEBUG`, still a debug build (this car's safety profile has authority
+    only in one). The comma flashes it at the next start, as with earlier rebuilds.
+- **What reaches the Sonata: nothing.** The comma 4's panda is a cuatro (H7), whose CAN driver this commit does not
+  touch. In its debug image the only code changes are the new VW functions and one extra safety-mode compare on each
+  received frame before the unchanged Hyundai path. card's new call runs only for Volkswagen, and the other changed
+  Python is Volkswagen-only.
+- **The two other binaries are upstream's builds.** `pandad`: this branch has no native-source changes of its own,
+  so upstream's build matches the merged inputs (only the VW policy header changed). `libpanda.so` is the panda
+  host-test library, not used while driving. Like the copy it replaces, it predates the coffee-break change, and it
+  can only be rebuilt on an arm64 machine.
+- **Two tests bf9552cc broke, fixed here:**
+  - 8 Volkswagen discovery tests still expected safety param 9 or 25 for a gateway car on alpha long, and now get 73
+    or 89 (the new bit). The expectation now includes the bit.
+  - 36 Auto Tune (FLM) source-pin tests: the pin of `volkswagen/model_smoothing.py`, which bf9552cc changed, is
+    updated, as this branch did for `modeld.py`. It is read only by an experiment no process starts, so Auto Tune
+    itself was never affected.
+- **Noted for upstream, not changed:**
+  - on an F4 release build, the new bxcan branch is always false and adds 2 MISRA style findings. A guard was checked
+    (it leaves every debug image the same), but it is left to upstream, since this branch ships only debug H7
+    firmware;
+  - upstream's loggerd settings snapshot records the lateral controller only as 'standard' or 'starpilot', so this
+    car's 'sonata' mode is missing from route snapshots (diagnostic only; fixing it needs a loggerd rebuild on the
+    comma);
+  - the Converge to Set Speed description is now upstream's "Encourages End to End to always reach the set speed."
+    Here leads, stops, limits, curves and the slower-lane hold still come first.
+
+### Checks
+
+- **On the merged tree, against 75a837b3 before the merge:** nothing new fails.
+  - opendbc safety 8650 passed, including upstream's 13 new VW safety tests; VW and Hyundai car tests 11165;
+    longitudinal, controls, controllers and lateral 4501; models, Jetlink and the laptop tools 634; Galaxy, UI and
+    Auto Tune 10330; AOL, VW, car and Panda device 15810.
+  - The coffee-break safety test passes 272 of 272; the AOL protocol C++ test passes.
+  - Failing in both trees: 4 Ioniq 6 long-only tests; 7 UI tests that depend on the display or fonts here (some pass
+    when run alone) and one Galaxy UI-constructor test; the MISRA mutation test (no cppcheck here); and a GM Volt
+    safety test that fails only under parallel load and passes alone.
+  - Fixed here: upstream's own 8 VW discovery tests and 36 Auto Tune pin tests.
+- **Lint:** the changed Python files are clean.
+- **Panda firmware:** rebuilt as described above; the H7 image reports `DEV-75a837b3-Pf38f504f-DEBUG`.
+- **Prebuilt receipt** computed from the committed files and checked.

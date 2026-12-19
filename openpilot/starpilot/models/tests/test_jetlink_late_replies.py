@@ -138,6 +138,21 @@ class TestLateReplies(unittest.TestCase):
     self.assertEqual(self.client.last_reply_frame, 13)
     self.assertEqual(self.client.last_timings, (23000, 500, 23900))
 
+  def test_a_retried_handshake_keeps_the_frames_retired_before_it(self):
+    # a hello whose engine request fails, tried again over the same client before any frame goes out
+    self.hold(1)
+    self.client.seq = 1
+    self.client.hello()
+    self.client.hello()
+    self.send(4)
+    self.queue.reply(1, 59000)
+    self.assertEqual(self.client.drain(), 0)
+    self.assertFalse(self.client.dead)
+    self.assertEqual((self.client.unanswered, self.client.frames_lost), (1, 0))
+    self.queue.reply(4, 23000)
+    self.assertEqual(self.client.drain(), 1)
+    self.assertEqual(self.client.last_reply_frame, 14)
+
   def test_drain_still_rejects_unissued_reply(self):
     self.send(1)
     self.queue.reply(9)

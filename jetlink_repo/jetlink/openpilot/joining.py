@@ -488,6 +488,10 @@ class JoiningModelState:
     self._promote_why = None
     big.ahead_paused = True
     big.warming = True
+    # the agreement test reads each model's own action function (StarPilot's command check of direct-action models)
+    bind = getattr(self._agree, 'bind', None)
+    if bind is not None:
+      bind(self._small, big)
     self._log.warning("jetlink: link ready while in control: the large model warms up beside the small one, "
                       "which drives until their plans agree")
 

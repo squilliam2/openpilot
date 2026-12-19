@@ -296,13 +296,16 @@ def test_classic_rolling_low_bits_do_not_release_the_advisory(mode, word, status
 def test_classic_rest_request_is_never_accepted_or_forwarded(mode, word, level):
   # Route 00000032: camera 0x881 -> 0x891 for 20 s. The host may not send the request and, while an exact live
   # replacement exists, the camera's own frame carrying it is not forwarded at any attention level.
-  # The marked classic LONG profile has zero transmit authority in release.
-  # Detect the library capability independently of the packet under test.
+  # The marked classic LONG profile (0xC06, the owner's Sonata Hybrid) has zero authority in release: its config is
+  # denied outright (no RX checks, no TX), so the Panda cannot hide the camera frame. Only that denied config may
+  # forward it; any build that gives the profile authority must keep the full assertions below.
   debug = libsafety_py.libsafety.set_safety_hooks(structs.CarParams.SafetyModel.allOutput, 0) == 0
   safety, _ = setup(False, word)
   safety.set_alternative_experience(32 if word & 0x800 else 0)
   assert safety.set_safety_hooks(mode, word) == 0
   safety.init_tests()
+  denied = safety.get_rx_checks_len() == 0
+  assert denied == (word == 0xC06 and not debug)
   safety.set_timer(1_000_000)
   owner = DawSource(params(False))
   camera = bytes.fromhex('0000000008') + bytes([0x90 | level])
@@ -312,7 +315,7 @@ def test_classic_rest_request_is_never_accepted_or_forwarded(mode, word, level):
   _, output, _ = owner.command(BASE)[0]
   assert not output[5] & 0x10
   assert not safety.safety_tx_hook(packet(0x53E, bytes([*output[:5], output[5] | 0x10]), 0))
-  if word == 0xC06 and not debug:
+  if denied:
     assert not safety.safety_tx_hook(packet(0x53E, output, 0))
     safety.set_timer(1_010_000)
     assert safety.safety_fwd_packet_hook(packet(0x53E, camera, 2)) == 0

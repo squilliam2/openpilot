@@ -492,3 +492,138 @@ def test_ambiguous_batch_size_does_not_agree(n):
 def test_conflicting_maneuver_input_does_not_agree():
   ambiguous = {"desire": desire(3)["desire_pulse"], **desire(0)}
   assert not jetlink_shadow.plans_agree(plan(), plan(), ambiguous)
+
+
+# Direct-action models (catalog v14-v16, the shipped default Scarab among them): their command is the action head, so
+# the plans agreeing is not enough, and the command check reads each model's own action function
+
+def action_inputs(index=0, speed=30.0):
+  inputs = desire(index)
+  inputs["action_t"] = np.array([0.25, 0.3], dtype=np.float32)
+  inputs["lateral_control_params"] = np.array([speed, 0.2], dtype=np.float32)
+  return inputs
+
+
+def with_action(lateral=0.0, accel=0.0, speed=30.0):
+  # an action head in v15/v16's and stock modeld's units: curvature * max(2.5, v)^2, then acceleration
+  return {**plan(speed=speed), "action": np.array([[lateral, accel]], dtype=np.float32)}
+
+
+def catalog_action(version):
+  from openpilot.selfdrive.modeld.constants import LAT_SMOOTH_SECONDS
+  from openpilot.selfdrive.modeld.modeld import LONG_SMOOTH_SECONDS
+  from openpilot.starpilot.models.runner import action_from_outputs
+  return lambda outputs, previous, lat_t, long_t, v_ego: action_from_outputs(
+    outputs, version, previous, lat_t, long_t, v_ego, LAT_SMOOTH_SECONDS, LONG_SMOOTH_SECONDS)
+
+
+def stock_action():
+  from openpilot.selfdrive.modeld.modeld import get_action_from_model
+  return get_action_from_model
+
+
+def bound(small_action, big_action, adapter=None):
+  agreement = jetlink_shadow.PlanAgreement(adapter)
+  agreement.bind(SimpleNamespace(get_action_from_model=small_action), SimpleNamespace(get_action_from_model=big_action))
+  return agreement
+
+
+class TestCommands:
+  def test_the_same_action_agrees(self):
+    assert bound(catalog_action("v16"), stock_action())(with_action(0.3, 0.2), with_action(0.3, 0.2), action_inputs())
+
+  @pytest.mark.parametrize("small,big", [((0.0, 0.0), (0.5, 0.0)), ((0.0, 0.0), (0.0, 0.6))])
+  def test_actions_apart_do_not_agree_though_the_plans_do(self, small, big):
+    # 0.5 m/s^2 of lateral acceleration apart, or 0.6 m/s^2 of acceleration: past the raw command, not its smoothed share
+    assert not bound(catalog_action("v16"), stock_action())(with_action(*small), with_action(*big), action_inputs())
+
+  def test_each_generation_reads_its_own_units(self):
+    # v14's head is curvature * 100: the same numbers are a different command from v16's
+    assert not bound(catalog_action("v14"), stock_action())(with_action(0.9), with_action(0.9), action_inputs())
+    assert bound(catalog_action("v16"), stock_action())(with_action(0.9), with_action(0.9), action_inputs())
+
+  def test_an_action_head_against_a_plan_only_model(self):
+    # the big model commands from its plan (straight, steady), the small one from its head
+    assert bound(catalog_action("v16"), stock_action())(with_action(0.05, 0.0), plan(), action_inputs())
+    assert not bound(catalog_action("v16"), stock_action())(with_action(0.8, 0.0), plan(), action_inputs())
+
+  def test_without_the_action_functions_it_waits_for_a_window(self):
+    assert not jetlink_shadow.PlanAgreement()(with_action(), with_action(), action_inputs())
+    assert not bound(None, stock_action())(with_action(), with_action(), action_inputs())
+
+  @pytest.mark.parametrize("missing", ["action_t", "lateral_control_params"])
+  def test_without_the_action_inputs_it_does_not_agree(self, missing):
+    inputs = action_inputs()
+    del inputs[missing]
+    assert not bound(catalog_action("v16"), stock_action())(with_action(), with_action(), inputs)
+
+  def test_a_failing_action_function_does_not_agree(self):
+    def broken(*args):
+      raise ValueError("non-finite catalog model action")
+    assert not bound(broken, stock_action())(with_action(), with_action(), action_inputs())
+
+  def test_a_lane_change_still_blocks(self):
+    assert not bound(catalog_action("v16"), stock_action())(with_action(), with_action(), action_inputs(3))
+
+
+class ActionSmall(FakeSmall):
+  def __init__(self, action=(0.0, 0.0)):
+    super().__init__()
+    self.action = action
+    self.get_action_from_model = catalog_action("v16")
+
+  def run(self, bufs, transforms, inputs, after_enqueue=None):
+    self.frames += 1
+    return {"who": "small", **with_action(*self.action)}
+
+
+def test_direct_action_models_take_over_engaged_once_the_commands_agree(joined):
+  big = FakeBig(answer=with_action(0.02, 0.05))
+  big.get_action_from_model = stock_action()
+  state, _, _ = joined(big, in_control=True, agree=jetlink_shadow.PlanAgreement())
+  state._small = small = ActionSmall()
+  state._active = small
+  out = frames(state, joining.SMALL_WARMUP_FRAMES + joining.SHADOW_MIN_FRAMES + 1, action_inputs())
+  assert out[-1]["who"] == "big" and state._active is big
+
+
+def test_direct_action_models_whose_commands_differ_keep_the_small_model(joined):
+  big = FakeBig(answer=with_action(0.0, 1.0))
+  big.get_action_from_model = stock_action()
+  state, _, _ = joined(big, in_control=True, agree=jetlink_shadow.PlanAgreement())
+  state._small = small = ActionSmall()
+  state._active = small
+  out = frames(state, joining.SMALL_WARMUP_FRAMES + joining.SHADOW_MIN_FRAMES + 20, action_inputs())
+  assert all(o["who"] == "small" for o in out) and state._shadow is big
+
+
+def test_a_car_without_aol_can_still_switch_engaged(monkeypatch):
+  from openpilot.starpilot.models.tests.jetlink_fixture import rule
+  op = rule({"selfdriveState": SimpleNamespace(enabled=True, active=True)})
+  op._aol_since = time.monotonic() - 5.
+  assert op.in_control() and not any(op._aol.seen.values())
+  assert jetlink_shadow.PlanAgreement(op)(plan(), plan(), desire())
+  # within AOL's grace an intent not heard yet may be on its way
+  op._aol_since = time.monotonic()
+  assert not jetlink_shadow.PlanAgreement(op)(plan(), plan(), desire())
+
+
+def test_an_aol_heard_and_then_lost_blocks_the_switch(monkeypatch):
+  from openpilot.starpilot.models.tests.jetlink_fixture import rule, AXES_IDLE
+  monkeypatch.setattr("openpilot.starpilot.aol.wire.decode_intent", lambda value: object())
+  op = rule({"selfdriveState": SimpleNamespace(enabled=True, active=True)},
+            {"aolIntentWire": b"live", "aolAxisState": AXES_IDLE})
+  op._aol_since = time.monotonic() - 5.
+  assert op.in_control()
+  assert jetlink_shadow.PlanAgreement(op)(plan(), plan(), desire())
+  op._aol.alive["aolIntentWire"] = False
+  assert not jetlink_shadow.PlanAgreement(op)(plan(), plan(), desire())
+
+
+def test_an_axis_state_without_an_intent_is_not_required_to_have_one(monkeypatch):
+  # selfdrived publishes aolAxisState on cars whose axis policy needs an acknowledgement, with no AOL intent
+  from openpilot.starpilot.models.tests.jetlink_fixture import rule, AXES_IDLE
+  op = rule({"selfdriveState": SimpleNamespace(enabled=True, active=True)}, {"aolAxisState": AXES_IDLE})
+  op._aol_since = time.monotonic() - 5.
+  assert op.in_control()
+  assert jetlink_shadow.PlanAgreement(op)(plan(), plan(), desire())

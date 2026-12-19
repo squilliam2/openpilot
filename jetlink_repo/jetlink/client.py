@@ -285,8 +285,10 @@ class JetlinkClient:
     # a new session: frames of the old one still unanswered will not be, and
     # its last output is nothing the new model may publish
     # A held response can cross HELLO on a reused stream. Keep only the
-    # preceding session's pending sequence numbers, never its outputs.
-    self._retired_seqs = {f.seq for f in self._in_flight}
+    # earlier sessions' pending sequence numbers, never their outputs: a
+    # handshake retried before any frame (an engine not ready yet) must not
+    # forget the frames the one before it retired.
+    self._retired_seqs.update(f.seq for f in self._in_flight)
     self._in_flight.clear()
     self._held_seqs.clear()
     # A lag fallback may reuse this client. Nothing received from the
