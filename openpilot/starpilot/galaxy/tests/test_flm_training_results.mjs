@@ -209,6 +209,14 @@ reviewed.current.details['Overall review routes'] = [['00000014--f0d09e5996', tr
 assert(validTrainingResults(reviewed))
 assert.deepEqual(offroadView(reviewed).overall.routes, [{ route: '00000014--f0d09e5996', found: true },
   { route: '00000013--ab5c5b8614', found: false }, { route: '00000012--0123456789', found: true }])
+const wideReport = structuredClone(reviewed)
+const votes = wideReport.current.details['Overall review coordinates'] = Array.from({ length: 35 }, (_, n) => 'setting' + n + ':2:1:agreed')
+assert(validTrainingResults(wideReport))
+assert.equal(offroadView(wideReport).overall.coordinates.length, 35)
+votes[0] = 'setting0:3:1:agreed'
+assert.equal(offroadView(wideReport).overall.coordinates.length, 34, 'A drive can only vote once')
+votes.push('setting35:2:0:agreed')
+assert(!validTrainingResults(wideReport))
 const olderReport = structuredClone(reviewed); delete olderReport.current.details['Overall review routes']
 assert.deepEqual(offroadView(olderReport).overall.routes, [], 'reports from before the route list still show the overall review')
 const badRoutes = structuredClone(reviewed); badRoutes.current.details['Overall review routes'] = [['00000014--f0d09e5996', 'yes']]

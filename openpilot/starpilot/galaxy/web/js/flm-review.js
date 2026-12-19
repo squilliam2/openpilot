@@ -128,6 +128,22 @@ export function reviewModel(route, historical = false, updating = false) {
       'No supported suggestion was found in the usable sections. Your existing tune was kept.'
     tone = count ? 'review' : 'neutral'
   }
+  if (updating && route.overall && !route.partial) {
+    const { drives, withFindings } = route.overall
+    title = available ? 'Suggestions so far' : 'Review in progress'
+    description = drives === 1 ? 'One compatible drive reviewed so far.' :
+      `${withFindings} of ${drives} compatible drives contributed suggestions.`
+    if (available) {
+      description += ' You can accept individual values while parked. Each completed drive can update the suggestions.'
+      next = 'Review the suggested values now or let Auto Learn continue checking them.'
+      if (tone === 'neutral') tone = 'review'
+    } else if (!count) {
+      description += ' No new value is ready to accept yet.'
+      next = 'Suggestions appear as each compatible drive finishes.'
+    }
+    if (route.configurationState === 'ready_for_next_drive') description += ' A trial is saved for your next drive.'
+    if (route.configurationState === 'rolled_back') description += ' The previous tune was restored.'
+  }
   if (!available && blocked.length) {
     description = 'Your drives supported changes that exceed the combined steering limit with your current tune.'
     next = 'Review the recorded values below.'

@@ -159,3 +159,63 @@ def test_partial_cannot_resurrect_earlier_votes_after_a_whole_review(review):  #
     result = pool(review, drive(review, n, {}))
   assert not result['recommendations']
   assert result['overall_review']['drives_reviewed'] == 11
+
+
+def test_each_checkpoint_is_reviewable_during_a_long_queue(review):  # noqa: F811
+  from pathlib import Path
+
+  from openpilot.starpilot.flm.offroad_daemon import StatusReport
+  from openpilot.starpilot.flm.training_report import read_report
+  from openpilot.starpilot.galaxy.flm_acceptance import _finding
+
+  # One fixed timestamp also exercises two successive durable writes inside the progress throttle.
+  status = StatusReport(path=Path(review.directory) / 'report.json', clock_ns=lambda: 10_000_000_000)
+  for index in range(1, 45):
+    review.worker.backfill_input = index > 8
+    target = .004 if index % 2 else .006
+    result = pool(review, drive(review, 45 - index, {NAME: target}))
+    status.set(dict(result, saved_adjustments=0, reason='steering_calibration_changed'))
+    status.publish()
+    details = read_report(status.path, now_ns=status.clock_ns())['current']['details']
+    assert details['Overall review'] == [index, index]
+    if index == 44:
+      break
+    status.analyzing({'reason': 'analyzing_last_completed_drive', 'analysis_progress': {
+      'phase': 'reading', 'completed': 8, 'total': 19, 'recording_position': index + 1, 'recording_total': 44}})
+    status.publish()
+    report = read_report(status.path, now_ns=status.clock_ns())
+    details = report['current']['details']
+    assert details['Parked recording queue'] == [index + 1, 44]
+    assert details['Overall review'] == [index, index]
+    assert details['Saved route adjustment count'] == 0
+    assert details['Analysis decision'] == 'steering_calibration_changed'
+    expected = .004 if index % 2 else .005
+    assert details['Recorded coordinate recommendations'][0][2] == pytest.approx(expected)
+    source = details['Recorded suggestion assessments'][0][1]
+    assert _finding(report, NAME, expected, source)[2][2] == expected
+    with pytest.raises(ValueError):
+      _finding(report, NAME, .006, source)
+    if index == 10:
+      # An unreadable drive should not revert to an older scheduling checkpoint.
+      old = review.cache.checkpoints()[0]['result']
+      status.set({'status': 'unavailable', 'reason': 'skipped', 'pending_review': old, 'completed_route': 'bad-input'})
+      status.publish()
+      retained = read_report(status.path, now_ns=status.clock_ns())['current']['details']
+      assert retained['Overall review'] == [10, 10]
+      assert retained['Completed drive analyzed'] == result['completed_route']
+      assert retained['Recorded suggestion assessments'] == details['Recorded suggestion assessments']
+
+
+def test_first_unfinished_drive_never_offers_an_uncommitted_finding(review):  # noqa: F811
+  from pathlib import Path
+
+  from openpilot.starpilot.flm.offroad_daemon import StatusReport
+  from openpilot.starpilot.flm.training_report import read_report
+
+  status = StatusReport(path=Path(review.directory) / 'report.json', clock_ns=lambda: 10_000_000_000)
+  result = drive(review, 1, {NAME: .004})
+  status.analyzing(dict(result, reason='analyzing_last_completed_drive'))
+  status.publish()
+  details = read_report(status.path, now_ns=status.clock_ns())['current']['details']
+  assert 'Parked analysis progress' in details
+  assert 'Recorded coordinate recommendations' not in details
