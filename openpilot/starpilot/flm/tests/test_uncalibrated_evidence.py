@@ -123,6 +123,67 @@ def test_sonata_incomplete_joins_cannot_count_as_evidence(missing):
   assert windows(inputs) == []
 
 
+def test_hybrid_shared_views_survive_collection_and_proposal(monkeypatch):
+  monkeypatch.setattr(processor, 'MAX_WINDOWS', 3)
+  inputs = collect(('calibrated',), samples=(600,), live_baseline=sonata_baseline)
+  result = processor._assess_inputs({'routeId': 'calibration-fixture'}, inputs, dict.fromkeys(processor.AMPLITUDE_NAMES, 0.), permitted=lambda: True)
+  assert result.counts['qualified_whole_windows'] == result.counts['proposal_tracking_whole_windows'] == 3
+  assert result.counts['diagnostic_whole_windows'] == 3
+  assert result.counts['stable_qualified_whole_windows'] == 1
+  with pytest.raises(ValueError, match='tracking window bound'):
+    collect(('calibrated', 'calibrated'), samples=(600, 600), live_baseline=sonata_baseline)
+  with pytest.raises(ValueError, match='tracking window bound'):
+    collect(('calibrated',), samples=(600,))
+
+
+def test_hybrid_shared_views_cannot_credit_independent_evidence(monkeypatch):
+  from dataclasses import replace
+
+  inputs = collect(('calibrated',), samples=(600,), live_baseline=sonata_baseline)
+  cp, tracking, stable, raw = inputs.state['cp'], inputs.windows, inputs.stable_windows, inputs.raw_windows
+  context, = stable
+  parent, = stable[context]
+  clone = replace(parent, points=tuple(replace(p) for p in parent.points))
+  assert clone == parent
+  monkeypatch.setattr(processor, 'MAX_WINDOWS', 3)
+  assert processor._window_credit(cp, tracking, stable, {}, raw) == 1
+  with pytest.raises(ValueError, match='proposal window bound'):
+    processor._assess_inputs({'routeId': 'calibration-fixture'}, replace(inputs, stable_windows={context: [clone]}),
+                             dict.fromkeys(processor.AMPLITUDE_NAMES, 0.), permitted=lambda: True)
+  other = SimpleNamespace(carFingerprint='HYUNDAI_SONATA')
+  for vehicle, short, long, baseline, diagnostic in (
+    (other, tracking, stable, {}, raw),
+    (cp, tracking, {'other': [parent]}, {}, raw),
+    (cp, tracking, {context: [parent, parent]}, {}, raw),
+    (cp, tracking, stable, {}, dict(raw, extra=[parent])),
+    (cp, tracking, stable, stable, raw),
+    (cp, {context: list(reversed(tracking[context]))}, stable, {}, raw),
+  ):
+    with pytest.raises(ValueError, match='window bound'):
+      processor._window_credit(vehicle, short, long, baseline, diagnostic)
+
+
+def test_hybrid_shared_views_cannot_double_count_or_reuse_mistimed_points(monkeypatch):
+  from dataclasses import replace
+
+  inputs = collect(('calibrated', 'calibrated'), samples=(600, 600), live_baseline=sonata_baseline)
+  cp, tracking, stable, raw = inputs.state['cp'], inputs.windows, inputs.stable_windows, inputs.raw_windows
+  context, = stable
+  first, second = stable[context]
+  monkeypatch.setattr(processor, 'MAX_WINDOWS', 6)
+  assert processor._window_credit(cp, tracking, stable, {}, raw) == 2
+  with pytest.raises(ValueError, match='window bound'):
+    processor._window_credit(cp, tracking, {context: [first, first]}, {}, raw)
+  # Exact identity alone does not allow a long final child.
+  children = list(tracking[context])
+  last = children[-1]
+  late = replace(last.points[-1], mono_ns=last.points[-1].mono_ns + 30_000_000)
+  children[-1] = replace(last, points=(*last.points[:-1], late))
+  mistimed = replace(second, points=(*second.points[:-1], late))
+  with pytest.raises(ValueError, match='window bound'):
+    processor._window_credit(cp, {context: children}, {context: [first, mistimed]}, {}, raw)
+
+
 def test_sonata_live_factor_changes_preserve_windows_but_pid_changes_split_them():
   def changed(stamp):
     return (*sonata_baseline(stamp)[:-1], 1.2 if stamp < 2_000_000_000 else 1.5)

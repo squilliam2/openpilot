@@ -542,10 +542,16 @@ def wander_ledger(cache, row):
   return ledger
 
 
+def _motion_conflicts(report, current):
+  return {name for proof in report.get('observed_profile_reports', ())
+          if not proof.get('unknown_recorded_tune') and proof.get('source_baseline') == current
+          for name in proof.get('center_motion_conflicts', ()) if name in NAMES and wander_speeds(name) is not None}
+
+
 def straight_trial_controls(report, current, recommendations, voted):
   """Prevent a generic profile from bypassing a straight-trial disagreement or follow-up."""
   reserved = {name for name, symptoms in voted.items() if 'center_wander' in symptoms and wander_speeds(name) is not None}
-  conflicts = set()
+  conflicts = _motion_conflicts(report, current)
   for item in recommendations:
     name = item['parameter']
     zone = wander_speeds(name)
@@ -866,6 +872,9 @@ def recorded_recommendations(assessment, previous, report, voted=None):
     for proposal in proof.get('coordinate_candidates', ()):
       add(proposal, len(proposal.get('original_windows', proof['original_windows'])),
           TRACKING_ONLY if proof.get('unknown_recorded_tune') else 'recorded_candidate_not_independently_confirmed', proof.get('source_baseline'))
+  for name in _motion_conflicts(report, previous):
+    if name in found:
+      found[name].update(target=None, reason='conflicting_recorded_candidates')
   for name in report.get('refused_parameters', ()):
     if name in found and found[name]['target'] is not None:
       found[name]['reason'] = 'controller_checks_did_not_support_change'

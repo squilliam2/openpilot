@@ -354,6 +354,54 @@ class RecordedInputs:
   center_sources: dict = field(default_factory=dict)
 
 
+def _window_credit(cp, tracking, stable, baseline, raw, *, previous=0, proposal=False):
+  """Count only exact six-second views of three retained Hybrid tracking windows once."""
+  short, long = sum(map(len, tracking.values())), sum(map(len, stable.values()))
+  independent = sum(map(len, baseline.values()))
+  total = short + long + (0 if proposal else independent)
+  if total <= MAX_WINDOWS:
+    return 0
+
+  message = 'Whole-drive proposal window bound exceeded' if proposal else 'Whole-drive tracking window bound exceeded'
+  # Above the usual limit, leave all baseline and unsupported cases on the original path.
+  # Bound each grid and the aggregate independently, including unqualified diagnostic rows.
+  if (str(getattr(cp, 'carFingerprint', '')) != 'HYUNDAI_SONATA_HYBRID' or independent
+      or short > MAX_WINDOWS or long > MAX_WINDOWS // 3 or sum(map(len, raw.values())) > MAX_WINDOWS
+      or total > MAX_WINDOWS + min(long, short // 3)):
+    raise ValueError(message)
+  # During collection only, previously checked points are immutable and the grids append-only.
+  if previous >= total - MAX_WINDOWS:
+    return previous
+
+  shared = 0
+  for context, rows in stable.items():
+    spans = tracking.get(context, ())
+    offsets = {id(w.points[0]): i for i, w in enumerate(spans) if w.points}
+    unused = 0
+    for window in rows:
+      points = window.points
+      # Bound the extra tuple slots even for unexpectedly dense recordings.
+      if not 120 <= len(points) <= 660 or window.domain != 'lateral_acceleration':
+        continue
+      index = offsets.get(id(points[0]), -1)
+      if index < unused or index + 3 > len(spans):
+        continue
+      children = spans[index:index + 3]
+      if not 6_000_000_000 - MAX_GAP_NS <= points[-1].mono_ns - points[0].mono_ns < 6_000_000_000:
+        continue
+      if not all(40 <= len(w.points) <= 220 and 2_000_000_000 - MAX_GAP_NS <= w.points[-1].mono_ns - w.points[0].mono_ns < 2_000_000_000
+                 for w in children):
+        continue
+      first, middle, last = children
+      combined = first.points + middle.points + last.points
+      if len(points) == len(combined) and all(p is q for p, q in zip(points, combined, strict=True)):
+        shared += 1
+        unused = index + 3
+  if total - shared > MAX_WINDOWS:
+    raise ValueError(message)
+  return shared
+
+
 def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segments=False, on_progress=None):
   from openpilot.starpilot.flm.offroad_control_metadata import read_control_metadata as read_control
 
@@ -414,7 +462,10 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
         metadata['sonata_live_torque'] = True
     return metadata
 
+  shared_views = 0
+
   def consume(segment, events):
+    nonlocal shared_views
     if isolate_segments:
       state['context'] = None  # Partial sections cannot inherit metadata across a missing section.
       state['calibrated'] = None
@@ -636,8 +687,7 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
                for child in baseline)
       ]
       windows.setdefault(context, []).extend(sorted([*baseline, *standalone], key=lambda w: w.points[0].mono_ns))
-    if sum(map(len, windows.values())) + sum(map(len, stable_windows.values())) + sum(map(len, baseline_tracking.values())) > MAX_WINDOWS:
-      raise ValueError('Whole-drive tracking window bound exceeded')
+    shared_views = _window_credit(state['cp'], windows, stable_windows, baseline_tracking, raw_windows, previous=shared_views)
 
   progress = {'on_progress': on_progress} if on_progress is not None else {}
   receipt = (walk_completed_route if walker is None else walker)(root, route, permitted=permitted, consume=consume, **progress)
@@ -778,8 +828,7 @@ def _assess_inputs(route, collected, previous, *, permitted, sources=None, route
 
   proposal_windows, proposal_grades = tracking_proposal_windows(windows, baseline_tracking)
   stable_windows, stable_grades = stable_proposal_windows(stable_windows, baseline_tracking)
-  if sum(map(len, proposal_windows.values())) + sum(map(len, stable_windows.values())) > MAX_WINDOWS:
-    raise ValueError('Whole-drive proposal window bound exceeded')
+  _window_credit(state['cp'], proposal_windows, stable_windows, baseline_tracking, raw_windows, proposal=True)
   counts['qualified_whole_windows'] = sum(map(len, windows.values()))
   counts['proposal_tracking_whole_windows'] = sum(map(len, proposal_windows.values()))
   prior = previous(state['cp']) if callable(previous) else previous

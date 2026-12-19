@@ -105,6 +105,19 @@ def profile_sections(windows, rows, contexts):
   return sections, owners
 
 
+def _conflicting_center_coordinates(speed):
+  # These are precisely the tapers and interpolation knots that can receive
+  # opposite votes from a center-wander event at this speed.
+  from openpilot.starpilot.flm.canonical_surface_adapter import DEADBANDS
+  from openpilot.starpilot.flm.offroad_surface import CURVE_NAMES, CURVE_SPEEDS
+
+  names = {'highway_center_taper_max' if speed >= 25 else 'center_taper_max'}
+  for i, (deadband, friction) in enumerate(zip(DEADBANDS, CURVE_NAMES, strict=True)):
+    if (i == 0 or CURVE_SPEEDS[i - 1] < speed) and (i == len(CURVE_SPEEDS) - 1 or speed < CURVE_SPEEDS[i + 1]):
+      names.update((deadband, friction))
+  return names
+
+
 class StableRouteSelector:
   def __init__(self, assessment, root, previous, scope, *, permitted):
     from openpilot.starpilot.flm.offroad_prior_inputs import PriorOriginals
@@ -324,6 +337,7 @@ class StableRouteSelector:
     checked_windows: set[str] = set()
     motion_checked: set[str] = set()
     motion_counts = {'drift': 0, 'persistent_bias': 0, 'overcorrection': 0}
+    conflicts = set()
     from openpilot.starpilot.flm.offroad_coordinate_policy import coordinate_candidates, recorded_observation
 
     # On the Sonata, center wander moves the tune only through tagged, bounded wander trials, so it is counted from whole
@@ -345,6 +359,7 @@ class StableRouteSelector:
           windows_by_start = {event['startIdx']: event['endIdx'] for summary in summaries
                               if summary['bucket'] == 'center_wander' for event in summary['events']}
           overshoot = set()
+          ambiguous = set()
           if sonata:
             from openpilot.starpilot.flm.offroad_stable_policy import CENTER_WANDER_WINDOW
 
@@ -353,7 +368,11 @@ class StableRouteSelector:
               motion_checked.update(owners[(s.route, s.segment, s.t)] for s in run[start:stop])
               for symptom in motion_counts:
                 motion_counts[symptom] += int(evidence[symptom])
-              if evidence['overcorrection'] and start not in windows_by_start:
+              if evidence['overcorrection'] and start in windows_by_start:
+                # The smoothed lane/yaw check and the unsmoothed tracking
+                # check disagree on this exact slice. Never prefer one by order.
+                ambiguous.add(start)
+              elif evidence['overcorrection']:
                 overshoot.add(start)
                 windows_by_start[start] = stop - 1
                 wander += 1
@@ -362,6 +381,10 @@ class StableRouteSelector:
             if start > last_end:
               independent.add(start)
               last_end = end
+          if ambiguous and str(getattr(self.assessment.cp, 'carFingerprint', '')) == 'HYUNDAI_SONATA_HYBRID':
+            for start in independent & ambiguous:
+              speed = fmean(s.v_ego for s in run[start:windows_by_start[start] + 1])
+              conflicts.update(_conflicting_center_coordinates(speed))
           for start in sorted(independent & overshoot):
             sample = run[start]
             key = owners[(sample.route, sample.segment, sample.t)]
@@ -432,6 +455,8 @@ class StableRouteSelector:
         report['center_checked_windows'] = sorted(checked_windows)
         report['motion_checked_windows'] = sorted(motion_checked)
         report['motion_counts'] = motion_counts
+        if conflicts:
+          report['center_motion_conflicts'] = sorted(conflicts)
     if recommended is None:
       mapped = None
     else:
@@ -499,6 +524,7 @@ class StableRouteSelector:
     checked: set[str] = set()
     motion_checked: set[str] = set()
     counts = {'drift': 0, 'persistent_bias': 0, 'overcorrection': 0}
+    conflicts = set()
     for run in runs:
       if not self.permitted():
         raise ValueError('Parked observation analysis cancelled')
@@ -511,6 +537,7 @@ class StableRouteSelector:
       wander += proof['center_wander_events']
       checked.update(proof['center_checked_windows'])
       motion_checked.update(proof['motion_checked_windows'])
+      conflicts.update(proof.get('center_motion_conflicts', ()))
       for symptom in counts:
         counts[symptom] += proof['motion_counts'][symptom]
       observations.extend(proof['coordinate_observations'])
@@ -526,6 +553,12 @@ class StableRouteSelector:
       'automatic_application_allowed': False,
     }
     if getattr(self.scope, 'controller_mode', None) == 'sonata':
+      if conflicts:
+        # Preserve every observed count and the original comparison denominators.
+        # Only the direction of a future change is unsupported.
+        report['center_motion_conflicts'] = sorted(conflicts)
+        report['coordinate_candidates'] = [p for p in report['coordinate_candidates']
+                                           if all(p['values'][name] == self.previous[name] for name in conflicts)]
       # A wander trial is judged on the drive's own wander rate inside one speed zone (offroad_worker.wander_measure):
       # Never treat a fragment too short to classify as quiet driving.
       report.update(center_motion_counts=counts,
