@@ -20,7 +20,7 @@ from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.personality_accel_boost import PersonalityAccelBoost
 from openpilot.starpilot.longitudinal.encouragement import Encouragement
-from openpilot.starpilot.longitudinal.merge_risk import MergeRisk, eligible as merge_risk_eligible
+from openpilot.starpilot.longitudinal.merge_risk import LeadTransition, MergeRisk, eligible as merge_risk_eligible
 from openpilot.starpilot.longitudinal.traffic_coast import TrafficCoast, supported as traffic_coast_supported
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import (LongitudinalMpc, LongitudinalPlanSource, get_T_FOLLOW, get_jerk_factor,
@@ -174,6 +174,7 @@ class LongitudinalPlanner:
     self.personality_boost_scale = 1.0
     self.encouragement = Encouragement()
     self.merge_risk = MergeRisk() if merge_risk_eligible(CP) else None
+    self.lead_transition = LeadTransition() if self.merge_risk is not None else None
     self.plan_drive_id = 0
     self.throttle_gate = ModelThrottleGate()
     self.ioniq6_throttle_gate_enabled = ioniq6_long_eligible(CP)
@@ -347,9 +348,19 @@ class LongitudinalPlanner:
     if weights is not None:
       self.mpc.set_cost_weights(weights.stage, weights.constraints)
     else:
+      acceleration_jerk = ((self.last_profile.acceleration_jerk if accelerating else self.last_profile.deceleration_jerk)
+                           if self.last_profile is not None else None)
+      if self.lead_transition is not None:
+        weight = self.lead_transition.change_weight(
+          sm, now_ns=sample_now_ns, drive_id=drive_id, previous_fcw=self.fcw,
+          enabled=experimental_speed_nudge is True and profile_eligible and not reset_state and self.mpc.solution_status == 0)
+        if weight < 1.:
+          # Allow the solver to leave the old plan sooner. Keep the
+          # configured jerk cost, obstacle costs and physical bounds intact.
+          base = acceleration_jerk if acceleration_jerk is not None else get_jerk_factor(sm['selfdriveState'].personality)
+          acceleration_jerk = min(base, max(.6, base * weight))
       self.mpc.set_weights(prev_accel_constraint, personality=sm['selfdriveState'].personality,
-                           acceleration_jerk=(self.last_profile.acceleration_jerk if accelerating else self.last_profile.deceleration_jerk)
-                           if self.last_profile is not None else None,
+                           acceleration_jerk=acceleration_jerk,
                            speed_jerk=(self.last_profile.speed_jerk if accelerating else self.last_profile.speed_decrease_jerk)
                            if self.last_profile is not None else None,
                            danger_jerk=self.last_profile.danger_jerk if self.last_profile is not None else None,

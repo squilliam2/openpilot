@@ -7,7 +7,7 @@ import pytest
 
 from opendbc.car.hyundai.values import CAR
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
-from openpilot.starpilot.longitudinal.merge_risk import MergeRisk, SERVICE, eligible
+from openpilot.starpilot.longitudinal.merge_risk import LeadTransition, MergeRisk, SERVICE, eligible
 from openpilot.starpilot.longitudinal.tests.test_sonata_hybrid_traffic import road, sonata, cut_in
 
 DT = .05
@@ -141,7 +141,7 @@ def test_matching_pace_before_our_acceleration(change):
     assert command < .5
 
 
-def simulate(seconds, target, tracks, *, delay=.1, lag=.3, enabled=True, gap=32., lead_speed=18.5):
+def simulate(seconds, target, tracks, *, delay=.1, lag=.3, enabled=True, gap=32., lead_speed=18.5, warnings=None):
   # Fixed-speed tests miss the extra closing speed already built before lead recognition.
   speed, acceleration = 20., 0.
   planner = LongitudinalPlanner(sonata(), init_v=speed)
@@ -165,6 +165,8 @@ def simulate(seconds, target, tracks, *, delay=.1, lag=.3, enabled=True, gap=32.
     planner.update(sm, now_ns=now, drive_id=1, experimental_speed_nudge=enabled)
     assert planner.mpc.solution_status == 0
     commands.append(float(planner.output_a_target))
+    if warnings is not None and planner.fcw:
+      warnings.append(i)
     if i == merge:
       assert planner.encouragement.boost == 0.
       assert commands[-1] <= .05001
@@ -196,3 +198,93 @@ def test_increasing_closure_in_shorter_gap(gap, lead_speed):
   baseline, _ = simulate(6., 31., False, gap=gap, lead_speed=lead_speed)
   clearance, _ = simulate(6., 31., True, gap=gap, lead_speed=lead_speed)
   assert clearance > max(1., baseline + 1.)
+
+
+def test_close_lead_responds_only_after_native_warning():
+  warnings = []
+  clearance, commands = simulate(5., 31., True, gap=28., lead_speed=16., warnings=warnings)
+  # The ordinary planner owns the warning and the initial commands.
+  assert commands[100] == pytest.approx(.05)
+  assert commands[103] < 0.
+  assert warnings and warnings[0] == 102
+  assert min(commands) >= -2.30
+  assert clearance > 0.
+
+
+@pytest.mark.parametrize('case', ['confirmed', 'unfused', 'unmatched', 'parallel', 'single', 'switched', 'old_radar', 'old_model',
+                                  'new_drive', 'disabled', 'brake', 'gas', 'turn', 'error', 'receding', 'jump', 'far', 'nan',
+                                  'existing', 'interrupted', 'no_lead', 'no_path', 'off_path', 'duplicate_fusion',
+                                  'no_warning', 'earlier_warning', 'track_loss', 'pedal_after_warning'])
+def test_only_fresh_confirmed_new_lead_can_drop_forecast(case):
+  gate = LeadTransition()
+  fired = []
+  for i in range(24):
+    sm, now = road(i)
+    car, radar = sm['carState'], sm['radarState']
+    radar.mdMonoTime = sm.logMonoTime['modelV2']
+    observe(sm, now, 10. - .2 * i, 3.4, 4.)
+    if case == 'existing' or (case != 'no_lead' and i >= 10):
+      cut_in(sm, 10. - .2 * i, -4., 9)
+    if i == 11:
+      lead = radar.leadOne
+      if case == 'unfused':
+        lead.radar = False
+      elif case == 'unmatched':
+        lead.modelProb = .7
+      elif case == 'parallel':
+        lead.yRel = 3.5
+      elif case == 'single':
+        lead.present = False
+      elif case == 'switched':
+        lead.radarTrackId = 10
+      elif case == 'old_radar':
+        sm.logMonoTime['radarState'] -= 300_000_000
+      elif case == 'old_model':
+        sm.valid['modelV2'] = False
+      elif case == 'brake':
+        car.brakePressed = True
+      elif case == 'gas':
+        car.gasPressed = True
+      elif case == 'turn':
+        car.leftBlinker = True
+      elif case == 'error':
+        sm.freq_ok['radarState'] = False
+      elif case == 'receding':
+        lead.vRel = 1.
+      elif case == 'jump':
+        lead.dRel = 3.
+      elif case == 'far':
+        lead.dRel = 45.
+      elif case == 'nan':
+        lead.vLead = math.nan
+      elif case == 'no_path':
+        sm['modelV2'].position.x = []
+      elif case == 'off_path':
+        sm['modelV2'].position.y = [3.] * 33
+      elif case == 'duplicate_fusion':
+        radar.mdMonoTime -= 50_000_000
+    if case == 'interrupted' and i == 10:
+      sm.valid['carState'] = False
+    if i == 16:
+      if case == 'track_loss':
+        radar.leadOne.present = False
+      elif case == 'pedal_after_warning':
+        car.brakePressed = True
+    drive = 2 if case == 'new_drive' and i >= 11 else 1
+    warning = {'earlier_warning': 9, 'no_warning': -1}.get(case, 13)
+    weight = gate.change_weight(sm, enabled=case != 'disabled', now_ns=now, drive_id=drive, previous_fcw=i == warning)
+    assert .6 <= weight <= 1.
+    if weight < 1.:
+      fired.append(i)
+  if case in ('track_loss', 'pedal_after_warning'):
+    assert fired == [13, 14, 15]
+  else:
+    assert fired == (list(range(13, 23)) if case == 'confirmed' else [])
+
+
+@pytest.mark.parametrize('gap,seconds', [(24., 5.), (28., 5.), (28., 6.)])
+@pytest.mark.parametrize('delay,lag', [(.1, .2), (.1, .3), (.2, .45), (.5, .3)])
+def test_preserve_warning_on_rapid_closure(gap, seconds, delay, lag):
+  warnings = []
+  simulate(seconds, 31., True, gap=gap, lead_speed=16., delay=delay, lag=lag, warnings=warnings)
+  assert warnings and warnings[0] == round(seconds / DT) + 2
