@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 import math
 
+from opendbc.car.hyundai.values import CAR as HYUNDAI
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.starpilot.longitudinal.follow_distance import COMFORT_BRAKE, STOP_DISTANCE
 
@@ -50,6 +51,7 @@ class ApproachFrame:
   model_ns: int
   speed: float
   lead: ApproachLead | None
+  rolling_track: int = -1
 
 
 def _clip(value: float, low: float, high: float) -> float:
@@ -91,7 +93,14 @@ def project(sm, cp, now_ns: int, key: LeadApproachKey | None) -> ApproachFrame |
     speed = float(car.vEgo)
     if not math.isfinite(speed) or speed < 0 or not _valid_lead(lead):
       return None
-    return ApproachFrame(now_ns, sm.logMonoTime['modelV2'], speed, lead)
+    rolling_track = -1
+    if (getattr(cp, 'carFingerprint', None) == HYUNDAI.HYUNDAI_SONATA_HYBRID and lead is not None and
+        lead.radar and lead.model_prob >= .90 and 4. < speed < 6. and 0. < lead.speed < speed and
+        lead.distance > 2.5 * speed and not (car.leftBlinker or car.rightBlinker) and
+        sm['selfdriveState'].experimentalMode and car.aEgo < -.2 and sm['modelV2'].action.desiredAcceleration < -.15 and
+        not any(sm['radarState'].radarErrors.to_dict().values())):
+      rolling_track = int(lead_one.radarTrackId)
+    return ApproachFrame(now_ns, sm.logMonoTime['modelV2'], speed, lead, rolling_track)
   except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError):
     return None
 
@@ -109,6 +118,7 @@ class LeadApproach:
     self.key: LeadApproachKey | None = None
     self.previous: ApproachFrame | None = None
     self.effective: float | None = None
+    self.rolling_since = 0
 
   def _target(self, lead: ApproachLead | None, speed: float, base_follow: float) -> float:
     target = base_follow
@@ -160,6 +170,16 @@ class LeadApproach:
     self.previous = frame
     current = max(base_follow, self.effective if self.effective is not None else base_follow)
     target = self._target(frame.lead, frame.speed, base_follow)
+    # For a sustained, confirmed rolling lead, open a little more room while
+    # already slowing. Keep the usual following time as the lower bound.
+    if previous is None or previous.rolling_track != frame.rolling_track:
+      self.rolling_since = frame.model_ns
+    if (frame.rolling_track >= 0 and 4. < frame.speed < 6. and frame.model_ns - self.rolling_since >= 500_000_000 and
+        frame.lead is not None and target > base_follow):
+      closing = frame.speed - frame.lead.speed
+      weight = _clip(min(6. - frame.speed, frame.speed - 4., (closing - MIN_CLOSING_SPEED) / MIN_CLOSING_SPEED,
+                         (.40 - closing / frame.speed) / .1), 0., 1.)
+      target = min(3., target + .25 * weight)
     rate = RATE_UP if target > current else RATE_DOWN
     self.effective = max(base_follow, _clip(target, current - rate * dt, current + rate * dt))
     return self.effective if self.effective > base_follow else None
