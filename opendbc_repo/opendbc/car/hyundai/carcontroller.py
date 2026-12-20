@@ -301,6 +301,7 @@ class CarController(CarControllerBase):
       feedback_ok = (CS.out.canValid and not CS.out.canTimeout and not CS.out.gasPressed and not CS.out.brakePressed and
                      not CS.out.stockAeb and not CS.out.stockFcw and hud_control.visualAlert != VisualAlert.fcw)
       pitch = CC.orientationNED[1] if len(CC.orientationNED) == 3 else None
+      before_lash = accel
       accel = self.sonata_soft_stop.update(accel, CS.out.vEgo, CS.out.standstill, actuators.longControlState,
                                            CC.enabled and CC.longActive and not CC.cruiseControl.override,
                                            measured_accel=CS.out.aEgo if feedback_ok else None,
@@ -308,7 +309,8 @@ class CarController(CarControllerBase):
                                            lead_visible=bool(hud_control.leadVisible))
       stopping = self.sonata_soft_stop.stop_request(stopping)
       accel = self.sonata_launch.update(accel, CS.out.vEgo, CC.enabled and CC.longActive and not CC.cruiseControl.override,
-                                        actuators.longControlState, CS.out.aEgo, pitch)
+                                        actuators.longControlState, CS.out.aEgo, pitch,
+                                        lash_limited=accel < before_lash, clear=feedback_ok and not hud_control.leadVisible)
     set_speed_in_units = hud_control.setSpeed * (CV.MS_TO_KPH if CS.is_metric else CV.MS_TO_MPH)
 
     can_sends = []

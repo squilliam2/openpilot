@@ -109,6 +109,17 @@ function report() {
     value.current.details['Earlier analysis shown while updating'] = true
     value.current.details['Parked analysis progress'] = [phase, phase === 'preparing' ? null : phase === 'reading' ? 23 : 101, phase === 'preparing' ? null : 101]
   }
+  if (scenario === 'analysis-rolling') {
+    const details = value.current.details
+    details['Parked analysis progress'] = ['reading', 8, 19]
+    details['Parked recording queue'] = [11, 44]
+    details['Analysis decision'] = 'steering_calibration_changed'
+    details['Overall review'] = [4, 1]
+    details['Overall review coordinates'] = hints.map(([name]) => name + ':1:0:agreed')
+    details['Recorded suggestion assessments'] = hints.map(([name]) => [name, 'a'.repeat(64), 'b'.repeat(64)])
+    details['Recorded suggestion sources'] = hints.map(([name]) => [name, 'declared-ui-drive'])
+    details['Offroad assessment hash'] = 'd'.repeat(64)
+  }
   if (scenario === 'analysis-reading-optional-detail') {
     value.current.details['Parked analysis progress'] = ['reading', 23, 101]
     value.current.details['Recorded steering response'] = { version: 2 }
@@ -158,6 +169,8 @@ const server = createServer(async (req, res) => {
     if (pathname === '/api/plots/live') return json({ schemaVersion: 1, sessionId: '0000000000000001', state: 'unavailable', sampleIndex: 0, sampleAgeSeconds: null, error: 'Declared parked fixture', bootStabilizing: false, values: null })
     if (pathname === '/api/device/state') return json({ state: parked ? 'parked' : 'driving', maxAgeMs: 3000 })
     if (pathname === '/api/flm/training-results') return json(reportError ? { error: 'Declared connection error' } : report(), reportError ? 503 : 200)
+    if (pathname === '/api/flm/logs/download') return reportError ? json({ error: 'Offline' }, 503) :
+      json({ version: 1, current: { status: 'fitting' }, checkpoints: [{ recorded: true }] })
     if (pathname === '/api/flm/backup') return json(tuneBackup)
     if (pathname === '/api/settings/pages/tuning') return json(settings())
     if (pathname === '/api/settings/restart-needs') return json({ items: [], carOn: !parked })
@@ -658,7 +671,7 @@ try {
   assert.equal(await execute('return window.flm.offroad.saved'), false, 'User acceptance does not fabricate an automatic save')
   assert(await execute('return document.querySelector("[data-action=accept-finding]").disabled'))
   assert(await execute('return document.querySelector("[data-coordinate=highway_center_taper_max]").textContent.includes("Accepted for next drive")'))
-  await execute('window.flm.acceptedFindingNames=[]')
+  await execute('window.flm.acceptedFindings=[]')
   assert(await execute('return window.flm.findingAccepted(window.flm.review.manual[0])'), 'Saved acceptance survives clearing local UI state')
   assert(await execute(`const row=document.querySelector('[data-saved-coordinate=highway_center_taper_max]');
     return row.textContent.includes('Change confirmed')&&row.textContent.includes('Eligible for Auto Learn')&&row.textContent.includes('Default 0%')`))
@@ -762,6 +775,49 @@ try {
   assert.equal(await execute('return !!document.querySelector("[data-role=analysis-progress]")'), false, 'Finished analysis removes processing progress')
   assert.deepEqual(errors, [])
 
+  const beforeRolling = requests.length
+  steeringController = 'torque'
+  await viewport(360);await change('analysis-rolling')
+  assert.equal(await execute('return window.flm.review.title'), 'Suggestions so far')
+  assert.equal(await execute('return window.flm.reviewQueue.length'), hints.length)
+  assert.match(await execute('return document.querySelector("[data-role=pending-calibration]").textContent'), /Automatic confirmation/)
+  await click('[data-role=rolling-review] summary')
+  const queued = '[data-review-coordinate=friction_threshold_highway] [data-action=review-queued]'
+  assert.match(await execute('return document.querySelector("[data-review-coordinate=friction_threshold_highway]").innerText'), /1 drive supports/)
+  await layout('analysis/rolling/360')
+  await viewport(1280);await layout('analysis/rolling/1280')
+  await click(queued)
+  assert.equal(requests.length, beforeRolling, 'The queue and confirmation are read-only')
+  await click('dialog[aria-labelledby=accept-finding-title] .gx-dialog__actions button:last-child')
+  await until(() => execute('return !window.flm.findingBusy'))
+  assert.equal(requests.length, beforeRolling + 1)
+  assert.equal(requests.at(-1).body.assessment, 'a'.repeat(64), 'Bind the original drive, not the latest one')
+  assert.equal(await execute('return window.flm.current.status'), 'fitting')
+  assert(await execute(`const f=window.flm, row=f.reviewQueue.at(-1)
+    if (!f.findingAccepted(row)) return false
+    f.report.current.details['Offroad assessment hash']='e'.repeat(64)
+    return f.findingAccepted(row) && !f.findingAccepted({...row,target:row.target+.001}) &&
+      !f.findingAccepted({...row,assessment:'f'.repeat(64)})`), 'The saved marker follows only this target and source')
+  await change('analysis-rolling', { parked: false })
+  assert(await execute('return [...document.querySelectorAll("[data-action=review-queued]")].every(e=>e.disabled)'))
+  await change('analysis-rolling');await click('#tuner-tab-activity')
+  await click('[data-action=download-flm]')
+  const full = join(downloads, 'starpilot-flm-logs.json')
+  await until(() => existsSync(full))
+  assert.deepEqual(JSON.parse(await readFile(full, 'utf8')).checkpoints, [{ recorded: true }])
+  reportError = true;await execute('return window.flm.load()')
+  await click('[data-action=download-flm]')
+  await until(() => execute('return !!document.querySelector("[data-role=log-error]") && !window.flm.logBusy'))
+  await click('[data-action=save-last-review]')
+  const snapshot = join(downloads, 'starpilot-last-review.json')
+  await until(() => existsSync(snapshot))
+  const last = JSON.parse(await readFile(snapshot, 'utf8'))
+  assert.equal(last.kind, 'last_displayed_review')
+  assert.equal(last.suggestions.length, hints.length)
+  assert(!JSON.stringify(last).includes('declared-ui-drive'))
+  assert(!JSON.stringify(last).includes('a'.repeat(64)))
+  assert.equal(requests.length, beforeRolling + 1, 'Diagnostics and snapshot downloads never change settings')
+  assert.deepEqual(errors, [])
   console.log(`Real Chromium FLM UI: ${checks.length} responsive/theme/state checks, 5 findings/7 destinations, parked save/reset, driving lockout, errors and retained evidence passed`)
 } catch (error) {
   failure = error.stack

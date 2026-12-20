@@ -1,0 +1,106 @@
+// The actual FlmPage template, mounted without a browser: the rolling review warns that accepting restarts the
+// parked review, the log download names the real failure, and a failed review is not announced as ready.
+import assert from 'node:assert/strict'
+import { createRenderer, nextTick, h } from '../web/vendor/vue/vue.esm-browser.js'
+import { FlmPage } from '../web/js/flm.js'
+
+globalThis.document = { hidden: false, addEventListener() {}, removeEventListener() {}, getElementById: () => null,
+  body: { append() {} }, createElement: () => ({ click() {}, remove() {} }) }
+let report = null, logs = null
+globalThis.fetch = async url => {
+  const respond = (body, status = 200) => ({ ok: status < 400, status, json: async () => structuredClone(body) })
+  if (url.includes('/api/flm/training-results')) return respond(report)
+  if (url.includes('/api/flm/logs/download')) return logs()
+  return respond({ error: 'Not in this fixture' }, 503)
+}
+const node = (type, text = '') => ({ type, text, props: {}, style: {}, children: [], parent: null })
+const renderer = createRenderer({
+  createElement: type => node(type), createText: text => node('#text', text), createComment: () => node('#comment'),
+  setText: (item, text) => { item.text = text }, setElementText: (item, text) => { item.children = [node('#text', text)] },
+  patchProp: (item, key, before, after) => { item.props[key] = after },
+  insert: (item, parent, anchor = null) => { item.parent = parent; const i = parent.children.indexOf(anchor); parent.children.splice(i < 0 ? parent.children.length : i, 0, item) },
+  remove: item => { const i = item.parent?.children.indexOf(item); if (i >= 0) item.parent.children.splice(i, 1) },
+  parentNode: item => item.parent, nextSibling: item => item.parent?.children[item.parent.children.indexOf(item) + 1] ?? null,
+})
+const text = item => item.type === '#text' ? item.text : item.children.map(text).join(' ')
+const role = (item, name) => item.props?.['data-role'] === name ? item : item.children?.map(child => role(child, name)).find(Boolean)
+const none = { render: () => null }, wrap = { render() { return h('div', this.$slots.default?.()) } }
+const Page = { ...FlmPage, components: { ...FlmPage.components, WikiHelp: none, PlotsPage: none, FlmBackup: none, PlotGraph: none,
+  GalaxySettingRow: none, GxState: wrap, GxNotice: wrap, GxDialog: wrap } }
+const settle = async () => { for (let i = 0; i < 5; i++) { await new Promise(resolve => setTimeout(resolve, 2)); await nextTick() } }
+
+const hash = 'a'.repeat(64), source = 'b'.repeat(64)
+const fixture = (status, reason, extra = {}) => ({ version: 1, history: [], vehicle: 'HYUNDAI_SONATA_HYBRID',
+  preference: { version: 1, valid: true, enabled: true, parked: true, vehicle: 'HYUNDAI_SONATA_HYBRID', controller: 'torque' },
+  current: { fresh: true, ageSeconds: 0, enabled: true, status, reason, progress: { samples: 0, blocks: 0, requiredBlocks: 6 }, fit: null,
+    application: { applied: false, reason: 'saved_configuration_is_not_current_application' }, details: {
+      'Completed drive analyzed': '00000032', 'Recorded steering observations': 150064, 'Analysis decision': 'bounded_trial_configured_for_next_drive',
+      'Recorded coordinate recommendations': [['friction_threshold_highway', .0191, .0239, 9, 'independent_support_for_frozen_training_profile'],
+        ['turn_in_threshold_reduction_left', .12, .144, 9, 'training_candidate_not_independently_confirmed']],
+      'Recorded suggestion assessments': [['friction_threshold_highway', hash, source], ['turn_in_threshold_reduction_left', hash, source]],
+      'Overall review': [1, 1], 'Overall review coordinates': ['friction_threshold_highway:1:0:agreed', 'turn_in_threshold_reduction_left:1:0:agreed'],
+      'Overall review routes': [['00000032', true]], 'Offroad assessment hash': hash, ...extra } } })
+
+async function mount(value) {
+  report = value
+  const root = node('#root'), app = renderer.createApp(Page, { mode: 'local', unauthorized: () => {} })
+  app.config.compilerOptions.decodeEntities = raw => raw.replaceAll('&amp;', '&')
+  app.config.warnHandler = () => {}
+  const vm = app.mount(root)
+  await settle()
+  return { vm, root, app }
+}
+
+// A rolling review during a 44-recording backlog: accepting writes the saved tune, which every review is keyed to.
+{
+  const { vm, root, app } = await mount(fixture('fitting', 'analyzing_last_completed_drive', {
+    'Earlier analysis shown while updating': true, 'Parked analysis progress': ['reading', 8, 19], 'Parked recording queue': [11, 44] }))
+  assert.equal(vm.rollingReview, true)
+  assert.equal(vm.review.title, 'Suggestions so far')
+  assert.match(text(role(root, 'accept-restarts-review')), /review your recordings again from the newest one/)
+  const queue = text(role(root, 'rolling-review'))
+  assert.match(queue, /Repeated finding/)
+  assert.match(queue, /Possible change/, 'A weaker finding keeps its label next to the accept button')
+  assert.doesNotMatch(queue, /checks each change before saving a trial/)
+  vm.reviewFinding(vm.reviewQueue[0]); await settle()
+  assert.match(text(role(root, 'accept-restarts-analysis')), /Recording 11 of 44/)
+  app.unmount()
+}
+// A completed review has no running analysis to restart.
+{
+  const { vm, root, app } = await mount(fixture('collecting', 'bounded_trial_configured_for_next_drive'))
+  assert.equal(vm.rollingReview, false)
+  assert.equal(role(root, 'accept-restarts-review'), undefined)
+  assert.match(text(role(root, 'reviewed-routes')), /^\s*1 drive reviewed/)
+  // Log download failures: a device error is not reported as a Wi-Fi problem.
+  vm.selectView('activity'); await settle()
+  for (const [respond, expected] of [
+    [async () => ({ ok: false, status: 503, json: async () => ({ error: 'FLM diagnostics unavailable' }) }), /device could not prepare the FLM logs: FLM diagnostics unavailable/],
+    [async () => { throw new TypeError('Failed to fetch') }, /Check the device’s Wi-Fi/],
+    [async () => { throw new DOMException('Galaxy took too long to respond', 'TimeoutError') }, /took too long/],
+    [async () => ({ ok: true, status: 200, json: async () => ({ version: 1 }) }), /incomplete FLM logs/],
+  ]) {
+    logs = respond
+    await vm.downloadLogs(); await settle()
+    assert.match(vm.logError, expected)
+    assert.match(text(role(root, 'log-error')), expected)
+  }
+  app.unmount()
+}
+// A failed review keeps the last completed findings: the page header must not call it ready.
+{
+  const { vm, app } = await mount(fixture('unavailable', 'Recorded drive could not be decoded'))
+  assert.equal(vm.review.title, 'Drive review could not finish')
+  assert.equal(vm.heroTitle, 'Drive review could not finish')
+  assert.notEqual(vm.heroTitle, 'Drive review ready')
+  app.unmount()
+}
+// A parked interruption is also reported as 'unavailable'. It keeps its waiting headline, not a failure.
+{
+  const { vm, app } = await mount(fixture('unavailable', 'waiting_for_vehicle_to_switch_off'))
+  assert.equal(vm.heroTitle, 'Waiting to analyze your drive')
+  assert.doesNotMatch(vm.heroDescription, /Download FLM logs/)
+  app.unmount()
+}
+console.log('FLM rolling review, log download errors and failed-review header verified on the mounted template')
+process.exit(0)

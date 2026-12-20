@@ -11,7 +11,7 @@ from openpilot.starpilot.flm.offroad_route import RouteReceipt
 
 
 def collect(calibration_by_segment, samples=(600, 600), *, service='liveCalibration', valid=True, live_baseline=None, missing=None, plans=None,
-            receipts=None):
+            receipts=None, phases=None):
   route = {'routeId': 'calibration-fixture'}
   receipt = RouteReceipt(route['routeId'], 'd' * 64, (), 'a' * 64, 1, 2, 3, ())
   cp = structs.CarParams.new_message(carFingerprint='HYUNDAI_SONATA_HYBRID' if live_baseline else '').as_reader()
@@ -28,7 +28,7 @@ def collect(calibration_by_segment, samples=(600, 600), *, service='liveCalibrat
       manual=False, override=False, fault=False, saturated=False, limited=False, native_required=False,
     )
 
-  def tracking_events(stamp):
+  def tracking_events(stamp, segment, i):
     def row(**payload):
       return log.Event.new_message(valid=True, logMonoTime=stamp, **payload).as_reader()
 
@@ -37,8 +37,17 @@ def collect(calibration_by_segment, samples=(600, 600), *, service='liveCalibrat
     if missing != 'carControl':
       yield row(carControl={'enabled': True, 'latActive': True, 'actuators': {'torque': .1, 'curvature': .1 / 25**2}})
     yield row(carOutput={'actuatorsOutput': {'torque': .1}})
-    yield row(starpilotLateralState={'learningEvidence': {'version': 1}})
+    state = {'learningEvidence': {'version': 1}}
+    if phases:
+      torque, delay = phases[segment].split('_')
+      if i % 25 == 0:
+        yield row(lateralDelay={'status': 'estimated' if delay == 'estimated' else 'unestimated'})
+      state['torqueTuning'] = {'version': 1, 'learned': torque == 'learned'}
+    yield row(starpilotLateralState=state)
     torque = {'active': True, 'desiredLateralAccel': .1, 'actualLateralAccel': .09}
+    if phases:
+      import math
+      torque.update(desiredLateralAccel=.12 * math.sin(i * .04), actualLateralAccel=.10 * math.sin((i - 12) * .04))
     yield row(controlsState={'lateralControlState': {'torqueState': torque}})
 
   def walk(root, selected, *, permitted, consume):
@@ -54,7 +63,7 @@ def collect(calibration_by_segment, samples=(600, 600), *, service='liveCalibrat
           row = event(service, stamp, SimpleNamespace(calStatus=status))
           row.valid = valid
           events.append(row)
-        events.extend(tracking_events(stamp))
+        events.extend(tracking_events(stamp, segment, i))
         if plans is not None and i % 5 == 0 and plans(stamp) is not None:  # modeld's 20 Hz drivingModelData
           events.append(log.Event.new_message(valid=True, logMonoTime=stamp, drivingModelData={'big': plans(stamp)}).as_reader())
         if receipts is not None and i % 500 == 0 and receipts(stamp) is not None:  # modeld's load receipt, every 5 s
@@ -121,6 +130,67 @@ def test_sonata_incomplete_joins_cannot_count_as_evidence(missing):
   assert inputs.counts['recorded_tracking'] == inputs.counts['missing_join'] == 600
   assert inputs.counts['joined_tracking'] == 0
   assert windows(inputs) == []
+
+
+def test_hybrid_shared_views_survive_collection_and_proposal(monkeypatch):
+  monkeypatch.setattr(processor, 'MAX_WINDOWS', 3)
+  inputs = collect(('calibrated',), samples=(600,), live_baseline=sonata_baseline)
+  result = processor._assess_inputs({'routeId': 'calibration-fixture'}, inputs, dict.fromkeys(processor.AMPLITUDE_NAMES, 0.), permitted=lambda: True)
+  assert result.counts['qualified_whole_windows'] == result.counts['proposal_tracking_whole_windows'] == 3
+  assert result.counts['diagnostic_whole_windows'] == 3
+  assert result.counts['stable_qualified_whole_windows'] == 1
+  with pytest.raises(ValueError, match='tracking window bound'):
+    collect(('calibrated', 'calibrated'), samples=(600, 600), live_baseline=sonata_baseline)
+  with pytest.raises(ValueError, match='tracking window bound'):
+    collect(('calibrated',), samples=(600,))
+
+
+def test_hybrid_shared_views_cannot_credit_independent_evidence(monkeypatch):
+  from dataclasses import replace
+
+  inputs = collect(('calibrated',), samples=(600,), live_baseline=sonata_baseline)
+  cp, tracking, stable, raw = inputs.state['cp'], inputs.windows, inputs.stable_windows, inputs.raw_windows
+  context, = stable
+  parent, = stable[context]
+  clone = replace(parent, points=tuple(replace(p) for p in parent.points))
+  assert clone == parent
+  monkeypatch.setattr(processor, 'MAX_WINDOWS', 3)
+  assert processor._window_credit(cp, tracking, stable, {}, raw) == 1
+  with pytest.raises(ValueError, match='proposal window bound'):
+    processor._assess_inputs({'routeId': 'calibration-fixture'}, replace(inputs, stable_windows={context: [clone]}),
+                             dict.fromkeys(processor.AMPLITUDE_NAMES, 0.), permitted=lambda: True)
+  other = SimpleNamespace(carFingerprint='HYUNDAI_SONATA')
+  for vehicle, short, long, baseline, diagnostic in (
+    (other, tracking, stable, {}, raw),
+    (cp, tracking, {'other': [parent]}, {}, raw),
+    (cp, tracking, {context: [parent, parent]}, {}, raw),
+    (cp, tracking, stable, {}, dict(raw, extra=[parent])),
+    (cp, tracking, stable, stable, raw),
+    (cp, {context: list(reversed(tracking[context]))}, stable, {}, raw),
+  ):
+    with pytest.raises(ValueError, match='window bound'):
+      processor._window_credit(vehicle, short, long, baseline, diagnostic)
+
+
+def test_hybrid_shared_views_cannot_double_count_or_reuse_mistimed_points(monkeypatch):
+  from dataclasses import replace
+
+  inputs = collect(('calibrated', 'calibrated'), samples=(600, 600), live_baseline=sonata_baseline)
+  cp, tracking, stable, raw = inputs.state['cp'], inputs.windows, inputs.stable_windows, inputs.raw_windows
+  context, = stable
+  first, second = stable[context]
+  monkeypatch.setattr(processor, 'MAX_WINDOWS', 6)
+  assert processor._window_credit(cp, tracking, stable, {}, raw) == 2
+  with pytest.raises(ValueError, match='window bound'):
+    processor._window_credit(cp, tracking, {context: [first, first]}, {}, raw)
+  # Exact identity alone does not allow a long final child.
+  children = list(tracking[context])
+  last = children[-1]
+  late = replace(last.points[-1], mono_ns=last.points[-1].mono_ns + 30_000_000)
+  children[-1] = replace(last, points=(*last.points[:-1], late))
+  mistimed = replace(second, points=(*second.points[:-1], late))
+  with pytest.raises(ValueError, match='window bound'):
+    processor._window_credit(cp, {context: children}, {context: [first, mistimed]}, {}, raw)
 
 
 def test_sonata_live_factor_changes_preserve_windows_but_pid_changes_split_them():

@@ -86,7 +86,7 @@ class TestDiagnosticState(unittest.TestCase):
 
     report = daemon.StatusReport(path=self.root / 'report.json')
     report.diagnostics = DiagnosticState(self.params)
-    report.previous = {'completed_route': 'earlier-drive', 'vehicle': 'KIA_NIRO_PHEV_2022',
+    report.previous = {'completed_route': 'earlier-drive', 'vehicle': 'KIA_NIRO_PHEV_2022', 'assessment_sha256': 'a' * 64,
                        'analysis_counts': {'original_segments_reviewed': 3, 'original_segments_available': 3}}
     report.analyzing({'status': 'fitting', 'reason': 'verifying_recorded_drive',
                       'analysis_progress': {'phase': 'verifying', 'completed': 2, 'total': 2}})

@@ -89,5 +89,65 @@ def test_overshoot_votes_use_only_positive_bounded_center_settings_and_the_wande
   assert not motion_proof([1.] * 3, sonata=False)[1]['coordinate_candidates']
 
 
+def contradictory_straights(fingerprint='HYUNDAI_SONATA_HYBRID'):
+  # The original slow response is unchanged. The 2 Hz request ripple
+  # survives the tracking fit, but vanishes in the 0.5 s lane/yaw check.
+  windows, rows, runs = [], {}, []
+  for i in range(3):
+    segment, original = straight(2 + i, 24, gain=1.)
+    windows.extend(segment)
+    runs.append(tuple(w.identity for w in segment))
+    for key, samples in original.items():
+      rows[key] = [observed(replace(s, desired_la=s.desired_la + .05 * math.sin(4 * math.pi * s.t))) for s in samples]
+  reader = selector(windows, rows)
+  reader.scope = replace(reader.scope, controller_mode='sonata')
+  reader.assessment.cp.carFingerprint = fingerprint
+  return reader, reader.observe_center_runs(tuple(runs))
+
+
+def test_ambiguous_hybrid_wander_does_not_increase_friction_response_or_hide_observations():
+  _, old = contradictory_straights('another-platform')
+  assert 'center_motion_conflicts' not in old
+  assert {c['parameter'] for c in old['coordinate_candidates']} == {'stable:friction_threshold_fast', 'stable:friction_threshold_highway'}
+  _, proof = contradictory_straights()
+  assert proof['center_motion_counts']['overcorrection'] == 18
+  assert len(proof['center_wander_speeds']) == 6
+  assert not proof['coordinate_candidates']
+  assert set(proof['center_motion_conflicts']) == {
+    'friction_threshold_fast', 'friction_threshold_highway', 'center_deadband_fast_deg', 'center_deadband_highway_deg', 'center_taper_max',
+  }
+  assert {k: v for k, v in proof.items() if k not in ('center_motion_conflicts', 'coordinate_candidates')} == {
+    k: v for k, v in old.items() if k != 'coordinate_candidates'}
+
+
+def test_other_proposals_cannot_bypass_hybrid_wander_conflict_on_the_same_tune():
+  from openpilot.starpilot.flm.offroad_worker import straight_trial_controls
+
+  reader, proof = contradictory_straights()
+  current = reader.previous
+  independent = dict(proof, coordinate_candidates=contradictory_straights('another-platform')[1]['coordinate_candidates'])
+  for source, applies in (({'source_baseline': current}, True), ({'source_baseline': dict(current, center_taper_max=.012)}, False),
+                          ({'unknown_recorded_tune': True}, False)):
+    report = {'observed_profile_reports': [dict(proof, **source), independent]}
+    recommendations = recorded_recommendations(reader.assessment, current, report)
+    assert recommendations and all((item['target'] is None) == applies for item in recommendations)
+    _, vetoes = straight_trial_controls(report, current, recommendations, {})
+    assert vetoes == (set(proof['center_motion_conflicts']) if applies else set())
+
+
+@pytest.mark.parametrize('speed', [0., 4.99, 5., 5.01, 10., 15., 24.99, 25., 25.01, 35.])
+def test_veto_matches_the_actual_wander_vote_at_and_between_interpolation_knots(speed):
+  from openpilot.starpilot.flm.offroad_coordinate_policy import _symptom_steps
+  from openpilot.starpilot.flm.offroad_stable_bridge import _conflicting_center_coordinates
+
+  event = {'bucket': 'center_wander', 'speed_mps': speed, 'severity': 1., 'direction': 'center'}
+  weak = _symptom_steps(event, {})
+  strong = _symptom_steps(dict(event, overcorrection=True), {})
+  assert weak and weak == {key: -value for key, value in strong.items()}
+  friction = {'friction_threshold_' + key.removeprefix('center_deadband_').removesuffix('_deg')
+              for key in weak if key.startswith('center_deadband_')}
+  assert _conflicting_center_coordinates(speed) == set(weak) | friction
+
+
 def test_mixed_signs_block_even_friction_curve_adjustments():
   assert not motion_proof([.65] * 3 + [1.] * 2)[1]['coordinate_candidates']

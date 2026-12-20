@@ -2229,11 +2229,11 @@ other (above).
 - **Prebuilt receipt** computed from the committed files and checked.
 - **Panda firmware:** no panda or safety source changed after its rebuild, so it still matches.
 
-## Dec 19: Codex's round 5 (75a837b3) and StarPilot bf9552cc (the Volkswagen panda change)
+## Dec 19: Codex's rounds 5 and 6 (75a837b3, a40f00bd..dd25b9b0) and StarPilot bf9552cc (the Volkswagen panda change)
 
 Codex merged StarPilot testing through 740235a0 into besttest with its own changes (75a837b3). One more upstream
-commit, bf9552cc, came after it and conflicted only in the built panda firmware. Both were checked against routes 32
-and 38 and merged here.
+commit, bf9552cc, came after it and conflicted only in the built panda firmware. Codex then pushed four more commits
+(a40f00bd..dd25b9b0). All were checked against routes 32 and 38 and merged here.
 
 ### Codex's round 5 on besttest (75a837b3: checked, kept, three fixes)
 
@@ -2335,17 +2335,101 @@ and 38 and merged here.
   - the Converge to Set Speed description is now upstream's "Encourages End to End to always reach the set speed."
     Here leads, stops, limits, curves and the slower-lane hold still come first.
 
+### Codex's round 6 on besttest (a40f00bd..dd25b9b0: checked, kept, fixes)
+
+Codex pushed four more commits while the above was being checked. They were checked the same way, against routes 32
+and 38, and merged on top.
+
+- **Acceleration after the lash ramp (a40f00bd): kept. It is safe, but it almost never acts.** At 15 m/s or more,
+  on a clear road in PID, a request that jumps 0.06-0.30 m/s^2 right after the soft-stop lash ramp (or a limited
+  launch) lets go now sends part of the step one SCC12 send later. Replaying routes 32 and 38 through the car code
+  (740,527 frames; 99.2-99.3 % of sends match the car's own exactly):
+  - It acted 6 times in 76 minutes of long-active driving. Five times one send was 0.01-0.05 m/s^2 lower; once the
+    request rose again on the next tick and nothing sent changed.
+  - No frame sends more acceleration, and braking and the stop request never change. A million-frame fuzz of the
+    real CarController agrees.
+  - Converge help was active at 5 of the 6, mostly in the second after a lead pulled away, 7-11 mph under the set
+    speed. The split turns one large step into two medium ones: the largest step on route 38 goes from 0.22 to 0.17
+    m/s^2, but there is one more step over 0.065. It is not a fix for a surge you would feel. The climb after the
+    exit (0.6-0.9 m/s^3) is the planner's, and this does not touch it.
+  - Added tests: the split never adds acceleration (randomised), the lower value holds when speed drops under 15 m/s,
+    and the brake pedal, FCW alert and gas-override cases. The original 43 tests missed all of these. The
+    description now says what it does and how often.
+- **Jetlink: Codex's command check for plan-only models, combined with this branch's (a40f00bd).** Codex compared
+  the two models' actions before a switch, but only for models without an action head; models with one still wait
+  for a disengagement there. The merge keeps both checks:
+  - Models with an action head (this car's Scarab and Impala) go through this branch's raw-command check, which now
+    also requires the same stop request. With Codex's version alone the big model never came back while engaged on
+    this car; with the merge, a probe on real route-38 Scarab frames switched at 3.15 s.
+  - Plan-only pairs on the Sonata go through Codex's check, which compared smoothed actions: acceleration is smoothed
+    to 0.15 of each step, so a raw difference up to 2.3 m/s^2 passed. In a probe, a big model asking 2 m/s^2 less than
+    Scarab switched in at 3.15 s, and two seconds later the car was asking 2 m/s^2 less. Both checks now compare raw
+    commands, and that case is refused.
+  - From the logs: Scarab's own command agrees with its plan within the limits on 97-99 % of engaged frames, and
+    Impala's on 96 %. So models whose plans agree will mostly pass the command check too. How often Scarab and
+    Impala agree with each other is still unknown, because the logs hold one model per frame.
+- **Auto Tune: long parked reviews and conflicting trials (ca0edf7a): kept.** A 6 s view is now counted once against
+  the window limit. On route 32 with the limit lowered to 700, the old code stopped ('window bound exceeded') and
+  the new one finishes. The full route 38 would come to about 4.7k windows before (over the 4096 limit) and about
+  3.6k now (estimated from the qlogs). The stricter model attribution of wheel checks (a40f00bd) changes nothing on
+  these drives.
+- **Auto Tune: windows after a calibration change (77c50f9d): kept, two gaps closed, one held.** When openpilot's
+  live steering estimates (torque response and delay) change partway through a drive, Auto Tune used to hold every
+  trial for that drive. Now it reviews the part after the change. Route 32 changes at segment 18 and keeps 166 of
+  624 tracking windows; route 38 changes at segment 96 and keeps 961 of 2503.
+  - The whole drive's slow-wander votes stopped counting. On route 32 they voted the mid, fast and highway friction
+    thresholds down (7 votes, 28-74 mph). The part after the change offered a Recommended profile raising all three,
+    and the real parked worker saved it as next drive's trial (+0.0007/+0.0010/+0.0010). Now an earlier wander vote
+    keeps a setting off ordinary trials (it never adds a vote or a trial), and a later profile moving against it is
+    shown as conflicting, as the whole drive showed it before. Route 32: no trial.
+  - The chatter findings after the change were dropped. Each segment's first window starts before that segment's
+    first delay estimate, so every group had one unproven window and was thrown away. Route 32 showed no chatter
+    suggestion (5 before). Groups wholly after the change now keep their proven windows, and route 32 shows the
+    highway center taper and deadband +0.024 again, display only.
+  - Route 38: no trial with any version. Its chatter suggestions after segment 96 are still gone. There, every
+    window is dropped because the live learned torque changes inside it, which is an older rule. Not changed here.
+  - Noted, not changed: route 32 ends still in the first calibration phase, so a trial chosen there would be judged
+    on a next drive that settles differently if that drive is long. It would stay pending for up to 3 drives, then
+    roll back. A drive that changes phase is also not kept in the evidence bank, so neither of these two drives
+    pools with later ones. After the change, the recorded-model wheel veto has too few checks on route 32, and only
+    big-model checks (no model identity) on route 38. The parked review of a route-38-sized drive takes about 3x
+    longer on a PC (23 min vs 8), because the fits now run.
+- **Galaxy: the cumulative review and downloads (dd25b9b0): kept, fixes.** Nothing here touches driving.
+  - After a restart the restored review lost its suggestions: the stored copy was pooled again, and the newest
+    drive cast no vote. This applies to this car now, because no Auto Learn trial is saved yet. Fixed; the two tests
+    dd25b9b0 broke pass again.
+  - A failed or skipped recording dropped "Next-drive tune is ready" from a saved trial. That state is now kept. A
+    failed review reads "Drive review could not finish" only when a review was shown; a parked interruption still
+    reads "Waiting to analyze your drive".
+  - A drive that failed after it was read showed the earlier review as the latest drive's. It is now shown as an
+    earlier drive's review, with the failed drive named.
+  - Accepting a value while a parked backlog runs changes the saved tune, so every recording is read again (10-25
+    minutes of parked time on a PC for a route-38-sized drive). The accept dialog now says so.
+  - Download errors no longer all blame Wi-Fi: a device error, a timeout and an incomplete download each get their
+    own message.
+  - Wording: the queue caption that contradicted the accept dialog, the calibration caption ("StarPilot's live
+    steering estimates (steering response and delay) changed in segment 96 ... A trial comparison uses only checks
+    recorded after the change"), and "1 drive reviewed".
+  - Not changed (product choices): the suggestion queue also shows on completed reviews; the card shows two
+    different center-chatter numbers; route 38's truncated last segment hides the rolling-review text but keeps the
+    "CUMULATIVE" label.
+
 ### Checks
 
-- **On the merged tree, against 75a837b3 before the merge:** nothing new fails.
-  - opendbc safety 8650 passed, including upstream's 13 new VW safety tests; VW and Hyundai car tests 11165;
-    longitudinal, controls, controllers and lateral 4501; models, Jetlink and the laptop tools 634; Galaxy, UI and
-    Auto Tune 10330; AOL, VW, car and Panda device 15810.
+- **On the merged tree (bf9552cc and Codex's round 6, with the fixes above), against 75a837b3 before the merge:**
+  nothing new fails.
+  - opendbc safety 8650 passed, including upstream's 13 new VW safety tests; VW and Hyundai car tests 11222;
+    longitudinal, controls, controllers and lateral 4501; models, Jetlink and the laptop tools 642; Galaxy, UI and
+    Auto Tune 10090; AOL, VW, car and Panda device 15810; Galaxy's node tests 117 of 117.
   - The coffee-break safety test passes 272 of 272; the AOL protocol C++ test passes.
-  - Failing in both trees: 4 Ioniq 6 long-only tests; 7 UI tests that depend on the display or fonts here (some pass
-    when run alone) and one Galaxy UI-constructor test; the MISRA mutation test (no cppcheck here); and a GM Volt
-    safety test that fails only under parallel load and passes alone.
-  - Fixed here: upstream's own 8 VW discovery tests and 36 Auto Tune pin tests.
+  - Failing in both trees: 4 Ioniq 6 long-only tests; 10 UI tests that depend on the display or fonts here (which
+    ones varies from run to run, and some pass when run alone) and one Galaxy UI-constructor test; the MISRA
+    mutation test (no cppcheck here); and a GM Volt safety test that fails only under parallel load and passes alone.
+  - Fixed here: upstream's own 8 VW discovery tests and 36 Auto Tune pin tests, and the 2 Auto Tune status tests
+    Codex's dd25b9b0 broke.
+  - Route 32 through the real parked Auto Tune worker: Codex's round 6 saves a friction trial the drive's own
+    wander votes oppose; with the fixes no trial is saved and the highway chatter suggestions are shown.
 - **Lint:** the changed Python files are clean.
-- **Panda firmware:** rebuilt as described above; the H7 image reports `DEV-75a837b3-Pf38f504f-DEBUG`.
+- **Panda firmware:** rebuilt as described above; the H7 image reports `DEV-75a837b3-Pf38f504f-DEBUG`. Codex's round
+  6 changes no panda source.
 - **Prebuilt receipt** computed from the committed files and checked.

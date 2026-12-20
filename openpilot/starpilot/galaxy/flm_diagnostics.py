@@ -191,7 +191,8 @@ def diagnostics(report, params):
   result['current']['reason'] = _reason(current.get('reason', 'learner_report_unavailable'))
   result['current']['explanation'] = _explanation(result['current']['reason'])
   result['current']['analysis'] = {key: details[key] for key in (
-    'Parked analysis progress', 'Earlier analysis shown while updating',
+    'Parked analysis progress', 'Parked recording queue', 'Earlier analysis shown while updating',
+    'Analysis decision', 'Steering checks after calibration', 'Recorded suggestion count',
     'Recorded steering observations', 'Retained control windows', 'Retained tracking windows', 'Recorded drive coverage',
     'Drives in steering evidence history', 'Saved route adjustment count', 'Saved route configuration state',
             'Recorded coordinate recommendations', 'Recorded suggestion sources', 'Recorded suggestion assessments',

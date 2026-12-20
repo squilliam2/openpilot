@@ -352,6 +352,14 @@ def assess_next_drive(trial, assessment, scope, *, trial_started=True, recorded_
       'outcome': 'pending', 'reason': 'recording_repeats_previous_trial_evidence',
       'counts_as_new_drive': False, 'observed_only': True, 'causal_road_benefit_proven': False, 'comparisons': [],
     }
+  whole = getattr(assessment, 'full_calibration_drive', None)
+  if whole is not None:
+    # Narrowing to one phase must never erase a rollback that the original
+    # mixed drive would have triggered. A whole-drive check cannot grant credit.
+    original = assess_next_drive(trial, whole, scope, trial_started=trial_started, recorded_backlog=recorded_backlog,
+                                 previous_segments=previous_segments)
+    if original['outcome'] == 'rolled_back':
+      return original
   before = trial['original_metadata']
   # A learner restart, or the first handover to the fitted parameters, can change tracking by itself.
   # Do not infer a stable starting state from missing data, including older receipts.
@@ -542,10 +550,58 @@ def wander_ledger(cache, row):
   return ledger
 
 
+def _motion_conflicts(report, current):
+  conflicts = {name for proof in report.get('observed_profile_reports', ())
+               if not proof.get('unknown_recorded_tune') and proof.get('source_baseline') == current
+               for name in proof.get('center_motion_conflicts', ()) if name in NAMES and wander_speeds(name) is not None}
+  return conflicts | set(report.get('whole_drive_conflicts', ()))
+
+
+def _weak_speeds(proofs, current):
+  for proof in proofs:
+    if not proof.get('unknown_recorded_tune') and proof.get('source_baseline') == current:
+      events = Counter(proof.get('center_wander_speeds', ())) - Counter(proof.get('center_motion_speeds', ()))
+      yield from events
+
+
+def _wander_directions(proofs, current):
+  """Settings a known-tune center-run review voted on for wander, each with the directions (+1/-1) it voted."""
+  directions: dict[str, set[float]] = {}
+  for proof in proofs:
+    if proof.get('unknown_recorded_tune') or proof.get('source_baseline') != current:
+      continue
+    for candidate in proof.get('coordinate_candidates', ()):
+      if any(tuple(row)[:1] == ('center_wander',) for row in candidate.get('symptoms', ())):
+        values = candidate.get('values', {})
+        for name in NAMES:
+          if name in values and values[name] != current[name] and wander_speeds(name) is not None:
+            directions.setdefault(name, set()).add(math.copysign(1., values[name] - current[name]))
+  return directions
+
+
+def _wander_names(proofs, current):
+  """Settings a known-tune center-run review voted on for wander, in either direction."""
+  yield from _wander_directions(proofs, current)
+
+
+def hold_opposed_to_whole_drive_wander(recommendations, report, current):
+  """On a drive narrowed to its final calibration, a later profile that moves a setting against the whole drive's
+  wander vote is not offered as a supported change. The two parts of the drive disagree, so it is shown as conflicting
+  and, being reserved for wander, held from every trial (straight_trial_controls)."""
+  directions = report.get('whole_drive_wander_directions', {})
+  for item in recommendations:
+    signs = directions.get(item['parameter'], ()) if item['parameter'] in current else ()
+    if item['target'] is not None and any((item['target'] - current[item['parameter']]) * sign < 0 for sign in signs):
+      item.update(target=None, reason='conflicting_recorded_candidates')
+
+
 def straight_trial_controls(report, current, recommendations, voted):
   """Prevent a generic profile from bypassing a straight-trial disagreement or follow-up."""
   reserved = {name for name, symptoms in voted.items() if 'center_wander' in symptoms and wander_speeds(name) is not None}
-  conflicts = set()
+  # On a drive narrowed to its final calibration, a wander vote from the whole drive still
+  # keeps the setting on the tagged wander-trial path. It never adds a vote or a trial.
+  reserved |= {name for name in report.get('whole_drive_wander_names', ()) if name in NAMES and wander_speeds(name) is not None}
+  conflicts = _motion_conflicts(report, current)
   for item in recommendations:
     name = item['parameter']
     zone = wander_speeds(name)
@@ -557,13 +613,9 @@ def straight_trial_controls(report, current, recommendations, voted):
     # classifier withheld a mixed vote, a separate chatter profile must not
     # quietly soften that same band. Keep the finding available for review.
     if 'center_chatter' in voted.get(name, ()) and item['target'] is not None and item['target'] > current[name]:
-      for proof in report.get('observed_profile_reports', ()):
-        if proof.get('unknown_recorded_tune') or proof.get('source_baseline') != current:
-          continue
-        events = Counter(proof.get('center_wander_speeds', ())) - Counter(proof.get('center_motion_speeds', ()))
-        if any(zone[0] <= speed < zone[1] for speed in events):
-          conflicts.add(name)
-          break
+      events = _weak_speeds(report.get('observed_profile_reports', ()), current)
+      if any(zone[0] <= speed < zone[1] for speed in (*events, *report.get('whole_drive_weak_speeds', ()))):
+        conflicts.add(name)
   return reserved, conflicts
 
 
@@ -866,10 +918,17 @@ def recorded_recommendations(assessment, previous, report, voted=None):
     for proposal in proof.get('coordinate_candidates', ()):
       add(proposal, len(proposal.get('original_windows', proof['original_windows'])),
           TRACKING_ONLY if proof.get('unknown_recorded_tune') else 'recorded_candidate_not_independently_confirmed', proof.get('source_baseline'))
+  for name in _motion_conflicts(report, previous):
+    if name in found:
+      found[name].update(target=None, reason='conflicting_recorded_candidates')
   for name in report.get('refused_parameters', ()):
     if name in found and found[name]['target'] is not None:
       found[name]['reason'] = 'controller_checks_did_not_support_change'
-  return [found[name] for name in NAMES if name in found]
+  rows = [found[name] for name in NAMES if name in found]
+  if previous is not None:
+    # Only a Sonata drive narrowed to its final calibration carries whole_drive_wander_directions.
+    hold_opposed_to_whole_drive_wander(rows, report, previous)
+  return rows
 
 
 def qualification_summary(checks):
@@ -1462,6 +1521,17 @@ class OffroadWorker:
       report['observed_profile_reports'] = observed_profile_reports(
         own, self.root, current, scope, self.params, selector=observations, raw_observed=raw_observed, permitted=self.permitted,
       )
+      if (whole := own.full_calibration_drive) is not None:
+        # Recheck the original independent run selection. An opposite vote
+        # before the handover may veto a setting but cannot count in its favor.
+        whole_selector = StableRouteSelector(whole, self.root, current, scope, permitted=self.permitted)
+        proofs = observed_profile_reports(whole, self.root, current, scope, self.params, selector=whole_selector,
+                                          raw_observed=(), permitted=self.permitted)
+        report['whole_drive_conflicts'] = sorted(_motion_conflicts({'observed_profile_reports': proofs}, current))
+        report['whole_drive_weak_speeds'] = sorted(_weak_speeds(proofs, current))
+        directions = _wander_directions(proofs, current)
+        report['whole_drive_wander_names'] = sorted(directions)
+        report['whole_drive_wander_directions'] = {name: sorted(signs) for name, signs in sorted(directions.items())}
       centers = [p for p in report['observed_profile_reports'] if p.get('center_runs')]
       if centers:
         counts = {'center_runs': sum(len(p['center_runs']) for p in centers),
@@ -1876,7 +1946,9 @@ class OffroadWorker:
             independent = None
             stable = proposal.get('policy') == 'original_stable_recommended_bounded_route_v1'
             provider = self.stable_prior_provider if stable else self.prior_provider
-            if provider is not None and not truncated_tail and not wander_vote:
+            # The prior provider does not carry per-window learner state.
+            # Preserve separate original roles wholly inside the selected phase.
+            if provider is not None and not truncated_tail and not wander_vote and assessment.full_calibration_drive is None:
               independent = provider(assessment, group, cohort, self.root, permitted=self.permitted)
             if independent is not None and row is not None and independent.receipt.source_sha256 in row['route_sha256s']:
               independent = None

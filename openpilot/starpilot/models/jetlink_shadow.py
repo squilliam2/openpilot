@@ -72,11 +72,70 @@ def difference(small, big) -> dict[str, float] | None:
   }
 
 
+def _valid_action_inputs(inputs) -> bool:
+  """Also required on the frame after the last successful comparison."""
+  try:
+    vectors = [np.asarray(inputs[key]) for key in ("action_t", "lateral_control_params", "prev_action")]
+    if any(v.shape != (2,) or v.dtype.kind not in 'iuf' or not np.isfinite(v).all() for v in vectors):
+      return False
+    lat_t, long_t = vectors[0].tolist()
+    speed, delay = vectors[1].tolist()
+    return speed >= 0 and 0 <= delay < lat_t <= T_IDXS[-1] and 0 < long_t <= T_IDXS[-1]
+  except (KeyError, TypeError, ValueError, OverflowError):
+    return False
+
+
+def _command(action, outputs, lat_t, long_t, v_ego):
+  """One model's raw command through its own action function: (curvature or None, acceleration or None, stop). From a
+  zero previous action and again from a unit one, the difference undoes modeld's smoothing (out = a * raw + (1 - a) *
+  previous). Below MIN_LAT_CONTROL_SPEED the curvature is the previous one: None, nothing to compare. Raises on a
+  malformed output or contract."""
+  zero = action(outputs, _Previous(0., 0.), lat_t, long_t, v_ego)
+  unit = action(outputs, _Previous(1., 1.), lat_t, long_t, v_ego)
+  command = []
+  for field in ("desiredCurvature", "desiredAcceleration"):
+    a0, a1 = float(getattr(zero, field)), float(getattr(unit, field))
+    share = 1. - (a1 - a0)
+    command.append(a0 / share if np.isfinite((a0, a1)).all() and share > 1e-3 else None)
+  # the stop request is read from the raw acceleration, before smoothing
+  return command[0], command[1], getattr(zero, "shouldStop", None)
+
+
+def _commands_agree(small_action, big_action, small, big, lat_t, long_t, v_ego) -> bool:
+  """Do the two action functions command the same curvature, acceleration and stop from these outputs? Raw commands:
+  modeld smooths both from the same previous action, so a switch steps by the smoothed share of this difference (0.15
+  of the acceleration) and the rest follows within a second."""
+  if not np.isfinite((lat_t, long_t, v_ego)).all() or min(lat_t, long_t) <= 0:
+    return False
+  curvature_s, accel_s, stop_s = _command(small_action, small, lat_t, long_t, v_ego)
+  curvature_b, accel_b, stop_b = _command(big_action, big, lat_t, long_t, v_ego)
+  if stop_s != stop_b or accel_s is None or accel_b is None or (curvature_s is None) != (curvature_b is None):
+    return False
+  lateral = 0. if curvature_s is None else abs(curvature_s - curvature_b) * max(v_ego, MIN_SPEED) ** 2
+  return lateral < MAX_LATERAL_ACCEL and abs(accel_s - accel_b) < MAX_ACCEL
+
+
+def _actions_agree(adapter, small, big, inputs) -> bool:
+  """Compare both modeld action converters' raw commands at this frame's speed and delays (_commands_agree), not their
+  smoothed actions: those differ by only 0.15 of the acceleration the switch then moves to.
+  Mean yaw rate misses initial rate and interpolated heading. Mean acceleration
+  misses initial acceleration and predicted velocity."""
+  try:
+    lat_t, long_t = map(float, inputs["action_t"])
+    speed = float(inputs["lateral_control_params"][0])
+    return _commands_agree(adapter._small_action, adapter.action_function(), small, big, lat_t, long_t, speed)
+  except Exception:
+    # Unsupported, malformed or unavailable action contract. The small
+    # model keeps control, just as for a failed plan comparison.
+    return False
+
+
 class PlanAgreement:
   """Require valid control evidence and a quiet maneuver input even on the frame that takes over."""
 
-  def __init__(self, adapter=None):
+  def __init__(self, adapter=None, *, check_actions=False):
     self.adapter = adapter
+    self.check_actions = check_actions
     # the two models' own action functions (modeld's get_action_from_model, each in its own units), given by jetlink's
     # joining as a warm-up starts (bind); the command check of a direct-action model needs them
     self._actions = None
@@ -93,6 +152,8 @@ class PlanAgreement:
     desire = np.asarray(inputs["desire_pulse"])
     if (desire.shape != (ModelConstants.DESIRE_LEN,) or desire.dtype.kind not in 'biuf' or
         not np.isfinite(desire).all() or desire[0] not in (0, 1) or np.any(desire[1:] != 0)):
+      return False
+    if self.check_actions and not _valid_action_inputs(inputs):
       return False
     if self.adapter is not None:
       # Stock.in_control returns True on read failure, the same value it
@@ -128,34 +189,9 @@ class PlanAgreement:
     try:
       lat_t, long_t = (float(t) for t in np.asarray(inputs["action_t"], dtype=np.float64).reshape(-1)[:2])
       v_ego = float(np.asarray(inputs["lateral_control_params"], dtype=np.float64).reshape(-1)[0])
-      if not np.isfinite((lat_t, long_t, v_ego)).all() or min(lat_t, long_t) <= 0:
-        return False
-      # from a zero previous action and again from a unit one: the difference recovers each model's raw command
-      # through any smoothing (out = a * raw + (1 - a) * previous)
-      raw = []
-      for action, outputs in zip(self._actions, (small, big), strict=True):
-        zero = action(outputs, _Previous(0., 0.), lat_t, long_t, v_ego)
-        unit = action(outputs, _Previous(1., 1.), lat_t, long_t, v_ego)
-        command = []
-        for field in ("desiredCurvature", "desiredAcceleration"):
-          a0, a1 = float(getattr(zero, field)), float(getattr(unit, field))
-          share = 1. - (a1 - a0)
-          if not np.isfinite((a0, a1)).all() or share <= 1e-3:
-            # below MIN_LAT_CONTROL_SPEED the curvature is the previous one for both: nothing to compare
-            command.append(None)
-          else:
-            command.append(a0 / share)
-        raw.append(command)
+      return _commands_agree(*self._actions, small, big, lat_t, long_t, v_ego)
     except Exception:
       return False
-    (curvature_s, accel_s), (curvature_b, accel_b) = raw
-    if accel_s is None or accel_b is None:
-      return False
-    if (curvature_s is None) != (curvature_b is None):
-      return False
-    speed = max(v_ego, MIN_SPEED)
-    lateral = 0. if curvature_s is None else abs(curvature_s - curvature_b) * speed ** 2
-    return lateral < MAX_LATERAL_ACCEL and abs(accel_s - accel_b) < MAX_ACCEL
 
   def __call__(self, small, big, inputs=None) -> bool:
     if not self.ready(inputs):
@@ -166,11 +202,12 @@ class PlanAgreement:
     if gap is None or not (gap["offset_m"] < MAX_OFFSET_M and gap["lateral_accel"] < MAX_LATERAL_ACCEL and
                            gap["accel"] < MAX_ACCEL):
       return False
-    # Catalog generations can use different action units or replace the
-    # plan. Plan agreement alone cannot establish command agreement there.
+    # Catalog generations can use different action units or replace the plan. Plan agreement alone cannot establish
+    # command agreement there: each model's own action function reads its command (commands_agree). Plan-only models
+    # on a vehicle that checks actions compare the same raw commands through the adapter's converters (_actions_agree).
     if any(key in outputs for outputs in (small, big) for key in COMMAND_HEADS):
       return self.commands_agree(small, big, inputs)
-    return True
+    return not self.check_actions or _actions_agree(self.adapter, small, big, inputs)
 
 
 class _Previous:

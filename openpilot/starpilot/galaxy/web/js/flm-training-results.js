@@ -43,6 +43,7 @@ const detailValid = (key, item) => text(key, 80) &&
     key === 'GLOBAL source observation refusals' ? validSourceRefusals(item) :
     key === 'Recorded steering response' ? item === null || recordedSteeringView(item) !== null :
     key === 'Recorded coordinate recommendations' ? validCoordinateRecommendations(item) :
+    key === 'Overall review coordinates' ? Array.isArray(item) && item.length <= 35 && item.every(row => text(row, 160)) :
     key === 'Recorded suggestion sources' ? validSuggestionSources(item) :
     key === 'Recorded suggestion assessments' ? validSuggestionAssessments(item) :
     key === 'Suggestions held to the combined steering limit' ? validCombinedLimitHeld(item) :
@@ -497,12 +498,12 @@ export function offroadView(report) {
   const overallRaw = details['Overall review'], overallRows = details['Overall review coordinates'] ?? []
   const overallRoutes = details['Overall review routes'] ?? []
   const overall = Array.isArray(overallRaw) && overallRaw.length === 2 && overallRaw.every(stamp) && overallRaw[1] <= overallRaw[0] &&
-    Array.isArray(overallRows) && overallRows.length <= 16 && overallRows.every(row => text(row, 160)) ?
+    Array.isArray(overallRows) && overallRows.length <= 35 && overallRows.every(row => text(row, 160)) ?
     { drives: overallRaw[0], withFindings: overallRaw[1], coordinates: overallRows.map(row => {
       const [parameter, up, down, state] = row.split(':')
       // 'combined_limit': the drives agreed, but the combined 25% check leaves no room (besttest).
       return { parameter, up: Number(up), down: Number(down), agreed: state === 'agreed' || state === 'combined_limit' }
-    }).filter(row => Number.isSafeInteger(row.up) && Number.isSafeInteger(row.down)),
+    }).filter(row => stamp(row.up) && stamp(row.down) && row.up + row.down <= overallRaw[0]),
     // Which drives were reviewed, newest first (older reports have none).
     routes: Array.isArray(overallRoutes) && overallRoutes.length <= 16 &&
       overallRoutes.every(row => Array.isArray(row) && row.length === 2 && text(row[0], 64) && typeof row[1] === 'boolean') ?
@@ -510,7 +511,10 @@ export function offroadView(report) {
   const centerChecks = details['Straight steering checks']
   const motionChecks = details['Straight motion checks']
   const chatter = wheelChatter(details)
+  const settled = details['Steering checks after calibration']
   return { route: details['Completed drive analyzed'], samples: details['Recorded steering observations'], overall,
+    ...(Array.isArray(settled) && settled.length === 3 && settled.every(stamp) && settled[1] > 0 ?
+      { calibrationChecks: { segment: settled[0], tracking: settled[1], wheel: settled[2] } } : {}),
     ...(chatter ? { wheelChatter: chatter } : {}),
     ...(Array.isArray(centerChecks) && centerChecks.length === 3 && centerChecks.every(stamp) ? {
       centerChecks,

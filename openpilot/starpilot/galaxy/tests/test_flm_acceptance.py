@@ -138,9 +138,13 @@ class TestFindingAcceptance(unittest.TestCase):
     details = self.report['current']['details']
     details['Recorded coordinate recommendations'].append(['unwind_taper_right', 0., .005, 4, 'recorded_provisional_suggestion'])
     details['Recorded suggestion assessments'] = [[name, self.assessment, self.source] for name in ('ff_gain_left', 'unwind_taper_right')]
+    self.report['current'].update(status='fitting', reason='analyzing_last_completed_drive')
+    details['Earlier analysis shown while updating'] = True
+    details['Parked recording queue'] = [11, 44]
     details['Offroad assessment hash'] = 'd' * 64
     details['Original completed route hash'] = 'e' * 64
     self.accept()
+    details['Parked recording queue'] = [12, 44]
     details['Offroad assessment hash'] = 'f' * 64
     self.accept('unwind_taper_right')
     selected = selected_manual(self.cp, self.params)

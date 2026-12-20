@@ -19,7 +19,8 @@ from openpilot.starpilot.galaxy.drive_history import MAX_ROOT_ENTRIES
 REVIEW_FIELDS = ('completed_route', 'vehicle', 'analysis_counts', 'recorded_tracking', 'source_sha256', 'assessment_sha256',
                 'recommendations', 'suggestions', 'suggestion_count', 'source_is_latest', 'latest_recording', 'skipped_routes',
                 'partial_drive', 'partial_segments', 'omitted_segments', 'truncated_tail', 'recommendation_sources', 'recommendation_assessments',
-                'overall_review', 'combined_limit_held')
+                'overall_review', 'combined_limit_held', 'saved_adjustments', 'vehicle_identity')
+STORED_STATES = ('ready_for_next_drive', 'accepted', 'accepted_after_drive', 'retained_after_drive', 'rolled_back')
 
 
 class StatusReport:
@@ -33,11 +34,23 @@ class StatusReport:
     self.diagnostics = None
 
   def set(self, value, *, diagnostic_value=None):
-    review = value.get('pending_review', self.previous)
-    if value.get('status') == 'unavailable' and not value.get('completed_route') and type(review) is dict and review:
+    # The eight scheduling checkpoints may predate a completed backfill. A skipped
+    # recording must not roll the review back to an earlier vote or mix sources.
+    review = self.previous or value.get('pending_review')
+    failed = value.get('status') == 'unavailable' or value.get('reason') == 'skipped_unreadable_historical_drive'
+    if (failed and not value.get('assessment_sha256') and type(review) is dict and review.get('assessment_sha256')
+        and (not value.get('vehicle') or value['vehicle'] == review.get('vehicle'))):
       diagnostic_value = value if diagnostic_value is None else diagnostic_value
-      value = {**{key: review[key] for key in REVIEW_FIELDS if key in review}, **value,
+      route = value.get('completed_route')
+      failure = {key: item for key, item in value.items() if key not in REVIEW_FIELDS or key in ('skipped_routes', 'vehicle_identity')}
+      value = {**{key: review[key] for key in REVIEW_FIELDS if key in review}, **failure,
                'retained_analysis': False, 'retained_decision': review.get('reason', 'waiting_for_completed_drive')}
+      # A recording that failed after it was read names its own drive: the review shown is then an earlier drive's.
+      if type(route) is str and route and route != review.get('completed_route'):
+        value.update(source_is_latest=False, latest_recording={'completed_route': route, 'reason': str(value.get('reason', ''))[:300]})
+      # A failed or skipped recording writes no tune: keep the saved state shown with its review, as analyzing() does.
+      if review.get('configuration_state') in STORED_STATES:
+        value.update({key: review[key] for key in ('configuration_state', 'configured_values', 'qualification_summary') if key in review})
     changed = (self.current.get('status'), self.current.get('reason')) != (value.get('status'), value.get('reason'))
     self.current = dict(value)
     if self.diagnostics is not None:
@@ -45,9 +58,11 @@ class StatusReport:
         self.diagnostics.observe(value if diagnostic_value is None else diagnostic_value)
       except (OSError, ValueError, TypeError, AttributeError) as error:
         self.diagnostics.error = f'Diagnostic state could not be recorded: {type(error).__name__}'
-    if value.get('completed_route') and value.get('status') not in ('fitting', 'unavailable'):
+    if not failed and value.get('completed_route') and value.get('status') != 'fitting':
       self.previous = dict(value)
-    if changed:
+    if changed or (value.get('assessment_sha256') and value.get('status') != 'fitting'):
+      # Two routes can finish with the same reason inside the throttle interval.
+      # Publish each durable result before progress starts for the following one.
       self.next_ns = 0
 
   def analyzing(self, value):
@@ -56,7 +71,7 @@ class StatusReport:
     previous = {key: self.previous[key] for key in REVIEW_FIELDS if key in self.previous}
     if previous:
       previous['retained_decision'] = self.previous.get('retained_decision', self.previous.get('reason', 'waiting_for_completed_drive'))
-      if self.previous.get('configuration_state') in ('ready_for_next_drive', 'accepted', 'accepted_after_drive', 'retained_after_drive', 'rolled_back'):
+      if self.previous.get('configuration_state') in STORED_STATES:
         for key in ('configuration_state', 'configured_values', 'saved_adjustments', 'qualification_summary'):
           if key in self.previous:
             previous[key] = self.previous[key]
@@ -71,7 +86,9 @@ class StatusReport:
     if phase == 'checking' and 'analysis_progress' not in value:
       prior_progress = self.current.get('analysis_progress', {})
       progress.update({key: prior_progress[key] for key in ('recording_position', 'recording_total') if key in prior_progress})
-    self.set({**(previous or value), 'status': 'fitting', 'reason': value['reason'], 'retained_analysis': bool(previous),
+    # Do not present an in-flight candidate as a completed, acceptable review.
+    # A result carries its own immutable source and qualification decision.
+    self.set({**previous, 'status': 'fitting', 'reason': value['reason'], 'retained_analysis': bool(previous),
               'analysis_progress': progress}, diagnostic_value={**value, 'status': 'fitting'})
 
   def restore(self, cache):
@@ -90,6 +107,9 @@ class StatusReport:
         value = row['result'].get('pending_review', row['result'])
         if 'assessment_sha256' not in value:
           continue
+        if value is not row['result']:
+          # A failure stores a display copy of an already pooled review. Its saved count must not pool it a second time.
+          value = {key: item for key, item in value.items() if key != 'saved_adjustments'}
         document = cache.get(value['assessment_sha256'])
         source = document['assessment']['route']
         partial = document['kind'] == 'partial_assessment' and value.get('partial_drive') is True
@@ -241,9 +261,9 @@ class StatusReport:
         details['Suggestions held to the combined steering limit'] = [list(row) for row in held]
       overall = value.get('overall_review')
       if type(overall) is dict:
-        # Galaxy detail values may nest at most two levels and 16 items.
+        # The coordinate list has its own bounded reader for all 35 steering settings.
         details['Overall review'] = [int(overall.get('drives_reviewed', 0)), int(overall.get('drives_with_findings', 0))]
-        details['Overall review coordinates'] = [':'.join(str(part) for part in row) for row in overall.get('coordinates', ())][:16]
+        details['Overall review coordinates'] = [':'.join(str(part) for part in row) for row in overall.get('coordinates', ())][:35]
         # Which drives (routes) the overall review counted, newest first, and whether each one found something.
         routes = overall.get('routes', ())
         details['Overall review routes'] = [[str(row[0]), bool(row[2])] for row in routes
@@ -301,6 +321,11 @@ class StatusReport:
         )
       except (TypeError, ValueError, OverflowError):
         pass
+    if ('completed_route' in value and 'calibration_handover_segment' in counts and count('calibration_tracking_windows')
+        and len(details) < 64):
+      details['Steering checks after calibration'] = [
+        count('calibration_handover_segment'), count('calibration_tracking_windows'), count('calibration_wheel_checks'),
+      ]
     current = {
       'enabled': value.get('enabled'),
       'status': value['status'],
@@ -312,6 +337,15 @@ class StatusReport:
     }
     report = {'version': 1, 'observedMonoTime': now, 'vehicle': value.get('vehicle', ''), 'session': 'parked-route-v1', 'current': current, 'history': []}
     raw = json.dumps(report, allow_nan=False, separators=(',', ':')).encode()
+    # Prefer the review and its exact acceptance bindings over the optional
+    # plot and redundant legacy display rows if the telemetry envelope is full.
+    for key in ('Recorded steering response', 'Recorded route suggestions', 'Overall review routes'):
+      if len(details) <= 64 and len(raw) <= READ_MAX_BYTES:
+        break
+      if 'Recorded coordinate recommendations' not in details:
+        return
+      details.pop(key, None)
+      raw = json.dumps(report, allow_nan=False, separators=(',', ':')).encode()
     if not _report_bounded(report) or len(raw) > READ_MAX_BYTES:
       return
     temporary = None

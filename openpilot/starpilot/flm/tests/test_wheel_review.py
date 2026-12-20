@@ -192,6 +192,17 @@ def test_the_driving_model_family_of_a_check_needs_one_family_for_the_whole_chec
   gap = [s for s in stamps if not 3_000_000_000 <= s < 8_000_000_000]
   assert driving_model(gap, [False] * len(gap), first, last) is None  # modeld stopped for five seconds
   assert driving_model([], [], first, last) is None
+  # The mean is still above 10 Hz with any one of these two-second outages.
+  for start in (10, 70, 130):
+    hole = stamps[:start] + stamps[start + 40:]
+    assert driving_model(hole, [True] * len(hole), first, last) is None
+  # One skipped frame may still identify the family. Duplicate or invalid samples do not.
+  skip = stamps[:80] + stamps[81:]
+  assert driving_model(skip, [True] * len(skip), first, last) == 'big'
+  duplicate = stamps[:80] + stamps[79:]
+  assert driving_model(duplicate, [True] * len(duplicate), first, last) is None
+  assert driving_model(stamps, [None] * len(stamps), first, last) is None
+  assert driving_model(stamps, [False] * 100 + [None] + [False] * 99, first, last) is None
 
 
 def loaded(model='ch3', variant=ModelVariant.SMALL, digest=SHA, pid=2041):
@@ -231,6 +242,9 @@ def test_a_check_has_a_recorded_model_only_when_one_fresh_receipt_covers_it():
   assert model([5_000_000_000, 10_000_000_000, 15_000_000_000], [COMMA] * 3) == COMMA
   assert model([-1_500_000_000], [COMMA]) == 'small'  # older than ten seconds: no longer in effect
   assert model([5_000_000_000], [COMMA]) == 'small'  # in effect at the start, but not republished: stale by the end
+  # A receipt may be fresh at both ends but expire before the next heartbeat.
+  assert model([1_000_000_000, 11_000_000_001], [COMMA, COMMA]) == 'small'
+  assert model([1_000_000_000, 11_000_000_000], [COMMA, COMMA]) == COMMA
   assert model([], []) == 'small'  # a drive recorded without receipts keeps only the family
   assert model([5_000_000_000, 12_000_000_000], [COMMA, OTHER]) == 'small'  # changed inside the check
   assert model([5_000_000_000, 12_000_000_000], [COMMA, None]) == 'small'
@@ -269,6 +283,9 @@ def test_parked_review_rows_record_the_driving_model_of_each_check():
   assert [r[-1] for r in rows(lambda stamp: False, lambda stamp: loaded() if stamp < 12_000_000_000 else other)] == [COMMA, 'small']
   assert [r[-1] for r in rows(lambda stamp: stamp >= 12_000_000_000, lambda stamp: loaded())] == [COMMA, None]
   assert [r[-1] for r in rows(None, lambda stamp: loaded())] == [None, None]  # no drivingModelData recorded
+  outage = rows(lambda stamp: None if 4_000_000_000 <= stamp < 6_000_000_000 else False, lambda stamp: loaded())
+  assert [r[-1] for r in outage] == [None, COMMA]
+  assert [r[:7] for r in outage] == [r[:7] for r in rows(None)]  # physical checks survive a provenance gap
   assert [r[:7] for r in rows(None)] == [r[:7] for r in rows(lambda stamp: False, lambda stamp: loaded())]  # nothing else changes
   # The last receipt of a segment stays in effect into the next (checks at 1-9 s, then 11-19 s and 19-27 s of the next segment,
   # whose first receipt here comes at 16 s).

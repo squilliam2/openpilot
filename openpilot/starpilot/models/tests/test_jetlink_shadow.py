@@ -32,6 +32,98 @@ def desire(index=0):
   return {"desire_pulse": vec}
 
 
+class TestHybridAgreement:
+  @staticmethod
+  def agreement(monkeypatch, fingerprint="HYUNDAI_SONATA_HYBRID", version="v12"):
+    from opendbc.car.structs import car
+    from openpilot.starpilot.aol.wire import encode_intent, IntentState
+    from openpilot.starpilot.models.tests.jetlink_fixture import AXES_IDLE, rule
+    from openpilot.starpilot.models.runner import CatalogModelState
+    intent = encode_intent(IntentState("test", 1, 10, 20, 30, True, False, False, True, True))
+    op = rule({"selfdriveState": SimpleNamespace(enabled=True, active=True)},
+              {"aolIntentWire": intent, "aolAxisState": AXES_IDLE})
+    cp = car.CarParams.new_message(carFingerprint=fingerprint).to_bytes()
+    monkeypatch.setattr(op, "get", lambda key: cp if key == "CarParams" else None)
+    check = op.engaged_swap()
+    small = object.__new__(CatalogModelState)
+    small.behavior_version, small.input_queues, small.npy = version, {}, {}
+    op.small_reset(small)
+    assert op.in_control()
+    return check
+
+  @staticmethod
+  def inputs():
+    return dict(desire(), action_t=np.array([.34, .525]), lateral_control_params=np.array([30., .265]), prev_action=np.zeros(2))
+
+  @pytest.mark.parametrize("duration", [.06, .4])
+  def test_early_turn_or_unwind_before_the_plan_average(self, monkeypatch, duration):
+    t = jetlink_shadow.T_IDXS
+    big = plan()
+    p = big["plan"][0]
+    p[:, Plan.ORIENTATION_RATE.start + 2] = (.56 / 30.) * (t <= duration)
+    p[:, Plan.T_FROM_CURRENT_EULER.start + 2] = (.56 / 30.) * np.minimum(t, duration)
+    p[:, Plan.VELOCITY.start + 1] = .56 * np.minimum(t, duration)
+    p[:, Plan.POSITION.start + 1] = .56 * np.where(t <= duration, .5 * t**2, duration * (t - .5 * duration))
+    inputs = self.inputs()
+    assert self.agreement(monkeypatch, "HYUNDAI_SONATA")(plan(), big, inputs)
+    check = self.agreement(monkeypatch)
+    assert check(plan(), plan(), inputs)
+    assert not check(plan(), big, inputs)
+    assert not check(big, plan(), inputs)
+
+  def test_initial_braking_and_stop_intent(self, monkeypatch):
+    check = self.agreement(monkeypatch)
+    big = plan()
+    big["plan"][0, 0, Plan.ACCELERATION.start] = -3.
+    assert jetlink_shadow.plans_agree(plan(), big, self.inputs())
+    assert not check(plan(), big, self.inputs())
+    near_stop = dict(self.inputs(), lateral_control_params=np.array([.21, .265]))
+    assert not check(plan(speed=.32), plan(speed=.32), near_stop)
+
+  @pytest.mark.parametrize("a0,agrees", [(-.2, True), (-1., False), (-2., False)])
+  def test_the_raw_acceleration_not_its_smoothed_share(self, monkeypatch, a0, agrees):
+    # the smoothed actions differ by 0.15 of this (LONG_SMOOTH_SECONDS): 2 m/s^2 of raw command apart reads as 0.31,
+    # and the switch then moves the command the whole 2 m/s^2 within a second
+    check = self.agreement(monkeypatch)
+    big = plan()
+    big["plan"][0, 0, Plan.ACCELERATION.start] = a0
+    assert jetlink_shadow.plans_agree(plan(), big, self.inputs())
+    assert check(plan(), big, self.inputs()) is agrees
+
+  def test_disagreement_or_missing_final_evidence_restarts_the_streak(self, joined, monkeypatch):
+    check = self.agreement(monkeypatch)
+    big = FakeBig()
+    state, _, _ = joined(big, in_control=True, agree=check, strained=lambda: None)
+    state._ask_in_control = check.adapter.in_control
+    inputs = self.inputs()
+    frames(state, joining.SMALL_WARMUP_FRAMES + joining.SHADOW_MIN_FRAMES - 1, inputs)
+    big.answer = plan()
+    big.answer["plan"][0, 0, Plan.ORIENTATION_RATE.start + 2] = .03
+    assert frames(state, 1, inputs)[0]["who"] == "small"
+    assert state._shadow_agreed == 0 and state._promote_why is None
+    big.answer = plan()
+    frames(state, joining.SHADOW_AGREE_FRAMES, inputs)
+    assert state._promote_why is not None
+    assert frames(state, 1, desire())[0]["who"] == "small"
+    assert state._shadow_agreed == 0 and state._promote_why is None
+    frames(state, joining.SHADOW_AGREE_FRAMES, inputs)
+    assert frames(state, 1, inputs)[0]["who"] == "big"
+
+  def test_unsupported_or_missing_evidence(self, monkeypatch):
+    assert self.agreement(monkeypatch, "") is None
+    assert not self.agreement(monkeypatch, version="v9")(plan(), plan(), self.inputs())
+    check = self.agreement(monkeypatch)
+    for key in ("action_t", "prev_action", "lateral_control_params"):
+      inputs = self.inputs()
+      del inputs[key]
+      assert not check(plan(), plan(), inputs)
+      for bad in ([0.1], ["nan", "0"], [np.nan, 0.]):
+        inputs[key] = bad
+        assert not check(plan(), plan(), inputs)
+    assert not check(plan(), plan(), dict(self.inputs(), action_t=np.array([-.1, .525])))
+    assert not check(plan(), plan(), dict(self.inputs(), desire_pulse=desire(1)["desire_pulse"]))
+
+
 class TestPlansAgree:
   def test_the_same_plan_agrees(self):
     assert jetlink_shadow.plans_agree(plan(), plan(), desire())

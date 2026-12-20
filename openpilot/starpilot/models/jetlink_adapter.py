@@ -94,7 +94,19 @@ def _adapter_class():
       """The plan agreement test that lets a link that comes back mid-drive take over without a disengagement
       (jetlink_shadow), or None for Jetlink's rule: switch at the next disengagement."""
       from openpilot.starpilot.models import jetlink_shadow
-      return jetlink_shadow.PlanAgreement(self) if jetlink_shadow.enabled() else None
+      if not jetlink_shadow.enabled():
+        return None
+      # modeld already has CarParams when attaching. Read once, never on
+      # a shadow frame. An unknown vehicle must wait for disengagement.
+      from opendbc.car.structs import car
+      from openpilot.cereal import messaging
+      try:
+        fingerprint = messaging.log_from_bytes(self.get("CarParams"), car.CarParams).carFingerprint
+      except Exception:
+        return None
+      if not fingerprint:
+        return None
+      return jetlink_shadow.PlanAgreement(self, check_actions=fingerprint == "HYUNDAI_SONATA_HYBRID")
 
     def shadow_strain(self):
       """Why the comma is short of time for that warm-up right now (the driver monitoring model below its rate), asked
@@ -139,6 +151,12 @@ def _adapter_class():
       # Clear history in place so the captured model keeps the same GPU buffers.
       from openpilot.starpilot.models.chronos import ChronosModelState
       from openpilot.starpilot.models.runner import CatalogModelState
+      # The joining model calls this during preparation, before its first
+      # shadow. Retain the actual plan converter, excluding v9's alternate
+      # curvature contract and the direct-action generations.
+      self._small_action = getattr(small, "get_action_from_model", None)
+      if isinstance(small, CatalogModelState) and getattr(small, "behavior_version", None) not in ("v8", "v10", "v11", "v12", "v13"):
+        self._small_action = None
       if not isinstance(small, CatalogModelState):
         return None
       from tinygrad import Device

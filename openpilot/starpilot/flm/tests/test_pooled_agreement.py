@@ -120,6 +120,9 @@ class TestPooledAgreementWorker(unittest.TestCase):
       return [{'window': wid, 'qualified': checks_pass, 'numerical': {'qualified': checks_pass, 'changed_frames': 1},
                'registered_encoder': {'qualified': checks_pass, 'candidate_changed_emissions': 1}} for wid in ids]
 
+    # Bind the independent reader to the real vehicle digest before this
+    # fixture temporarily mocks the registry for its synthetic CarParams.
+    from openpilot.starpilot.flm import offroad_prior_inputs, runtime_adapter_registry
     from openpilot.starpilot.flm.offroad_checks import fit_training_step
 
     def refuse_training(*args, **kwargs):
@@ -170,6 +173,7 @@ class TestPooledAgreementWorker(unittest.TestCase):
                                  assessor=assessed, scope_for=lambda cp, params: owner)
           results.append(worker.run_once())
       saved = read_saved(params, KEY, MAX_BYTES)
+    assert offroad_prior_inputs.car_params_digest is runtime_adapter_registry.car_params_digest
     return results, saved
 
   def test_verified_wander_votes_require_independent_center_checks(self):
