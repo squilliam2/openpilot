@@ -3,6 +3,8 @@ import threading
 import logging
 import json
 from pathlib import Path
+from types import SimpleNamespace
+
 from openpilot.common.hardware.hw import Paths
 
 from openpilot.common.swaglog import cloudlog
@@ -47,6 +49,35 @@ class TestUploader(UploaderTestCase):
   def setup_method(self):
     super().openpilot_setup_method()
     log_handler.reset()
+
+  def test_denied_video_retries_fresh_without_starving_queue(self, mocker):
+    for i, (status, stage) in enumerate(((401, 'url'), (403, 'url'), (401, 'put'), (403, 'put'))):
+      self.check_denied(mocker, status, stage, 2 * i)
+
+  def check_denied(self, mocker, status, stage, index):
+    log_handler.reset()
+    video = self.make_file_with_data(self.seg_format.format(index), 'qcamera.ts', .001)
+    later = self.make_file_with_data(self.seg_format.format(index + 1), 'qlog.zst', .001)
+    worker = Uploader('0000000000000000', Paths.log_root())
+    mocker.patch('openpilot.system.loggerd.uploader.fake_upload', False)
+    denied = SimpleNamespace(status_code=status, text='denied')
+    urls = [SimpleNamespace(status_code=200, text=json.dumps({'url': f'https://example.invalid/{i}', 'headers': {}}))
+            for i in range(3)]
+    ok = SimpleNamespace(status_code=204 if stage == 'put' else 200, request=SimpleNamespace(headers={'Content-Length': '1024'}))
+    lookup = mocker.patch.object(worker.api, 'get', side_effect=[denied if stage == 'url' else urls[0], *urls[1:]])
+    put = mocker.patch('openpilot.system.loggerd.uploader.requests.put', side_effect=[denied, ok, ok] if stage == 'put' else [ok, ok])
+    assert worker.step(1, False) is False
+    assert not worker.last_filename and not log_handler.upload_order
+    assert UPLOAD_ATTR_NAME not in os.listxattr(video)
+    assert worker.step(1, False) is True
+    assert worker.last_filename == str(later)
+    assert worker.step(1, True) is None  # video is still subject to the metered restriction
+    assert worker.step(1, False) is True
+    assert worker.last_filename == str(video)
+    assert os.getxattr(video, UPLOAD_ATTR_NAME) == UPLOAD_ATTR_VALUE
+    assert worker.step(1, False) is None
+    assert lookup.call_count == 3 and put.call_args.args[0] == 'https://example.invalid/2'
+    assert not worker.denied_until
 
   def start_thread(self):
     self.end_event = threading.Event()

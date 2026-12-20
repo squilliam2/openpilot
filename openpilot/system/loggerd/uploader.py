@@ -90,6 +90,8 @@ class Uploader:
 
     # stats for last successfully uploaded file
     self.last_filename = ""
+    # Leave denied files pending without letting one stale URL block other segments.
+    self.denied_until: dict[str, float] = {}
 
     self.immediate_folders = ["crash/", "boot/"]
     self.immediate_priority = {"qlog": 0, "qlog.zst": 0, "qcamera.ts": 1}
@@ -169,16 +171,24 @@ class Uploader:
 
   def next_file_to_upload(self, metered: bool) -> tuple[str, str, str] | None:
     upload_files = list(self.list_upload_files(metered))
-
-    for name, key, fn in upload_files:
-      if any(f in fn for f in self.immediate_folders):
-        return name, key, fn
-
-    for name, key, fn in upload_files:
-      if name in self.immediate_priority:
-        return name, key, fn
-
-    return None
+    now = time.monotonic()
+    self.denied_until = {fn: due for fn, due in self.denied_until.items() if due > now}
+    deferred = None
+    priority = None
+    for candidate in upload_files:
+      name, _, fn = candidate
+      urgent = any(f in fn for f in self.immediate_folders)
+      if not urgent and name not in self.immediate_priority:
+        continue
+      if fn in self.denied_until:
+        if deferred is None or self.denied_until[fn] < self.denied_until[deferred[2]]:
+          deferred = candidate
+      elif urgent:
+        return candidate
+      elif priority is None:
+        priority = candidate
+    # If every candidate failed, main's exponential backoff handles retries.
+    return priority or deferred
 
   def do_upload(self, key: str, fn: str):
     def guard(*_):
@@ -187,7 +197,7 @@ class Uploader:
 
     guard()
     url_resp = self.api.get("v1.4/" + self.dongle_id + "/upload_url/", timeout=10, path=key, access_token=self.api.get_token())
-    if url_resp.status_code == 412:
+    if url_resp.status_code in (401, 403, 412):
       return url_resp
 
     url_resp_json = json.loads(url_resp.text)
@@ -233,7 +243,7 @@ class Uploader:
       except Exception as e:
         last_exc = (e, traceback.format_exc())
 
-      if stat is not None and stat.status_code in (200, 201, 401, 403, 412):
+      if stat is not None and stat.status_code in (200, 201, 204, 412):
         self.last_filename = fn
         dt = time.monotonic() - start_time
         if stat.status_code == 412:
@@ -246,9 +256,14 @@ class Uploader:
         success = True
       else:
         success = False
-        cloudlog.event("upload_failed", stat=stat, exc=last_exc, key=key, fn=fn, sz=sz, network_type=network_type, metered=metered)
+        status = stat.status_code if stat is not None else None
+        if status in (401, 403):
+          # Retry via do_upload for a fresh URL and credentials. No upload xattr on denial.
+          self.denied_until[fn] = time.monotonic() + 30.
+        cloudlog.event("upload_failed", status=status, exc=last_exc, key=key, fn=fn, sz=sz, network_type=network_type, metered=metered)
 
     if success:
+      self.denied_until.pop(fn, None)
       # tag file as uploaded
       try:
         setxattr(fn, UPLOAD_ATTR_NAME, UPLOAD_ATTR_VALUE)

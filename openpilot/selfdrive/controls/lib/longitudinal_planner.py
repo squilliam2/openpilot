@@ -20,6 +20,7 @@ from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.personality_accel_boost import PersonalityAccelBoost
 from openpilot.starpilot.longitudinal.encouragement import Encouragement
+from openpilot.starpilot.longitudinal.merge_risk import MergeRisk, eligible as merge_risk_eligible
 from openpilot.starpilot.longitudinal.traffic_coast import TrafficCoast, supported as traffic_coast_supported
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import (LongitudinalMpc, LongitudinalPlanSource, get_T_FOLLOW, get_jerk_factor,
@@ -172,6 +173,7 @@ class LongitudinalPlanner:
     self.personality_accel_boost = PersonalityAccelBoost(dt)
     self.personality_boost_scale = 1.0
     self.encouragement = Encouragement()
+    self.merge_risk = MergeRisk() if merge_risk_eligible(CP) else None
     self.plan_drive_id = 0
     self.throttle_gate = ModelThrottleGate()
     self.ioniq6_throttle_gate_enabled = ioniq6_long_eligible(CP)
@@ -646,6 +648,9 @@ class LongitudinalPlanner:
       follow_seconds=float(self.mpc.params[0, 4]) if converge else None,
       uncapped=ceiling.effective_mps is None and navigation_target is None,
       slc_limited=ceiling.effective_mps is not None and navigation_target is None)
+    if self.merge_risk is not None:
+      encouraged_model = self.merge_risk.limit(sm, encouraged_model, output_a_target_e2e, now_ns=sample_now_ns, drive_id=drive_id,
+                                                enabled=converge and not (boost_blocked or convergence_blocked))
     extra_boost_model = encouraged_model
     personality_model = output_a_target_e2e
     if boost_blocked or relaxed or traffic_mode is True or self.personality_boost_scale == 0.0:
