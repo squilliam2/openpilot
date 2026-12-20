@@ -904,7 +904,7 @@ class CarState(CarStateBase):
       if not CP.flags & HyundaiFlags.NON_SCC_NO_FCA:
         (msgs if CP.flags & HyundaiFlags.NON_SCC_RADAR_FCA else cam_msgs).append(("FCA11", math.nan))
     pt_signals = None
-    if (CP.carFingerprint == CAR.HYUNDAI_SONATA_HYBRID and CP.pcmCruise and not CP.openpilotLongitudinalControl and
+    if (CP.carFingerprint == CAR.HYUNDAI_SONATA_HYBRID and CP.pcmCruise != CP.openpilotLongitudinalControl and
         not CP.flags & (HyundaiFlags.CAMERA_SCC | HyundaiFlags.NON_SCC)):
       pt_signals = {
         "BCM_PO_11": ("LDA_BTN",),
@@ -924,6 +924,11 @@ class CarState(CarStateBase):
         "TCS15": ("AVH_LAMP",),
         "WHL_SPD11": ("WHL_SPD_FL", "WHL_SPD_FR", "WHL_SPD_RL", "WHL_SPD_RR"),
       }
+
+      if CP.openpilotLongitudinalControl:
+        # Longitudinal control reads cruise state from TCS13. Leave CLU11 and LKAS11
+        # intact for forwarding and preserve all button samples and receipt timestamps.
+        pt_signals["TCS13"] += ("ACC_REQ",)
 
     if self.can_limit_sources:
       # Optional on cars without navigation.

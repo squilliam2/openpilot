@@ -123,7 +123,12 @@ class CarController(CarControllerBase):
     self.gv60_longitudinal = gv60_long_qualified(CP)
     self.CAN = CanBus(CP)
     self.params = CarControllerParams(CP)
-    self.packer = CANPacker(dbc_names[Bus.pt])
+    if (CP.carFingerprint == CAR.HYUNDAI_SONATA_HYBRID and CP.openpilotLongitudinalControl and not CP.pcmCruise and
+        not CP.flags & (HyundaiFlags.CANFD | HyundaiFlags.CAMERA_SCC | HyundaiFlags.NON_SCC)):
+      from opendbc.car.hyundai.sonata_packer import SonataHybridPacker
+      self.packer = SonataHybridPacker(dbc_names[Bus.pt])
+    else:
+      self.packer = CANPacker(dbc_names[Bus.pt])
     self.cluster_loss_ticks = 0
     self.legacy_fca11 = hyundaican.uses_legacy_fca11(CP)
     self.angle_limit_counter = 0
