@@ -16,9 +16,9 @@ STEP = SONATA_HYBRID_TUNE.rate * .05
 LEAD_STEP = (SONATA_HYBRID_TUNE.rate + SONATA_HYBRID_TUNE.recovery_rate) * .05
 
 
-def run_step(*, model=.10, change=.44704, drop=None, alternating=False, coast=False, **overrides):
+def run_step(*, model=.10, change=.44704, drop=None, alternating=False, coast=False, ticks=132, **overrides):
   owner, cp, plan = Encouragement(), sonata(), []
-  for tick in range(132):
+  for tick in range(ticks):
     sm, now = frame(tick)
     car = sm['carState']
     car.vEgo, car.aEgo = (33.27 if coast and tick >= 98 else 33.), 0.
@@ -225,15 +225,18 @@ def test_radar_noise_on_a_distant_lead_does_not_hold_back_the_help(monkeypatch, 
       lead.present, lead.dRel = True, 71. + jitter * next(noise)
     return lead_release(vanish=False, interrupt=place)
 
-  # The request itself follows the noisy distance both ways; on average it must not be held below the still lead's
-  # (without the deadband 0.008 m/s^2 less, every frame the lead seemed nearer freezing the help)
+  # The request itself follows the noisy distance both ways; on average it must not be held much below the still lead's
+  # (route-38 ceilings: 0.008 m/s^2 less; without the deadband 0.028 less, every frame the lead seemed nearer freezing
+  # the help)
   still, shaken = lead_at(0.), lead_at(1.)
   if not release:
-    assert np.mean(shaken[101:]) == pytest.approx(np.mean(still[101:]), abs=.002)
+    assert np.mean(shaken[101:]) == pytest.approx(np.mean(still[101:]), abs=.01)
   else:
     # Dec 20: the noise's dips are let go at HELP_RELEASE_RATE (smoothed), so the help is never held below the still
-    # lead's and sits at most a hundredth of a m/s^2 above it on average
-    assert np.mean(still[101:]) - .002 <= np.mean(shaken[101:]) <= np.mean(still[101:]) + .01
+    # lead's and sits at most a few hundredths of a m/s^2 above it on average (route-38 ceilings: 0.02), and it moves
+    # less from frame to frame than with the release off (largest step 0.05 m/s^2 instead of 0.16)
+    assert np.mean(still[101:]) - .002 <= np.mean(shaken[101:]) <= np.mean(still[101:]) + .03
+    assert np.max(np.abs(np.diff(shaken[101:]))) < .08
 
 
 @pytest.mark.parametrize('field', ['mpc_accel', 'cruise_accel'])
@@ -279,7 +282,7 @@ def test_ceiling_release_on_the_first_steady_frame_is_rate_limited():
       args['mpc_accel'] = .06
       args['lateral_accel'] = 1.05
 
-  values = run_step(model=.025, change=0., target_speed=36.5, drop=release)
+  values = run_step(model=.025, change=0., target_speed=36.5, drop=release, ticks=150)
   assert values[101] > .4
   assert values[102:110] == pytest.approx([.06] * 8)
   assert .06 < values[110] <= .06 + LEAD_STEP + 1e-8

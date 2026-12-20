@@ -2,16 +2,22 @@ from dataclasses import replace
 
 import pytest
 
+from opendbc.car.hyundai.interface import CarInterface as HyundaiInterface
 from opendbc.car.hyundai.values import CAR
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
-from openpilot.starpilot.longitudinal.encouragement import HELP_RELEASE_RATE
 from openpilot.starpilot.longitudinal.lead_approach import LeadApproach, project
-from openpilot.starpilot.longitudinal.tests.test_adjacent_gate import sonata, with_tracks
 from openpilot.starpilot.longitudinal.tests.test_encouragement import frame
 from openpilot.starpilot.longitudinal.tests.test_lead_approach import KEY, NOW, sample
 
 
-def road(i, points, *, stale=False):
+def sonata():
+  params = HyundaiInterface.get_non_essential_params(CAR.HYUNDAI_SONATA_HYBRID)
+  params.openpilotLongitudinalControl = True
+  params.radarUnavailable = False
+  return params
+
+
+def road(i):
   sm, now = frame(i)
   sm['carState'].vEgo = 20.
   sm['carState'].aEgo = .10
@@ -20,40 +26,33 @@ def road(i, points, *, stale=False):
   model.orientationRate.z = [0.] * 33
   model.position.x, model.position.y = [i * 4. for i in range(33)], [0.] * 33
   sm.recv_time = dict.fromkeys(sm, (now - 5_000_000) / 1e9)
-  with_tracks(sm, points, now=now, age_ns=300_000_000 if stale else 5_000_000)
   return sm, now
 
 
-FAR = [(65., -3., 0., 99)]
-
-
-def near(i):
-  return [(2.4 - .1 * i, 3.3, -2., 7)]
+def cut_in(sm, distance, closing, track_id):
+  lead = sm['radarState'].leadOne
+  lead.present = lead.radar = True
+  lead.radarTrackId, lead.dRel, lead.vRel, lead.modelProb = track_id, distance, closing, .99
+  lead.vLead = lead.vLeadK = 20. + closing
+  lead.aLeadK, lead.aLeadTau = 0., 1.5
 
 
 @pytest.mark.parametrize(('personality', 'demand'), [('relaxed', .10), ('standard', .149), ('standard', .24)])
-def test_planner_after_passing_then_cut_in(monkeypatch, personality, demand):
-  """Pass a slower car in the next lane, then a car cuts in 30 m ahead closing at 4 m/s while the model brakes. Letting
-  help go gradually (encouragement.HELP_RELEASE_RATE) must not change the answer to the cut-in in any frame, and the
-  plan brakes at least as hard as the model asks."""
+def test_planner_help_then_cut_in(monkeypatch, personality, demand):
+  """Help on a clear road, then a car cuts in 30 m ahead closing at 4 m/s while the model brakes. Letting help go
+  gradually (encouragement.HELP_RELEASE_RATE) must not change the answer to the cut-in in any frame, and the plan
+  brakes at least as hard as the model asks."""
   import openpilot.starpilot.longitudinal.encouragement as E
   rate = E.HELP_RELEASE_RATE
   assert rate > 0.
   candidate, reference = [LongitudinalPlanner(sonata(), init_v=20.) for _ in range(2)]
   for i in range(80):
-    points = near(i - 24) if 24 <= i <= 45 else FAR
-    if i >= 69:
-      points = [(30. - .2 * (i - 69), 0., -4., 8)]
-    sm, now = road(i, points)
+    sm, now = road(i)
     sm['selfdriveState'].personality = personality
     sm['carState'].vCruise = 25. * 3.6
     sm['modelV2'].action.desiredAcceleration = demand if i < 69 else -.8
     if i >= 69:
-      lead = sm['radarState'].leadOne
-      lead.present = lead.radar = True
-      lead.radarTrackId, lead.dRel, lead.vRel, lead.modelProb = 8, points[0][0], -4., .99
-      lead.vLead = lead.vLeadK = 16.
-      lead.aLeadK, lead.aLeadTau = 0., 1.5
+      cut_in(sm, 30. - .2 * (i - 69), -4., 8)
     for planner, release in ((candidate, rate), (reference, 0.)):
       monkeypatch.setattr(E, 'HELP_RELEASE_RATE', release)
       planner.update(sm, now_ns=now, drive_id=1, experimental_speed_nudge=True)
@@ -65,76 +64,34 @@ def test_planner_after_passing_then_cut_in(monkeypatch, personality, demand):
       assert candidate.encouragement.boost == 0.
 
 
-def test_planner_cut_in_while_help_is_being_let_go(monkeypatch):
-  """Help built on a clear road is being let go beside a slower car in the next lane (40 m ahead, 2 m/s slower) when that
-  car moves over 26 m ahead (route 38 58:03). The help is gone on the cut-in frame, and from then on the plan never asks
-  for more than when help drops at once (vEgo is held here, so the speed carried in is only in the planner's state)."""
+@pytest.mark.parametrize(('start', 'closing'), [(26., -2.), (12., -2.)])
+def test_planner_cut_in_with_help_at_its_ceiling(monkeypatch, start, closing):
+  """Help is at its ceiling on a clear road (9 mph under) when a car in the next lane moves over 26 m ahead, 2 m/s
+  slower (route 38 58:03), or 12 m ahead. Since Dec 20 nothing holds the help while that car is still in the next lane
+  (owner: "ignore the cars in the next lane"), so the cut-in itself must end it: the help is gone in its first frame,
+  from then on the plan never asks for more than when help drops at once, and it brakes within half a second (vEgo is
+  held here, so the speed carried in is only in the planner's state)."""
   import openpilot.starpilot.longitudinal.encouragement as E
   rate = E.HELP_RELEASE_RATE
   candidate, reference = [LongitudinalPlanner(sonata(), init_v=20.) for _ in range(2)]
   outputs = []
-  for i in range(160):
-    points = FAR if i < 120 else [(40. - .1 * (i - 120), -3.5, -2., 9)]
-    cut_in = i >= 126
-    if cut_in:
-      points = [(26. - .1 * (i - 126), -.2, -2., 9)]
-    sm, now = road(i, points)
+  first = 126
+  for i in range(first + 34):
+    sm, now = road(i)
     sm['carState'].vCruise = 24. * 3.6  # 9 mph under: help builds to its ceiling
     sm['modelV2'].action.desiredAcceleration = .05
-    if cut_in:
-      lead = sm['radarState'].leadOne
-      lead.present = lead.radar = True
-      lead.radarTrackId, lead.dRel, lead.vRel, lead.modelProb = 9, points[0][0], -2., .99
-      lead.vLead = lead.vLeadK = 18.
-      lead.aLeadK, lead.aLeadTau = 0., 1.5
+    if i >= first:
+      cut_in(sm, start + .1 * closing * (i - first), closing, 9)
     for planner, release in ((candidate, rate), (reference, 0.)):
       monkeypatch.setattr(E, 'HELP_RELEASE_RATE', release)
       planner.update(sm, now_ns=now, drive_id=1, experimental_speed_nudge=True)
       assert planner.mpc.solution_status == 0
     outputs.append((candidate.output_a_target, reference.output_a_target))
-  assert outputs[119][0] > .4  # help had built
-  # beside the neighbor the help is let go gradually, not in one frame...
-  assert outputs[120][0] > outputs[120][1] + .1
-  assert all(a[0] - b[0] <= rate * .05 + 1e-6 for a, b in zip(outputs[119:126], outputs[120:126], strict=False))
-  # ...and the cut-in ends it in its first frame: the model's own request, then the MPC brakes for the new lead
-  assert outputs[126][0] == pytest.approx(.05) == outputs[126][1]
-  assert all(c <= r + 1e-6 for c, r in outputs[126:])
-  assert min(c for c, _ in outputs[126:]) < -.5
-
-
-def test_planner_close_cut_in_after_a_slower_next_lane_car_was_held():
-  """A slower next-lane car is held from 20 m all the way in (2 m/s slower: never under two seconds from drawing level;
-  no distance floor since route 38 at about 2:07:24 a car 2-3 m/s slower moved over 15.3 m ahead), and then moves over
-  12 m ahead. The help is let go to the cap, the cut-in ends it in its first frame and the plan brakes within half a
-  second."""
-  from openpilot.starpilot.longitudinal.encouragement import NEIGHBOR_MAX_BOOST
-  planner = LongitudinalPlanner(sonata(), init_v=20.)
-  outputs, held = [], []
-  first = 200  # 12 m ahead
-  for i in range(first + 20):
-    distance = 20. - .1 * (i - 120)  # 2 m/s slower, from 20 m at tick 120
-    cut_in = i >= first
-    points = FAR if i < 120 else [(distance, -.2 if cut_in else -3.5, -2., 9)]
-    sm, now = road(i, points)
-    sm['carState'].vCruise = 24. * 3.6  # 9 mph under: help builds to its ceiling
-    sm['modelV2'].action.desiredAcceleration = .05
-    if cut_in:
-      lead = sm['radarState'].leadOne
-      lead.present = lead.radar = True
-      lead.radarTrackId, lead.dRel, lead.vRel, lead.modelProb = 9, distance, -2., .99
-      lead.vLead = lead.vLeadK = 18.
-      lead.aLeadK, lead.aLeadTau = 0., 1.5
-    planner.update(sm, now_ns=now, drive_id=1, experimental_speed_nudge=True)
-    assert planner.mpc.solution_status == 0
-    outputs.append(planner.output_a_target)
-    held.append(planner.adjacent_gate.active)
-  assert outputs[119] > .4 and all(held[120:first])  # built on the clear road, then held from 20 m down to 12 m
-  # let go gradually (never a step of more than the release rate), down to the cap
-  assert all(a - b <= HELP_RELEASE_RATE * .05 + 1e-6 for a, b in zip(outputs[119:first - 1], outputs[120:first], strict=True))
-  assert outputs[first - 1] <= .05 + NEIGHBOR_MAX_BOOST + 1e-6
-  assert outputs[first] == pytest.approx(.05)  # ...and the help goes in the cut-in's first frame
-  assert planner.encouragement.boost == 0.
-  assert min(outputs[first:first + 10]) < -.5
+  assert outputs[first - 1][0] > .6  # help had built
+  assert outputs[first][0] == pytest.approx(.05) == outputs[first][1]  # the model's own request, in the first frame
+  assert candidate.encouragement.boost == 0.
+  assert all(c <= r + 1e-6 for c, r in outputs[first:])
+  assert min(c for c, _ in outputs[first:first + 10]) < -.5
 
 
 def approach():

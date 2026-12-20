@@ -76,61 +76,29 @@ DEFAULT_TUNE = ConvergeTune()
 # for a third of the clear-road time. On a steady road help now begins about 0.9 mph under, sooner and more
 # firmly, which also means a slight model coast (down to MIN_STEADY_MODEL_ACCEL) there is overridden from that
 # smaller gap.
-# Dec 18 (routes 00000032 and 00000038, owner: "it would request a lot of speed and then instantly request braking"):
-# with the full 0.6 m/s^2 boost plus 0.4 fast-recovery extra, 52-62 % of the small model's positive acceleration
-# came from this help (the model itself asked for 0.05-0.10 while the plan sent 0.36-0.60): nearly every request
-# above 0.4 came with more than 0.2 of help. The braking that followed is thinner evidence: 2 boost-then-brake
-# sequences on route 38 (58:03 and 65:12), none on route 32. Replaying route 32 and route 38 from 53:00 (the part with
-# full logs: 10.2 and 55.6 min in control) through the planner in a closed loop on the car's measured response (open
-# loop the replay reproduces the logged help at r 0.995-1.000 and the plan at r 0.96-0.98), help capped at 0.40
-# (fast-recovery extra 0.20, built at 0.20 m/s^3) took the time above 0.4 m/s^2 from 2.6 to 1.6 % (route 32: 2.1 to
-# 0.9 %) and the 99th-percentile request from 0.60 to 0.49 (route 32: 0.40). The caps alone made speed-up-then-brake
-# within 5 s more frequent (4.3 to 5.4 an hour); with the neighbor cap below it was 3.2.
-# A 0.35 cap (extra 0.15) was gentler still (1.4 %, 0.46) but left the car 2+ mph under the set speed on 14.0 % of
-# route 38's clear-road time instead of 12.8 % (10.3 % before; 15.9 % with the neighbor cap too; route 32: 5.5 %
-# before, 8.4 % now), every variant counted on the same frames (the clear road of the unchanged replay, 11.9 min on
-# route 38). The cost is a slower climb back to the set speed. The owner's Boost Strength still scales the boost.
-SONATA_HYBRID_TUNE = ConvergeTune(steady_gap=.4, settle=1.0, steady_taper=.9, rate=.4,
-                                  max_boost=.40, recovery_extra=.20, recovery_rate=.20)
-# While a slower car is just ahead in the next lane (adjacent_gate), help is capped at this much: a likely cut-in
-# (route 38 at 3478 s: 0.54 m/s^2 of help toward a car 44-52 m ahead and 2 m/s slower, which then moved over 26 m
-# ahead, then -2.1 m/s^2). Help above the cap drops to it, help below it does not grow on a steady road, and off
-# steady roads it builds to the cap at most, at the stock rate. Capped, not reset, so it carries on once the car is
-# passed instead of starting over.
-# Dec 20 (routes 00000039-0000003b, owner: "it wont accelerate like it did" ... "i want it to drive similar to how it
-# drove the other day, but with smoother inputs like i had requested"): 0.20 instead of 0.10, and adjacent_gate no
-# longer holds for a car we draw level with in under two seconds. The Dec 18 ceilings above stay: higher ones (0.5 + 0.3)
-# gained only 0.3-0.4 points on route 38 but peaked at 0.80 instead of 0.66 on the clear road, doubled
-# speed-up-then-brake (0.75 to 1.5 an hour) and ran 0.70 m/s^2 of help into a cut-in. Replayed in a closed loop (0.1 s
-# dead time and a 0.3 s lag; routes 38, 32 and 3a), the car was 2+ mph under the set speed on 13.1 % of route 38's
-# clear road (14.2 % before; 9.5 % on the route-38 code) and took 15.9 s instead of 17.9 s to climb from 40.5 to 50 mph
-# at route 3a 27:34 (5.8 s on the route-38 code); the 42 replayed route-38 cut-ins braked exactly as before (worst
-# -1.58 m/s^2, shortest time to collision 4.0 s; -2.14 on the route-38 code).
-# Those logged cut-ins hardly test the cap: for all but one the help was 0 when the hold began. A synthetic closed loop
-# does. With help already built, a next-lane car 2 m/s slower moving over 26 m ahead at 30 m/s: -1.7 m/s^2 and 5.5 s
-# (0.10: -1.5 and 6.4 s; 0.30: -1.8 and 5.2 s). A car 1 m/s slower moving over 12 m ahead at about 25 m/s: closest gap
-# 5.6 m (0.10: 7.0 m; 0.30: 4.4 m). 0.30 with a 15 m floor (adjacent_gate) climbed from 40.5 to 50 mph in 12.2 s and
-# had 11.4 % on route 38, but its closest gap in that 12 m case was 4.1 m and in a pacing case 0.2 m.
-NEIGHBOR_MAX_BOOST = 0.20
-# Sonata Hybrid (Encouragement._release): help that goes for a reason that is not urgent (the neighbor cap above, the
-# end of a steady road, the fast-recovery extra, a far lead pulling away or closing in slowly) falls at most this fast
-# (m/s^3) instead of in one frame. In the same replays those one-frame drops were 13 of the 14 throttle cuts of more
-# than 0.25 m/s^2 within 0.25 s (up to 0.47 m/s^2); now 1 is left (0.36 m/s^2, when a curve ahead blocks all help).
-# 0.75 m/s^3 left 3 (a release on top of a drop in the model's own request); keeping the end of a steady road (a bend
-# or slowdown the model sees ahead, a far lead appearing) a one-frame drop left 9-10. Every urgent reason (a near, braking or
-# fast-closing lead, the model asking to slow down, gas or brake, a stop, stale inputs, a sharp turn...) still drops the
-# help at once, as on every other car, so a car that moves over in front ends the help in its first frame.
+# The ceilings (MAX_BOOST, and the fast-recovery extra far under the set speed) are every car's, as on route 38.
+# Dec 18 (routes 00000032 and 00000038, owner: "it would request a lot of speed and then instantly request braking")
+# lowered them to 0.40 + 0.20 and held the help at 0.10 (later 0.20) beside any slower car in the next lane. Dec 20
+# (routes 00000039-0000003b, owner: "i'd rather be driving like route 38", "ignore the cars in the next lane ... it
+# doesnt make sense to input that rule for all cars that are in the next lane") took both back out. Replayed in a
+# closed loop (0.1 s dead time and a 0.3 s lag; routes 38, 32 and 3a), this code and the route-38 code had the car 2+
+# mph under the set speed on 8.9 % of route 38's clear road (13.1 % with both), 5.6 % on route 32 (7.5 %), climbed
+# from 40.5 to 50 mph at route 3a 27:34 in 5.8 s (5.9 s; 15.9 s) and braked for route 38's 42 replayed cut-ins alike
+# (worst -2.15 m/s^2 at 58:03; -1.58 with the hold). The gradual release below stays.
+SONATA_HYBRID_TUNE = ConvergeTune(steady_gap=.4, settle=1.0, steady_taper=.9, rate=.4)
+# Sonata Hybrid (Encouragement._release): help that goes for a reason that is not urgent (the end of a steady road,
+# the fast-recovery extra, a far lead pulling away or closing in slowly) falls at most this fast (m/s^3) instead of in
+# one frame. In the same replays the route-38 code had 18 throttle cuts of more than 0.25 m/s^2 within 0.25 s (up to
+# 0.74 m/s^2); with this 4 are left (up to 0.47 m/s^2), each for an urgent reason below or the set speed being reached.
+# With the Dec 18 ceilings 0.75 m/s^3 left 3 cuts where 0.5 left 1 (a release on top of a drop in the model's own
+# request). Every urgent reason (a near, braking or fast-closing lead, the model asking to slow down, gas or brake, a
+# stop, stale inputs, a sharp turn...) still drops the help at once, as on every other car, so a car that moves over in
+# front ends the help in its first frame.
 HELP_RELEASE_RATE = .5
 RELEASE_LEAD_SECONDS = 2.0    # s: a far lead is at least this far ahead...
 RELEASE_LEAD_MIN_ACCEL = -.5  # m/s^2: ...not braking harder than this...
 RELEASE_LEAD_TTC = 10.        # s: ...and pulling away, or this long or more from reaching it (route 38: leads 71-100 m
                               # ahead closing at about 1 m/s ended the help in one frame 3 times)
-
-
-def neighbor_tune(tune):
-  """The tune while a slower car is just ahead in the next lane: help capped at NEIGHBOR_MAX_BOOST, with no steady-road
-  growth and no fast-recovery extra (off steady roads help builds at BOOST_RATE, up to the cap)."""
-  return tune._replace(max_boost=min(tune.max_boost, NEIGHBOR_MAX_BOOST), recovery_extra=0., rate=0., recovery_rate=0.)
 
 
 def converge_tune(cp, converge):
@@ -257,8 +225,8 @@ class Encouragement:
     return sent
 
   def _release(self, request: float, model: float, now_ns: int, ceiling: float, release: bool) -> float:
-    """Sonata Hybrid: help that goes for a reason that is not urgent (`gentle`: the neighbor hold, the end of a steady
-    road, the fast-recovery extra, a far lead pulling away or closing in slowly) is let go at HELP_RELEASE_RATE instead
+    """Sonata Hybrid: help that goes for a reason that is not urgent (`gentle`: the end of a steady road, the
+    fast-recovery extra, a far lead pulling away or closing in slowly) is let go at HELP_RELEASE_RATE instead
     of in one frame. For every urgent reason (and on every other car) it goes at once, as before. Only the help is held:
     a drop in the model's own request passes straight through, and nothing here raises the request above the last one
     sent or above the MPC and cruise ceilings."""
@@ -306,9 +274,7 @@ class Encouragement:
 
   def _update(self, sm, cp, tune, *, now_ns, drive_id, dt, target_speed, model_accel, mpc_accel, cruise_accel,
               lateral_accel, blocked, scale=1.0, converge=False, follow_seconds=None, uncapped=False, slc_limited=False,
-              neighbor=False, release=False):
-    if neighbor:
-      tune = neighbor_tune(tune)
+              release=False):
     eligible = gentle = False
     model_ns = 0
     steady_road = False

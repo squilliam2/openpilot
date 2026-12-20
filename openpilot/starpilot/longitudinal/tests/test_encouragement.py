@@ -19,7 +19,7 @@ from openpilot.starpilot.longitudinal.encouragement import (BOOST_RATE, DEFAULT_
                                                            HELP_RELEASE_RATE, MIN_STEADY_HESITATION_GAP, SOURCES,
                                                            SONATA_HYBRID_TUNE, STEADY_TAPER_RANGE,
                                                            NudgePreferences, SETTLE_SECONDS, converge_tune, lead_recovery_speed,
-                                                           NEIGHBOR_MAX_BOOST, neighbor_tune, receding_lead, stock_tune)
+                                                           receding_lead, stock_tune)
 import openpilot.starpilot.longitudinal.encouragement as encouragement_module
 from openpilot.starpilot.longitudinal.tests.test_conditional_handoff import Frame, NOW
 from openpilot.starpilot.longitudinal.tests.test_cruise_ceiling import ACTIVE
@@ -942,13 +942,13 @@ def test_sonata_tune_is_scoped_to_the_sonata_hybrid_with_convergence_on():
                        (HyundaiInterface, HYUNDAI.HYUNDAI_SONATA), (ToyotaInterface, TOYOTA.TOYOTA_RAV4_TSS2)):
     assert converge_tune(factory.get_non_essential_params(car), True) is DEFAULT_TUNE
   assert converge_tune(object(), True) is DEFAULT_TUNE
-  # earlier and firmer onset, but a lower ceiling (Dec 18): at most 0.40 (+0.20 far under the set speed) times the
-  # owner's Boost Strength, on steady roads and on the stock path alike
+  # earlier and firmer onset, never a larger boost: the ceilings are every car's (route 38; Dec 20 put back the Dec 18
+  # 0.40 + 0.20), MAX_BOOST (+ the fast-recovery extra far under the set speed) times the owner's Boost Strength
   assert all(new < old for new, old in zip(SONATA_HYBRID_TUNE[:3], DEFAULT_TUNE[:3], strict=True))
   assert SONATA_HYBRID_TUNE.rate > DEFAULT_TUNE.rate
   assert SONATA_HYBRID_TUNE.steady_gap > .2
-  assert (SONATA_HYBRID_TUNE.max_boost, SONATA_HYBRID_TUNE.recovery_extra, SONATA_HYBRID_TUNE.recovery_rate) == (.40, .20, .20)
-  assert stock_tune(SONATA_HYBRID_TUNE) == DEFAULT_TUNE._replace(max_boost=.40, recovery_extra=.20, recovery_rate=.20)
+  assert SONATA_HYBRID_TUNE[4:] == DEFAULT_TUNE[4:] == (MAX_BOOST, FAST_RECOVERY_EXTRA_ACCEL, FAST_RECOVERY_EXTRA_RATE)
+  assert stock_tune(SONATA_HYBRID_TUNE) == DEFAULT_TUNE
 
 
 # 18, 33, 60, 75 and 90 mph; a straight and a gentle curve (0.5 m/s^2). Under 10 mph no car is helped (existing rule).
@@ -967,16 +967,12 @@ def test_sonata_holds_closer_to_the_set_speed_without_overshoot(start_gap, inter
   def late(rows):
     return sum(row[0] for row in rows[-400:]) / 400
 
-  # brief interruptions (one cycle every 6 s, as the logs show) cost every other car 1.4 mph; the Sonata about 0.9.
-  # Without them the gentler Sonata ceiling (Dec 18) settles as close as every other car, within 0.05 mph.
-  if interruptions:
-    assert mean(tuned) < mean(other) - .2
-    assert late(tuned) < late(other) - .2
-    assert late(other) > .55
-  else:
-    assert mean(tuned) < mean(other) + .025
-    assert late(tuned) < late(other) + .025
+  # brief interruptions (one cycle every 6 s, as the logs show) cost every other car 1.4 mph; the Sonata about 0.7
+  assert mean(tuned) < mean(other) - (.2 if interruptions else .03)
   assert late(tuned) < .45  # within 1 mph of the set speed
+  assert late(tuned) < late(other)
+  if interruptions:
+    assert late(other) > .55
   assert min(row[0] for row in tuned) > 0.  # never above the set speed
   # never more help than the Sonata ceiling (these gaps are all under the fast-recovery gap)
   assert max(row[1] for row in tuned) <= SONATA_HYBRID_TUNE.max_boost + 1e-9
@@ -1129,56 +1125,6 @@ def test_native_planner_sonata_recovers_a_small_gap_sooner_and_stays_under_every
   assert tuned[-1] > .1
 
 
-def test_neighbor_holds_help_low_without_resetting_it():
-  """Beside a slower car in the next lane (adjacent_gate) help above NEIGHBOR_MAX_BOOST drops to it and is not
-  reset; every car's tune is capped the same way."""
-  assert neighbor_tune(SONATA_HYBRID_TUNE) == SONATA_HYBRID_TUNE._replace(max_boost=NEIGHBOR_MAX_BOOST, recovery_extra=0.,
-                                                                          rate=0., recovery_rate=0.)
-  assert neighbor_tune(DEFAULT_TUNE).max_boost == NEIGHBOR_MAX_BOOST
-  low = DEFAULT_TUNE._replace(max_boost=.05)
-  assert neighbor_tune(low).max_boost == .05  # never raises a lower cap
-  for params in (sonata(), cp()):
-    owner, boosts, speed = Encouragement(), [], 14.75 - 1.3
-    for tick in range(400):
-      sm, now = frame(tick)
-      sm['carState'].vEgo, sm['carState'].aEgo = speed, 0.
-      sm['modelV2'].velocity.x = [speed] * 33
-      sm['modelV2'].orientationRate.z = [0.] * 33
-      owner.update(sm, params, now_ns=now, drive_id=1, dt=.05, target_speed=14.75, model_accel=.02, mpc_accel=.8,
-                   cruise_accel=.8, lateral_accel=0., blocked=False, converge=True, uncapped=True,
-                   neighbor=200 <= tick < 260)
-      boosts.append(owner.boost)
-    assert boosts[199] > NEIGHBOR_MAX_BOOST + .05
-    assert all(b == pytest.approx(NEIGHBOR_MAX_BOOST) for b in boosts[200:260])
-    assert boosts[-1] > boosts[259] + .05 and min(boosts[260:]) >= NEIGHBOR_MAX_BOOST - 1e-9
-
-
-@pytest.mark.parametrize('steady', [True, False])
-def test_neighbor_help_from_below_the_cap(steady):
-  """Help below NEIGHBOR_MAX_BOOST when the neighbor appears: on a steady road it stays where it is; off one (a bend
-  whose forecast is not steady) it builds at the stock rate, never past the cap."""
-  owner, boosts, speed, since = Encouragement(), [], 14.75 - 1.3, None
-  for tick in range(200):
-    sm, now = frame(tick)
-    sm['carState'].vEgo, sm['carState'].aEgo = speed, 0.
-    sm['modelV2'].velocity.x = [speed] * 33
-    sm['modelV2'].orientationRate.z = [0. if steady else .07] * 33
-    if since is None and owner.boost > 0.:
-      since = tick
-    owner.update(sm, sonata(), now_ns=now, drive_id=1, dt=.05, target_speed=14.75, model_accel=.02, mpc_accel=.8,
-                 cruise_accel=.8, lateral_accel=0., blocked=False, converge=True, uncapped=True, neighbor=since is not None)
-    boosts.append(owner.boost)
-  assert since is not None
-  start = boosts[since - 1]
-  assert 0. < start < NEIGHBOR_MAX_BOOST / 2
-  assert max(boosts[since:]) <= NEIGHBOR_MAX_BOOST + 1e-9
-  if steady:
-    assert all(b == pytest.approx(start) for b in boosts[since:])
-  else:
-    assert boosts[since + 1] - boosts[since] == pytest.approx(BOOST_RATE * .05)
-    assert boosts[-1] == pytest.approx(NEIGHBOR_MAX_BOOST)
-
-
 def released(params, change, *, ticks=320, gap=4., model_accel=.02):
   """Help built on a clear, straight road 4 m/s (9 mph) under the set speed (speed held, so the help stays at its ceiling), then
   `change(tick, sm, args)` from tick 200 on. Returns (request, boost) per cycle."""
@@ -1203,17 +1149,21 @@ def far_lead(sm, distance=80., closing=-.5):
   lead.vLead = lead.vLeadK = speed + closing
 
 
-@pytest.mark.parametrize('reason', ['neighbor', 'bend', 'far_lead', 'far_closing_lead'])
+def letting_go(sm):
+  """A far lead pulling away that has begun to ease off: it ends the help for a reason that is not urgent."""
+  far_lead(sm, 80., .5)
+  sm['radarState'].leadOne.aLeadK = -.4
+
+
+@pytest.mark.parametrize('reason', ['bend', 'far_lead', 'far_closing_lead'])
 def test_sonata_lets_help_go_gradually_when_it_goes_for_a_reason_that_is_not_urgent(reason):
-  """Dec 20 (owner: "smoother inputs"): help that goes because of the neighbor hold, the end of the steady road, a far
-  lead pulling away (or closing in only slowly) falls at HELP_RELEASE_RATE, not in one frame
+  """Dec 20 (owner: "smoother inputs"): help that goes because of the end of the steady road, a far lead pulling away
+  (or closing in only slowly) falls at HELP_RELEASE_RATE, not in one frame
   (route 38: 0.4-0.9 m/s^2 dropped in a single 50 ms frame by these). The help's own bookkeeping is unchanged."""
   assert HELP_RELEASE_RATE > 0.
 
   def change(tick, sm, args):
-    if reason == 'neighbor':
-      args['neighbor'] = True
-    elif reason == 'bend':
+    if reason == 'bend':
       sm['modelV2'].orientationRate.z = [1.2 / sm['carState'].vEgo] * 33  # a tight curve forecast: not a steady road
       args['lateral_accel'] = .6
     elif reason == 'far_lead':
@@ -1232,10 +1182,7 @@ def test_sonata_lets_help_go_gradually_when_it_goes_for_a_reason_that_is_not_urg
   # ...never rises while it is being let go, and is gone (or down to what is still allowed) within the ramp
   assert all(b <= a + 1e-9 for a, b in zip(requests[1:41], requests[2:41], strict=False))
   settled = rows[200 + int((before - model) / step) + 2][0]
-  if reason == 'neighbor':
-    assert settled == pytest.approx(NEIGHBOR_MAX_BOOST, abs=1e-6)
-    assert rows[200][1] == pytest.approx(NEIGHBOR_MAX_BOOST)  # the stored help is still capped at once
-  elif reason == 'bend':
+  if reason == 'bend':
     assert settled == pytest.approx(SONATA_HYBRID_TUNE.max_boost, abs=1e-6)  # no fast-recovery extra off a steady road
   else:
     assert settled == pytest.approx(model, abs=1e-6)
@@ -1246,7 +1193,7 @@ def test_sonata_help_still_goes_at_once_while_it_is_being_let_go(field):
   """An urgent reason arriving while help is being let go ends it in the same frame: a near lead (a cut-in), a lead
   closing in fast or braking, the model braking, the driver, a block or a stop."""
   def change(tick, sm, args):
-    args['neighbor'] = True  # help is being let go from tick 200...
+    letting_go(sm)  # help is being let go from tick 200...
     if tick < 204:
       return
     if field == 'lead':  # ...and a car cuts in 25 m ahead (route 38 58:03: 26 m)
@@ -1267,30 +1214,31 @@ def test_sonata_help_still_goes_at_once_while_it_is_being_let_go(field):
     elif field == 'stop':
       sm['modelV2'].action.shouldStop = True
   rows = released(sonata(), change)
-  assert rows[203][0] > NEIGHBOR_MAX_BOOST + .1  # still being let go
+  assert rows[203][0] > .5  # still being let go
   expected = -.4 if field == 'braking' else .02
   assert all(row[0] == pytest.approx(expected) and row[1] == 0. for row in rows[204:])
 
 
 def test_letting_help_go_never_raises_the_request_or_passes_a_ceiling():
   def change(tick, sm, args):
-    args['neighbor'] = True
+    letting_go(sm)
     if tick >= 203:
       args['mpc_accel'] = .3  # a plan ceiling falls below what is being let go: it clips at once
     if tick >= 206:
       args['model_accel'] = .25  # the model asks for more itself: nothing is added on top of it
   rows = released(sonata(), change)
   assert all(row[0] <= .3 + 1e-9 for row in rows[203:])
-  assert all(b[0] <= a[0] + 1e-9 for a, b in zip(rows[199:206], rows[200:206], strict=False))
-  assert all(row[0] == pytest.approx(max(.25, NEIGHBOR_MAX_BOOST)) for row in rows[206:])
+  assert all(b[0] <= a[0] + 1e-9 for a, b in zip(rows[199:], rows[200:], strict=False))
+  assert all(row[0] >= .25 - 1e-9 for row in rows[206:])
+  assert rows[-1][0] == pytest.approx(.25)  # the rest of the help is let go down to the model's own request
 
 
 def test_every_other_car_still_drops_help_at_once():
   def change(tick, sm, args):
-    args['neighbor'] = True
+    letting_go(sm)
   rows = released(cp(), change)
-  assert rows[199][0] > NEIGHBOR_MAX_BOOST + .3
-  assert rows[200][0] == pytest.approx(NEIGHBOR_MAX_BOOST)
+  assert rows[199][0] > .5
+  assert rows[200][0] == pytest.approx(.02)
 
 
 @pytest.mark.parametrize('distance,closing,accel,speed,receding', [

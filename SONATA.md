@@ -2685,3 +2685,82 @@ On the merged tree with both Dec 20 commits (x86, pytest):
 - Panda firmware: the 44 committed images and bootstubs are byte-identical to the build described above.
 - Lint: the changed Python files are clean (parser.py keeps its 2 existing zip warnings).
 - Prebuilt receipt and vendor layout checked on the commit.
+
+## Dec 20 (evening): route-38 acceleration back, the next-lane rule removed
+
+Owner: "ignore the cars in the next lane when i switch lanes. that fix or problem should only look out for cars that
+have their blinkers on, which aren't trained yet. so it doesnt make sense to input that rule for all cars that are in
+the next lane ... i'd rather be driving like route 38 than the stuff we did over the past couple days".
+
+### Changed (Sonata Hybrid with Converge To Set Speed only)
+
+- **The next-lane rule is gone.** `starpilot/longitudinal/adjacent_gate.py` (Dec 18) held Converge's help at 0.10 m/s^2
+  (0.20 since earlier today) while any slower car was ahead in either next lane. The radar cannot tell which of those
+  cars will move over, and the model does not read turn signals, so it held for every one of them. The module, its
+  wiring in the planner and plannerd's `radarTracks` subscription for this car are removed. `NEIGHBOR_MAX_BOOST` no
+  longer exists.
+- **Help ceilings are route 38's again:** 0.6 m/s^2, plus 0.4 extra far under the set speed (built at 0.35 m/s^3).
+  These are every car's values (Dec 18 had lowered them to 0.40 + 0.20, the extra built at 0.20 m/s^3). The Sonata's earlier, firmer onset from
+  before route 38 is unchanged.
+- **Kept from the last few days:**
+  - help that goes for a reason that is not urgent is let go at 0.5 m/s^3 instead of in one frame (earlier today);
+  - Codex's ramps (no jump after a set-speed tap or when a lead pulls away);
+  - the Dec 18 curve change, which slows less for gentle curves;
+  - Codex's rolling lead buffer (it changes about 70 frames on 3a, by 0.013 m/s^2 at most).
+
+### Measured
+
+Closed loop with 0.1 s dead time and a 0.3 s lag, on the logged model, radar and owner inputs. All three versions were
+replayed with the same script on the same frames.
+
+| | Route-38 code (e1da7ae6) | Dec 20 release (d65605f2) | Now |
+| --- | --- | --- | --- |
+| Route 38 clear road, share of time 2+ mph under the set speed | 8.9 % | 13.1 % | 8.9 % |
+| Route 32, same | 5.6 % | 7.5 % | 5.6 % |
+| 3a 27:34, 40.5 -> 50 mph | 5.9 s | 15.9 s | 5.8 s |
+| Clear-road peak request | 1.00 m/s^2 | 0.66 m/s^2 | 1.00 m/s^2 |
+| Throttle cuts over 0.25 m/s^2 within 0.25 s, all three routes | 18 (largest 0.74) | 1 (0.32) | 4 (0.47) |
+| Speed up then brake within 5 s, route 38 | 1.8/h | 0.9/h | 1.8/h |
+| Route 38's 42 replayed cut-ins: worst braking, shortest time to collision | -2.14 m/s^2, 4.0 s | -1.58, 4.0 s | -2.15, 4.0 s |
+
+- **Acceleration.** It accelerates like the route-38 code. It is smoother where the help ends: the 4 throttle cuts
+  left are each for an urgent reason or the car reaching its set speed:
+  - a far lead starting to brake;
+  - a second lead;
+  - all help blocked;
+  - the cruise law at the set speed.
+- **Cut-ins.** Each of route 38's 42 cut-ins is answered as the route-38 code answered it. The worst is 58:03: 0.54
+  m/s^2 of help toward a slower right-lane car that then moved over 26 m ahead, followed by -2.15 m/s^2.
+  - Six synthetic cases, where a slower next-lane car moves over in front, give exactly the route-38 code's numbers.
+  - In the hardest case, a car doing 47 mph moves over 12 m ahead while we close in toward a 69 mph set speed. The
+    hold had kept a 4.1 m gap in one of the two timings tried; in the other, the gap closed completely even with it.
+    Without the hold the car arrives about 8 m/s faster and the simulated gap closes in both, as with the route-38
+    code. A car moving over that close and that much slower needs the driver either way.
+  - A car that moves over still ends the help in its first frame.
+
+### The hard stop at 4 mph and the System Lagging error
+
+- **Not changed: the hard stop at 4 mph** (3a at about 29:42, a stationary radar return the car then drove over).
+  Below 4 m/s radard takes any close return in the path as the lead. That is upstream openpilot's low-speed rule,
+  the same on route 38. Ignoring such returns when the camera disagrees would also ignore something real that the
+  camera's lead model does not see, such as a pedestrian, a post or debris. The one other case on these drives (3b
+  segment 17, a right turn, the driver braking hard) may have been real.
+- **The panda firmware did not cause System Lagging.**
+  - Routes 39, 3a and 3b ran the same software (dd25b9b0) and so the same panda firmware, and 39 never lagged.
+  - The lag was card on the comma missing its 10 ms deadline, not the panda, which is a separate chip.
+  - Today's card speedups are in d65605f2. The firmware stays as it is.
+
+### Checks
+
+On the tree with this change (x86, pytest):
+- longitudinal, lateral and controls 4,533 passed. That is 31 fewer than before: the next-lane tests were removed.
+- These were rewritten without the next-lane rule:
+  - the gradual-release tests;
+  - the planner cut-in tests (help at its ceiling, then a car moves over 26 m or 12 m ahead: the help is gone in the
+    first frame and the plan brakes within half a second).
+- Two of Codex's extra-step tests were calibrated to the lower ceilings:
+  - the ceiling-release test runs 0.9 s longer, so the larger help has time to climb back to 0.8;
+  - under 1 m of radar noise on a far lead, the help averages 0.02 m/s^2 higher with the release (0.008 lower without
+    it). Its largest frame-to-frame step is 0.05 m/s^2, against 0.16 without the release.
+- Lint: the changed files are clean.
+- Prebuilt receipt and vendor layout checked on the commit.
