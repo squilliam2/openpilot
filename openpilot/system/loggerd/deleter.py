@@ -6,6 +6,7 @@ import stat
 import threading
 from dataclasses import dataclass
 from openpilot.common.hardware.hw import Paths
+from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.system.loggerd.config import get_available_bytes, get_available_percent
 from openpilot.system.loggerd.uploader import get_directory_sort
@@ -28,6 +29,12 @@ class _Directory:
   name: str
   device: int
   inode: int
+  recording: bool = False
+
+  @property
+  def route(self) -> str:
+    route, _, segment = self.name.rpartition('--')
+    return route if segment.isdecimal() else ''
 
   @property
   def key(self):
@@ -51,16 +58,21 @@ def _recorded_time(root_fd: int, d: str):
   fd = -1
   try:
     fd = os.open(d, DIR_FLAGS, dir_fd=root_fd)
+    try:
+      os.stat('rlog.lock', dir_fd=fd, follow_symlinks=False)
+      recording = True
+    except FileNotFoundError:
+      recording = False
     for name in ('qlog.zst', 'qlog.bz2'):
       try:
         info = os.stat(name, dir_fd=fd, follow_symlinks=False)
         if stat.S_ISREG(info.st_mode):
           opened = os.fstat(fd)
-          return info.st_mtime, opened.st_dev, opened.st_ino
+          return info.st_mtime, opened.st_dev, opened.st_ino, recording
       except OSError:
         continue
     opened = os.fstat(fd)
-    return opened.st_mtime, opened.st_dev, opened.st_ino
+    return opened.st_mtime, opened.st_dev, opened.st_ino, recording
   except OSError:
     return None
   finally:
@@ -92,11 +104,11 @@ def _directories_by_age(roots: tuple[RecordingRoot, ...]) -> list[_Directory]:
         if recorded is None:
           incomplete = True
           break
-        age, device, inode = recorded
+        age, device, inode, recording = recorded
         route = name.rpartition('--')[0] or name
         key = (root, route)
         route_times[key] = max(route_times.get(key, 0.), age)
-        pinned.append(_Directory(root, name, device, inode))
+        pinned.append(_Directory(root, name, device, inode, recording))
       if not incomplete and root_current(root, fd):
         candidates.extend(pinned)
     except OSError:
@@ -213,6 +225,14 @@ def get_preserved_segments(dirs_by_creation: list[str]) -> set[str]:
   return preserved
 
 
+def _current_route() -> str:
+  try:
+    value = Params().get("CurrentRoute")
+    return value.decode("ascii") if isinstance(value, bytes) else (value or "")
+  except (OSError, RuntimeError, ValueError):
+    return ""
+
+
 def deleter_step() -> tuple[bool, str | None]:
   out_of_bytes = get_available_bytes(default=MIN_BYTES + 1) < MIN_BYTES
   out_of_percent = get_available_percent(default=MIN_PERCENT + 1) < MIN_PERCENT
@@ -220,12 +240,20 @@ def deleter_step() -> tuple[bool, str | None]:
   if not out_of_space:
     return False, None
 
+  # Until GPS sync, all mtimes for a cold-started drive can precede older
+  # drives. Protect the whole writer, including already closed minutes. Take
+  # both sides of the scan in case the logger switched drives during it.
+  current = _current_route()
   dirs = _directories_by_age(recording_roots())
+  active = {current, _current_route()} - {""}
+  locked = {(item.root, item.route) for item in dirs if item.recording and item.route}
   preserved_dirs, unreadable_dirs = _preserved_directories(dirs)
 
   # remove the earliest directory we can
   for candidate in sorted(dirs, key=lambda item: (item.name in DELETE_LAST, item.key in preserved_dirs)):
     root, delete_dir = candidate.root, candidate.name
+    if (not root.legacy and candidate.route in active) or (root, candidate.route) in locked:
+      continue
     if candidate.key in unreadable_dirs:
       continue
     delete_path = os.path.join(root.path, delete_dir)
@@ -268,8 +296,9 @@ def deleter_step() -> tuple[bool, str | None]:
 
 def deleter_thread(exit_event: threading.Event):
   while not exit_event.is_set():
-    out_of_space, _ = deleter_step()
-    exit_event.wait(.1 if out_of_space else 30)
+    out_of_space, deleted = deleter_step()
+    # Avoid spinning at 10 Hz when every remaining segment is in use.
+    exit_event.wait((.1 if deleted else 1.) if out_of_space else 30)
 
 
 def main():

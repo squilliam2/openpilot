@@ -46,6 +46,88 @@ def selection(*segments):
 
 
 class DriveAnalysisTest(unittest.TestCase):
+  def test_missing_first_minutes_recover_only_measured_drive_after_clock_sync(self):
+    route = '000000aa--0123456789'
+    utc = 1_790_334_400
+    events = []
+    for sec in range(10):
+      stamp = BASE + sec * 1_000_000_000
+      wall = utc + sec
+      events.extend(self.sample(stamp, 10, sec < 5))
+      events.append(event('clocks', stamp, wallTimeNanos=(wall - (86400 if sec < 2 else 0)) * 1_000_000_000))
+      if sec >= 2:
+        events.append(event('gpsLocationExternal', stamp, unixTimestampMillis=wall * 1000, hasFix=True))
+    events.append(event('sentinel', stamp, type='endOfRoute'))
+    write(self.root, 7, events, kind='qlog', route=route)
+    selected = DriveHistory(self.root).snapshot()['routes'][0]
+    strict = analyze_route(self.root, selected, permitted=lambda: True)
+    self.assertIn('missing segments', strict['reason'])
+    observed = drive_analysis.analyze_recorded_route(self.root, selected, permitted=lambda: True)
+    self.assertTrue(observed['partial'], observed)
+    self.assertFalse(observed['complete'])
+    self.assertNotIn('longTune', observed)
+    self.assertEqual((observed['startTime'], observed['durationSeconds'], observed['distanceMeters']), (utc, 9., 90.))
+    self.assertEqual(observed['engagedSeconds'], 5.)
+    self.assertIn('segment is 7', observed['reason'])
+
+    # With the logger fix the leading minutes survive the same cold start.
+    full = self.root / 'full'
+    full.mkdir()
+    write(full, 0, events, kind='qlog', route=route)
+    selected = DriveHistory(full).snapshot()['routes'][0]
+    observed = drive_analysis.analyze_recorded_route(full, selected, permitted=lambda: True)
+    self.assertTrue(observed['complete'], observed)
+    self.assertEqual(observed['startTime'], utc)
+    self.assertNotIn('longTune', observed)
+    self.assertFalse(analyze_route(full, selected, permitted=lambda: True)['complete'])
+
+  def test_unconfirmed_clock_changes_and_interior_gaps_are_still_rejected(self):
+    for case in ('no_fix', 'short_fix', 'disagrees', 'second_jump', 'gap', 'locked_start', 'noncontiguous'):
+      with self.subTest(case=case):
+        root = self.root / case
+        root.mkdir()
+        events = []
+        for sec in range(10):
+          stamp = BASE + sec * 1_000_000_000
+          utc = 1_790_334_400 + sec
+          offset = 0 if sec < 2 or (case == 'second_jump' and sec > 6) else 3600
+          events.extend(self.sample(stamp, 10, True))
+          events.append(event('clocks', stamp, wallTimeNanos=(utc + offset) * 1_000_000_000))
+          if case != 'short_fix' or sec >= 8:
+            gps = utc + (7200 if case == 'disagrees' else 3600)
+            events.append(event('gpsLocationExternal', stamp, unixTimestampMillis=gps * 1000, hasFix=case != 'no_fix'))
+        write(root, 3, events, kind='qlog')
+        if case == 'gap':
+          write(root, 5, events, kind='qlog')
+        elif case == 'locked_start':
+          write(root, 2, events, kind='qlog', lock=True)
+        route = DriveHistory(root).snapshot()['routes'][0]
+        if case == 'noncontiguous':
+          route['segments'][0]['number'] = 4
+        result = drive_analysis.analyze_recorded_route(root, route, permitted=lambda: True)
+        self.assertFalse(result['complete'] or result['partial'], result)
+
+  def test_parked_retry_recovers_cached_missing_prefix_then_survives_cleanup(self):
+    store = self.root / 'cache.json'
+    write(self.root, 1, [*self.sample(BASE, 5, True), *self.sample(BASE + 500_000_000, 5, False)], kind='qlog')
+    write(self.root, 2, [*self.sample(BASE + 1_000_000_000, 5, False), *self.sample(BASE + 1_500_000_000, 5, False)], kind='qlog')
+    owner = DriveStatsOwner(self.root, store, permitted=lambda: True, analyzer=analyze_route)
+    owner._run()
+    owner._failures[ROUTE]['budgetRevision'] = drive_analysis.ANALYSIS_BUDGET_REVISION - 1
+    owner._save()
+    self.assertEqual(owner.snapshot()['totals']['drives'], 0)
+    retry = DriveStatsOwner(self.root, store, permitted=lambda: True)
+    retry._run()
+    self.assertEqual(retry.snapshot()['analysis']['failed'], 0)
+    self.assertEqual(retry.snapshot()['totals']['distanceMeters'], 7.5)
+    self.assertEqual(retry.snapshot()['records'], [])
+    (self.root / f'{ROUTE}--1' / 'qlog.zst').unlink()
+    (self.root / f'{ROUTE}--1').rmdir()
+    again = DriveStatsOwner(self.root, store, permitted=lambda: True)
+    again._run()
+    self.assertEqual(again.snapshot()['totals']['distanceMeters'], 7.5)
+    self.assertEqual(again.snapshot()['totals']['drives'], 1)
+
   def test_recovers_route_date_from_late_gps_fix_after_invalid_boot_clock(self):
     corrected = 1_790_334_400
     final = BASE + 500_000_000

@@ -2,7 +2,9 @@ import os
 from collections import namedtuple
 from pathlib import Path
 from collections.abc import Sequence
+from unittest.mock import patch
 
+from openpilot.common.params import Params
 import openpilot.system.loggerd.deleter as deleter
 from openpilot.system.loggerd.tests.loggerd_tests_common import UploaderTestCase
 
@@ -96,3 +98,44 @@ class TestDeleter(UploaderTestCase):
 
     assert deleter.deleter_step() == (True, None)
     assert f_path.exists(), "File deleted when locked"
+
+  def test_clock_rollback_does_not_evict_current_drive_between_locks(self):
+    route = "000000aa--0123456789"
+    old = self.make_file_with_data("000000a9--9876543210--0", "qlog.zst")
+    current = [self.make_file_with_data(f"{route}--{n}", "qlog.zst") for n in range(8)]
+    for f in current:
+      os.utime(f, (1_600_000_000, 1_600_000_000))
+    params = Params()
+    params.put("CurrentRoute", route, block=True)
+    try:
+      assert deleter._current_route() == route
+      self.delete_one(old)
+      assert deleter.deleter_step() == (True, None)
+      assert all(f.is_file() for f in current)
+    finally:
+      params.remove("CurrentRoute")
+    self.delete_one(current[0])
+
+  def delete_one(self, f: Path):
+    assert deleter.deleter_step() == (True, str(f.parent))
+    assert not f.exists()
+
+  def test_lock_protects_closed_siblings_if_params_unavailable(self):
+    first = self.make_file_with_data(self.seg_format.format(0), "qlog.zst")
+    last = self.make_file_with_data(self.seg_format.format(1), "qlog.zst")
+    lock = last.parent / "rlog.lock"
+    lock.touch()
+    old = self.make_file_with_data(self.seg_format2.format(0), "qlog.zst")
+    with patch.object(deleter, "Params", side_effect=OSError):
+      self.delete_one(old)
+      assert deleter.deleter_step() == (True, None)
+      assert first.exists() and last.exists()
+      lock.unlink()
+      self.delete_one(first)
+
+  def test_logger_rotation_while_scanning(self):
+    a = self.make_file_with_data(self.seg_format.format(0), "qlog.zst")
+    b = self.make_file_with_data(self.seg_format2.format(0), "qlog.zst")
+    with patch.object(deleter, "_current_route", side_effect=[p.parent.name.rpartition('--')[0] for p in (a, b)]):
+      assert deleter.deleter_step() == (True, None)
+      assert a.exists() and b.exists()

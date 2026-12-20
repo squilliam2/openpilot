@@ -85,10 +85,16 @@ export const CameraViewer = {
       <template #actions>
         <button class="gx-btn gx-btn--tonal" type="button" @click="loadRemote">{{ error || relayError ? 'Try again' : 'Play footage' }}</button>
         <a v-if="relayError" class="gx-btn gx-btn--tonal" href="#/cameras/live">Relay settings</a>
+        <slot v-if="error && !relayError" name="recovery" />
       </template>
     </GxState>
-    <GxState v-else class="gx-route-workspace__empty">{{ hidden ? 'Playback paused while Galaxy is in the background.' : 'This camera is not saved for this segment. Choose another camera or segment.' }}</GxState>
+    <GxState v-else class="gx-route-workspace__empty">
+      {{ hidden ? 'Playback paused while Galaxy is in the background.' : 'This camera is not saved for this segment. Choose another camera or segment.' }}
+      <template v-if="!hidden" #actions><slot name="recovery" /></template>
+    </GxState>
     <span v-if="remote && pathLabel && (url || loading)" class="gx-starport-pill gx-starport-pill--ready gx-live__badge gx-video-path gx-pill gx-pill--dot" role="status">{{ pathLabel }}</span>
-    <GxNotice v-if="error && (!remote || url)" tone="danger">{{ error }}</GxNotice>
+    <GxNotice v-if="error && (!remote || url)" tone="danger">{{ error }}
+      <template #actions><slot name="recovery" /></template>
+    </GxNotice>
   </div>`,
 }

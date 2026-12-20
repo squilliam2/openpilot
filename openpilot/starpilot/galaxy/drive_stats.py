@@ -426,7 +426,9 @@ class DriveStatsOwner:
           if (existing and existing.get('sourceSignature') == signature and _has_stats(existing) and
               existing.get('analysisVersion', 0) >= ANALYSIS_VERSION):
             continue
-          if (existing and existing.get('complete') and manifest != existing.get('sourceManifest') and
+          # Storage cleanup can also retire the measured part of a recovered
+          # drive. Keep that coverage unless a surviving source actually changed.
+          if (existing and _has_stats(existing) and manifest != existing.get('sourceManifest') and
               _only_deleted_sources(existing, manifest, root=self.root, route_id=route_id)):
             prior_signature = existing['sourceSignature']
             existing['sourceSignature'] = signature

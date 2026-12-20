@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { RouteWorkspace } from '../web/js/route-workspace.js'
+import { RouteWorkspace, firstFootage } from '../web/js/route-workspace.js'
 import { CameraViewer } from '../web/js/camera-viewer.js'
 import { BottomNav } from '../web/js/bottom-nav.js'
 import { LocalHistoryFeed, LocalRecordingsPage, availableFiles, hasVideo, validLocalHistory, quickRoadUrl,
@@ -332,4 +332,37 @@ try {
   assert.equal(deletePage.deleting, null)
 } finally { globalThis.fetch = realFetch }
 
-console.log('Routes: inventory, filters, scoped navigation, retired media/auth/detail requests and deletion passed')
+{
+  const road = { qcamera: true, fcamera: true, qlog: true }
+  const segments = [ { number: 7, files: road }, { number: 8, files: { qlog: true } }, { number: 10, files: road } ]
+  assert.deepEqual(firstFootage(segments, 'fcamera'), { number: 7, camera: 'qcamera' })
+  assert.deepEqual(firstFootage(segments.slice(1), 'fcamera'), { number: 10, camera: 'qcamera' })
+  assert.deepEqual(firstFootage([{number: 0, files: road}], 'fcamera'), { number: 0, camera: 'fcamera' })
+  assert.deepEqual(firstFootage([{number: 1, files: {fcamera:true}}], 'qcamera'), { number: 1, camera: 'fcamera' })
+  assert.equal(firstFootage([segments[1]], 'fcamera'), null)
+  const jumps = []
+  const player = { route: { segments }, camera: 'qcamera', segment: segments[0], segmentIndex: 0, chooseSegment: n => jumps.push(n) }
+  const computed = RouteWorkspace.computed
+  assert.equal(computed.alternateRoad.call(player), 'fcamera')
+  assert.equal(computed.firstFootageNumber.call(player), 7)
+  player.nextSaved = computed.nextSaved.call(player)
+  RouteWorkspace.methods.nextFootage.call(player)
+  assert.deepEqual(jumps, [10])
+  player.segmentIndex = 2
+  player.nextSaved = computed.nextSaved.call(player)
+  RouteWorkspace.methods.nextFootage.call(player)
+  assert.deepEqual(jumps, [10])
+  player.camera = 'dcamera'
+  assert.equal(computed.alternateRoad.call(player), null)
+  player.segmentIndex = 0
+  assert.equal(computed.nextSaved.call(player), undefined)
+  player.camera = 'qcamera'
+  segments[1].files = { dcamera: true, fcamera: true }
+  player.nextSaved = computed.nextSaved.call(player)
+  RouteWorkspace.methods.nextFootage.call(player)
+  assert.equal(player.camera, 'fcamera')
+  assert.deepEqual(jumps, [10, 8])
+  assert.match(RouteWorkspace.template, /Saved footage starts at segment/)
+  assert.match(CameraViewer.template, /slot name="recovery"/)
+}
+console.log('Routes: inventory, trimmed drives, filters, scoped navigation, retired media/auth/detail requests and deletion passed')

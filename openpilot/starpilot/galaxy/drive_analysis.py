@@ -33,8 +33,9 @@ ANALYSIS_VERSION = 9
 # their length. The previous fixed 120 s ceiling cancelled every attempt for
 # multi-hour routes, so they never appeared on the dashboard. Bump the revision
 # when the budget changes so routes that failed only on time are retried.
-# Retry previously failed sources once with per-segment rlog recovery.
-ANALYSIS_BUDGET_REVISION = 4
+# Requeue failed histories (including missing starts) once, without expiring
+# already measured drives or rebuilding the entire dashboard cache.
+ANALYSIS_BUDGET_REVISION = 5
 SECONDS_PER_SEGMENT = 12.0
 MIN_ROUTE_ANALYSIS_SECONDS = 60.0
 MAX_ROUTE_ANALYSIS_SECONDS = 48 * 3600.0
@@ -219,7 +220,7 @@ def _unavailable_tail(record: tuple, *, prefer_rlog: bool) -> bool:
   return len(selected) != 1 or not stat.S_ISREG(selected[0][1]) or not 0 < selected[0][2][2] <= MAX_COMPRESSED_BYTES
 
 
-def _selected(route: dict, *, require_logs: bool = True) -> tuple[str, list[str]]:
+def _selected(route: dict, *, require_logs: bool = True, allow_missing_start: bool = False) -> tuple[str, list[str]]:
   if not isinstance(route, dict):
     raise _Incomplete('Invalid route selection')
   route_id = route.get('routeId')
@@ -228,8 +229,11 @@ def _selected(route: dict, *, require_logs: bool = True) -> tuple[str, list[str]
      route.get('segmentCount') != len(segments):
     raise _Incomplete('Invalid route selection')
   names: list[str] = []
-  for index, segment in enumerate(segments):
-    if not isinstance(segment, dict) or segment.get('number') != index or \
+  start = segments[0].get('number') if allow_missing_start and isinstance(segments[0], dict) else 0
+  if type(start) is not int or not 0 <= start <= MAX_STATS_SEGMENTS_PER_ROUTE - len(segments):
+    raise _Incomplete('Invalid route selection')
+  for index, segment in enumerate(segments, start):
+    if not isinstance(segment, dict) or type(segment.get('number')) is not int or segment.get('number') != index or \
        not isinstance(segment.get('files'), dict) or \
        (require_logs and not (segment['files'].get('qlog') is True or segment['files'].get('rlog') is True)):
       raise _Incomplete('Route has missing segments or logs')
@@ -362,14 +366,16 @@ def analyze_route(root: Path, route: dict, *, permitted: Callable[[], bool], pre
       raise _Incomplete('Invalid recording root')
     if not allowed():
       raise _Incomplete('Analysis cancelled')
-    route_id, names = _selected(route, require_logs=not allow_partial)
+    route_id, names = _selected(route, require_logs=not allow_partial, allow_missing_start=allow_partial)
+    first_segment = route['segments'][0]['number']
     result['segmentCount'] = len(names)
     inventory = None
     omitted_tail = False
     if allow_partial:
       inventory = recording_inventory(root, route_id, allowed)
       ordered = sorted(inventory, key=lambda name: inventory[name][0])
-      if ([inventory[name][0] for name in ordered] != list(range(len(ordered))) or ordered[:len(names)] != names or
+      if ([inventory[name][0] for name in ordered] != list(range(first_segment, first_segment + len(ordered))) or
+          ordered[:len(names)] != names or
           any(not _unavailable_tail(inventory[name], prefer_rlog=prefer_rlog) for name in ordered[len(names):])):
         raise _Incomplete('Route segments changed or are incomplete')
       # Only discard an unavailable suffix. A hole followed by usable data is
@@ -392,6 +398,8 @@ def analyze_route(root: Path, route: dict, *, permitted: Callable[[], bool], pre
     end_of_route = False
     clocks_offset = gps_offset = None
     gps_conflict = False
+    clock_corrected = False
+    gps_first = gps_last = 0
     latest_wall_time = datetime.now(UTC).timestamp() + 86400
     model = None
     model_outputs = []
@@ -454,7 +462,12 @@ def analyze_route(root: Path, route: dict, *, permitted: Callable[[], bool], pre
           if 946684800 <= wall <= latest_wall_time:
             offset = wall - stamp / 1e9
             if clocks_offset is not None and abs(offset - clocks_offset) > 5:
-              raise _Incomplete('Conflicting logged wall clocks')
+              # A cold start can precede time sync. Permit a single step for
+              # dashboard dates only, corroborated below by sustained GPS fixes.
+              if not allow_partial or clock_corrected:
+                raise _Incomplete('Conflicting logged wall clocks')
+              clock_corrected = True
+              clocks_offset = offset
             clocks_offset = offset if clocks_offset is None else clocks_offset
         elif kind in ('gpsLocation', 'gpsLocationExternal'):
           gps = getattr(event, kind)
@@ -463,8 +476,10 @@ def analyze_route(root: Path, route: dict, *, permitted: Callable[[], bool], pre
             offset = wall - stamp / 1e9
             if gps_offset is None:
               gps_offset = offset
+              gps_first = stamp
             elif abs(offset - gps_offset) > 5:
               gps_conflict = True
+            gps_last = stamp
         elif kind == 'initData' and model is None:
           model = _recorded_model(event.initData)
         elif kind == 'logMessage':
@@ -551,9 +566,14 @@ def analyze_route(root: Path, route: dict, *, permitted: Callable[[], bool], pre
     if last <= first:
       raise _Incomplete('Route has no observed duration')
     duration = (last - first) / 1e9
+    if clock_corrected and (gps_offset is None or gps_conflict or gps_last - gps_first < 5_000_000_000 or
+                            clocks_offset is None or abs(clocks_offset - gps_offset) > 5):
+      raise _Incomplete('Conflicting logged wall clocks')
     if clocks_offset is None and not gps_conflict:
       clocks_offset = gps_offset
     start_time = first / 1e9 + clocks_offset if clocks_offset is not None else _route_wall_time(route_id)
+    if start_time is not None and clocks_offset is None:
+      start_time += first_segment * 60
     if start_time is not None:
       result['startTime'] = start_time
       result['endTime'] = start_time + duration
@@ -582,10 +602,14 @@ def analyze_route(root: Path, route: dict, *, permitted: Callable[[], bool], pre
       raise _Incomplete('Analysis cancelled')
     if allow_partial and recording_inventory(root, route_id, allowed) != inventory:
       raise _Incomplete('Route source changed')
-    result['longTune'] = learner.summary()
-    result['complete'] = end_of_route and not omitted_tail
+    # Dashboard recovery must not make newly accepted sources into tuning data.
+    if not first_segment and not clock_corrected:
+      result['longTune'] = learner.summary()
+    result['complete'] = end_of_route and not omitted_tail and not first_segment
     result['partial'] = not result['complete']
-    if result['partial']:
+    if first_segment:
+      result['reason'] = f'Recorded portion only. First available segment is {first_segment}.'
+    elif result['partial']:
       result['reason'] = 'Recorded portion only; final segment unreadable' if omitted_tail else 'End of route was not recorded'
     return result
   except (_Incomplete, LocalLogUnavailable, LogDecodeError, OSError, ValueError) as error:

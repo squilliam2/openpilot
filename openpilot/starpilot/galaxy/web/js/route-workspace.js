@@ -14,6 +14,19 @@ import { requestJson } from "./startup.js"
 import { LOCAL, VIDEOS, hasVideo, availableFiles, validRouteDetail, routeDate, cameraLabel, recordingUrl, driveVideoUrl,
   logUrl, logArchiveUrl, connectRouteUrl, formatBytes, detailMetric, segmentSummaryUrl, validSegmentSummary } from "./recording-data.js"
 
+// Use the segment IDs on disk. A drive may begin with logs alone, or have
+// lost the first few minutes before the clock synchronized.
+export function firstFootage(segments, preferred) {
+  const first = segments.find(item => item.files.fcamera || item.files.qcamera)
+    || segments.find(item => item.files[preferred]) || segments.find(item => hasVideo(item.files))
+  if (!first) return null
+  // On trimmed drives start with browser-friendly H.264 when present.
+  const camera = first.number > 0 && first.files.qcamera ? "qcamera" :
+    first.files[preferred] ? preferred : first.files.fcamera ? "fcamera" :
+      first.files.qcamera ? "qcamera" : VIDEOS.find(source => first.files[source])
+  return { number: first.number, camera }
+}
+
 export const RouteWorkspace = {
   components: { GxState, GxNotice, GxIconButton, GxDialog, GalaxySelect, RecordingActions, CameraViewer, ReplayViewer, DrivingHelp },
   props: { routeId: { type: String, required: true }, summary: { type: Object, default: null },
@@ -28,6 +41,17 @@ export const RouteWorkspace = {
   computed: {
     segment() { return this.route?.segments.find(segment => segment.number === this.segmentNumber) || this.route?.segments[0] || null },
     segmentIndex() { return this.route?.segments.indexOf(this.segment) ?? -1 },
+    firstFootageNumber() { return firstFootage(this.route?.segments || [], this.camera)?.number ?? 0 },
+    alternateRoad() {
+      if (this.camera !== "fcamera" && this.camera !== "qcamera") return null
+      const other = this.camera === "fcamera" ? "qcamera" : "fcamera"
+      return this.segment?.files[other] ? other : null
+    },
+    nextSaved() {
+      const road = this.camera === "fcamera" || this.camera === "qcamera"
+      return this.route?.segments.slice(this.segmentIndex + 1).find(item =>
+        item.files[this.camera] || (road && (item.files.fcamera || item.files.qcamera)))
+    },
     cameras() { return VIDEOS.filter(camera => this.route?.segments.some(segment => segment.files[camera])) },
     date() { return routeDate({ ...this.summary, ...this.route, startTime: this.route?.startTime || this.summary?.startTime }) },
     title() { return this.route?.displayName && this.route.displayName !== this.routeId ? this.route.displayName : this.date.label },
@@ -103,7 +127,8 @@ export const RouteWorkspace = {
         if (!validRouteDetail(result, this.routeId)) throw new Error("This route inventory could not be read. Refresh to try again.")
         this.route = { ...this.summary, ...result.route, startTime: this.summary?.startTime || result.route.startTime }
         if (!this.route.segments.some(segment => segment.number === this.segmentNumber)) {
-          const first = this.viewMode === "replay" ? this.route.segments.find(replayableSegment) : this.route.segments[0]
+          const first = this.viewMode === "replay" ? this.route.segments.find(replayableSegment) : firstFootage(this.route.segments, this.camera)
+          if (first?.camera) this.camera = first.camera
           this.segmentNumber = (first || this.route.segments[0])?.number ?? null
         }
         if (!this.cameras.includes(this.camera)) this.camera = this.cameras[0] || "fcamera"
@@ -162,8 +187,10 @@ export const RouteWorkspace = {
       finally { this.changingMode = false }
     },
     nextFootage() {
-      const next = this.route.segments.slice(this.segmentIndex + 1).find(segment => segment.files[this.camera])
-      if (next) this.chooseSegment(next.number)
+      const next = this.nextSaved
+      if (!next || this.changingMode) return
+      if (!next.files[this.camera]) this.camera = next.files.qcamera ? "qcamera" : "fcamera"
+      this.chooseSegment(next.number)
     },
     async startExport(segment = null) {
       await this.exports.start(this.routeId, segment, () => this.stopReplay())
@@ -279,6 +306,9 @@ export const RouteWorkspace = {
         <DrivingHelp :route-id="routeId" :segment="segment?.number ?? null" :connect="connect || ''" />
       </details>
       <GxNotice v-if="!route.inventoryComplete" tone="warn">{{ route.reason || 'Some route files could not be inspected.' }} Route downloads require a complete inventory.</GxNotice>
+      <GxNotice v-if="viewMode === 'footage' && firstFootageNumber > 0" tone="info">
+        Saved footage starts at segment {{ firstFootageNumber }}. Earlier video is missing. Play the saved segments here if Connect cannot start the drive.
+      </GxNotice>
       <div class="gx-route-workspace__body">
       <section class="gx-card gx-route-workspace__viewer" aria-label="Route viewer">
         <div class="gx-route-workspace__toolbar">
@@ -301,7 +331,12 @@ export const RouteWorkspace = {
               <a v-if="videoAccess === 'unreachable'" class="gx-btn gx-btn--tonal" href="#/cameras/live">Set up relay</a>
             </template>
           </GxState>
-          <CameraViewer v-else-if="viewMode === 'footage'" ref="footage" :remote="remote" :lan="videoLan" :segment="segment" :camera="camera" :unauthorized="unauthorized" @ended="nextFootage" />
+          <CameraViewer v-else-if="viewMode === 'footage'" ref="footage" :remote="remote" :lan="videoLan" :segment="segment" :camera="camera" :unauthorized="unauthorized" @ended="nextFootage">
+            <template #recovery>
+              <button v-if="alternateRoad" type="button" class="gx-btn gx-btn--tonal" @click="camera=alternateRoad">Try {{ cameraLabel(alternateRoad) }} video</button>
+              <button v-if="nextSaved" type="button" class="gx-btn gx-btn--tonal" @click="nextFootage">Play next saved segment ({{ nextSaved.number }})</button>
+            </template>
+          </CameraViewer>
           <ReplayViewer v-else-if="replayMounted && !exports.running" ref="replay" :remote="remote" :lan="videoLan" :client-id="exports.clientId" :route-id="routeId" :start-segment="segment.number" :unauthorized="unauthorized" @segment="chooseSegment" @busy="replayBusy=$event" />
           <GxState v-else class="gx-route-workspace__empty">{{ exports.running ? 'Replay is rendering an export. You can watch camera footage while it finishes.' : !replayable ? 'This segment needs saved driving logs and road video for replay. Choose another segment.' : 'Replay is stopped.' }}<button v-if="!exports.running && replayable" class="gx-btn gx-btn--tonal" @click="replayMounted=true">Play replay</button></GxState>
           <template v-if="remote">
