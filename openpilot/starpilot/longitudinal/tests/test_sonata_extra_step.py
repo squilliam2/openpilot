@@ -3,7 +3,8 @@ import pytest
 
 import numpy as np
 
-from openpilot.starpilot.longitudinal.encouragement import Encouragement, MAX_BOOST, SONATA_HYBRID_TUNE
+import openpilot.starpilot.longitudinal.encouragement as encouragement_module
+from openpilot.starpilot.longitudinal.encouragement import Encouragement, HELP_RELEASE_RATE, MAX_BOOST, SONATA_HYBRID_TUNE
 from openpilot.starpilot.longitudinal.tests.test_encouragement import frame, sonata
 
 # The values below were set with the full 0.6 m/s^2 boost. Help on a steady road scales with the car's ceiling
@@ -47,10 +48,21 @@ def test_display_rounding_and_constant_target_do_not_pulse_boost():
   assert run_step(change=0., alternating=True)[99:] == pytest.approx([.20 * SCALE] * 33)
 
 
-def test_tapered_coast_leaves_braking_untouched_and_still_limits_next_step():
+@pytest.mark.parametrize('release', [0., HELP_RELEASE_RATE])
+def test_tapered_coast_leaves_braking_untouched_and_still_limits_next_step(monkeypatch, release):
+  monkeypatch.setattr(encouragement_module, 'HELP_RELEASE_RATE', release)
   values = run_step(model=-.03, coast=True)
-  assert values[99] == pytest.approx(-.03 + .02 * SCALE, abs=1e-5)
-  assert 0. <= values[100] <= .020001
+  if not release:
+    assert values[99] == pytest.approx(-.03 + .02 * SCALE, abs=1e-5)
+    assert 0. <= values[100] <= .020001
+  else:
+    # Dec 20: the help the taper takes away when the car jumps near the target is let go at HELP_RELEASE_RATE, never
+    # below the tapered request and never above what was already sent; the next step is limited from there.
+    tapered = -.03 + .02 * SCALE
+    for previous, value in zip(values[97:99], values[98:100], strict=True):
+      assert max(tapered - 1e-9, previous - release * .05 - 1e-9) <= value <= previous + 1e-9
+    assert values[99] < values[97]
+    assert values[99] <= values[100] <= values[99] + .020001
   assert values[101] <= values[100] + .020001
 
 
@@ -201,8 +213,10 @@ def test_a_speed_limit_cap_ramps_the_same(capped_before):
   assert all(b - a <= STEP + 1e-8 for a, b in zip(values[99:-1], values[100:], strict=True))
 
 
-def test_radar_noise_on_a_distant_lead_does_not_hold_back_the_help():
+@pytest.mark.parametrize('release', [0., HELP_RELEASE_RATE])
+def test_radar_noise_on_a_distant_lead_does_not_hold_back_the_help(monkeypatch, release):
   # A distant lead (71 m, 0.5 m/s slower) whose measured distance jitters by a metre
+  monkeypatch.setattr(encouragement_module, 'HELP_RELEASE_RATE', release)
   def lead_at(jitter):
     noise = iter(np.random.default_rng(0).normal(0., 1., 54).tolist())
 
@@ -214,7 +228,12 @@ def test_radar_noise_on_a_distant_lead_does_not_hold_back_the_help():
   # The request itself follows the noisy distance both ways; on average it must not be held below the still lead's
   # (without the deadband 0.008 m/s^2 less, every frame the lead seemed nearer freezing the help)
   still, shaken = lead_at(0.), lead_at(1.)
-  assert np.mean(shaken[101:]) == pytest.approx(np.mean(still[101:]), abs=.002)
+  if not release:
+    assert np.mean(shaken[101:]) == pytest.approx(np.mean(still[101:]), abs=.002)
+  else:
+    # Dec 20: the noise's dips are let go at HELP_RELEASE_RATE (smoothed), so the help is never held below the still
+    # lead's and sits at most a hundredth of a m/s^2 above it on average
+    assert np.mean(still[101:]) - .002 <= np.mean(shaken[101:]) <= np.mean(still[101:]) + .01
 
 
 @pytest.mark.parametrize('field', ['mpc_accel', 'cruise_accel'])

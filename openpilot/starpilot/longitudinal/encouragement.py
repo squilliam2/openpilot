@@ -6,7 +6,6 @@ from typing import NamedTuple
 from opendbc.car.gm.values import NO_ACC_BOLT_CAR, is_bolt_pedal_profile
 from opendbc.car.hyundai.values import CAR as HYUNDAI_CAR
 from openpilot.starpilot.curve_speed.preferences import GENTLE_KEY
-from openpilot.starpilot.longitudinal.sonata_pass import PassRecovery
 from openpilot.starpilot.saved_source import read_saved
 
 KEY = "ConvergeToSetSpeed"
@@ -98,7 +97,34 @@ SONATA_HYBRID_TUNE = ConvergeTune(steady_gap=.4, settle=1.0, steady_taper=.9, ra
 # ahead, then -2.1 m/s^2). Help above the cap drops to it, help below it does not grow on a steady road, and off
 # steady roads it builds to the cap at most, at the stock rate. Capped, not reset, so it carries on once the car is
 # passed instead of starting over.
-NEIGHBOR_MAX_BOOST = 0.10
+# Dec 20 (routes 00000039-0000003b, owner: "it wont accelerate like it did" ... "i want it to drive similar to how it
+# drove the other day, but with smoother inputs like i had requested"): 0.20 instead of 0.10, and adjacent_gate no
+# longer holds for a car we draw level with in under two seconds. The Dec 18 ceilings above stay: higher ones (0.5 + 0.3)
+# gained only 0.3-0.4 points on route 38 but peaked at 0.80 instead of 0.66 on the clear road, doubled
+# speed-up-then-brake (0.75 to 1.5 an hour) and ran 0.70 m/s^2 of help into a cut-in. Replayed in a closed loop (0.1 s
+# dead time and a 0.3 s lag; routes 38, 32 and 3a), the car was 2+ mph under the set speed on 13.1 % of route 38's
+# clear road (14.2 % before; 9.5 % on the route-38 code) and took 15.9 s instead of 17.9 s to climb from 40.5 to 50 mph
+# at route 3a 27:34 (5.8 s on the route-38 code); the 42 replayed route-38 cut-ins braked exactly as before (worst
+# -1.58 m/s^2, shortest time to collision 4.0 s; -2.14 on the route-38 code).
+# Those logged cut-ins hardly test the cap: for all but one the help was 0 when the hold began. A synthetic closed loop
+# does. With help already built, a next-lane car 2 m/s slower moving over 26 m ahead at 30 m/s: -1.7 m/s^2 and 5.5 s
+# (0.10: -1.5 and 6.4 s; 0.30: -1.8 and 5.2 s). A car 1 m/s slower moving over 12 m ahead at about 25 m/s: closest gap
+# 5.6 m (0.10: 7.0 m; 0.30: 4.4 m). 0.30 with a 15 m floor (adjacent_gate) climbed from 40.5 to 50 mph in 12.2 s and
+# had 11.4 % on route 38, but its closest gap in that 12 m case was 4.1 m and in a pacing case 0.2 m.
+NEIGHBOR_MAX_BOOST = 0.20
+# Sonata Hybrid (Encouragement._release): help that goes for a reason that is not urgent (the neighbor cap above, the
+# end of a steady road, the fast-recovery extra, a far lead pulling away or closing in slowly) falls at most this fast
+# (m/s^3) instead of in one frame. In the same replays those one-frame drops were 13 of the 14 throttle cuts of more
+# than 0.25 m/s^2 within 0.25 s (up to 0.47 m/s^2); now 1 is left (0.36 m/s^2, when a curve ahead blocks all help).
+# 0.75 m/s^3 left 3 (a release on top of a drop in the model's own request); keeping the end of a steady road (a bend
+# or slowdown the model sees ahead, a far lead appearing) a one-frame drop left 9-10. Every urgent reason (a near, braking or
+# fast-closing lead, the model asking to slow down, gas or brake, a stop, stale inputs, a sharp turn...) still drops the
+# help at once, as on every other car, so a car that moves over in front ends the help in its first frame.
+HELP_RELEASE_RATE = .5
+RELEASE_LEAD_SECONDS = 2.0    # s: a far lead is at least this far ahead...
+RELEASE_LEAD_MIN_ACCEL = -.5  # m/s^2: ...not braking harder than this...
+RELEASE_LEAD_TTC = 10.        # s: ...and pulling away, or this long or more from reaching it (route 38: leads 71-100 m
+                              # ahead closing at about 1 m/s ended the help in one frame 3 times)
 
 
 def neighbor_tune(tune):
@@ -138,6 +164,14 @@ def distant_lead(lead, target_speed, follow_seconds):
   # Project from set speed, even while ego is still below it.
   room_needed = 11. + target_speed * follow_seconds + closing_speed * DISTANT_LEAD_LOOKAHEAD
   return lead_speed >= 4.5 and lead.aLeadK > -.25 and lead.dRel > max(DISTANT_LEAD_MIN_GAP, room_needed)
+
+
+def receding_lead(lead, speed):
+  """A far lead, RELEASE_LEAD_SECONDS or more ahead, not braking and pulling away or closing in only slowly (RELEASE_LEAD_TTC
+  or more to reach it): when it is what ends the help, the help may be let go gradually (Encouragement._release)."""
+  return (all(math.isfinite(x) for x in (lead.dRel, lead.vRel, lead.aLeadK)) and
+          (lead.vRel >= 0. or lead.dRel >= RELEASE_LEAD_TTC * -lead.vRel) and
+          lead.aLeadK > RELEASE_LEAD_MIN_ACCEL and lead.dRel >= RELEASE_LEAD_SECONDS * max(speed, 0.))
 
 
 def lead_recovery_speed(lead, speed, target_speed, follow_seconds, *, allow_near_opening=False):
@@ -185,14 +219,18 @@ class Encouragement:
     self._steady_extra: tuple[int, float, float, float, float, bool] | None = None
     # how fast the help may grow this frame (m/s^3), Boost Strength included: the boost's own build rate
     self.build_rate = 0.
-    self.pass_recovery = PassRecovery()
+    # Sonata Hybrid: whether help may be let go gradually this frame (_release), and the last request sent with help in it
+    self.gentle = False
+    self._released: tuple[int, float, float] | None = None
 
   def update(self, sm, cp, *, converge=False, **inputs):
     tune = converge_tune(cp, converge)
-    accel, steady_road, effective_target = self._update(sm, cp, tune, converge=converge, **inputs)
+    release = tune is SONATA_HYBRID_TUNE and HELP_RELEASE_RATE > 0.
+    accel, steady_road, effective_target = self._update(sm, cp, tune, converge=converge, release=release, **inputs)
     if tune is DEFAULT_TUNE:
       self.stock = None
       self._steady_extra = None
+      self._released = None
       return accel
     # A car with its own tune: the tune is for steady roads only. Everywhere else the answer is the stock
     # calculation, kept running on the same inputs, so help that built up sooner on a straight is not carried
@@ -200,18 +238,40 @@ class Encouragement:
     if self.stock is None:
       self.stock = Encouragement()
     stock_accel, _, _ = self.stock._update(sm, cp, stock_tune(tune), converge=converge, **inputs)
+    ceiling = min(inputs['mpc_accel'], inputs['cruise_accel'])
     if not steady_road or not (inputs.get('uncapped', False) or inputs.get('slc_limited', False)):
-      sent = accel if steady_road else stock_accel
+      sent = self._release(accel if steady_road else stock_accel, inputs['model_accel'], inputs['now_ns'], ceiling, release)
       # What was sent, against what the steady road would have asked: a steady frame after a curve, a turn or a
       # capped frame then climbs from what the car was given instead of taking the whole stored help at once.
       # A ceiling that clipped what was sent counts as binding too, so it may clear on the first steady frame.
       self._steady_extra = ((inputs['now_ns'], inputs['target_speed'], effective_target, accel, sent,
-                             sent >= min(inputs['mpc_accel'], inputs['cruise_accel']))
+                             sent >= ceiling)
                             if math.isfinite(accel) and math.isfinite(sent) else None)
       return sent
-    return self._limit_steady_extra(accel, inputs['model_accel'], inputs['target_speed'], effective_target,
-                                    inputs['now_ns'], self.build_rate * inputs['dt'],
-                                    min(inputs['mpc_accel'], inputs['cruise_accel']))
+    limited = self._limit_steady_extra(accel, inputs['model_accel'], inputs['target_speed'], effective_target,
+                                       inputs['now_ns'], self.build_rate * inputs['dt'], ceiling)
+    sent = self._release(limited, inputs['model_accel'], inputs['now_ns'], ceiling, release)
+    if sent != limited and self._steady_extra is not None:
+      # the next steady frame climbs from what was actually sent
+      self._steady_extra = self._steady_extra[:4] + (sent, self._steady_extra[5])
+    return sent
+
+  def _release(self, request: float, model: float, now_ns: int, ceiling: float, release: bool) -> float:
+    """Sonata Hybrid: help that goes for a reason that is not urgent (`gentle`: the neighbor hold, the end of a steady
+    road, the fast-recovery extra, a far lead pulling away or closing in slowly) is let go at HELP_RELEASE_RATE instead
+    of in one frame. For every urgent reason (and on every other car) it goes at once, as before. Only the help is held:
+    a drop in the model's own request passes straight through, and nothing here raises the request above the last one
+    sent or above the MPC and cruise ceilings."""
+    previous, self._released = self._released, None
+    if not release or not (math.isfinite(request) and math.isfinite(model) and math.isfinite(ceiling)):
+      return request
+    if self.gentle and previous is not None and 0 < now_ns - previous[0] <= MAX_SOURCE_AGE_NS:
+      last_sent, last_model = previous[1], previous[2]
+      held = model + max(0., last_sent - last_model - HELP_RELEASE_RATE * (now_ns - previous[0]) * 1e-9)
+      request = max(request, min(held, last_sent, ceiling))
+    if self.gentle and request > model:
+      self._released = (now_ns, request, model)
+    return request
 
   def _limit_steady_extra(self, request: float, model: float, target: float, effective_target: float,
                           now_ns: int, step: float, ceiling: float) -> float:
@@ -246,11 +306,10 @@ class Encouragement:
 
   def _update(self, sm, cp, tune, *, now_ns, drive_id, dt, target_speed, model_accel, mpc_accel, cruise_accel,
               lateral_accel, blocked, scale=1.0, converge=False, follow_seconds=None, uncapped=False, slc_limited=False,
-              neighbor=False):
-    sonata = tune is SONATA_HYBRID_TUNE
+              neighbor=False, release=False):
     if neighbor:
       tune = neighbor_tune(tune)
-    eligible = False
+    eligible = gentle = False
     model_ns = 0
     steady_road = False
     recovery_road = False
@@ -278,19 +337,23 @@ class Encouragement:
       unimpeded = not leads or (allow_lead_recovery and recovery_speed > car.vEgo + .2)
       if unimpeded:
         target_speed = recovery_speed
-      eligible = (not blocked and fresh and cp.openpilotLongitudinalControl and
-                  not cp.passive and not cp.dashcamOnly and not cp.notCar and
-                  sm['selfdriveState'].experimentalMode and sm['selfdriveState'].enabled and
-                  sm['carControl'].longActive and car.canValid and not car.canTimeout and
-                  not car.gasPressed and not car.brakePressed and not car.standstill and
-                  not sm['controlsState'].forceDecel and not model.action.shouldStop and
-                  (unimpeded or (converge and all((allow_lead_recovery and distant_lead(lead, target_speed, follow_seconds)) or
-                                                  opening_lead(lead, target_speed, follow_seconds) for lead in leads))) and
-                  not any(radar.radarErrors.to_dict().values()) and
-                  all(math.isfinite(x) for x in (dt, target_speed, model_accel, mpc_accel, cruise_accel, lateral_accel, car.vEgo, car.aEgo)) and
-                  0 < dt <= .1 and car.vEgo >= 4.5 and target_speed - car.vEgo > .2 and
-                  abs(lateral_accel) < (CONVERGENCE_MAX_LATERAL_ACCEL if converge else .5) and
-                  min(mpc_accel, cruise_accel) > max(0., model_accel))
+      ready = (not blocked and fresh and cp.openpilotLongitudinalControl and
+               not cp.passive and not cp.dashcamOnly and not cp.notCar and
+               sm['selfdriveState'].experimentalMode and sm['selfdriveState'].enabled and
+               sm['carControl'].longActive and car.canValid and not car.canTimeout and
+               not car.gasPressed and not car.brakePressed and not car.standstill and
+               not sm['controlsState'].forceDecel and not model.action.shouldStop and
+               not any(radar.radarErrors.to_dict().values()) and
+               all(math.isfinite(x) for x in (dt, target_speed, model_accel, mpc_accel, cruise_accel, lateral_accel, car.vEgo, car.aEgo)) and
+               0 < dt <= .1 and car.vEgo >= 4.5 and target_speed - car.vEgo > .2 and
+               abs(lateral_accel) < (CONVERGENCE_MAX_LATERAL_ACCEL if converge else .5))
+      clear_ahead = ready and (unimpeded or (converge and all((allow_lead_recovery and distant_lead(lead, target_speed, follow_seconds)) or
+                                                              opening_lead(lead, target_speed, follow_seconds) for lead in leads)))
+      eligible = clear_ahead and min(mpc_accel, cruise_accel) > max(0., model_accel)
+      # Not urgent: nothing but the help's own limits, a plan ceiling (it still clips the request) or a far lead that is
+      # pulling away or closing in slowly (receding_lead) has changed, and the model is not asking to slow down.
+      gentle = release and ready and model_accel >= MIN_STEADY_MODEL_ACCEL and (clear_ahead or all(receding_lead(lead, car.vEgo)
+                                                                                                   for lead in leads))
       speed_gap = target_speed - car.vEgo
       deeper_coast = (recovery_allowed and not leads and MIN_CLEAR_ROAD_COAST_ACCEL < model_accel < MIN_STEADY_MODEL_ACCEL and
                       (speed_gap >= LARGE_STEADY_SPEED_GAP or
@@ -317,27 +380,21 @@ class Encouragement:
         brief_clear_road_coast = (recovery_allowed and not leads and abs(lateral_accel) < .5 and model_accel >= MIN_STEADY_MODEL_ACCEL)
         eligible = converge and (model_accel >= MIN_BRIEF_COAST_ACCEL or steady_road or brief_clear_road_coast)
     except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
-      eligible = False
+      eligible = gentle = False  # inputs that cannot be read end the help at once, as stale inputs do
     if type(model_ns) is not int or model_ns <= 0:
       model_ns = 0
       eligible = False
     if drive_id != self.drive_id or model_ns <= self.last_model_ns or converge != self.converging:
-      eligible = False
+      eligible = gentle = False
+    self.gentle = gentle
     self.converging = converge
     self.drive_id = drive_id
     self.last_model_ns = model_ns
     if not eligible:
-      self.pass_recovery.reset()
       self.clear_seconds = self.boost = 0.
       self.hesitation_accel = None
       self.coast_seconds = 0.
       return model_accel, steady_road, target_speed
-    recovery_rate, pass_limit = 0., 1.
-    if (sonata and steady_road and uncapped and not leads and 0. < model_accel < .15 and
-        speed_gap > FAST_RECOVERY_MIN_GAP and 0. < scale <= 1.):
-      recovery_rate, pass_limit = self.pass_recovery.update(sm, drive_id, now_ns, neighbor)
-    else:
-      self.pass_recovery.reset()
     if model_accel < 0. and not steady_road:
       # Keep the clear-road timer briefly, while yielding the full model deceleration.
       self.boost = 0.
@@ -356,8 +413,6 @@ class Encouragement:
                                   (FAST_RECOVERY_FULL_GAP - FAST_RECOVERY_MIN_GAP))) if recovery_road else 0.)
     extra_accel = tune.recovery_extra * recovery_scale
     boost_limit = tune.max_boost + extra_accel
-    if pass_limit < 1.:
-      boost_limit = min(boost_limit, NEIGHBOR_MAX_BOOST + pass_limit * (boost_limit - NEIGHBOR_MAX_BOOST))
     hesitation_limit = RECOVERY_ACCEL + extra_accel if recovery_road else HESITATION_ACCEL
     if self.boost == 0. and (speed_gap < hesitation_gap or
                             car.aEgo >= RECOVERY_ACCEL + extra_accel or self.hesitation_accel > hesitation_limit):
@@ -367,26 +422,15 @@ class Encouragement:
     large_gap = (steady_road or recovery_road) and speed_gap >= LARGE_STEADY_SPEED_GAP
     settle = LARGE_STEADY_SETTLE_SECONDS if large_gap else (tune.settle if steady_road else SETTLE_SECONDS)
     build_rate = (tune.rate if steady_road else BOOST_RATE) + tune.recovery_rate * recovery_scale
-    # Wait for clearance before building back to the same ceiling. Keep this
-    # temporary adjustment separate so a new hold or fault cannot inherit it.
-    if recovery_rate == 0.:
-      self.pass_recovery.extra = 0.
-    ramp = recovery_rate * recovery_scale
-    if recovery_rate and self.pass_recovery.clear_time < .15:
-      ramp = -build_rate
-    self.build_rate = scale * (build_rate + ramp)
+    self.build_rate = scale * build_rate
     if (self.clear_seconds > settle and car.aEgo < RECOVERY_ACCEL + extra_accel and
         (not steady_road or speed_gap >= tune.steady_gap)):
       self.boost += build_rate * dt
-      if recovery_rate:
-        self.pass_recovery.extra += ramp * dt
-        self.pass_recovery.clear_time += dt
     self.boost = min(self.boost, boost_limit)
     taper_range = tune.steady_taper if steady_road else 1.8
     gap_scale = min(1., max(0., (speed_gap - .2) / taper_range))
     turn_scale = min(1., (CONVERGENCE_MAX_LATERAL_ACCEL - abs(lateral_accel)) / .25) if converge else 1.
-    available = min(boost_limit, self.boost + self.pass_recovery.extra)
-    bonus = max(0.0, available * gap_scale * turn_scale - max(0., model_accel))
+    bonus = max(0.0, self.boost * gap_scale * turn_scale - max(0., model_accel))
     return min(model_accel + scale * bonus, mpc_accel, cruise_accel), steady_road, target_speed
 
 

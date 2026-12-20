@@ -1,3 +1,5 @@
+from functools import lru_cache
+from capnp.lib.capnp import _DynamicStructBuilder, _DynamicStructReader
 from opendbc.car import structs
 from opendbc.car.hyundai.values import CAR, HyundaiFlags, HyundaiSafetyFlags, is_blended
 from opendbc.car.hyundai.classic_scc_aol import CLASSIC_SCC_IDS, stock_word
@@ -37,7 +39,7 @@ def aol_word(cp):
   return ordinary_word(cp) | AOL_MARKER | (int(HyundaiSafetyFlags.HAS_LDA_BUTTON) if int(cp.flags) & int(HyundaiFlags.HAS_LDA_BUTTON) else 0)
 
 
-def qualified(cp, *, marked_only=False):
+def _qualified_uncached(cp, *, marked_only=False):
   if not cp.openpilotLongitudinalControl or cp.pcmCruise:
     return False
   from opendbc.car.hyundai.legacy_long_aol import CARS, qualified as legacy_qualified
@@ -74,7 +76,43 @@ def native_accepts(cp, model, param):
   )
 
 
-def independent_buttons_qualified(cp, *, marked_only=True):
+def _independent_buttons_qualified_uncached(cp, *, marked_only=True):
   return bool(cp.carFingerprint in CLASSIC_LONG_IDS | REFRESH_LONG_IDS and qualified(cp, marked_only=marked_only) and
               cp.alternativeExperience in ((AOL_EXPERIENCE,) if marked_only else (0, AOL_EXPERIENCE)) and
               aol_word(cp) in REFRESH_LONG_AOL_WORDS | {0xC04, 0xC05, 0xC06, 0xC44, 0xC45, 0xC46})
+
+
+# Card evaluates these CP-only predicates every 10 ms. Reuse a result only for
+# the exact same complete CarParams bytes; every mutable field invalidates it.
+@lru_cache(maxsize=16)
+def _for_bytes(key, independent, marked_only):
+  with structs.CarParams.from_bytes(key) as cp:
+    if independent:
+      return _independent_buttons_qualified_uncached(cp, marked_only=marked_only)
+    return _qualified_uncached(cp, marked_only=marked_only)
+
+
+def _snapshot(cp):
+  if type(cp) in (_DynamicStructBuilder, _DynamicStructReader) and cp.schema == structs.CarParams.schema:
+    try:
+      # Never serialize the caller's builder: to_bytes changes its write state.
+      key = (cp.copy() if type(cp) is _DynamicStructBuilder else cp.as_builder()).to_bytes()
+      if len(key) <= 65536:
+        return key
+    except Exception:
+      pass
+  return None
+
+
+def qualified(cp, *, marked_only=False):
+  key = _snapshot(cp)
+  if key is not None:
+    return _for_bytes(key, False, bool(marked_only))
+  return _qualified_uncached(cp, marked_only=marked_only)
+
+
+def independent_buttons_qualified(cp, *, marked_only=True):
+  key = _snapshot(cp)
+  if key is not None:
+    return _for_bytes(key, True, bool(marked_only))
+  return _independent_buttons_qualified_uncached(cp, marked_only=marked_only)

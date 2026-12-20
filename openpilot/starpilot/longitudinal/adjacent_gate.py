@@ -14,7 +14,8 @@ closer than 0.1 % of the time from 0.64 to 0.73 s. The radar cannot tell which n
 drift toward our lane look the same before a cut-in as at any other time), so every slower neighbor within reach
 caps the help. Capping it at 0.10 instead of resetting it left the car 2+ mph under the set speed on 15.9 % of route
 38's clear-road time instead of 17.1 % with the same cut-ins (10.3 % before the caps; all counted on the same frames).
-The cap is before the owner's Boost Strength, so above 100 % the capped help is more than 0.10.
+The cap is before the owner's Boost Strength, so above 100 % the capped help is more than the cap. Since Dec 20 the cap
+is 0.20 and a neighbor we draw level with in under two seconds no longer holds (MIN_LEVEL_SECONDS below).
 
 Only the extra Converge help is capped; the model's and the MPC's own acceleration are untouched, and nothing here can
 brake. Missing or stale radar tracks leave Converge as it was (no cap).
@@ -32,6 +33,17 @@ MIN_REACH = 30.0           # m ahead...
 REACH_SECONDS = 2.0        # ...or two seconds of travel, whichever is farther
 MIN_OFFSET = 1.6           # m from our planned path: not in our lane...
 MAX_OFFSET = 4.8           # ...and not two lanes over
+# Dec 20 (route 0000003a, owner: "it wont accelerate like it did"): at 27:34-27:47, 9-16 mph under the set speed on a
+# clear road, the help sat at 0-0.1 m/s^2 for 13 s while the car drew level with a right-lane car (27 -> 0.1 m ahead,
+# 1-2.5 m/s slower). Of the 249 route-38 neighbors that held the help, 10 became the lead. A neighbor we draw level
+# with in under two seconds no longer holds: if it moved over now there would be little time for help to add speed.
+# A distance floor (no hold under 15 m) was tried and not kept. With it, the 40.5 -> 50 mph climb at route 3a 27:34
+# took 13.9 s instead of 15.9 s in the closed-loop replay (17.9 s before Dec 20). But in a synthetic closed loop where
+# a next-lane car 0.5 m/s slower paces us 14 m ahead and then moves over 6 m ahead, the help built back to its full
+# ceiling under the floor and the closest gap was 0.2 m (0.5 m when the floor applied only while closing in slower
+# than 3 m/s), against 2.9 m before Dec 20 and 2.1 m without the floor. On route 38 at about 2:07:24 (driver in
+# control) a right-lane car 2-3 m/s slower moved over 15.3 m ahead, so close neighbors do move over.
+MIN_LEVEL_SECONDS = 2.0    # s: a neighbor we draw level with sooner than this is being passed
 
 
 def _path_y(xs, ys, distance: float) -> float:
@@ -61,6 +73,8 @@ def slower_neighbor(points, path_x, path_y, v_ego: float, lead_track_ids=frozens
       if int(point.trackId) in lead_track_ids or not 0.0 < distance <= reach:
         continue
       if closing > -MIN_SLOWER or v_ego + closing < MIN_TRACK_SPEED:
+        continue
+      if distance < MIN_LEVEL_SECONDS * -closing:
         continue
       if MIN_OFFSET < abs(-lateral - _path_y(xs, ys, distance)) < MAX_OFFSET:
         return True

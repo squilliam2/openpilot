@@ -10,7 +10,7 @@ DRIVE_MODE_SPORT = 5
 
 
 def capable(cp):
-  return cp.brand == 'hyundai' and bool(int(cp.flags) & HyundaiFlags.CANFD) and not cp.notCar
+  return cp.brand == 'hyundai' and bool(int(cp.flags) & HyundaiFlags.CANFD.value) and not cp.notCar
 
 
 def compose(cp, parsed, state, message, *, car_state_stamp):

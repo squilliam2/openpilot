@@ -1,4 +1,5 @@
 import json
+from types import SimpleNamespace
 from pathlib import Path
 from typing import TypedDict
 from unittest.mock import patch, Mock
@@ -15,10 +16,11 @@ from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPl
 from openpilot.starpilot.longitudinal.cruise_ceiling import CruiseCeiling, CurveCeiling
 from openpilot.starpilot.longitudinal.encouragement import (BOOST_RATE, DEFAULT_TUNE, Encouragement, MAX_BOOST,
                                                            FAST_RECOVERY_EXTRA_ACCEL, FAST_RECOVERY_EXTRA_RATE,
-                                                           MIN_STEADY_HESITATION_GAP, SOURCES,
+                                                           HELP_RELEASE_RATE, MIN_STEADY_HESITATION_GAP, SOURCES,
                                                            SONATA_HYBRID_TUNE, STEADY_TAPER_RANGE,
                                                            NudgePreferences, SETTLE_SECONDS, converge_tune, lead_recovery_speed,
-                                                           NEIGHBOR_MAX_BOOST, neighbor_tune, stock_tune)
+                                                           NEIGHBOR_MAX_BOOST, neighbor_tune, receding_lead, stock_tune)
+import openpilot.starpilot.longitudinal.encouragement as encouragement_module
 from openpilot.starpilot.longitudinal.tests.test_conditional_handoff import Frame, NOW
 from openpilot.starpilot.longitudinal.tests.test_cruise_ceiling import ACTIVE
 
@@ -1005,12 +1007,18 @@ def test_sonata_in_tight_curves_turns_and_slowdowns_matches_every_other_car_exac
     assert all(row[2] == 0. for row in runs[0])
 
 
+@pytest.mark.parametrize('release', [0., HELP_RELEASE_RATE])
 @pytest.mark.parametrize('road', ['tight', 'slowing'])
 @pytest.mark.parametrize('gap', [.5, .6, .9, 1.5])
-def test_help_built_on_a_straight_is_not_carried_into_a_curve_or_slowdown(gap, road):
+def test_help_built_on_a_straight_is_not_carried_into_a_curve_or_slowdown(monkeypatch, gap, road, release):
   # Both cars get identical inputs: ten seconds on a straight, where the Sonata helps sooner, then a tight
   # curve or a forecast slowdown. From there on the Sonata's answer is the stock calculation with the Sonata's
-  # lower ceiling (stock_tune), cycle for cycle, and never more than every other car gets.
+  # lower ceiling (stock_tune), cycle for cycle, and never more than every other car gets. Since Dec 20 the
+  # Sonata lets the straight-road help go at HELP_RELEASE_RATE instead of in one frame: only for that ramp
+  # (never rising, never below the stock answer, no longer than the excess takes to fall at that rate), then
+  # the same answers cycle for cycle. With the release off (0) it is exactly the answer of before.
+  monkeypatch.setattr(encouragement_module, 'HELP_RELEASE_RATE', release)
+
   def run(params, tune=None):
     owner, rows, speed = Encouragement(), [], 14.75 - gap
     for tick in range(400):
@@ -1026,8 +1034,14 @@ def test_help_built_on_a_straight_is_not_carried_into_a_curve_or_slowdown(gap, r
     return rows
   tuned, other, capped = run(sonata()), run(cp()), run(sonata(), stock_tune(SONATA_HYBRID_TUNE))
   assert sum(tuned[:200]) > sum(capped[:200]) + 5.  # the Sonata was helping more (sooner) on the straight
-  assert tuned[200:] == capped[200:]
-  assert max(tuned[200:]) <= max(other[200:])
+  ramp = 0
+  if release:
+    step = release * .05
+    ramp = int((tuned[199] - capped[200]) / step) + 1
+    assert all(capped[i] - 1e-9 <= tuned[i] <= tuned[i - 1] + 1e-9 for i in range(200, 200 + ramp))
+    assert all(tuned[i - 1] - tuned[i] <= step + 1e-9 for i in range(200, 200 + ramp))
+  assert tuned[200 + ramp:] == capped[200 + ramp:]
+  assert max(tuned[200 + ramp:]) <= max(other[200:])
 
 
 def test_sonata_without_convergence_matches_every_other_car_exactly():
@@ -1163,3 +1177,130 @@ def test_neighbor_help_from_below_the_cap(steady):
   else:
     assert boosts[since + 1] - boosts[since] == pytest.approx(BOOST_RATE * .05)
     assert boosts[-1] == pytest.approx(NEIGHBOR_MAX_BOOST)
+
+
+def released(params, change, *, ticks=320, gap=4., model_accel=.02):
+  """Help built on a clear, straight road 4 m/s (9 mph) under the set speed (speed held, so the help stays at its ceiling), then
+  `change(tick, sm, args)` from tick 200 on. Returns (request, boost) per cycle."""
+  owner, rows, speed = Encouragement(), [], 26.8 - gap
+  for tick in range(ticks):
+    sm, now = frame(tick)
+    sm['carState'].vEgo, sm['carState'].aEgo = speed, 0.
+    sm['modelV2'].velocity.x = [speed] * 33
+    sm['modelV2'].orientationRate.z = [0.] * 33
+    args = {'now_ns': now, 'drive_id': 1, 'dt': .05, 'target_speed': 26.8, 'model_accel': model_accel, 'mpc_accel': 1.5,
+            'cruise_accel': 1.5, 'lateral_accel': 0., 'blocked': False, 'converge': True, 'uncapped': True, 'follow_seconds': 1.5}
+    if tick >= 200:
+      change(tick, sm, args)
+    rows.append((owner.update(sm, params, **args), owner.boost))
+  return rows
+
+
+def far_lead(sm, distance=80., closing=-.5):
+  lead = sm['radarState'].leadOne
+  speed = sm['carState'].vEgo
+  lead.present, lead.dRel, lead.vRel, lead.aLeadK = True, distance, closing, 0.
+  lead.vLead = lead.vLeadK = speed + closing
+
+
+@pytest.mark.parametrize('reason', ['neighbor', 'bend', 'far_lead', 'far_closing_lead'])
+def test_sonata_lets_help_go_gradually_when_it_goes_for_a_reason_that_is_not_urgent(reason):
+  """Dec 20 (owner: "smoother inputs"): help that goes because of the neighbor hold, the end of the steady road, a far
+  lead pulling away (or closing in only slowly) falls at HELP_RELEASE_RATE, not in one frame
+  (route 38: 0.4-0.9 m/s^2 dropped in a single 50 ms frame by these). The help's own bookkeeping is unchanged."""
+  assert HELP_RELEASE_RATE > 0.
+
+  def change(tick, sm, args):
+    if reason == 'neighbor':
+      args['neighbor'] = True
+    elif reason == 'bend':
+      sm['modelV2'].orientationRate.z = [1.2 / sm['carState'].vEgo] * 33  # a tight curve forecast: not a steady road
+      args['lateral_accel'] = .6
+    elif reason == 'far_lead':
+      far_lead(sm, 80., .5)
+      sm['radarState'].leadOne.aLeadK = -.4  # no longer an opening lead, so it ends the recovery
+    elif reason == 'far_closing_lead':
+      far_lead(sm, 75., -2.)  # 37 s to reach it (route 38 at 7559 s: 71 m ahead, 0.9 m/s slower)
+  rows = released(sonata(), change)
+  before = rows[199][0]
+  assert before == pytest.approx(SONATA_HYBRID_TUNE.max_boost + SONATA_HYBRID_TUNE.recovery_extra)  # the Sonata ceiling
+  requests = [row[0] for row in rows[199:]]
+  step = HELP_RELEASE_RATE * .05
+  model = .02
+  # never falls faster than the release rate...
+  assert all(a - b <= step + 1e-9 for a, b in zip(requests, requests[1:], strict=False))
+  # ...never rises while it is being let go, and is gone (or down to what is still allowed) within the ramp
+  assert all(b <= a + 1e-9 for a, b in zip(requests[1:41], requests[2:41], strict=False))
+  settled = rows[200 + int((before - model) / step) + 2][0]
+  if reason == 'neighbor':
+    assert settled == pytest.approx(NEIGHBOR_MAX_BOOST, abs=1e-6)
+    assert rows[200][1] == pytest.approx(NEIGHBOR_MAX_BOOST)  # the stored help is still capped at once
+  elif reason == 'bend':
+    assert settled == pytest.approx(SONATA_HYBRID_TUNE.max_boost, abs=1e-6)  # no fast-recovery extra off a steady road
+  else:
+    assert settled == pytest.approx(model, abs=1e-6)
+
+
+@pytest.mark.parametrize('field', ['lead', 'close_lead', 'closing_lead', 'braking_lead', 'braking', 'brake', 'blocked', 'stop'])
+def test_sonata_help_still_goes_at_once_while_it_is_being_let_go(field):
+  """An urgent reason arriving while help is being let go ends it in the same frame: a near lead (a cut-in), a lead
+  closing in fast or braking, the model braking, the driver, a block or a stop."""
+  def change(tick, sm, args):
+    args['neighbor'] = True  # help is being let go from tick 200...
+    if tick < 204:
+      return
+    if field == 'lead':  # ...and a car cuts in 25 m ahead (route 38 58:03: 26 m)
+      far_lead(sm, 25., -2.)
+    elif field == 'close_lead':
+      far_lead(sm, 40., 0.)  # under RELEASE_LEAD_SECONDS ahead
+    elif field == 'closing_lead':
+      far_lead(sm, 70., -8.)  # under RELEASE_LEAD_TTC to reach it
+    elif field == 'braking_lead':
+      far_lead(sm, 80., .5)
+      sm['radarState'].leadOne.aLeadK = -1.
+    elif field == 'braking':
+      args['model_accel'] = -.4
+    elif field == 'brake':
+      sm['carState'].brakePressed = True
+    elif field == 'blocked':
+      args['blocked'] = True
+    elif field == 'stop':
+      sm['modelV2'].action.shouldStop = True
+  rows = released(sonata(), change)
+  assert rows[203][0] > NEIGHBOR_MAX_BOOST + .1  # still being let go
+  expected = -.4 if field == 'braking' else .02
+  assert all(row[0] == pytest.approx(expected) and row[1] == 0. for row in rows[204:])
+
+
+def test_letting_help_go_never_raises_the_request_or_passes_a_ceiling():
+  def change(tick, sm, args):
+    args['neighbor'] = True
+    if tick >= 203:
+      args['mpc_accel'] = .3  # a plan ceiling falls below what is being let go: it clips at once
+    if tick >= 206:
+      args['model_accel'] = .25  # the model asks for more itself: nothing is added on top of it
+  rows = released(sonata(), change)
+  assert all(row[0] <= .3 + 1e-9 for row in rows[203:])
+  assert all(b[0] <= a[0] + 1e-9 for a, b in zip(rows[199:206], rows[200:206], strict=False))
+  assert all(row[0] == pytest.approx(max(.25, NEIGHBOR_MAX_BOOST)) for row in rows[206:])
+
+
+def test_every_other_car_still_drops_help_at_once():
+  def change(tick, sm, args):
+    args['neighbor'] = True
+  rows = released(cp(), change)
+  assert rows[199][0] > NEIGHBOR_MAX_BOOST + .3
+  assert rows[200][0] == pytest.approx(NEIGHBOR_MAX_BOOST)
+
+
+@pytest.mark.parametrize('distance,closing,accel,speed,receding', [
+  (80., .5, 0., 30., True),     # pulling away, 2.7 s ahead
+  (75., -.9, 0., 30., True),    # closing in at 0.9 m/s: 83 s to reach it
+  (59., .5, 0., 30., False),    # under two seconds ahead
+  (70., -8., 0., 30., False),   # 8.75 s to reach it
+  (80., .5, -.6, 30., False),   # braking
+  (float('nan'), .5, 0., 30., False),
+])
+def test_only_a_far_lead_that_is_not_closing_in_fast_counts_as_receding(distance, closing, accel, speed, receding):
+  lead = SimpleNamespace(dRel=distance, vRel=closing, aLeadK=accel)
+  assert receding_lead(lead, speed) is receding

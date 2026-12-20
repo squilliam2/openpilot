@@ -46,6 +46,75 @@ def _body_digest_original(value):
   return hashlib.sha256(_BODY_ENCODER.encode(_typed_body(value)).encode()).hexdigest()
 
 
+_ENCODE_TEXT = json.encoder.encode_basestring_ascii  # the same text encoder _BODY_ENCODER uses (ensure_ascii)
+_FINITE_MAX = float('inf')
+_DIRECT_MAX_DEPTH = 32  # deeper bodies keep the original transform, including its recursion limit
+
+
+class _NotTypedJson(Exception):
+  pass
+
+
+def _typed_json(item, depth=0):
+  """The exact text _BODY_ENCODER.encode(_typed_body(item)) produces, built directly.
+
+  Only exact primitive types are accepted and no caller code runs here. Anything
+  else raises, and the caller then re-runs the original transform and encoder.
+  """
+  kind = type(item)
+  if kind is dict:
+    if depth >= _DIRECT_MAX_DEPTH:
+      raise _NotTypedJson
+    for key in item:
+      if type(key) is not str:
+        raise _NotTypedJson
+    parts = []
+    for key in sorted(item):
+      child = item[key]
+      # Ordinary scalar fields inline; everything else through the full dispatch.
+      child_kind = type(child)
+      if child_kind is float and -_FINITE_MAX < child < _FINITE_MAX:
+        text = '["float64","' + child.hex() + '"]'
+      elif child_kind is int:
+        text = '["int",' + int.__repr__(child) + ']'
+      elif child_kind is bool:
+        text = '["bool",true]' if child else '["bool",false]'
+      else:
+        text = _typed_json(child, depth + 1)
+      parts.append('[' + _ENCODE_TEXT(key) + ',' + text + ']')
+    return '["dict",[' + ','.join(parts) + ']]'
+  if kind is float:
+    if -_FINITE_MAX < item < _FINITE_MAX:
+      return '["float64","' + item.hex() + '"]'
+    raise _NotTypedJson
+  if kind is int:
+    return '["int",' + int.__repr__(item) + ']'
+  if kind is str:
+    return '["str",' + _ENCODE_TEXT(item) + ']'
+  if kind is bool:
+    return '["bool",true]' if item else '["bool",false]'
+  if item is None:
+    return '["NoneType",null]'
+  if kind is bytes:
+    return '["bytes","' + item.hex() + '"]'
+  if kind is tuple or kind is list:
+    if depth >= _DIRECT_MAX_DEPTH:
+      raise _NotTypedJson
+    depth += 1
+    return ('["tuple",[' if kind is tuple else '["list",[') + ','.join([_typed_json(child, depth) for child in item]) + ']]'
+  raise _NotTypedJson
+
+
+def _body_digest_direct(value):
+  """Same digest as _body_digest_original without the intermediate typed tree."""
+  try:
+    text = _typed_json(value)
+  except Exception:
+    # Refusals and bounds keep the original transform's exact behavior.
+    return _body_digest_original(value)
+  return hashlib.sha256(text.encode()).hexdigest()
+
+
 def _exact_primitive_body(value):
   """Validate before serialization, matching original rejection traversal."""
   kind=type(value)
@@ -100,9 +169,9 @@ def _typed_json_chunks(value):
 
 
 def _body_digest_python(value):
-  """Same exact digest; ordinary row bodies use one original C JSON encoding."""
+  """Same exact digest; ordinary row bodies are encoded directly to the original typed JSON text."""
   if not _large_sequence(value):
-    return _body_digest_original(value)
+    return _body_digest_direct(value)
   try:
     supported=_exact_primitive_body(value)
   except RecursionError:

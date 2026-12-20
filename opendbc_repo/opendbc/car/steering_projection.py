@@ -146,11 +146,31 @@ def projection_from_dict(data: Any) -> TorqueProjection | None:
     return None
 
 
+_IMMUTABLE_ROWS = ('lookup_x', 'lookup_y', 'limits', 'shape')
+# (witness, validated values) of the last valid, exact and deeply immutable witness.
+# Card validates the same held witness for its applied digest and its wire copy.
+_last_projection: tuple = (None, None)
+
+
+def _deeply_immutable(witness: TorqueProjection) -> bool:
+  # Validation leaves only exact int/float/str/bytes/bool/None scalars. Rows may
+  # still be lists, and a limit name is only compared by equality.
+  return (all(type(getattr(witness, name)) is tuple for name in _IMMUTABLE_ROWS) and
+          all(type(row) is tuple and type(row[0]) is str for row in witness.limits))
+
+
 def projection_to_dict(witness: Any) -> dict | None:
+  global _last_projection
   if not isinstance(witness, TorqueProjection):
     return None
+  cached, values = _last_projection
+  if cached is witness:
+    return values.copy()
   data = witness._asdict()
-  return _projection_values(data, normalize=False)
+  values = _projection_values(data, normalize=False)
+  if values is not None and type(witness) is TorqueProjection and _deeply_immutable(witness):
+    _last_projection = (witness, values.copy())
+  return values
 
 
 def float32(value: float) -> float:

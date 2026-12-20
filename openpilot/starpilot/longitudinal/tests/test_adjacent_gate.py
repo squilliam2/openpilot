@@ -36,6 +36,28 @@ def test_slower_neighbor_ahead_in_the_next_lane(distance, lateral, closing, held
   assert slower_neighbor([point(distance, lateral, closing)], *STRAIGHT, 30.) is held
 
 
+@pytest.mark.parametrize('distance,closing,held', [
+  (16., -2., True),    # still ahead: it could move over in front
+  (8., -2., True),     # close but four seconds from drawing level: it could still move over (no distance floor)
+  (4.1, -2., True),
+  (3.9, -2., False),   # level in under two seconds
+  (30., -12., True),   # 2.5 s from drawing level
+  (24.1, -12., True),
+  (23.9, -12., False),  # level in under two seconds: being passed quickly
+])
+def test_a_neighbor_we_draw_level_with_in_under_two_seconds_no_longer_holds(distance, closing, held):
+  assert slower_neighbor([point(distance, 3.5, closing)], *STRAIGHT, 30.) is held
+
+
+def test_the_draw_level_rule_never_lets_a_neighbor_hold_when_it_otherwise_would_not():
+  # the rule only removes holds: beyond reach, pulling away, in our lane or two lanes over stays unheld
+  for distance, lateral, closing in ((70., 3.5, -2.), (40., 3.5, 1.), (40., .5, -2.), (40., 6., -2.), (20., 3.5, -.5)):
+    assert not slower_neighbor([point(distance, lateral, closing)], *STRAIGHT, 30.)
+  # one held neighbor among passed ones still holds
+  assert not slower_neighbor([point(3., 3.5, -2.)], *STRAIGHT, 30.)
+  assert slower_neighbor([point(3., 3.5, -2.), point(40., -3.5, -2., track_id=8)], *STRAIGHT, 30.)
+
+
 def test_lead_tracks_and_bad_inputs_never_hold():
   near = [point(40., 3.5, -2., track_id=12)]
   assert slower_neighbor(near, *STRAIGHT, 30.)

@@ -22,6 +22,7 @@ from opendbc.can import CANPacker
 from opendbc.car import Bus, DT_CTRL, make_tester_present_msg, rate_limit, structs
 from opendbc.car.lateral import apply_driver_steer_torque_limits, apply_steer_angle_limits_vm, common_fault_avoidance
 from opendbc.car.common.conversions import Conversions as CV
+from opendbc.car.common.scalar_clip import clip as scalar_clip
 from opendbc.car.hyundai import hyundaicanfd, hyundaican
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.ray_pedal import create_ray_pedal_command, ray_pedal_gas, ray_pedal_enabled
@@ -283,7 +284,7 @@ class CarController(CarControllerBase):
       lead_data = self.g90_lead_state.update(self.g90_lead_inputs.update(), hud_control.leadVisible)
 
     # accel + longitudinal
-    accel = float(np.clip(actuators.accel, self.params.ACCEL_MIN, ACCEL_MAX_TAKEOFF))
+    accel = float(scalar_clip(actuators.accel, self.params.ACCEL_MIN, ACCEL_MAX_TAKEOFF))
     stopping = actuators.longControlState == LongCtrlState.stopping
     if self.pe_longitudinal is not None:
       request = self.pe_longitudinal.update(self.frame, active=CC.enabled and CC.longActive,

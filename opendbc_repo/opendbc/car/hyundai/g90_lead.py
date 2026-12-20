@@ -78,7 +78,7 @@ class LeadObservation:
 
 def eligible(cp):
   from opendbc.car.hyundai.values import CAR, HyundaiFlags, is_blended
-  return (cp.brand == 'hyundai' and not cp.flags & HyundaiFlags.CANFD and not is_blended(cp) and
+  return (cp.brand == 'hyundai' and not cp.flags & HyundaiFlags.CANFD.value and not is_blended(cp) and
           cp.carFingerprint != CAR.KIA_RAY_EV and cp.openpilotLongitudinalControl and
           not cp.passive and not cp.dashcamOnly and not cp.notCar)
 

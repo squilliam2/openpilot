@@ -290,15 +290,19 @@ class CANParser:
           values.clear()
 
     updated_addrs: set[int] = set()
+    # Loop-invariant attributes; parsing never rebinds them.
+    bus = self.bus
+    message_states = self.message_states
+    store_history = self._store_history
     for entry in strings:
       t = entry[0]
       frames = entry[1]
       bus_empty = True
       for address, dat, src in frames:
-        if src != self.bus:
+        if src != bus:
           continue
         bus_empty = False
-        state = self.message_states.get(address)
+        state = message_states.get(address)
         if state is None or len(dat) > 64:
           continue
         if state.parse(t, dat):
@@ -308,7 +312,7 @@ class CANParser:
           ts_addr = self.ts_nanos[address]
           names = self._signal_names[address]
           stamp = state.timestamps[-1]
-          if self._store_history:
+          if store_history:
             vl_all_addr = self.vl_all[address]
             for name, value, series in zip(names, state.vals, state.all_vals):
               vl_addr[name] = value

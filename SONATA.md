@@ -2562,3 +2562,126 @@ own way, on top of the same feature this branch added on Dec 18.
 - After a paired-safety fault, forwarding stops at once but the relay opens only at the next 1 Hz tick.
 - The FLM pins and two CI pins (`replay_fixture_cache.py`, `custom_pytest_workloads.json`) are stale in upstream too.
 - The Galaxy text calls the Jetlink host a "Jetson".
+
+## Dec 20 (later): routes 39, 3a and 3b (System Lagging, slow climbs, the hard stop) and Codex's 0b90b201 and 70b9b0e7
+
+Owner: "i keep getting a lag error and it wont engage ... braking is significantly harsher (the final brake command
+feels like it starts at 4 mph). it wont accelerate like it did ... i had speed set to 50+ and no lead cars or anything
+around me but it would only stay under 50 for a bit", then "i want it to drive similar to how it drove the other day,
+but with smoother inputs like i had requested".
+
+### System Lagging and "won't engage": card ran out of time on two slow boots
+
+- **What happened.** card (the 100 Hz car loop, alone on core 4) used 97-99.7 % of its core on route 3a segments 16-35
+  and all of route 3b, against 77-87 % on routes 38 and 39. When it misses its 10 ms, carState comes less often than
+  100 Hz and selfdrived raises System Lagging (no engagement, and an engagement is ended): 5 times on 3a (segment 22)
+  and 17 on 3b (segments 20, 22, 23). Every lateral engagement on 3b ended 0.9-1.0 s after it began. No SET/RES was
+  pressed on 39 or 3b, so op long was never asked for there; on 3a it engaged twice (4.1 min).
+- **Why.** The same code ran on 39 and on 3a/3b. On the 3a and 3b boots the big cores did the same work about 24 %
+  slower once warm (the reported clocks were the same; the slowdown grows with temperature, cause not known). About
+  two thirds of card's time is StarPilot work (Auto Tune's feedback capture, AOL's transport check, the Sonata CAN
+  projection), so there was little headroom to lose. The 271 cruiseMismatch events are normal (every op-long
+  engagement has them).
+- **Fixed:** card does the same work in less time, with byte-identical outputs.
+  - 0b90b201 (Codex): about 5 %.
+  - This change: about 8-9 % more (x86 measurement; per 10 ms step 1555 -> 1410 us median over four windows of routes
+    3a, 3b, 39 and 32). The classic-long AOL checks are cached on the car's parameters; three per-frame numpy clips
+    use a plain-number path that returns the same value (numpy keeps NaN, infinities, signed zeros and numpy types);
+    Hyundai flag tests read the flags once; Auto Tune's typed-JSON digest text is built directly (same text, same
+    hash); the steering projection is converted once per step instead of twice.
+  - Checked identical: every card output (carState, carOutput, sendcan, radarTracks, starpilotCarState with Auto
+    Tune's digests, aolIntentWire, the SLC messages) on 8 windows of routes 3a, 3b, 39, 32 and 38, and CarState,
+    sends, RadarData and actuators over every CAN frame of routes 3a, 3b, 32 and 38 (1.28 million cycles). Learned
+    torque still applies (same evidence hashes). Fuzzed: the clip against numpy (400k), the digest text against the
+    original (60k bodies), the cached checks against uncached (3000 parameter changes).
+  - Together, roughly 13 % less card time than the Dec 19 code: about 86 % of the core on a 3b-like boot instead of
+    99 %, if the device scales like x86. Not measured on the device; a hotter or slower boot can still run short.
+- **Not changed:** the AOL lateral re-latch right after a lag (it comes back as soon as carState is on time again, while
+  the "System Lagging" alert is still up) is StarPilot's design and its tests require it.
+
+### Acceleration: closer to route 38, and help is let go gradually instead of in one frame
+
+- **Why it was slow.** The Dec 18 hold for a slower car in the next lane (adjacent_gate) capped the help at 0.10 m/s^2
+  for every such car within reach, including cars being passed. At 3a 27:34-27:47 (40-50 mph, set 57) the help sat at
+  0-0.1 for 13 s while the car drew level with a right-lane car 1-2.5 m/s slower. The Dec 18 ceilings (0.40 + 0.20)
+  are a small part.
+- **Changed (Sonata Hybrid only):**
+  - The next-lane cap is 0.20 instead of 0.10.
+  - A car we draw level with in under two seconds no longer holds the help.
+  - Help that goes for a reason that is not urgent (the next-lane cap, the end of a steady road, the fast-recovery
+    extra, a far lead pulling away or closing slowly) falls at 0.5 m/s^3 instead of in one frame. Every urgent reason
+    (a near, braking or fast-closing lead, a cut-in, the model asking to slow, gas or brake, a stop, stale inputs)
+    still ends it at once, as before.
+  - 70b9b0e7's post-pass recovery is removed: it never acted on routes 32, 38 or 3a (a replay without it is
+    frame-identical) and it had a one-frame step. Its rolling lead buffer is kept (on 3a it changes about 70 frames
+    by 0.013 m/s^2 at most, slightly gentler).
+- **Measured** (closed loop with 0.1 s dead time and a 0.3 s lag, the logged model, radar and owner inputs):
+
+  | | Dec 19 code | Now | Route-38 code |
+  |---|---|---|---|
+  | Route 38 clear road, share of time 2+ mph under the set speed | 14.2 % | 13.1 % | 9.5 % |
+  | Route 32, same | 8.2 % | 7.5 % | 5.6 % |
+  | 3a 27:34, 40.5 -> 50 mph | 17.9 s | 15.9 s | 5.8 s |
+  | Throttle cuts over 0.25 m/s^2 within 0.25 s, all three routes | 13 | 1 | 15-18 |
+  | Route 38's 42 replayed cut-ins: worst braking, shortest time to collision | -1.58, 4.0 s | the same | -2.14 (58:03) |
+
+  The one cut left is a curve ahead blocking all help at once (route 38, about 2:05:00).
+- **Why not more.** Most of what route 38 had beyond this is help beside slower next-lane cars, and that is what ran
+  0.54 m/s^2 of help into the 58:03 cut-in. The logged cut-ins do not test the cap (the help was 0 when the hold began
+  in all but one), so it was checked in a synthetic closed loop where a slower next-lane car moves over:
+
+  | Closest gap or braking | Dec 19 code | Now (0.20) | 0.30 + 15 m floor (rejected) |
+  |---|---|---|---|
+  | 1 m/s slower, moves over 12 m ahead at about 25 m/s | 7.1 m | 5.6 m | 4.1 m |
+  | 0.5 m/s slower, paces 14 m ahead, moves over 6 m ahead | 2.9 m | 2.1 m | 0.2 m |
+  | Help already built, 2 m/s slower, moves over 26 m ahead at 30 m/s | -1.5 m/s^2 | -1.7 m/s^2 | -2.0 m/s^2 |
+
+  The 0.30 cap with no hold under 15 m (the first proposal in this round) climbed 3a in 12.2 s and had 11.4 % on route
+  38, but gave those cut-ins up. A 0.10 cap gains nothing on these climbs. NEIGHBOR_MAX_BOOST in encouragement.py is
+  the one number to change for more or less.
+- **Tests:** 40 new or parametrized cases (the draw-level boundary, gentle release and its limits, every urgent reason,
+  other cars unchanged, a 12 m planner cut-in after a held neighbor). The tests that asserted the old one-frame drop
+  now run with and without the gradual release, and with it off they assert exactly what they did. Other cars and the
+  Sonata Hybrid with Converge off replay frame-identical.
+
+### The hard stop at 4 mph
+
+- The only op-long stop on these drives (3a at about 29:42) braked to -2.6 m/s^2 from 8.8 to 4 mph for a stationary
+  radar return the car then drove over, while the camera's lead was 14-15 m ahead. Below 4 m/s radard takes any close
+  return in the path as the lead. The route-38 code does exactly the same; braking did not change.
+- Not changed: a guard that ignores such a return when the camera disagrees would also have ignored a return on 3b
+  (segment 17, a right turn) where the driver braked hard for something that may have been real.
+
+### Owner side, routes 39-3b
+
+- The big model never ran: Jetlink logged "gadget up, waiting for the jetson to enumerate" and the laptop never
+  appeared, so all three drives used Scarab. JetlinkModel changed from Impala v1.2 to v1.3.
+- Settings changed since route 38: personality Relaxed -> Standard, Coast Downhills on -> off, Faster Lead Takeoff
+  off -> on, Lead Approach Buffer off -> on, SLC priority 3 Off -> Dashboard. Nothing in the code writes these.
+
+### After the update
+
+- The comma flashes the new panda firmware at the next start.
+- Like every update that changes steering code, this one changes the source revision Auto Tune records with a drive.
+  Not checked on the device: whether values Auto Tune saved under the previous software are still applied after it
+  (a pending wander trial from the previous software is rolled back by design).
+- What to look at after the first drives: no `safetyRedundancy` fault in pandaStates; `interruptLoad` well under 70 %;
+  `totalRxLostCnt` still 0; card's CPU in procLog (it was 77-87 % on route 39 and 97-99.7 % on 3a and 3b); no
+  selfdrivedLagging events. If System Lagging comes back on a warm day, the device's temperature at the time is the
+  next thing to look at.
+- For the big model, the laptop has to be connected and Jetlink running before the drive (on 39-3b it never appeared).
+
+### Checks
+
+On the merged tree with both Dec 20 commits (x86, pytest):
+- opendbc safety 8,650 passed (the 2 known MISRA mutation failures); VW, Hyundai, opendbc car and CAN 13,270 passed;
+  longitudinal, lateral and controls 4,564 passed; models and Jetlink 647 passed; AOL 15,046 passed; pandad and the
+  panda host tests 102 passed; StarPilot car 12,160 passed (2 collection name clashes from running whole folders,
+  as before the merge); selfdrive car 645 passed (the 4 known LKAS-long-only failures).
+- Galaxy, UI and Auto Tune: 10,443 passed, 6 failed (11 before this update); all are font or render tests that pass
+  when run alone. Galaxy's 117 node tests pass.
+- locationd, modeld, CI tools and StarPilot tests: 3,615 passed; the 24 failures and 1 error are the ones before this
+  update (locationd scenarios, CI artifact and network checks) plus one sandbox git test that passes when run alone.
+- Panda firmware: the 44 committed images and bootstubs are byte-identical to the build described above.
+- Lint: the changed Python files are clean (parser.py keeps its 2 existing zip warnings).
+- Prebuilt receipt and vendor layout checked on the commit.
