@@ -2821,3 +2821,96 @@ On the tree with both commits (x86, pytest):
 - Galaxy, UI and FLM 10,411 passed. The 14 failures are the render tests above.
 - Galaxy's node test passes.
 - Lint clean; prebuilt receipt and vendor layout checked on the commit.
+
+## Dec 20 (night): Codex's da6ea3fe and 8f7881e6 (cut-ins, refused uploads)
+
+Codex added three things. Two are kept, with changes to one of them; the third is cut down to the part the owner
+asked for.
+
+### Next-lane cars: only a car that moves over counts
+
+Codex's `starpilot/longitudinal/merge_risk.py` reduced Converge's extra help (never the model's own request) for
+either of two reasons:
+- a next-lane car moving toward our lane;
+- closing quickly on any slower next-lane car, even one that stays in its lane: faster than 2.25 m/s, or 11 % of our
+  speed if that is more.
+
+The second reason is the rule for every slower next-lane car that the owner asked to remove on Dec 20 ("it doesnt
+make sense to input that rule for all cars that are in the next lane"). **Removed.**
+
+The first stays. It needs the car to move at least 0.3 m toward us within half a second, both in the radar's own
+frame and relative to the model's path. A car that has its blinker on and starts over does exactly that. **Changed:**
+Codex's version also ran while the owner changed lanes. It is now off while either blinker is on or the model reports
+a lane change, and for 2 s after ("ignore the cars in the next lane when i switch lanes").
+
+Replayed as on Dec 20 (closed loop, same frames, same script):
+
+| | Route-38 code | Before these commits | Codex's version | Now |
+| --- | --- | --- | --- | --- |
+| Route 38 clear road, time 2+ mph under the set speed | 8.86 % | 8.91 % | 10.1 % | 8.93 % |
+| Route 38 climbs that reach the set speed | 2 of 2 | 2 of 2 | 1 of 2 | 2 of 2 |
+| Route 38, help taken away by the new rule | none | none | 9.4 m/s per hour | 0.3 m/s per hour |
+| Route 38's 42 cut-ins: worst braking, shortest time to collision | -2.14 m/s^2, 3.95 s | -2.15, 3.95 s | -2.14, 3.95 s | -2.15, 3.95 s |
+
+Routes 32 and 3a: all four versions are the same, except that route 32's two climbs averaged 0.3 s longer with
+Codex's version.
+
+- **What the removed reason did.** About 3 minutes into route 38: 62.5 mph, set speed 67 mph, passing a car in the
+  next lane that was 8 mph slower. Codex's version cut the help from 0.6 to 0 m/s^2 for about 5 s and stayed about
+  3 mph under, while the route-38 code was already within 1 mph of the set speed. It did not help any real cut-in: worst braking and
+  time to collision are unchanged.
+- **What stays.** Of the 46 cut-ins on 38, 32 and 3a, the remaining rule noticed 6 in the 4 s before the car moved
+  in. None of the 6 had help running, so nothing changed. Its false alarms are radar jitter on cars being passed:
+  in 1.3 engaged hours, 3 took away help, at most 0.16 m/s^2 for under 2.5 s.
+- **Limit.** Sideways movement slower than about 0.8 m/s does not register.
+- **Synthetic cases.** The six where a slower next-lane car moves over give the route-38 code's numbers exactly.
+  Codex's version kept a 3.0 m gap in one of them where the route-38 code and this version close it: the 47 mph car
+  that moves over 12 m ahead with the earlier timing. That car sat in its lane until it moved, so only the removed
+  reason could act on it. That is the trade the owner chose when the blanket rule came out on Dec 20.
+
+### Firmer braking after a collision warning: kept
+
+`LeadTransition` acts only after the planner itself has raised a forward collision warning. That needs a new lead
+that radar and camera agree on, in our path, close and closing fast, with no pedal or blinker. Then, for half a
+second, the MPC's penalty on changing acceleration drops to 0.6 of normal. It needs experimental mode.
+
+- Every command up to the warning is the same as without it.
+- After the warning it brakes harder. When a car cuts in 28 m ahead, 16 mph slower, at 45 mph: -3.34 instead of
+  -3.27 m/s^2, and the closest gap is 1.4 m instead of 0.9 m.
+- Cut-ins 20 to 24 m ahead and 18 to 22 mph slower brake harder too (down to -3.5 m/s^2), but in this simulation the
+  gap closes either way (see the note below).
+- It never acted on routes 38, 32 or 3a: none of them raised a warning while moving.
+
+**Noticed while checking it (not changed):**
+- Codex's own simulations have a car cut in 28 to 32 m ahead, 6 to 9 m/s slower, while the test's model keeps
+  asking for +0.05 m/s^2.
+- In them the planner's braking builds up too slowly and the gap closes. That happens with Converge on or off,
+  before and after these commits.
+- Codex's removed reason had made those tests pass by holding the help back before any car moved.
+- The real model sees a car moving over, which the test's model does not, and every real cut-in on these drives was
+  answered. Those tests now use a car that moves over (and a lead at the set speed for the warning tests).
+
+### Refused uploads: kept, with retries limited
+
+- **Before.** A file the server refused with 401 or 403 was marked as uploaded and never sent. That is upstream
+  behavior. A 204 reply counted as a failure.
+- **Codex's change.** The file stays pending and is retried with a fresh link and token, and 204 is a success.
+- **Fixed here.** A file the server kept refusing was sent in full again every 30 s while other files uploaded, or
+  every 2 to 4 minutes otherwise, with no end. Each refusal now doubles that file's wait, from 30 s up to 30 minutes,
+  and the file is not sent before then. The waits start over at each boot.
+- **Unknown:** whether this comma has had refused uploads. The uploader's messages are not in the drive logs.
+
+### Checks
+
+On the tree with these commits and the changes above (x86, pytest):
+- Longitudinal, lateral and controls: 4,612 passed (Codex's 79 cut-in tests included).
+- Loggerd: 76 passed. The one failure is the C++ `test_model_metadata` binary, which this x86 tree does not build, as
+  before.
+- Rewritten tests:
+  - a slower car that stays in its lane gives the same commands as an empty lane (six cases);
+  - a car that moves over before cutting in leaves more room;
+  - our own blinker or lane change: the same car moving over is ignored, then counts again 2 s later;
+  - a file the server keeps refusing waits 30 s, 60 s and so on up to 30 minutes, and is not sent before then.
+- Against Codex's version, 10 of the new cut-in tests and both upload tests fail.
+- Lint: the changed files are clean.
+- Prebuilt receipt and vendor layout checked on the commit.

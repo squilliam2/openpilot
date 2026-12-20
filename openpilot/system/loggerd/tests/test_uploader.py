@@ -72,12 +72,34 @@ class TestUploader(UploaderTestCase):
     assert worker.step(1, False) is True
     assert worker.last_filename == str(later)
     assert worker.step(1, True) is None  # video is still subject to the metered restriction
+    assert worker.step(1, False) is None  # and waits until it is due again
+    worker.denied_until = dict.fromkeys(worker.denied_until, 0.)
     assert worker.step(1, False) is True
     assert worker.last_filename == str(video)
     assert os.getxattr(video, UPLOAD_ATTR_NAME) == UPLOAD_ATTR_VALUE
     assert worker.step(1, False) is None
     assert lookup.call_count == 3 and put.call_args.args[0] == 'https://example.invalid/2'
-    assert not worker.denied_until
+    assert not worker.denied_until and not worker.denied_wait
+
+  def test_refused_file_waits_longer_each_time(self, mocker):
+    qlog = str(self.make_file_with_data(self.seg_format.format(0), 'qlog.zst', .001))
+    worker = Uploader('0000000000000000', Paths.log_root())
+    mocker.patch('openpilot.system.loggerd.uploader.fake_upload', False)
+    url = SimpleNamespace(status_code=200, text=json.dumps({'url': 'https://example.invalid/0', 'headers': {}}))
+    mocker.patch.object(worker.api, 'get', return_value=url)
+    put = mocker.patch('openpilot.system.loggerd.uploader.requests.put', return_value=SimpleNamespace(status_code=403, text='denied'))
+    clock = [1000.]
+    mocker.patch('openpilot.system.loggerd.uploader.time.monotonic', side_effect=lambda: clock[0])
+    waits = []
+    for _ in range(9):
+      assert worker.step(1, False) is False
+      waits.append(worker.denied_until[qlog] - clock[0])
+      clock[0] += waits[-1] - 1.
+      assert worker.step(1, False) is None  # not sent again before it is due
+      clock[0] += 1.
+    assert waits == [30., 60., 120., 240., 480., 960., 1800., 1800., 1800.]
+    assert put.call_count == 9
+    assert UPLOAD_ATTR_NAME not in os.listxattr(qlog)
 
   def start_thread(self):
     self.end_event = threading.Event()

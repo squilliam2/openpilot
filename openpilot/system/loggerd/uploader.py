@@ -36,6 +36,10 @@ MAX_UPLOAD_SIZES = {
 allow_sleep = bool(int(os.getenv("UPLOADER_SLEEP", "1")))
 force_wifi = os.getenv("FORCEWIFI") is not None
 fake_upload = os.getenv("FAKEUPLOAD") is not None
+# A refused (401/403) file stays pending. Each refusal doubles its wait, so a file the server keeps
+# refusing is sent a few times an hour, not every couple of minutes.
+DENIED_RETRY_S = 30.
+DENIED_RETRY_MAX_S = 30. * 60.
 
 
 class FakeRequest:
@@ -92,6 +96,7 @@ class Uploader:
     self.last_filename = ""
     # Leave denied files pending without letting one stale URL block other segments.
     self.denied_until: dict[str, float] = {}
+    self.denied_wait: dict[str, float] = {}
 
     self.immediate_folders = ["crash/", "boot/"]
     self.immediate_priority = {"qlog": 0, "qlog.zst": 0, "qcamera.ts": 1}
@@ -173,22 +178,19 @@ class Uploader:
     upload_files = list(self.list_upload_files(metered))
     now = time.monotonic()
     self.denied_until = {fn: due for fn, due in self.denied_until.items() if due > now}
-    deferred = None
+    self.denied_wait = {fn: wait for fn, wait in self.denied_wait.items() if fn in self.denied_until or os.path.exists(fn)}
     priority = None
     for candidate in upload_files:
       name, _, fn = candidate
       urgent = any(f in fn for f in self.immediate_folders)
-      if not urgent and name not in self.immediate_priority:
+      if fn in self.denied_until or (not urgent and name not in self.immediate_priority):
         continue
-      if fn in self.denied_until:
-        if deferred is None or self.denied_until[fn] < self.denied_until[deferred[2]]:
-          deferred = candidate
-      elif urgent:
+      if urgent:
         return candidate
-      elif priority is None:
+      if priority is None:
         priority = candidate
-    # If every candidate failed, main's exponential backoff handles retries.
-    return priority or deferred
+    # Nothing else to send: a refused file waits until it is due again.
+    return priority
 
   def do_upload(self, key: str, fn: str):
     def guard(*_):
@@ -259,11 +261,14 @@ class Uploader:
         status = stat.status_code if stat is not None else None
         if status in (401, 403):
           # Retry via do_upload for a fresh URL and credentials. No upload xattr on denial.
-          self.denied_until[fn] = time.monotonic() + 30.
+          wait = min(DENIED_RETRY_MAX_S, 2. * self.denied_wait[fn]) if fn in self.denied_wait else DENIED_RETRY_S
+          self.denied_wait[fn] = wait
+          self.denied_until[fn] = time.monotonic() + wait
         cloudlog.event("upload_failed", status=status, exc=last_exc, key=key, fn=fn, sz=sz, network_type=network_type, metered=metered)
 
     if success:
       self.denied_until.pop(fn, None)
+      self.denied_wait.pop(fn, None)
       # tag file as uploaded
       try:
         setxattr(fn, UPLOAD_ATTR_NAME, UPLOAD_ATTR_VALUE)
