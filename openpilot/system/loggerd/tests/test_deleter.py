@@ -99,43 +99,66 @@ class TestDeleter(UploaderTestCase):
     assert deleter.deleter_step() == (True, None)
     assert f_path.exists(), "File deleted when locked"
 
-  def test_clock_rollback_does_not_evict_current_drive_between_locks(self):
+  def test_clock_rollback_deletes_the_current_drive_last(self):
+    # Before GPS sync every closed minute of the drive being recorded looks older than earlier drives (route 0000003a
+    # lost minutes 0-6 this way). It goes after every other drive, bookmark and boot log, and its open minute never.
     route = "000000aa--0123456789"
     old = self.make_file_with_data("000000a9--9876543210--0", "qlog.zst")
+    kept = self.make_file_with_data("000000a9--9876543210--1", "qlog.zst", preserve_xattr=deleter.PRESERVE_ATTR_VALUE)
+    boot = self.make_file_with_data("boot", "000000a9--9876543210")
     current = [self.make_file_with_data(f"{route}--{n}", "qlog.zst") for n in range(8)]
+    (current[-1].parent / "rlog.lock").touch()
     for f in current:
       os.utime(f, (1_600_000_000, 1_600_000_000))
     params = Params()
     params.put("CurrentRoute", route, block=True)
     try:
       assert deleter._current_route() == route
-      self.delete_one(old)
+      self.assertDeleteOrder([old, kept, boot, *current[:-1]])
+      # only the open minute is left: nothing more to delete, and it stays
       assert deleter.deleter_step() == (True, None)
-      assert all(f.is_file() for f in current)
+      assert current[-1].is_file()
     finally:
       params.remove("CurrentRoute")
-    self.delete_one(current[0])
 
   def delete_one(self, f: Path):
     assert deleter.deleter_step() == (True, str(f.parent))
     assert not f.exists()
 
-  def test_lock_protects_closed_siblings_if_params_unavailable(self):
+  def test_lock_marks_the_drive_being_recorded_if_params_unavailable(self):
     first = self.make_file_with_data(self.seg_format.format(0), "qlog.zst")
     last = self.make_file_with_data(self.seg_format.format(1), "qlog.zst")
     lock = last.parent / "rlog.lock"
     lock.touch()
     old = self.make_file_with_data(self.seg_format2.format(0), "qlog.zst")
+    for f in (first, last):
+      os.utime(f, (1_600_000_000, 1_600_000_000))  # looks older than the other drive
     with patch.object(deleter, "Params", side_effect=OSError):
       self.delete_one(old)
+      self.delete_one(first)  # then its closed minute, as a last resort
       assert deleter.deleter_step() == (True, None)
-      assert first.exists() and last.exists()
-      lock.unlink()
-      self.delete_one(first)
+      assert last.exists()
 
   def test_logger_rotation_while_scanning(self):
+    old = self.make_file_with_data("000000a0--0123456789--0", "qlog.zst")
     a = self.make_file_with_data(self.seg_format.format(0), "qlog.zst")
     b = self.make_file_with_data(self.seg_format2.format(0), "qlog.zst")
+    for f in (a, b):
+      os.utime(f, (1_600_000_000, 1_600_000_000))
     with patch.object(deleter, "_current_route", side_effect=[p.parent.name.rpartition('--')[0] for p in (a, b)]):
-      assert deleter.deleter_step() == (True, None)
+      self.delete_one(old)  # both drives the logger was on during the scan go after it
       assert a.exists() and b.exists()
+
+  def test_thread_backs_off_when_nothing_can_be_deleted(self):
+    waits = []
+
+    class Event:
+      def is_set(self):
+        return len(waits) >= 2
+
+      def wait(self, seconds):
+        waits.append(seconds)
+
+    with patch.object(deleter, "deleter_step", side_effect=[(True, None), (True, "/x")]):
+      deleter.deleter_thread(Event())
+    assert waits == [1., .1]

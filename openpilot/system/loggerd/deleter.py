@@ -241,19 +241,25 @@ def deleter_step() -> tuple[bool, str | None]:
     return False, None
 
   # Until GPS sync, all mtimes for a cold-started drive can precede older
-  # drives. Protect the whole writer, including already closed minutes. Take
-  # both sides of the scan in case the logger switched drives during it.
+  # drives (the comma boots with its clock two months behind: route 0000003a
+  # lost minutes 0-6 this way). Delete the drive being recorded last, after every
+  # other drive, bookmark and boot or crash log, and never its open segment
+  # (lock file). Last rather than never: once nothing else is left, its oldest
+  # closed minutes go, as upstream, instead of the disk filling during a drive.
+  # Take both sides of the scan in case the logger switched drives during it.
   current = _current_route()
   dirs = _directories_by_age(recording_roots())
   active = {current, _current_route()} - {""}
   locked = {(item.root, item.route) for item in dirs if item.recording and item.route}
+
+  def recording(item):
+    return (not item.root.legacy and item.route in active) or (item.root, item.route) in locked
+
   preserved_dirs, unreadable_dirs = _preserved_directories(dirs)
 
   # remove the earliest directory we can
-  for candidate in sorted(dirs, key=lambda item: (item.name in DELETE_LAST, item.key in preserved_dirs)):
+  for candidate in sorted(dirs, key=lambda item: (recording(item), item.name in DELETE_LAST, item.key in preserved_dirs)):
     root, delete_dir = candidate.root, candidate.name
-    if (not root.legacy and candidate.route in active) or (root, candidate.route) in locked:
-      continue
     if candidate.key in unreadable_dirs:
       continue
     delete_path = os.path.join(root.path, delete_dir)

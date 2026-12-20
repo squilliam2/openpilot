@@ -2764,3 +2764,60 @@ On the tree with this change (x86, pytest):
     it). Its largest frame-to-frame step is 0.05 m/s^2, against 0.16 without the release.
 - Lint: the changed files are clean.
 - Prebuilt receipt and vendor layout checked on the commit.
+
+## Dec 20 (evening): Codex's 42dfd16d (recording cleanup, Galaxy drive history)
+
+Checked and kept, with one fix to the cleanup.
+
+### Recording cleanup: the drive being recorded is deleted last, not never
+
+- **The problem Codex found is real.**
+  - The comma boots with its clock at 2026-10-15 and corrects it only when GPS locks: during segment 8 on 3a,
+    segment 1 on 39, segment 0 on 38.
+  - Storage sat at the 10 % cleanup threshold through all of 38, 3a and 3b, so cleanup runs all through a drive.
+  - It deletes the oldest drive first, and before the clock is corrected the drive being recorded looks two months
+    old. So cleanup deleted its first minutes:
+    - comma's server has no file at all (not even qlogs) for 3a segments 0-6, or for segment 0 of 39 and 3b;
+    - on 3a the clock was corrected early in segment 8; from then on the drive counted as the newest.
+- **Codex's change** protected every segment of the drive being recorded (`CurrentRoute`, or any segment with a
+  lock file) from cleanup entirely.
+- **Fixed here** (`system/loggerd/deleter.py`). Never deleting it means that once nothing else is left, the disk fills
+  during the drive; upstream deletes oldest-first to prevent exactly that. The drive being recorded now goes last:
+  - after every other drive, bookmark and boot or crash log;
+  - then its oldest closed minutes, as upstream;
+  - its open minute (lock file) never.
+- **Tests:** Codex's three tests are rewritten to that order, plus one for his 1 s back-off when nothing can be
+  deleted. Codex's version fails the two "last" tests and the version before it fails all four. Stale lock files are
+  cleared at every boot (uploader), so a crash cannot leave a drive marked as recording.
+
+### Galaxy drive history: kept as Codex wrote it
+
+- Every drive on this comma has that clock jump, and Galaxy's dashboard rejected them all ("Conflicting logged wall
+  clocks"); drives missing their first minutes were rejected too.
+- Codex allows one clock jump when sustained GPS agrees, only for the dashboard. Those drives are not used for
+  longitudinal Auto Tune data, and receipts are unchanged.
+- Run on copies of the qlogs of 39, 3a and 3b:
+
+  | Route | Before | Now |
+  | --- | --- | --- |
+  | 39 | rejected | partial, starts 22:36 UTC |
+  | 3a | rejected | partial, starts 23:38 UTC (7 minutes in), 256 s engaged |
+  | 3b | rejected | partial, starts 02:05 UTC |
+
+- Footage starts at the first saved segment, with "try the other road camera" and "next saved segment" buttons.
+
+### Correction to the earlier checks
+
+`test_borrowed_authority` was not a render test that passes when run alone, as reported above. Its stand-in for the
+UI layout lacked `controller_button_actions`, added on Dec 18. The real layout has it, and Codex's commit updates the
+stand-in. The UI tests that do crash here (`test_dinish_speed`, `test_layout_widget_art`) crash at random in this
+container's virtual display: one of them crashed in 4 of 6 runs before this commit and 3 of 6 after.
+
+### Checks
+
+On the tree with both commits (x86, pytest):
+- loggerd 74 passed. The one failure needs the C++ `test_model_metadata` binary, which this x86 tree does not build;
+  it fails the same without these commits.
+- Galaxy, UI and FLM 10,411 passed. The 14 failures are the render tests above.
+- Galaxy's node test passes.
+- Lint clean; prebuilt receipt and vendor layout checked on the commit.
