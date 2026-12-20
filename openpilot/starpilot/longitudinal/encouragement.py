@@ -6,6 +6,7 @@ from typing import NamedTuple
 from opendbc.car.gm.values import NO_ACC_BOLT_CAR, is_bolt_pedal_profile
 from opendbc.car.hyundai.values import CAR as HYUNDAI_CAR
 from openpilot.starpilot.curve_speed.preferences import GENTLE_KEY
+from openpilot.starpilot.longitudinal.sonata_pass import PassRecovery
 from openpilot.starpilot.saved_source import read_saved
 
 KEY = "ConvergeToSetSpeed"
@@ -184,6 +185,7 @@ class Encouragement:
     self._steady_extra: tuple[int, float, float, float, float, bool] | None = None
     # how fast the help may grow this frame (m/s^3), Boost Strength included: the boost's own build rate
     self.build_rate = 0.
+    self.pass_recovery = PassRecovery()
 
   def update(self, sm, cp, *, converge=False, **inputs):
     tune = converge_tune(cp, converge)
@@ -245,6 +247,7 @@ class Encouragement:
   def _update(self, sm, cp, tune, *, now_ns, drive_id, dt, target_speed, model_accel, mpc_accel, cruise_accel,
               lateral_accel, blocked, scale=1.0, converge=False, follow_seconds=None, uncapped=False, slc_limited=False,
               neighbor=False):
+    sonata = tune is SONATA_HYBRID_TUNE
     if neighbor:
       tune = neighbor_tune(tune)
     eligible = False
@@ -324,10 +327,17 @@ class Encouragement:
     self.drive_id = drive_id
     self.last_model_ns = model_ns
     if not eligible:
+      self.pass_recovery.reset()
       self.clear_seconds = self.boost = 0.
       self.hesitation_accel = None
       self.coast_seconds = 0.
       return model_accel, steady_road, target_speed
+    recovery_rate, pass_limit = 0., 1.
+    if (sonata and steady_road and uncapped and not leads and 0. < model_accel < .15 and
+        speed_gap > FAST_RECOVERY_MIN_GAP and 0. < scale <= 1.):
+      recovery_rate, pass_limit = self.pass_recovery.update(sm, drive_id, now_ns, neighbor)
+    else:
+      self.pass_recovery.reset()
     if model_accel < 0. and not steady_road:
       # Keep the clear-road timer briefly, while yielding the full model deceleration.
       self.boost = 0.
@@ -346,6 +356,8 @@ class Encouragement:
                                   (FAST_RECOVERY_FULL_GAP - FAST_RECOVERY_MIN_GAP))) if recovery_road else 0.)
     extra_accel = tune.recovery_extra * recovery_scale
     boost_limit = tune.max_boost + extra_accel
+    if pass_limit < 1.:
+      boost_limit = min(boost_limit, NEIGHBOR_MAX_BOOST + pass_limit * (boost_limit - NEIGHBOR_MAX_BOOST))
     hesitation_limit = RECOVERY_ACCEL + extra_accel if recovery_road else HESITATION_ACCEL
     if self.boost == 0. and (speed_gap < hesitation_gap or
                             car.aEgo >= RECOVERY_ACCEL + extra_accel or self.hesitation_accel > hesitation_limit):
@@ -355,15 +367,26 @@ class Encouragement:
     large_gap = (steady_road or recovery_road) and speed_gap >= LARGE_STEADY_SPEED_GAP
     settle = LARGE_STEADY_SETTLE_SECONDS if large_gap else (tune.settle if steady_road else SETTLE_SECONDS)
     build_rate = (tune.rate if steady_road else BOOST_RATE) + tune.recovery_rate * recovery_scale
-    self.build_rate = scale * build_rate
+    # Wait for clearance before building back to the same ceiling. Keep this
+    # temporary adjustment separate so a new hold or fault cannot inherit it.
+    if recovery_rate == 0.:
+      self.pass_recovery.extra = 0.
+    ramp = recovery_rate * recovery_scale
+    if recovery_rate and self.pass_recovery.clear_time < .15:
+      ramp = -build_rate
+    self.build_rate = scale * (build_rate + ramp)
     if (self.clear_seconds > settle and car.aEgo < RECOVERY_ACCEL + extra_accel and
         (not steady_road or speed_gap >= tune.steady_gap)):
       self.boost += build_rate * dt
+      if recovery_rate:
+        self.pass_recovery.extra += ramp * dt
+        self.pass_recovery.clear_time += dt
     self.boost = min(self.boost, boost_limit)
     taper_range = tune.steady_taper if steady_road else 1.8
     gap_scale = min(1., max(0., (speed_gap - .2) / taper_range))
     turn_scale = min(1., (CONVERGENCE_MAX_LATERAL_ACCEL - abs(lateral_accel)) / .25) if converge else 1.
-    bonus = max(0.0, self.boost * gap_scale * turn_scale - max(0., model_accel))
+    available = min(boost_limit, self.boost + self.pass_recovery.extra)
+    bonus = max(0.0, available * gap_scale * turn_scale - max(0., model_accel))
     return min(model_accel + scale * bonus, mpc_accel, cruise_accel), steady_road, target_speed
 
 
