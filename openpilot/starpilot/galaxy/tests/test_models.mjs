@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { ModelStatusFeed, ModelManagerFeed, ModelsPage, modelActionAllowed, fitsModelProfile, formatRate, formatEta, describeProgress } from "../web/js/models.js"
+import { ModelStatusFeed, ModelManagerFeed, ModelsPage, modelActionAllowed, fitsModelProfile, formatRate, formatEta, describeProgress, hardwareText, hardwareIcon, jetsonStatus, jetsonButtonText, jetsonProgress } from "../web/js/models.js"
 
 assert.equal((ModelsPage.template.match(/v-if="m\.upstreamMaster === true"[^>]*>Upstream Master</g) || []).length, 2)
 
@@ -41,7 +41,9 @@ assert.equal(normal.states.at(-1).data.health, "active")
 normal.advance(1000)
 assert.equal(normal.requests.length, 2)
 assert.equal(normal.states.at(-1).data.health, "active")
-normal.advance(500) // stalled next request cannot preserve old active status
+normal.advance(500) // one slow reply keeps the reading up
+assert.equal(normal.states.at(-1).data.health, "active")
+normal.advance(2500) // stalled next request cannot preserve old active status
 assert.equal(normal.states.at(-1).status, "stale")
 assert.equal(normal.states.at(-1).data, null)
 assert.equal(normal.states.at(-1).error, "")
@@ -67,6 +69,22 @@ slow.advance(4000 + 15000)
 assert.equal(slow.requests[2].signal.aborted, true)
 assert.notEqual(slow.states.at(-1).status, "ready")
 slow.feed.stop()
+
+// one failed poll keeps an in-date reading until it expires
+const blip = fixture()
+blip.feed.start()
+await blip.reply(0, payload)
+blip.advance(1000)
+await blip.reply(1, {}, 500)
+assert.equal(blip.states.at(-1).data.health, "active")
+blip.advance(1000)
+await blip.reply(2, payload)
+assert.equal(blip.states.at(-1).status, "ready")
+blip.advance(1000)
+await blip.reply(3, {}, 500)
+blip.advance(3000)
+assert.equal(blip.states.at(-1).status, "stale")
+blip.feed.stop()
 
 const late = fixture()
 late.feed.start()
@@ -170,16 +188,6 @@ assert.equal(modelActionAllowed({ ...managerPayload, isOnroad: true, jetlinkBig:
 assert.equal(modelActionAllowed({ ...managerPayload, isOnroad: true }, "download", missing), false)
 assert.equal(modelActionAllowed({ ...managerPayload, isOnroad: true, downloading: true }, "cancel"), true)
 assert.equal(modelActionAllowed({ ...managerPayload, capabilities: {} }, "favorite", small), false)
-// a model only Jetlink's index lists is no catalog entry: no favorite, no randomizer pool
-const jetlinkOnly = { value: "jetlink:" + "a".repeat(64), label: "Index only", requiresGpu: true, installed: false,
-  selectable: true, downloadAvailable: false, jetlinkIndex: true }
-const withExclusions = { ...managerPayload, capabilities: { ...managerPayload.capabilities, exclusions: true } }
-for (const action of ["favorite", "unfavorite"]) assert.equal(modelActionAllowed(managerPayload, action, jetlinkOnly), false)
-for (const action of ["exclude", "include"]) {
-  assert.equal(modelActionAllowed(withExclusions, action, jetlinkOnly), false)
-  assert.equal(modelActionAllowed(withExclusions, action, big), true)
-}
-assert.equal(modelActionAllowed({ ...managerPayload, jetlinkBig: true }, "select-big", jetlinkOnly), true)
 assert.equal(fitsModelProfile({ ...small, profiles: ["small", "big"] }, "big"), true)
 
 function managerFixture() {
@@ -297,6 +305,39 @@ assert.deepEqual(ModelsPage.computed.sorted.call({ ...view, libraryTab: 'comma' 
 assert.deepEqual(ModelsPage.computed.sorted.call({ ...view, libraryTab: 'both' }).map(m => m.value), ['a', 'b'])
 assert.equal(modelActionAllowed(managerPayload, 'setup'), false)
 
+// big models split by hardware: Chestnut builds and models a Jetson can run, both always listed
+const jet = { sha256: 'e'.repeat(64), size: 766e6, where: 'download' }
+const bigModels = [{ value: 'small', label: 'Small', requiresGpu: false },
+  { value: 'impala', label: 'Impala', requiresGpu: true, chestnut: true },
+  { value: 'chestnut', label: 'Chestnut only', requiresGpu: true, chestnut: true },
+  { value: 'jetlink:1', label: 'Impala Model', requiresGpu: true, chestnut: false, jetson: jet, jetsonOnly: true }]
+const bigView = { ...view, models: bigModels, libraryTab: 'gpu' }
+assert.deepEqual(ModelsPage.computed.sorted.call({ ...bigView, bigTab: 'chestnut' }).map(m => m.value), ['chestnut', 'impala'])
+assert.deepEqual(ModelsPage.computed.sorted.call({ ...bigView, bigTab: 'jetson' }).map(m => m.value), ['jetlink:1'])
+assert.deepEqual(ModelsPage.computed.bigTabs.call({ models: bigModels }).map(t => [t.id, t.count]), [['chestnut', 2], ['jetson', 1]])
+assert.equal(ModelsPage.computed.bigTab.call({ bigView: '', status: { bigTarget: 'jetlink' } }), 'jetson')
+assert.equal(ModelsPage.computed.bigTab.call({ bigView: '', status: { bigTarget: 'none' } }), 'chestnut')
+assert.equal(ModelsPage.computed.bigTab.call({ bigView: 'chestnut', status: { bigTarget: 'jetlink' } }), 'chestnut')
+assert.deepEqual(bigModels.map(hardwareText), ['On-device', 'Chestnut', 'Chestnut', 'Jetson'])
+assert.equal(jetsonButtonText({ jetson: jet }), 'Use on Jetson · 766.0 MB')
+assert.equal(jetsonButtonText({ jetson: { ...jet, where: 'jetson' } }), 'Use on Jetson')
+assert.deepEqual(jetsonProgress({ code: 'upload', frac: 0.25, args: { got_mb: 191, total_mb: 766 } }), { percent: 25, label: 'Sending to Jetson · 25%', title: '191 of 766 MB' })
+assert.deepEqual(jetsonProgress({ code: 'downloading', frac: 0.5, args: { got_mb: 383, total_mb: 766 } }), { percent: 50, label: 'Downloading · 50%', title: '383 of 766 MB' })
+assert.deepEqual(jetsonProgress({ code: 'build', frac: 0.4, msg: 'about 2 min left' }), { percent: 40, label: 'Building · about 2 min left', title: 'about 2 min left' })
+assert.equal(jetsonProgress({ code: 'engine_ready', frac: 1 }), null)
+assert.equal(jetsonProgress(null), null)
+const moving = { status: { jetlinkBig: true, jetlink: { progressDetail: { code: 'upload', frac: 0.1 } } }, activeBigModel: 'jetlink:1' }
+assert.equal(ModelsPage.methods.jetsonMoving.call(moving, { value: 'jetlink:1', jetson: jet }).label, 'Sending to Jetson · 10%')
+assert.equal(ModelsPage.methods.jetsonMoving.call(moving, { value: 'jetlink:2', jetson: jet }), null)
+assert.equal(ModelsPage.methods.jetsonWaiting.call(moving, { value: 'jetlink:1', jetson: jet }), true)
+assert.equal(ModelsPage.methods.jetsonWaiting.call(moving, { value: 'jetlink:1', jetson: { ...jet, where: 'jetson' } }), false)
+assert.equal(ModelsPage.methods.jetsonWaiting.call(moving, { value: 'jetlink:2', jetson: jet }), false)
+assert.deepEqual(bigModels.map(hardwareIcon), ['bi-cpu', 'bi-gpu-card', 'bi-gpu-card', 'bi-motherboard'])
+assert.equal(jetsonStatus({ jetson: { ...jet, where: 'comma' } }), 'Already on the comma')
+assert.equal(jetsonStatus({ jetson: { ...jet, where: 'jetson' } }), 'Built on the Jetson')
+assert.deepEqual(bigModels.map(m => ModelsPage.methods.jetsonView(m)), [false, false, false, true])
+assert.match(ModelsPage.computed.bigNote.call({ libraryTab: 'gpu', bigTab: 'jetson', models: bigModels.slice(0, 3), status: {} }), /isn't on the comma yet/)
+
 // download progress: bytes when the backend sends them, the old text line otherwise
 assert.equal(formatRate(6.4e6), '6.4 MB/s')
 assert.equal(formatRate(12e6), '12 MB/s')
@@ -387,7 +428,7 @@ linkManagement.manager.stop()
 const liveLink = managerFixture()
 liveLink.manager.start()
 await liveLink.reply(0, { ...managerPayload, ...jetlinkView, jetlink: { mode: "usb", active: true, state: "active" } })
-const executionExpiry = [...liveLink.timers.values()].find(timer => timer.ms === 1500)
+const executionExpiry = [...liveLink.timers.values()].find(timer => timer.ms === 4000)
 assert.ok(executionExpiry)
 executionExpiry.fn()
 assert.equal(liveLink.manager.data.jetlink.active, false)
@@ -564,22 +605,42 @@ for (const key of ["sortMode", "userFilter", "communityFilter", "tab", "pairable
 assert.match(ModelsPage.template, /v-for="m in visibleModels"/)
 assert.match(ModelsPage.template, /:aria-expanded="showAllModels"/)
 
-// under Jetlink, a big model's card says whether the laptop has it prepared, and picks it with no download
 {
-  const page = { status: { jetlinkBig: true } }
-  const row = (m) => ModelsPage.methods.jetlinkRow.call(page, m)
-  const label = (m) => ModelsPage.methods.jetlinkStateLabel.call(page, m)
-  assert.equal(row({ requiresGpu: true }), true)
-  assert.equal(row({ requiresGpu: false }), false)
-  assert.equal(ModelsPage.methods.jetlinkRow.call({ status: { jetlinkBig: false } }, { requiresGpu: true }), false)
-  assert.equal(label({ jetlinkState: "prepared" }), "Prepared on laptop")
-  assert.equal(label({ jetlinkState: "on comma" }), "On the comma · laptop prepares it when picked")
-  assert.equal(label({ jetlinkState: "" }), "Laptop downloads & prepares it when picked")
-  assert.ok(ModelsPage.template.includes("Use with Jetlink"))
-  assert.ok(ModelsPage.template.includes("is not prepared on the laptop yet"))
-  const indexed = { value: "jetlink:" + "2".repeat(64), requiresGpu: true, selectable: true, installed: false }
-  assert.equal(modelActionAllowed({ ...managerPayload, isOnroad: false, jetlinkBig: true, models: [indexed] }, "select-big", indexed), true)
+  const jetsonFeed = managerFixture()
+  const jetRow = { value: 'jetlink:1', label: 'Lebowski', requiresGpu: true, jetsonOnly: true, jetson: { sha256: 'a'.repeat(64), size: 1, where: 'download' } }
+  jetsonFeed.manager.start()
+  await jetsonFeed.reply(0, { ...managerPayload, jetsonModels: [jetRow], userFavorites: ['kept'] })
+  const favorite = jetsonFeed.manager.action('favorite', jetRow)
+  const sent = jetsonFeed.requests.find(r => r.url === './api/models/preferences')
+  assert.ok(sent, 'a Jetson row reaches the comma')
+  assert.deepEqual(JSON.parse(sent.options.body).userFavorites, ['kept', 'jetlink:1'])
+  sent.resolve({ ok: true, status: 200, json: async () => ({ message: 'saved' }) })
+  await flush()
+  jetsonFeed.manager.stop?.()
+  void favorite
+}
+console.log('Jetson rows reach the comma')
+
+// under Jetlink: a Jetson row is picked with no download and can be a favorite; the Jetlink card says when the pick is
+// not built yet and another model drives, and the running model is named
+{
+  const indexed = { value: "jetlink:" + "2".repeat(16), label: "Impala v1.3", requiresGpu: true, chestnut: false, jetsonOnly: true,
+    selectable: true, installed: false, jetson: { sha256: "2".repeat(64), size: 764143646, where: "download" } }
+  assert.equal(modelActionAllowed({ ...managerPayload, isOnroad: false, jetlinkBig: true, models: [] }, "select-big", indexed), true)
+  assert.equal(modelActionAllowed({ ...managerPayload, isOnroad: true, jetlinkBig: true, models: [] }, "select-big", indexed), false)
+  assert.equal(modelActionAllowed(managerPayload, "favorite", indexed), true)
+  assert.equal(ModelsPage.methods.jetsonView(indexed), true)
+  assert.match(ModelsPage.template, /v-if="status\.jetlink\.standin && status\.jetlink\.model"[^>]*>\{\{ status\.jetlink\.model \}\} is not prepared on the laptop yet\. \{\{ status\.jetlink\.standin \}\} drives until it is\./)
+  assert.doesNotMatch(ModelsPage.template, /jetlinkRow|jetlinkStateLabel|Use with Jetlink/)
   const running = ModelsPage.computed.runningModelLabel.call({ selectionUncertain: false, status: { jetlink: { active: true, model: "Impala v1.3" } } })
   assert.equal(running, "Jetlink · Impala v1.3")
+  assert.equal(ModelsPage.computed.runningModelLabel.call({ selectionUncertain: false, status: { jetlink: { active: true, model: null } } }), "Jetlink remote model")
+  // the picked row waits until the host has built it, by the manager's where (the ready spec record), not the pick
+  const picked = { status: { jetlinkBig: true, jetlink: {} }, activeBigModel: indexed.value }
+  assert.equal(ModelsPage.methods.jetsonWaiting.call(picked, indexed), true)
+  assert.equal(ModelsPage.methods.jetsonWaiting.call(picked, { ...indexed, jetson: { ...indexed.jetson, where: "comma" } }), true)
+  assert.equal(ModelsPage.methods.jetsonWaiting.call(picked, { ...indexed, jetson: { ...indexed.jetson, where: "jetson" } }), false)
+  // where a Jetson row's model is, visible on the card and not only as the button's tooltip (phones show no tooltips)
+  assert.match(ModelsPage.template, /v-if="jetsonView\(m\) && status\.jetlinkBig === true && m\.jetson\.where !== 'download'"[^>]*><span class="gx-model-spec">\{\{ jetsonStatus\(m\) \}\}<\/span>/)
   console.log("Jetlink model cards checks passed")
 }

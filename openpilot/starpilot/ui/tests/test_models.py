@@ -12,8 +12,8 @@ from openpilot.starpilot.models.status import ModelHealth, ModelStatus, ModelVar
 from openpilot.starpilot.ui.feature_settings_state import (feature_action_rects, feature_page_rows, feature_row_top, feature_scroll, toolbar_rects,
                                                            FeatureInput, FeatureUiAction)
 from openpilot.starpilot.ui.models_compact import ModelsCompact, _ModelsPage, _display_text
-from openpilot.starpilot.ui.models_state import (model_page, model_action_allowed, model_catalog_rows, model_list_rows, model_manager_rows,
-                                                model_request, model_row_intent, home_model_label)
+from openpilot.starpilot.ui.models_state import (model_page, model_action_allowed, model_buttons, model_catalog_rows, model_list_rows,
+                                                model_manager_rows, model_request, model_row_intent, home_model_label, with_jetson_models)
 from openpilot.starpilot.ui.presentation import Profile
 from openpilot.starpilot.ui.settings_state import Destination
 from openpilot.starpilot.ui.shell import ShellMode, ShellView
@@ -154,6 +154,30 @@ class TestModelManager(unittest.TestCase):
     # a model chosen in the Jetlink app that StarPilot does not list is named as the app's
     app = {**data, "activeBigModel": "", "bigNoneLabel": "Cinque Terre V3 Model · from the Jetlink app"}
     self.assertEqual(model_manager_rows(app)[0].value, "Small: Small\nBig: Cinque Terre V3 Model, from the Jetlink app")
+
+  def test_jetlink_lists_its_own_models_on_the_comma(self):
+    # under Jetlink the manager lists Jetlink's own models apart (jetsonModels); the comma's screens read one list, so
+    # Impala's versions are picked here too and Active Big is named, not shown as its id
+    jet = {"value": "jetlink:1c0b59d6b9e5a499", "label": "Impala v1.3", "installed": False, "selectable": True, "requiresGpu": True,
+           "chestnut": False, "jetsonOnly": True, "downloadAvailable": False, "unavailableReason": "", "jetson": {"where": "jetson"}}
+    other = {**jet, "value": "jetlink:d7767e9228fd795b", "label": "Impala v1.1", "jetson": {"where": "download"}}
+    data = with_jetson_models({**self.data, "models": [self.small, {**self.big, "selectable": False}], "jetsonModels": [jet, other],
+                               "jetlinkBig": True, "activeBigModel": jet["value"], "bigNoneLabel": "Jetlink app's choice"})
+    self.assertEqual(model_manager_rows(data)[0].value, "Small: Small\nBig: Impala v1.3")
+    rows = model_list_rows(data, "big", "installed", "name")
+    self.assertEqual([(row.label, row.value) for row in rows],
+                     [("Jetlink app's choice", ""), ("Impala v1.1", "Runs over Jetlink"), ("Impala v1.3", "Active")])
+    self.assertEqual(rows[1].reason.split(", ")[0], "Jetlink")
+    self.assertEqual(model_request(data, "active", other["value"], "big"), ("active", {"profile": "big", "model": other["value"]}))
+    self.assertEqual(model_row_intent(data, "models:pick:big", "model:" + other["value"], 1), ("Use", "active", other["value"], "big"))
+    # the randomizer's pool is the catalog's
+    self.assertFalse(model_action_allowed({**data, "randomizer": True}, "exclusion", other))
+    self.assertNotIn("Skip", [label for label, _, _ in model_buttons({**data, "randomizer": True}, other, "big")])
+    # onroad no pick; with Jetlink off the catalog alone
+    self.assertIsNone(model_request({**data, "isOnroad": True}, "active", other["value"], "big"))
+    off = {**self.data, "jetsonModels": [jet], "jetlinkBig": False}
+    self.assertIs(with_jetson_models(off), off)
+    self.assertIs(with_jetson_models(None), None)
 
   def test_parked_and_protected_guards(self):
     self.assertFalse(model_action_allowed(self.data, "delete", self.big))

@@ -30,7 +30,7 @@ from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
 from openpilot.selfdrive.controls.lib.lateral_controller_factory import create_lateral_controller
 from openpilot.selfdrive.controls.lib.longcontrol import LongControl
 from openpilot.selfdrive.modeld.constants import LAT_SMOOTH_SECONDS
-from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose
+from openpilot.selfdrive.locationd.helpers import CalibratedAttitude, PoseCalibrator
 from openpilot.starpilot.car.hyundai.lateral_fault import LateralFaultLatch
 from openpilot.starpilot.feature_runtime import enabled as feature_enabled
 from openpilot.starpilot.vehicle_preferences import VehicleStartupPreferences
@@ -234,7 +234,8 @@ class Controls:
     self.highway_gain = 1.0
     if self.highway_smoothing_supported and not self.sonata_controller:
       self.highway_gain = preferences.current.highway_gain if preferences is not None else read_gain(self.params, self.CP)
-    self.lateral_pause = LateralPause(read_lateral_pause(self.params), self.params)
+    self.lateral_pause = (LateralPause(preferences.current.pause) if preferences is not None else
+                          LateralPause(read_lateral_pause(self.params), self.params))
     self.lane_change_preferences = LiveLaneChangePolicy(
       self.params, now_ns=0 if os.getenv('REPLAY') == '1' else time.monotonic_ns(),
       settings_reader=(lambda: preferences.current.lane_change) if preferences is not None else None)
@@ -257,7 +258,7 @@ class Controls:
     if self.CP.carFingerprint == SUBARU_CAR.SUBARU_CROSSTREK_2018 and self.CP.openpilotLongitudinalControl:
       from openpilot.starpilot.car.subaru.crosstrek_grade import CrosstrekGrade
       self.crosstrek_grade = CrosstrekGrade(DT_CTRL)
-    self.calibrated_pose: Pose | None = None
+    self.calibrated_pose: CalibratedAttitude | None = None
 
     from openpilot.starpilot.longitudinal.developer_tuning import read_tuning
     self.LoC = LongControl(self.CP, startup_preferences=self.vehicle_startup_preferences,
@@ -352,8 +353,7 @@ class Controls:
     if self.sm.updated["extrinsicsCalibration"]:
       self.pose_calibrator.feed_extrinsics_calibration(self.sm['extrinsicsCalibration'])
     if self.sm.updated["deviceMotion"]:
-      device_motion = Pose.from_device_motion(self.sm['deviceMotion'])
-      self.calibrated_pose = self.pose_calibrator.build_calibrated_pose(device_motion)
+      self.calibrated_pose = self.pose_calibrator.calibrated_attitude(self.sm['deviceMotion'])
 
   def refresh_lane_change_policy(self, carstate, model_v2, now_ns):
     self.lane_change_policy = self.lane_change_preferences.sample(
@@ -538,7 +538,10 @@ class Controls:
       diagnostic_onset = bool(CC.latActive)
 
     pause_now_ns = int(self.sm.logMonoTime['carState']) if os.getenv('REPLAY') == '1' else time.monotonic_ns()
-    self.lateral_pause.refresh(pause_now_ns)
+    if getattr(self, "live_steering_preferences", None) is not None:
+      self.lateral_pause.apply_settings(self.live_steering_preferences.current.pause)
+    else:
+      self.lateral_pause.refresh(pause_now_ns)
     pause_allowed = True
     if self.lateral_pause.settings.speed_mps > 0:
       device = self.sm['deviceState']
@@ -648,9 +651,9 @@ class Controls:
     longitudinal_context = self.longitudinal_inputs.context(CC.longActive)
     pid_accel_limits = self.CI.get_pid_accel_limits(
       self.CP, CS.vEgo, CS.vCruise * CV.KPH_TO_MS, faster_takeoffs=longitudinal_context.faster_takeoffs)
-    from opendbc.car.tesla.preap.pedal_profile import accel_limits as preap_pedal_limits
-
-    pid_accel_limits = preap_pedal_limits(self.CP, CS.vEgo, getattr(self.sm['selfdriveState'].personality, 'raw', 1), pid_accel_limits)
+    if self.CP.brand == 'tesla':
+      from opendbc.car.tesla.preap.pedal_profile import accel_limits as preap_pedal_limits
+      pid_accel_limits = preap_pedal_limits(self.CP, CS.vEgo, getattr(self.sm['selfdriveState'].personality, 'raw', 1), pid_accel_limits)
     longitudinal_output = self.LoC.update(
       CC.longActive or software_cruise_active or tesla_pedal_long, CS, long_plan.aTarget, long_plan.shouldStop, pid_accel_limits,
       context=longitudinal_context, freeze_integrator=tesla_pedal_long
@@ -707,6 +710,11 @@ class Controls:
       and not CS.steerFaultPermanent
       and CS.gearShifter in (car.CarState.GearShifter.drive, car.CarState.GearShifter.low)
     )
+    if not assist and self.turn_unlock.departure:
+      new_desired_curvature = self.turn_unlock.departure_curvature(
+        CS, model_v2, new_desired_curvature,
+        admitted=bool(turn_admitted and automatic_turn and self.vehicle_startup_preferences.turn_assist and
+                      rolling and not self.sm.valid['lateralManeuverPlan']))
     if assist_ready and rolling and not CS.standstill:
       self.model_turn_assist.curvature = self.curvature
       self.model_turn_assist.twitch_guard_armed = update_twitch_guard(self.model_turn_assist.twitch_guard_armed, CS.vEgo, CS.standstill)

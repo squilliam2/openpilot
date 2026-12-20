@@ -146,7 +146,7 @@ class ModelsCompact:
               model.get("unavailableReason", "download required")]
       if model.get("blacklisted"):
         tags.append("excluded from randomizer")
-      tags.append("chestnut" if model.get("requiresGpu") else "small")
+      tags.append("jetlink" if model.get("jetsonOnly") else "chestnut" if model.get("requiresGpu") else "small")
       if model.get("userFavorite"):
         tags.append("your favorite")
       if model.get("communityFavorite"):
@@ -168,7 +168,8 @@ class ModelsCompact:
     if model is None:
       return [_grey_card("model unavailable", "return to the catalog")]
     label, mid = model.get("label", page.model_id), page.model_id
-    cards = [_grey_card(label.lower(), ("chestnut · external gpu" if model.get("requiresGpu") else "small · on-device")),
+    cards = [_grey_card(label.lower(), ("jetlink · runs on the jetlink host" if model.get("jetsonOnly") else
+                                        "chestnut · external gpu" if model.get("requiresGpu") else "small · on-device")),
              _grey_card("model details", f"{mid} · version {model.get('version', '?')} · {model.get('released', '')}".lower())]
     if model.get("unavailableReason"):
       cards.append(_grey_card("availability", model["unavailableReason"].lower()))
@@ -179,11 +180,11 @@ class ModelsCompact:
                               model_action_allowed(data, "preferences", model)))
     cards.append(self._button("include in randomizer" if model.get("blacklisted") else "exclude from randomizer", "random selection only",
                               lambda: self._action(page, "exclusion", mid), model_action_allowed(data, "exclusion", model)))
-    if model.get("installed"):
+    if model.get("installed") or model.get("jetsonOnly"):
       for profile in ("small", "big"):
         if model_action_allowed(data, "active", model, profile):
           cards.append(self._button(f"set active {profile}", "next start", lambda p=profile: self._action(page, "active", mid, p)))
-      if not model.get("builtin"):
+      if model.get("installed") and not model.get("builtin"):
         cards.append(self._button("delete model", "remove local files", lambda: self._action(page, "delete", mid),
                                   model_action_allowed(data, "delete", model)))
     else:

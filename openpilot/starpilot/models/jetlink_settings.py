@@ -1,27 +1,20 @@
 """Parked Jetlink selection and its read-only provisioning status."""
 from __future__ import annotations
 
-import json
-from pathlib import Path
-
 from openpilot.starpilot.models.jetlink_adapter import UNSUPPORTED
 
 MODES = ("off", "usb", "ios")
-# jetlink's copy of its model index on the comma, under the model manager's root (jetlink Models.index_path)
-INDEX_FILE = "index.json"
 
 # jetlink's Status.phase in Galaxy's words, where they differ
 PHASES = {"waiting": "waiting for disengagement", "reconnecting": "fallback / reconnecting"}
 
 
 class JetlinkSettings:
-  def __init__(self, *, params=None, link=None, device_type=None, chestnut=None, model_dir=None):
+  def __init__(self, *, params=None, link=None, device_type=None, chestnut=None):
     self._params = params
     self._link = link
     self._device_type = device_type
     self._chestnut = chestnut
-    self._model_dir = model_dir
-    self._index_cache = None
 
   def params(self):
     if self._params is None:
@@ -36,8 +29,7 @@ class JetlinkSettings:
       return {"mode": "off", "supported": False, "chestnut": False, "enabled": False,
               "present": False, "prepared": False, "active": False, "runtimeState": "unavailable", "state": "unavailable",
               "reason": "Jetlink status is unavailable; the local model remains in use.",
-              "progress": "", "model": None, "transport": "USB", "chargePhone": False,
-              "pickReady": False, "standin": None, "builtSha256": None}
+              "progress": "", "model": None, "transport": "USB", "chargePhone": False, "standin": None}
 
   def _setting(self):
     """The Jetlink setting, whether this device runs Jetlink, and whether a Chestnut is fitted."""
@@ -82,69 +74,10 @@ class JetlinkSettings:
             "activeArtifactSha256": status.running_sha256 if active else None,
             "activeCheckpoint": status.running_checkpoint if active else None,
             "state": state, "reason": reason, "progress": str(progress.get("msg", "")),
+            "progressDetail": {k: progress[k] for k in ("code", "frac", "msg", "args") if k in progress} or None,
             "model": status.model if status is not None else None,
             "transport": status.transport if status is not None else "USB",
-            "chargePhone": params.get_bool("JetlinkChargePhone"),
-            "pickReady": bool(usable and status.ready), "standin": standin, "builtSha256": self.built_sha256()}
-
-  def built_sha256(self):
-    """The ONNX whose engine the host built last, by jetlink's spec record (Keys.spec): the one model the comma
-    knows is prepared there. None without one."""
-    from openpilot.starpilot.models.manager import SHA
-    try:
-      record = self.params().get("JetlinkSpec")
-    except Exception:
-      return None
-    sha = record.get("sha256") if isinstance(record, dict) and record.get("ready") is True else None
-    return sha if isinstance(sha, str) and SHA.fullmatch(sha) else None
-
-  def model_dir(self) -> Path:
-    if self._model_dir is not None:
-      return Path(self._model_dir)
-    from openpilot.starpilot.models.manager import ROOT
-    return Path(ROOT) / "jetlink"
-
-  def index_models(self) -> list[dict]:
-    """Every big model Jetlink's model index lists, as the comma keeps it, in its order and once per ONNX:
-    {sha256, ref, name, shortName, folder, released, size, onComma}. The index is jetlink's: Impala and the
-    other models a Jetlink host runs, which StarPilot's own catalog may not list. [] before the comma first
-    fetched it, or for a copy that does not parse."""
-    path = self.model_dir() / INDEX_FILE
-    try:
-      st = path.stat()
-    except OSError:
-      return []
-    seen = (st.st_mtime_ns, st.st_size)
-    if self._index_cache is None or self._index_cache[0] != seen:
-      rows = []
-      try:
-        from jetlink.registry.index import parse_index
-        index = parse_index(json.loads(path.read_text()))
-      except Exception:
-        index = None
-      for m in index.models if index is not None else ():
-        if all(row["sha256"] != m.oid for row in rows):
-          rows.append({"sha256": m.oid, "ref": m.ref, "name": m.short_name or m.name, "fullName": m.name,
-                       "folder": m.folder, "released": m.build_time[:10], "size": m.size})
-      self._index_cache = (seen, rows)
-    # the ONNX on the comma, by jetlink's file name for it (Models.model_file_name); cheap stats
-    return [{**row, "onComma": self._on_comma(row)} for row in self._index_cache[1]]
-
-  def _on_comma(self, row) -> bool:
-    try:
-      return (self.model_dir() / f"{row['sha256'][:16]}.onnx").stat().st_size == row["size"]
-    except OSError:
-      return False
-
-  def refresh_index(self, opener=None) -> None:
-    """Fetch Jetlink's model index and keep it where jetlink keeps its copy, so the list shows models the comma
-    has not resolved yet. Raises jetlink's RegistryError or OSError; the copy is kept on a failure."""
-    from jetlink.comma import gadget
-    from jetlink.registry.index import fetch_index
-    data, _ = fetch_index(opener=opener)
-    path = self.model_dir() / INDEX_FILE
-    if gadget.read_record(path) != data:
-      gadget.write_record(path, data)
+            "chargePhone": params.get_bool("JetlinkChargePhone"), "standin": standin}
 
   def pick(self):
     """Jetlink's big model as Active Big chose it, {sha256, displayName}, or None for the Jetlink app's choice.
@@ -153,14 +86,26 @@ class JetlinkSettings:
     value = self.params().get("JetlinkModel")
     return value if isinstance(value, dict) and isinstance(value.get("sha256"), str) and SHA.fullmatch(value["sha256"]) else None
 
-  def choose(self, sha256, name=""):
+  def built_sha256(self):
+    """The ONNX of the engine the Jetson built last, or None. Only while jetlink's spec record (Keys.spec) says that
+    engine is built, as jetlink's own SpecRecord.built_sha reads it: a record whose engine went missing keeps its
+    hash with ready False, and that model is not built."""
+    from openpilot.starpilot.models.manager import SHA
+    try:
+      spec = self.params().get("JetlinkSpec")
+    except (OSError, RuntimeError, ValueError, ImportError):
+      return None
+    sha = spec.get("sha256") if isinstance(spec, dict) and spec.get("ready") is True else None
+    return sha if isinstance(sha, str) and SHA.fullmatch(sha) else None
+
+  def choose(self, sha256, name="", ref=None):
     """Choose Jetlink's big model by its ONNX's hash, or None to leave it to the Jetlink app. Only on a user's
     choice: jetlink dates the choice by this write, and the newer of it and the app's drives."""
     params = self.params()
     if sha256 is None:
       params.remove("JetlinkModel")
     else:
-      params.put("JetlinkModel", {"sha256": sha256, "displayName": name}, block=True)
+      params.put("JetlinkModel", {"sha256": sha256, "displayName": name, **({"ref": ref} if ref else {})}, block=True)
 
   @staticmethod
   def _wired_session_running():

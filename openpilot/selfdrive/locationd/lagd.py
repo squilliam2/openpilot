@@ -14,7 +14,7 @@ from openpilot.common.params import Params
 from openpilot.starpilot.schema_cache import get_cache, prewarm_cache_contracts, put_cache
 from openpilot.common.realtime import config_realtime_process
 from openpilot.common.swaglog import cloudlog
-from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose, fft_next_good_size, parabolic_peak_interp
+from openpilot.selfdrive.locationd.helpers import PoseCalibrator, fft_next_good_size, parabolic_peak_interp
 
 BLOCK_SIZE = 100
 BLOCK_NUM = 50
@@ -123,7 +123,7 @@ class Points:
 
   @property
   def num_okay(self):
-    return np.count_nonzero(self.okay)
+    return np.count_nonzero(np.fromiter(self.okay, bool))
 
   def update(self, t: float, desired: float, actual: float, okay: bool):
     self.times.append(t)
@@ -132,7 +132,7 @@ class Points:
     self.actual.append(actual)
 
   def get(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    return np.array(self.times), np.array(self.desired), np.array(self.actual), np.array(self.okay)
+    return np.fromiter(self.times, float), np.fromiter(self.desired, float), np.fromiter(self.actual, float), np.fromiter(self.okay, bool)
 
 
 class BlockAverage:
@@ -154,20 +154,20 @@ class BlockAverage:
 
   def get(self) -> tuple[float, float, float, float]:
     valid_block_idx = [i for i in range(self.valid_blocks) if i != self.block_idx]
-    valid_and_current_idx = valid_block_idx + ([self.block_idx] if self.idx > 0 else [])
 
     if len(valid_block_idx) > 0:
-      valid_mean = float(np.mean(self.values[valid_block_idx], axis=0).item())
-      valid_std = float(np.std(self.values[valid_block_idx], axis=0).item())
+      valid = self.values[valid_block_idx]
+      valid_mean = float(np.mean(valid, axis=0).item())
+      valid_std = float(np.std(valid, axis=0).item())
     else:
       valid_mean, valid_std = float('nan'), float('nan')
 
-    if len(valid_and_current_idx) > 0:
-      current_mean = float(np.mean(self.values[valid_and_current_idx], axis=0).item())
-      current_std = float(np.std(self.values[valid_and_current_idx], axis=0).item())
-    else:
-      current_mean, current_std = float('nan'), float('nan')
+    if self.idx == 0:
+      return valid_mean, valid_std, valid_mean, valid_std
 
+    current = self.values[valid_block_idx + [self.block_idx]]
+    current_mean = float(np.mean(current, axis=0).item())
+    current_std = float(np.std(current, axis=0).item())
     return valid_mean, valid_std, current_mean, current_std
 
 
@@ -268,10 +268,9 @@ class LateralLagEstimator:
     elif which == "extrinsicsCalibration":
       self.calibrator.feed_extrinsics_calibration(msg)
     elif which == "deviceMotion":
-      device_motion = Pose.from_device_motion(msg)
-      calibrated_pose = self.calibrator.build_calibrated_pose(device_motion)
-      self.yaw_rate = calibrated_pose.angular_velocity.yaw
-      self.yaw_rate_std = calibrated_pose.angular_velocity.yaw_std
+      angular_velocity = self.calibrator.calibrated_angular_velocity(msg)
+      self.yaw_rate = angular_velocity.yaw
+      self.yaw_rate_std = angular_velocity.yaw_std
       self.pose_valid = msg.angularVelocityDevice.valid and msg.posenetOK and msg.inputsOK
     self.t = t
 
@@ -310,21 +309,24 @@ class LateralLagEstimator:
     self.points.update(self.t, la_desired, la_actual_pose, okay)
 
   def update_estimate(self):
-    if not self.points_enough():
+    if not self.points_enough() or not self.points_valid():
       return
 
     times, desired, actual, okay = self.points.get()
-    # check if there are any new valid data points since the last update
-    is_valid = self.points_valid() and (actual.max() - actual.min() >= MIN_LAT_ACCEL_RANGE)
+    if not (actual.max() - actual.min() >= MIN_LAT_ACCEL_RANGE):
+      return
+
+    # Skip smoothing and correlation unless there are new valid points.
     if self.last_estimate_t != 0 and times[0] <= self.last_estimate_t:
       new_values_start_idx = next(-i for i, t in enumerate(reversed(times)) if t <= self.last_estimate_t)
-      is_valid = is_valid and not (new_values_start_idx == 0 or not np.any(okay[new_values_start_idx:]))
+      if new_values_start_idx == 0 or not np.any(okay[new_values_start_idx:]):
+        return
 
     desired = masked_symmetric_moving_average(desired, okay, SMOOTH_K, SMOOTH_SIGMA)
     actual = masked_symmetric_moving_average(actual, okay, SMOOTH_K, SMOOTH_SIGMA)
 
     delay, corr, confidence = self.actuator_delay(desired, actual, okay, self.dt, MIN_LAG, MAX_LAG)
-    if corr < self.min_ncc or confidence < self.min_confidence or not is_valid:
+    if corr < self.min_ncc or confidence < self.min_confidence:
       return
 
     self.block_avg.update(delay)

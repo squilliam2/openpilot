@@ -111,6 +111,7 @@
   "ScreenTimeoutOnroad",
   "OnroadScreenOffMinutes",
   "RetainCameraSaturation",
+  "WheelBrakeLights",
   "ShowBrakeStatus",
   "ShowCSCStatus",
   "ShowSpeedLimits",

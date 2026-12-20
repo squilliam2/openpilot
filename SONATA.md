@@ -1861,17 +1861,29 @@ Now (`jetlink_repo/jetlink/openpilot/joining.py`; the plan and load checks are `
 
 ### Switching big models in Galaxy without deleting
 
-Under Jetlink, Active Big is the model the laptop runs, so there is nothing to download on the comma.
+Under Jetlink, Active Big is the model the laptop runs, so there is nothing to download on the comma. Since the
+StarPilot merge of a9474c44 this is StarPilot's own design (0a138f1b), with four of ours kept on top.
 
-- Galaxy lists every model in Jetlink's own index (Impala and others StarPilot's catalog does not have), and each says
-  whether the laptop has it prepared.
-- **"Use with Jetlink"** picks one. Nothing is deleted: the laptop keeps every model it prepared.
-- **The false "prepared".** Jetlink calls the link prepared when *any* big model is built on the laptop: the last one
-  built drives until the new pick is ready. Galaxy now says "{model} is not prepared on the laptop yet. {model still
-  driving} drives until it is".
-- Favorites and the Randomizer are for StarPilot's catalog models, so their controls are off on rows only Jetlink's
-  index lists.
-- The model index refreshes with the catalog while Jetlink picks the big model.
+- **Galaxy > Models > Needs GPU or Jetlink > Jetson** lists every model in Jetlink's own index (Impala and others
+  StarPilot's catalog does not have), with favorites, the size, and where it is: built on the host, already on the
+  comma, or downloaded by the host when picked. StarPilot's word for the host is "Jetson"; here it is the laptop.
+- **"Use on Jetson"** picks one (`JetlinkSettings.choose`: the ONNX's hash, the name and the index's commit). Nothing is
+  deleted on the laptop: it keeps every model it built. The comma's own copy of an ONNX is deleted once the laptop has
+  built that model (StarPilot's `drop_comma_copy`); the comma downloads it again, on Wi-Fi, only once the laptop no
+  longer has it built.
+- **Kept from besttest:**
+  - **Impala v1.3 is listed.** Jetlink's index lists it (1c0b59d6, the model route 38 drove) from a guessed commit;
+    StarPilot left such models out. It is listed and picked by the commit the index matched to its weights
+    (d26b88a9, the one the Jetlink app already picked it by), or by its ONNX alone where the index has no such commit
+    (`jetlink_catalog.py`).
+  - **Only the model the laptop built counts as built** (`JetlinkSettings.built_sha256` reads `ready` in the spec record,
+    as jetlink does). The picked row says "Waiting for Jetson" until the laptop has built it, and the Jetlink card says
+    "{model} is not prepared on the laptop yet. {model still driving} drives until it is".
+  - **The model index refreshes with the catalog** while Jetlink picks the big model (`ModelManager._refresh_jetlink_index`);
+    jetlink itself fetches it again only for a pick its copy does not know.
+  - **The comma's own screen** lists the same models under Active Big and names the active one
+    (`models_state.with_jetson_models`).
+- Galaxy's running model reads "Jetlink · {model}".
 
 ### Coffee-break popup (route 32, 8:28-8:48)
 
@@ -2074,8 +2086,10 @@ independently.
   the veto does nothing, as before 1d843878. Galaxy shows the counts, the minutes and why it did or did not roll back.
 - **b1b71a43's Auto Tune parts:** the split of offroad_worker.py is a pure move; archived settings are validated without
   losing old outcomes.
-- **2dba05e0 restores the live steering learner.** A stale pin on modeld.py (since 41ca7d33) had made the learner's
-  live capture refuse to start; routes 32 and 38 ran with it refused. Fixed by Codex; kept.
+- **2dba05e0 updates a stale pin on modeld.py** (since 41ca7d33). The pin is read only by the original-source capture
+  in `flm/steerlearnerd.py`, which no process launches (the manager's `steerlearnerd` entry runs `flm.offroad_daemon`),
+  so Auto Tune on routes 32 and 38 was not affected: their logs show it collecting for the parked review throughout.
+  (Corrected on Dec 20; this line said the drives ran with the learner refused.) Kept.
 - **Round 3, the rest: kept.** The sound-pack download no longer refuses a retry right after a cancel (60 of 300 before,
   0 after, in a stress run); the comma's hotspot gets a random 24-character password only when it has no profile yet
   (an existing one is never replaced; Jetlink does not use it); the worker fault log closes cleanly. One lint error in
@@ -2433,3 +2447,118 @@ and 38, and merged on top.
 - **Panda firmware:** rebuilt as described above; the H7 image reports `DEV-75a837b3-Pf38f504f-DEBUG`. Codex's round
   6 changes no panda source.
 - **Prebuilt receipt** computed from the committed files and checked.
+
+## Dec 20: StarPilot a9474c44 (54 commits: the panda checks its safety twice, Jetlink's model list)
+
+StarPilot testing moved 54 commits past bf9552cc on GitHub (to a9474c44) while the Dec 19 merge was being pushed. All 54
+were checked against routes 32 and 38 and merged. Most are speed-ups to the planner, controls, locationd and modeld that
+are meant to give the same outputs; three bring new behaviour this car can reach (the panda's paired safety, the
+crawl-away turn and a brake-lamp wheel indicator), and one (0a138f1b) built the Galaxy Jetlink model list again, in its
+own way, on top of the same feature this branch added on Dec 18.
+
+### The panda now runs its safety code twice, and the coffee-break fix still holds
+
+- **What it is** (e8b4647f, c4db5a7e). Every H7 panda image, including this car's cuatro, now holds two copies of
+  opendbc's safety code and runs each received frame, forwarding decision, send, mode change and the 1 Hz state check
+  through both. If they ever disagree, the panda latches a fault: controls off and nothing sent at once, and within
+  1 s it goes silent (relay open) until the comma restarts it; pandaStates reports `safetyRedundancy`. 479d9847 and
+  d858ec11 add an opt-in paired image for the C3's older panda (only with `/data/starpilot-c3-paired` on a C3; not
+  this car).
+- **The conflict was the built firmware again**, and taking upstream's images would have brought the coffee-break
+  popup back: they carry upstream's `hyundai_daw.h`. Replaying route 32 with this branch's comma side and upstream's
+  panda code lets 201 rest-request frames reach the cluster (the popup at 8:28-8:48) and rejects 1,936 more of the
+  comma's clean copies.
+- **So all 25 images and 17 bootstubs were rebuilt from the merged sources** (`DEV-4bc6367f-Pf38f504f-DEBUG`, still a
+  debug build). The build reproduces upstream's committed files byte for byte from their own sources (they come from
+  three source states: the H7 images from e8b4647f, the paired ones from 479d9847, the older ones and the bootstubs
+  from bf9552cc), and an independent run of upstream's own SCons build on the merged sources gives the same 44 files.
+  The only firmware source that differs from upstream is `hyundai_daw.h`.
+- **Proof on this car's drives.** A host build of the merged firmware with both copies replayed route 32 (25 min,
+  7.2 million frames) and route 38 (2.3 h, 28 million) with this car's safety mode (hyundai 0xC06, AOL):
+  - the paired check never faulted, and every decision equals one copy alone and the firmware the car runs now;
+  - route 32: all 7,393 rest-request or low-attention camera frames blocked, and none of the comma's accepted copies
+    carries a request. controls_allowed matches the logged panda on all 15,079 samples;
+  - route 38: one frame passed, right after a gap in the log and before the comma's first copy. That is the existing
+    fail-open (a copy more than 100 ms old lets the camera's frame through), the same with both firmwares;
+  - a second copy built from upstream's `hyundai_daw.h` faults on the first rest-request frame, so the check does
+    catch a real difference.
+  - About 0.4-1.0 % of the comma's copies are refused because the camera frame they answer is just over 100 ms old by
+    the panda's clock. They count only in `safetyTxBlocked`, nothing reads it, and the camera frame stays blocked.
+- **Costs** (estimated from the host build, not measured on the panda): about 2.2 times the safety work per CAN frame,
+  roughly 9-26 % of the panda's CPU at this car's 4,800 frames/s; the image grows from 235 to 436 KB (fits); RAM
+  +18 KB; one pass of the flash self-check takes about 54 s instead of 29.
+- **What to look at after the first drives:** no `safetyRedundancy` fault in pandaStates; `interruptLoad` (31 % on the
+  old firmware) well under 70 %; `totalRxLostCnt` in canState still 0. If the paired check ever faults, the car shows
+  LKAS/SCC fault warnings until the comma restarts.
+
+### Jetlink's model list: StarPilot's design, with this branch's fixes on top
+
+- 0a138f1b lists Jetlink's own index under Models > Jetson, with favorites, progress and where each model is. It does
+  what this branch's Dec 18 change did, so StarPilot's version is kept and this branch's duplicate is removed
+  (`index_models`, the Jetlink rows in the catalog list, "Use with Jetlink"). Merging only the marked conflicts would
+  have left this branch's lines calling functions StarPilot removed, and every Models page would have failed.
+- Fixed on top of it (see "Switching big models in Galaxy without deleting" above):
+  - Impala v1.3 (1c0b59d6, the model route 38 drove) was missing: StarPilot skips models the index lists under a
+    guessed commit. With the merge alone you could not see or pick the model you drive. It is listed again, under the
+    commit the Jetlink app already uses.
+  - The false "built" came back: git kept both versions of `built_sha256`, and StarPilot's, which ignores Jetlink's
+    `ready` flag, won. Only the model the laptop has built now counts.
+  - The index refreshes with the catalog; the comma's own screen lists the models under Active Big and names the
+    active one ("Big: Impala v1.3" instead of a raw id); each Jetson row shows where the model is, not only in a
+    tooltip.
+- New from StarPilot: once the laptop has built a model, the comma deletes its own copy of that ONNX (about 764 MB for
+  Impala v1.3, if the comma holds one). The comma downloads it again, on Wi-Fi, only if the laptop loses the build.
+- Upstream slip fixed: its new `drop_comma_copy` took the cache decorator that belonged to `_adapter_class`.
+
+### Driving: no change on this car's drives
+
+- **Measured identical, StarPilot's new code against the Dec 19 code on routes 32 and 38:** the closed-loop
+  longitudinal planner, MPC and PID (144,310 frames, every recorded field); the MPC alone on 147,959 logged frames
+  with fuzzed settings; calibrationd, locationd, lagd and paramsd record by record, and torqued with its random
+  sampling seeded; radard's lead matching (584k calls); CarState and every CAN send (742k frames); the pose transforms
+  controls uses (144,788 frames); the CAN packer (514k operations on all Hyundai DBCs); model output parsing and every
+  model's action function (which the Jetlink switch check also uses).
+- **Crawl-away turns** (5022c74b) reach this car on the small model only (Scarab; Jetlink's big model is not touched).
+  It changed no frame on these drives. Pulling away from a crawl into an unsignaled tight corner, the wheel now winds
+  in about twice as fast for the first second (up to about 15 degrees more wheel at 0.7-0.9 s in a simulation); with the
+  blinker on, this branch's turn hold mostly decides. If crawl-away corners feel eager, this is the change to look at.
+- **Not reached here:** the Turn Assist ramp into signaled departures (with Turn Assist on, this branch's model turn
+  assist handles turns), EV9 temporary steering, Ioniq 5 and Ioniq 6 changes, Tesla, the Kona fingerprint.
+  9bbd04fa moves where controls reads the lateral-pause and switchback settings; the values are the same.
+- **Brake-lamp wheel indicator** (ed8c2118, off by default): after the first drive a "light wheel with brake lights"
+  setting appears. On this car the lamp signal it reads (TCS13) follows openpilot's own braking at about -0.7 m/s^2 or
+  harder and some stops, not the brake pedal, and while it is on the wheel's pedal and acceleration colours are off.
+  Best left off.
+
+### Galaxy
+
+- **TCP window scaling** (41a74d74): Galaxy now checks once at start, on a network change and every 10 minutes
+  whether the carrier strips TCP window scaling (a connection to 1.1.1.1:443, no data), and turns window scaling off
+  for the whole device if it does. Jetlink over USB is not affected. Fixed here: stopping Galaxy now ends its remote
+  tunnel before waiting for a check in progress, which could otherwise outlast the manager's stop and leave the
+  tunnel running.
+- **Live-view relay credentials** (7a3b6a20) are fetched from Cloudflare in the background, only when a remote relay
+  is set up.
+
+### Tests StarPilot broke, fixed here
+
+- 40 Auto Tune pin tests: StarPilot changed `modeld.py`, `fill_model_msg.py` and `locationd.py`; their pins are
+  updated. The pins are read only by an experiment no process starts, so Auto Tune itself is not affected (the Dec 18
+  note about 2dba05e0 is corrected).
+- 8 AOL panda-memory tests: their test build now takes the panda's new safety-access macros from the panda source.
+- 4 Ioniq 6 parser tests: the test car gets the new lamp reader.
+- The settings-description inventory (the new WheelBrakeLights text) and the log schema policy (the new
+  `safetyRedundancy` fault value): 1 and 8 tests.
+- 16 Subaru smoothing tests read `modeld.py`'s action loop line by line; StarPilot's crawl-away turn added a line
+  that keeps the previous curvature, which the check now allows.
+- 1 Tesla Pre-AP test: EV9 temporary steering added a function-level import on card's path, now in the preimport
+  list so it is not read from flash mid-drive.
+
+### Noted for upstream, not changed
+
+- `built_sha256` ignores Jetlink's `ready` flag; models listed from a guessed commit are dropped; the cache decorator
+  moved to `drop_comma_copy`.
+- The committed `version` and `gitversion.h` do not describe the committed images, which come from three source states.
+- After a paired-safety fault, forwarding stops at once but the relay opens only at the next 1 Hz tick.
+- The FLM pins and two CI pins (`replay_fixture_cache.py`, `custom_pytest_workloads.json`) are stale in upstream too.
+- The Galaxy text calls the Jetlink host a "Jetson".

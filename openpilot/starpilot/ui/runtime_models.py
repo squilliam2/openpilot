@@ -6,7 +6,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.starpilot.models.runtime import ModelStatusSource
 from openpilot.starpilot.models.status import project_status
 from openpilot.starpilot.ui.feature_settings_state import FeatureUiAction, feature_page_rows, feature_scroll
-from openpilot.starpilot.ui.models_state import model_needs_gpu, model_toolbar, model_page, model_request, model_row_intent
+from openpilot.starpilot.ui.models_state import model_needs_gpu, model_toolbar, model_page, model_request, model_row_intent, with_jetson_models
 from openpilot.starpilot.ui.presentation import Profile
 from openpilot.starpilot.ui.settings_state import Destination
 from openpilot.starpilot.ui.shell import ShellMode
@@ -77,6 +77,7 @@ class ModelSettingsRuntime:
     else:
       self._model_read = None
       snapshot = manager.snapshot()
+    snapshot = with_jetson_models(snapshot)
     self._model_data = (time.monotonic(), snapshot)
     return snapshot
 

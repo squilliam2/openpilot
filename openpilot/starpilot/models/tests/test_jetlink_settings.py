@@ -102,25 +102,45 @@ class TestJetlinkSettings(unittest.TestCase):
     (Path(tmp) / "catalog.json").write_text(json.dumps(catalog))
     return ModelManager(root=Path(tmp), parked=lambda: True, gpu_present=lambda: False, jetlink=self.owner)
 
-  def test_active_big_is_jetlinks_choice_by_its_onnx(self):
+  def manager_with_index(self, tmp):
+    """A Jetlink index with a model listed from a guessed match, which Galaxy lists without the guessed commit."""
+    root, guessed, extra = Path(tmp), "1" * 64, "2" * 64
+    (root / "jetlink").mkdir()
+    (root / "jetlink" / "index.json").write_text(json.dumps({
+      "onnx": {ONNX: {"size": 100}, guessed: {"size": 300}, extra: {"size": 400}},
+      "refs": {"a" * 40: {"method": "weights", "oid": ONNX}, "f" * 40: {"method": "message", "ambiguous": True, "oid": guessed}},
+      "models": [{"name": "Lebowski Model (July 01, 2026)", "oid": ONNX, "ref": "a" * 40, "size": 100, "build_time": "2026-07-01T00:00:00Z"},
+                 {"name": "Guessed Model", "oid": guessed, "ref": "f" * 40, "size": 300},
+                 {"name": "Extra Model", "oid": extra, "ref": "9" * 40, "size": 400}]}))
+    (root / "jetlink" / f"{ONNX[:16]}.onnx").write_bytes(b"x" * 100)
+    return ModelManager(root=root, parked=lambda: True, gpu_present=lambda: False, jetlink=self.owner)
+
+  def test_jetson_list_is_jetlinks_own(self):
     with tempfile.TemporaryDirectory() as tmp:
-      manager = self.manager_with_onnx(tmp)
+      manager = self.manager_with_index(tmp)
       self.owner.configure({"mode": "usb"})
+      self.params.values["JetlinkSpec"] = {"sha256": "2" * 64, "ready": True}
       view = manager.snapshot()
       self.assertTrue(view["jetlinkBig"])
-      # neither is downloaded: the one whose ONNX the catalog names is selectable
-      ready = {m["value"]: m["selectable"] for m in view["models"] if m["requiresGpu"]}
-      self.assertEqual((ready["lebowski3"], ready["tt-driving"]), (True, False))
+      self.assertEqual(view["bigTarget"], "jetlink")
+      jetson = {m["value"]: m for m in view["jetsonModels"]}
+      self.assertEqual(list(jetson), ["jetlink:" + ONNX[:16], "jetlink:" + "1" * 16, "jetlink:" + "2" * 16])
+      lebowski = jetson["jetlink:" + ONNX[:16]]
+      self.assertEqual((lebowski["label"], lebowski["selectable"], lebowski["chestnut"]), ("Lebowski", True, False))
+      self.assertEqual(lebowski["jetson"], {"sha256": ONNX, "size": 100, "where": "comma"})
+      self.assertEqual(jetson["jetlink:" + "2" * 16]["jetson"]["where"], "jetson")
+      self.assertEqual(jetson["jetlink:" + "1" * 16]["jetson"]["where"], "download")
+      # catalog rows are Chestnut's: under Jetlink none is picked for the Jetson
+      self.assertFalse(any(m["selectable"] for m in view["models"] if m["requiresGpu"]))
+      self.assertFalse(any("jetson" in m for m in view["models"]))
       self.assertEqual((view["activeBigModel"], view["bigNoneLabel"]), ("", "Jetlink app's choice"))
       # no download: Jetlink's host fetches the ONNX itself
-      manager.action("active", {"profile": "big", "model": "lebowski3"})
-      label = next(m["label"] for m in view["models"] if m["value"] == "lebowski3")
-      self.assertEqual(self.params.values["JetlinkModel"], {"sha256": ONNX, "displayName": label})
-      self.assertEqual(manager.snapshot()["activeBigModel"], "lebowski3")
-      # Chestnut's own choice is not Jetlink's
+      manager.action("active", {"profile": "big", "model": "jetlink:" + ONNX[:16]})
+      self.assertEqual(self.params.values["JetlinkModel"], {"sha256": ONNX, "displayName": "Lebowski", "ref": "a" * 40})
+      self.assertEqual(manager.snapshot()["activeBigModel"], "jetlink:" + ONNX[:16])
       self.assertEqual(preferences(Path(tmp))["big"], "")
-      with self.assertRaisesRegex(ModelError, "names no ONNX"):
-        manager.action("active", {"profile": "big", "model": "tt-driving"})
+      with self.assertRaisesRegex(ModelError, "choose one under Jetson"):
+        manager.action("active", {"profile": "big", "model": "lebowski3"})
       # a newer choice made in the Jetlink app, which jetlink writes back: shown as the app's when not listed
       self.params.values["JetlinkModel"] = {"sha256": "c" * 64, "ref": "b" * 40, "displayName": "Cinque Terre V3 Model"}
       view = manager.snapshot()
@@ -128,6 +148,31 @@ class TestJetlinkSettings(unittest.TestCase):
       # none leaves it to the Jetlink app
       manager.action("active", {"profile": "big", "model": ""})
       self.assertNotIn("JetlinkModel", self.params.values)
+
+      self.owner.configure({"mode": "off"})
+      view = manager.snapshot()
+      self.assertEqual(view["bigTarget"], "none")
+      self.assertFalse(any(m["selectable"] for m in view["jetsonModels"]))
+      with self.assertRaisesRegex(ModelError, "does not match"):
+        manager.action("active", {"profile": "big", "model": "jetlink:" + ONNX[:16]})
+
+  def test_jetson_models_can_be_favorites(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      manager = self.manager_with_index(tmp)
+      lebowski = "jetlink:" + ONNX[:16]
+      manager.action("preferences", {"userFavorites": [lebowski]})
+      view = manager.snapshot()
+      self.assertEqual(view["userFavorites"], [lebowski])
+      self.assertTrue(next(m for m in view["jetsonModels"] if m["value"] == lebowski)["userFavorite"])
+      # the randomizer's exclusions stay the catalog's
+      with self.assertRaises(ModelError):
+        manager.action("preferences", {"blacklistedModels": [lebowski]})
+
+  def test_without_an_index_the_jetson_list_is_empty(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      manager = ModelManager(root=Path(tmp), parked=lambda: True, gpu_present=lambda: False, jetlink=self.owner)
+      self.owner.configure({"mode": "usb"})
+      self.assertEqual(manager.snapshot()["jetsonModels"], [])
 
   def test_without_jetlink_active_big_is_chestnuts(self):
     with tempfile.TemporaryDirectory() as tmp:
@@ -144,78 +189,175 @@ class TestJetlinkSettings(unittest.TestCase):
         manager.action("active", {"profile": "big", "model": "lebowski3"})
       self.assertNotIn("JetlinkModel", self.params.values)
 
+class TestJetsonVersions(unittest.TestCase):
+  def test_version_by_onnx_then_name(self):
+    from openpilot.starpilot.models.jetlink_catalog import catalog_versions, name_key
+    entries = {"tt": {"name": "Train Track 👀📡", "version": "v16", "uses_external_gpu": True, "source_sha256": {"tt.onnx": "3" * 64}},
+               "ft": {"name": "Fairy Tale V1.1", "version": "v16", "uses_external_gpu": True},
+               "small": {"name": "Impala", "version": "v9"},
+               "a": {"name": "Twin", "version": "v15", "uses_external_gpu": True}, "b": {"name": "Twin", "version": "v16", "uses_external_gpu": True}}
+    by_sha, by_name = catalog_versions(entries)
+    self.assertEqual(by_sha, {"3" * 64: "v16"})
+    self.assertEqual(name_key("Fairy Tale Model v1.1"), name_key("Fairy Tale V1.1"))
+    self.assertEqual(by_name.get(name_key("Fairy Tale Model v1.1")), "v16")
+    self.assertNotIn("impala", by_name)
+    self.assertIsNone(by_name["twin"])
+
+
 
 IMPALA_12, IMPALA_13 = "1" * 64, "2" * 64
 
 
-def write_index(model_dir: Path, *extra):
-  """jetlink's copy of its model index on the comma, as its Models keeps it."""
-  models = [{"ref": "a" * 40, "oid": IMPALA_13, "size": 900, "name": "Impala v1.3 (December 1, 2026)", "short_name": "Impala v1.3",
-             "folder": "Impala", "build_time": "2026-12-01T00:00:00Z"},
-            {"ref": "b" * 40, "oid": IMPALA_12, "size": 800, "name": "Impala v1.2 (November 1, 2026)", "short_name": "Impala v1.2",
-             "folder": "Impala", "build_time": "2026-11-01T00:00:00Z"}, *extra]
-  model_dir.mkdir(parents=True, exist_ok=True)
-  (model_dir / "index.json").write_text(json.dumps({"schema": 1, "models": models}))
+def write_index(root: Path, *extra):
+  """jetlink's copy of its model index on the comma (Models.index_path), as the index publishes it."""
+  models = [{"ref": "a" * 40, "oid": IMPALA_13, "size": 900, "name": "Impala Model v1.3 (December 17, 2026)", "short_name": "IMV1.3",
+             "folder": "2026 Deep RL Models", "build_time": "2026-12-17T19:59:35Z"},
+            {"ref": "b" * 40, "oid": IMPALA_12, "size": 800, "name": "Impala Model v1.1 (December 14, 2026)", "short_name": "IMV1.1",
+             "folder": "2026 Deep RL Models", "build_time": "2026-12-15T02:48:58Z"}, *extra]
+  (root / "jetlink").mkdir(parents=True, exist_ok=True)
+  (root / "jetlink" / "index.json").write_text(json.dumps({"schema": 1, "models": models}))
 
 
-class TestJetlinkIndexModels(TestJetlinkSettings):
-  """Models a Jetlink host runs that StarPilot's catalog does not list, picked and switched without deleting."""
+class TestJetlinkIndexModels(unittest.TestCase):
+  """besttest's Dec 18 model switching on upstream's Jetson list: Impala's versions from Jetlink's own index, picked and
+  switched without deleting anything, and only the model the host built counts as built there."""
   def setUp(self):
-    super().setUp()
+    self.params = MemoryParams()
+    self.status = Status(enabled=True, mode="usb", transport="USB", present=True, port=None, ready=True, reason=None,
+                         progress={"stage": "ready"}, model="remote", default_model="remote")
+    self.owner = JetlinkSettings(params=self.params, device_type=lambda: "mici", chestnut=lambda: False,
+                                 link=lambda: SimpleNamespace(status=lambda: self.status))
     self.tmp = tempfile.TemporaryDirectory()
     self.addCleanup(self.tmp.cleanup)
-    self.model_dir = Path(self.tmp.name) / "jetlink"
-    self.owner = JetlinkSettings(params=self.params, device_type=lambda: self.device, chestnut=lambda: self.chestnut,
-                                 link=lambda: SimpleNamespace(status=lambda: self.status), model_dir=self.model_dir)
+    self.root = Path(self.tmp.name)
+    self.manager = ModelManager(root=self.root, parked=lambda: True, gpu_present=lambda: False, jetlink=self.owner)
+
+  def jetson(self):
+    return {m["value"]: m for m in self.manager.snapshot()["jetsonModels"]}
 
   def test_index_models_switch_without_deleting(self):
-    with tempfile.TemporaryDirectory() as tmp:
-      # Lebowski is in both lists: shown once, as StarPilot's
-      write_index(self.model_dir, {"ref": "c" * 40, "oid": ONNX, "size": 700, "name": "Lebowski", "folder": "Other"})
-      manager = self.manager_with_onnx(tmp)
-      self.owner.configure({"mode": "usb"})
-      # the host built Impala 1.2 last; the comma holds Impala 1.3's ONNX
-      self.params.values["JetlinkSpec"] = {"sha256": IMPALA_12, "ready": True}
-      (self.model_dir / f"{IMPALA_13[:16]}.onnx").write_bytes(b"x" * 900)
-      view = manager.snapshot()
-      rows = {m["value"]: m for m in view["models"] if m["requiresGpu"]}
-      self.assertEqual([v for v in rows if v.startswith("jetlink:")], ["jetlink:" + IMPALA_13, "jetlink:" + IMPALA_12])
-      self.assertEqual(rows["jetlink:" + IMPALA_13]["label"], "Impala v1.3")
-      self.assertEqual(rows["jetlink:" + IMPALA_12]["jetlinkState"], "prepared")
-      self.assertEqual(rows["jetlink:" + IMPALA_13]["jetlinkState"], "on comma")
-      self.assertEqual(rows["lebowski3"]["jetlinkState"], "")
-      self.assertTrue(all(rows["jetlink:" + s]["selectable"] and not rows["jetlink:" + s]["installed"] for s in (IMPALA_12, IMPALA_13)))
+    write_index(self.root)
+    self.owner.configure({"mode": "usb"})
+    # the host built Impala v1.1 last; the comma holds Impala v1.3's ONNX
+    self.params.values["JetlinkSpec"] = {"sha256": IMPALA_12, "ready": True}
+    onnx = self.root / "jetlink" / f"{IMPALA_13[:16]}.onnx"
+    onnx.write_bytes(b"x" * 900)
+    rows = self.jetson()
+    v13, v11 = "jetlink:" + IMPALA_13[:16], "jetlink:" + IMPALA_12[:16]
+    self.assertEqual(list(rows), [v13, v11])
+    self.assertEqual((rows[v13]["label"], rows[v11]["label"]), ("Impala v1.3", "Impala v1.1"))
+    self.assertEqual((rows[v13]["jetson"]["where"], rows[v11]["jetson"]["where"]), ("comma", "jetson"))
+    self.assertTrue(all(r["selectable"] and not r["installed"] and not r["deletable"] for r in rows.values()))
+    for mid, sha, name, ref in ((v13, IMPALA_13, "Impala v1.3", "a" * 40), (v11, IMPALA_12, "Impala v1.1", "b" * 40),
+                                (v13, IMPALA_13, "Impala v1.3", "a" * 40)):
+      self.manager.action("active", {"profile": "big", "model": mid})
+      self.assertEqual(self.params.values["JetlinkModel"], {"sha256": sha, "displayName": name, "ref": ref})
+      self.assertEqual(self.manager.snapshot()["activeBigModel"], mid)
+    # switching deleted nothing on the comma, and Chestnut's own choice is untouched
+    self.assertEqual(onnx.stat().st_size, 900)
+    self.assertEqual(preferences(self.root)["big"], "")
+    # a choice from the Jetlink app that its index lists shows as that row
+    self.params.values["JetlinkModel"] = {"sha256": IMPALA_12, "ref": "b" * 40, "displayName": "Impala 1.2"}
+    self.assertEqual(self.manager.snapshot()["activeBigModel"], v11)
+    with self.assertRaisesRegex(ModelError, "does not match"):
+      self.manager.action("active", {"profile": "big", "model": "jetlink:" + "9" * 16})
+    with self.assertRaisesRegex(ModelError, "does not match"):
+      self.manager.action("active", {"profile": "small", "model": v13})
 
-      for sha, name in ((IMPALA_13, "Impala v1.3 (December 1, 2026)"), (IMPALA_12, "Impala v1.2 (November 1, 2026)"),
-                        (IMPALA_13, "Impala v1.3 (December 1, 2026)")):
-        manager.action("active", {"profile": "big", "model": "jetlink:" + sha})
-        self.assertEqual(self.params.values["JetlinkModel"], {"sha256": sha, "displayName": name})
-        self.assertEqual(manager.snapshot()["activeBigModel"], "jetlink:" + sha)
-      # a choice from the Jetlink app that its index lists shows as that row
-      self.params.values["JetlinkModel"] = {"sha256": IMPALA_12, "ref": "b" * 40, "displayName": "Impala v1.2"}
-      self.assertEqual(manager.snapshot()["activeBigModel"], "jetlink:" + IMPALA_12)
-      with self.assertRaisesRegex(ModelError, "does not list"):
-        manager.action("active", {"profile": "big", "model": "jetlink:" + "9" * 64})
-      with self.assertRaisesRegex(ModelError, "does not list"):
-        manager.action("active", {"profile": "small", "model": "jetlink:" + IMPALA_13})
+  def test_only_the_built_model_counts_as_built(self):
+    """The false "prepared": jetlink keeps the spec of the model it built last with ready False once that engine is
+    known missing (SpecRecord.clear_ready), and a new pick is not built until the host says so."""
+    write_index(self.root)
+    self.owner.configure({"mode": "usb"})
+    v13, v11 = "jetlink:" + IMPALA_13[:16], "jetlink:" + IMPALA_12[:16]
+    self.manager.action("active", {"profile": "big", "model": v13})
+    for spec in ({"sha256": IMPALA_13, "ready": False}, {"sha256": IMPALA_13}, {"sha256": IMPALA_13[:16], "ready": True}, "x", None):
+      self.params.values["JetlinkSpec"] = spec
+      self.assertIsNone(self.owner.built_sha256())
+      self.assertEqual(self.jetson()[v13]["jetson"]["where"], "download", spec)
+    self.params.values["JetlinkSpec"] = {"sha256": IMPALA_13, "ready": True}
+    self.assertEqual(self.owner.built_sha256(), IMPALA_13)
+    rows = self.jetson()
+    self.assertEqual((rows[v13]["jetson"]["where"], rows[v11]["jetson"]["where"]), ("jetson", "download"))
 
-  def test_index_rows_only_while_jetlink_picks(self):
-    with tempfile.TemporaryDirectory() as tmp:
-      write_index(self.model_dir)
-      manager = self.manager_with_onnx(tmp)
-      self.assertFalse(any(m["value"].startswith("jetlink:") for m in manager.snapshot()["models"]))
-      with self.assertRaisesRegex(ModelError, "does not list"):
-        manager.action("active", {"profile": "big", "model": "jetlink:" + IMPALA_13})
-      self.owner.configure({"mode": "usb"})
-      (self.model_dir / "index.json").write_text("{not json")
-      self.assertFalse(any(m["value"].startswith("jetlink:") for m in manager.snapshot()["models"]))
+  def test_a_guessed_listing_is_picked_by_its_onnx(self):
+    """Jetlink's index lists Impala v1.3 (1c0b59d6) from a guessed commit (refs[ref].ambiguous, December 2026): it is
+    still the owner's model, picked by its ONNX without the guess."""
+    write_index(self.root)
+    index = json.loads((self.root / "jetlink" / "index.json").read_text())
+    index["refs"] = {"a" * 40: {"ambiguous": True, "method": "message", "oid": IMPALA_13, "size": 900}}
+    (self.root / "jetlink" / "index.json").write_text(json.dumps(index))
+    self.owner.configure({"mode": "usb"})
+    v13 = "jetlink:" + IMPALA_13[:16]
+    self.assertIn(v13, self.jetson())
+    self.manager.action("active", {"profile": "big", "model": v13})
+    self.assertEqual(self.params.values["JetlinkModel"], {"sha256": IMPALA_13, "displayName": "Impala v1.3"})
+    # the Jetlink app's own pick of it, by the guessed commit, shows as that row
+    self.params.values["JetlinkModel"] = {"sha256": IMPALA_13, "ref": "a" * 40, "displayName": "Impala 1.2"}
+    self.assertEqual(self.manager.snapshot()["activeBigModel"], v13)
+
+  def test_a_guessed_listing_keeps_a_commit_matched_by_its_weights(self):
+    """Jetlink's index also resolves Impala v1.3's ONNX from a commit it matched by the weights (d26b88a9, the ref the
+    Jetlink app wrote for the owner's pick on routes 32 and 38): the pick names that commit, never the guessed one."""
+    write_index(self.root)
+    index = json.loads((self.root / "jetlink" / "index.json").read_text())
+    index["refs"] = {"a" * 40: {"ambiguous": True, "method": "message", "oid": IMPALA_13, "size": 900},
+                     "c" * 40: {"method": "weights", "oid": IMPALA_13, "size": 900},
+                     "e" * 40: {"method": "weights", "oid": IMPALA_12, "size": 800}}
+    (self.root / "jetlink" / "index.json").write_text(json.dumps(index))
+    self.owner.configure({"mode": "usb"})
+    v13 = "jetlink:" + IMPALA_13[:16]
+    self.manager.action("active", {"profile": "big", "model": v13})
+    self.assertEqual(self.params.values["JetlinkModel"], {"sha256": IMPALA_13, "displayName": "Impala v1.3", "ref": "c" * 40})
+
+  def test_an_index_that_does_not_parse_lists_nothing(self):
+    self.owner.configure({"mode": "usb"})
+    (self.root / "jetlink").mkdir()
+    for bad in ("{not json", "[]", json.dumps({"models": "x"})):
+      (self.root / "jetlink" / "index.json").write_text(bad)
+      self.assertEqual(self.manager.snapshot()["jetsonModels"], [])
+
+  def test_the_index_refreshes_with_the_catalog_while_jetlink_picks(self):
+    write_index(self.root)
+    served, asked = {"schema": 1, "models": [{"ref": "c" * 40, "oid": "3" * 64, "size": 700, "name": "Impala Model v1.4 (December 20, 2026)"}]}, []
+
+    class Response:
+      def __init__(self, body):
+        self.body = body
+      def __enter__(self):
+        return self
+      def __exit__(self, *exc):
+        return False
+      def read(self, *size):
+        return self.body
+
+    def opener(url, timeout):
+      asked.append(url)
+      return Response(json.dumps(served).encode())
+
+    self.manager.opener = opener
+    self.manager._refresh_jetlink_index()
+    self.assertEqual(asked, [])   # Jetlink off: its list is not fetched
+    self.owner.configure({"mode": "usb"})
+    self.manager._refresh_jetlink_index()
+    self.assertEqual(len(asked), 1)
+    self.assertEqual(list(self.jetson()), ["jetlink:" + "3" * 16])
+    # an index jetlink cannot use is not kept: the comma's copy stays as it was
+    served = {"schema": 2, "models": []}
+    self.manager._refresh_jetlink_index()
+    self.assertEqual(list(self.jetson()), ["jetlink:" + "3" * 16])
+
+    def offline(url, timeout):
+      raise OSError("offline")
+    self.manager.opener = offline
+    self.manager._refresh_jetlink_index()
+    self.assertEqual(list(self.jetson()), ["jetlink:" + "3" * 16])
 
   def test_a_new_pick_is_not_called_prepared_while_the_old_one_drives(self):
     self.owner.configure({"mode": "usb"})
-    self.status = self.status._replace(ready=False, standin="Impala v1.2", model="Impala v1.3")
+    self.status = self.status._replace(ready=False, standin="Impala v1.1", model="Impala v1.3")
     view = self.owner.snapshot()
-    self.assertEqual((view["state"], view["prepared"], view["pickReady"], view["standin"]),
-                     ("pick not prepared yet", False, False, "Impala v1.2"))
+    self.assertEqual((view["state"], view["prepared"], view["standin"]), ("pick not prepared yet", False, "Impala v1.1"))
     self.status = self.status._replace(ready=True, standin=None)
     view = self.owner.snapshot()
-    self.assertEqual((view["state"], view["pickReady"], view["standin"]), ("prepared", True, None))
+    self.assertEqual((view["state"], view["prepared"], view["standin"]), ("prepared", True, None))

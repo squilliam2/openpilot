@@ -78,6 +78,15 @@ def model_fits_profile(model: dict, profile: str) -> bool:
   return profile in profiles if isinstance(profiles, list) else model.get("requiresGpu") is (profile == "big")
 
 
+def with_jetson_models(data):
+  """The manager's snapshot as the comma's own screens read it. Under Jetlink, Active Big is picked from Jetlink's own
+  list (jetsonModels), which Galaxy shows apart from the catalog; these screens read one list, so its rows join it."""
+  if not isinstance(data, dict) or data.get("jetlinkBig") is not True or not isinstance(data.get("jetsonModels"), list):
+    return data
+  rows = [m for m in data["jetsonModels"] if isinstance(m, dict) and isinstance(m.get("value"), str)]
+  return {**data, "models": [*data.get("models", ()), *rows]} if rows else data
+
+
 def big_none_label(data: dict) -> str:
   """Active Big with no model of its own, as the manager words it: under Jetlink, the Jetlink app's choice."""
   return str(data.get("bigNoneLabel") or "None — always use Active Small")
@@ -109,7 +118,8 @@ def model_action_allowed(data: dict, action: str, model: dict | None = None, pro
   if action == "randomizer":
     return True
   if action == "exclusion":
-    return model is not None
+    # the randomizer picks from the catalog; Jetlink's own models are not in its pool
+    return model is not None and not model.get("jetsonOnly")
   return action == "preferences" or action == "refresh_manifest" and not data.get("downloading")
 
 
@@ -156,7 +166,7 @@ def model_buttons(data: dict, model: dict, profile: str = "") -> tuple[tuple[str
   if model["value"]:
     if not model.get("builtin") and (model.get("installed") or model.get("partial")):
       buttons.append(("Delete", "delete", ""))
-    if data.get("randomizer"):  # exclusions only matter while the randomizer picks
+    if data.get("randomizer") and not model.get("jetsonOnly"):  # exclusions only matter while the randomizer picks
       buttons.append(("Skipped" if model.get("blacklisted") else "Skip", "exclusion", ""))
     buttons.append(("Favorited" if model.get("userFavorite") else "Favorite", "preferences", ""))
   main = _main_button(data, model, profile)
@@ -191,9 +201,10 @@ def _model_row(data: dict, model: dict, profile: str = "") -> FeatureRow:
   mid = model["value"]
   main = buttons[-1][0] if buttons else ""
   status = ("Active" if main == "Active" else "Downloading" if main == "Cancel" else
-            "" if not mid else "Installed" if model.get("installed") else model.get("unavailableReason") or "Download required")
+            "" if not mid else "Installed" if model.get("installed") else "Runs over Jetlink" if model.get("jetsonOnly") else
+            model.get("unavailableReason") or "Download required")
   size = model.get("artifactSize", 0)
-  tags = ("Chestnut" if model.get("requiresGpu") else "Small", model.get("version", ""), model.get("released", ""),
+  tags = ("Jetlink" if model.get("jetsonOnly") else "Chestnut" if model.get("requiresGpu") else "Small", model.get("version", ""), model.get("released", ""),
           f"{size / 1e6:.0f} MB" if size and not model.get("installed") else "", "Community pick" if model.get("communityFavorite") else "")
   return FeatureRow(f"model:{mid}", _name(model), status, reason=", ".join(_plain(t) for t in tags if t),
                     available=bool(buttons), actions=tuple(
@@ -227,7 +238,8 @@ def model_request(data: dict, action: str, model_id: str = "", profile: str = ""
   if action == "active":
     return action, {"profile": profile, "model": model_id}
   if action == "preferences":
-    favorites = [m["value"] for m in data["models"] if m.get("userFavorite") and m["value"] != model_id]
+    saved = data.get("userFavorites")
+    favorites = [v for v in (saved if isinstance(saved, list) else [m["value"] for m in data["models"] if m.get("userFavorite")]) if v != model_id]
     if model and not model.get("userFavorite"):
       favorites.append(model_id)
     return action, {"userFavorites": favorites}

@@ -10,6 +10,7 @@ from opendbc.car.interfaces import ACCEL_MIN, ACCEL_MAX
 from openpilot.starpilot.longitudinal.lead_takeoff_preferences import MAX_ACCEL as TAKEOFF_ACCEL_MAX
 from openpilot.starpilot.longitudinal.follow_distance import COMFORT_BRAKE, STOP_DISTANCE
 from openpilot.common.realtime import DT_MDL
+from openpilot.common.scalar_clip import clip_float64
 from openpilot.common.swaglog import cloudlog
 # WARNING: imports outside of constants will not trigger a rebuild
 from openpilot.selfdrive.modeld.constants import index_function, ModelConstants
@@ -58,6 +59,8 @@ MAX_T = 10.0
 T_IDXS_LST = [index_function(idx, max_val=MAX_T, max_idx=N) for idx in range(N+1)]
 
 T_IDXS = np.array(T_IDXS_LST)
+T_IDXS_SQUARED = T_IDXS ** 2
+A_CHANGE_WEIGHTS = np.interp(T_IDXS, [0.0, 1.0, 2.0], [1.0, 1.0, 0.0])
 FCW_IDXS = T_IDXS < 5.0
 T_DIFFS = np.diff(T_IDXS, prepend=[0.])
 MIN_X_LEAD_FACTOR = 0.5
@@ -123,10 +126,10 @@ def build_model_lead_trajectory(model_lead, radar_lead, v_ego, model_v_ego=None)
   if not math.isfinite(tau) or tau < 0.0:
     return None
   min_x = MIN_X_LEAD_FACTOR * (v_ego + raw_v_lead) * (v_ego - raw_v_lead) / (-ACCEL_MIN * 2.0)
-  x = np.clip(raw_d_rel, min_x, 1e8)
-  v = np.clip(raw_v_lead, 0.0, 1e8)
-  a = np.clip(raw_accel, -10.0, 5.0)
-  radar_a = a * np.exp(-tau * T_IDXS**2 / 2.0)
+  x = clip_float64(raw_d_rel, min_x, 1e8)
+  v = clip_float64(raw_v_lead, 0.0, 1e8)
+  a = clip_float64(raw_accel, -10.0, 5.0)
+  radar_a = a * np.exp(-tau * T_IDXS_SQUARED / 2.0)
   radar_xv = integrate_lead(x, v, radar_a)
   model_a = np.interp(T_IDXS, LEAD_T_IDXS_MODEL, np.clip(model_a, -10.0, CLIP_MODEL_LEAD_ACCEL))
   fused_a = np.clip(model_a + (a - model_a[0]) * RADAR_RESIDUAL_W, -10.0, np.maximum(radar_a, CLIP_MODEL_LEAD_ACCEL))
@@ -144,9 +147,12 @@ def build_model_lead_trajectory(model_lead, radar_lead, v_ego, model_v_ego=None)
 
 
 def integrate_lead(x, v, acceleration):
-  speed = np.clip(v + np.cumsum(T_DIFFS * acceleration), 0.0, 1e8)
-  distance = x + np.cumsum(T_DIFFS * speed)
-  return np.column_stack((distance, speed))
+  speed = (v + (T_DIFFS * acceleration).cumsum()).clip(0.0, 1e8)
+  distance = x + (T_DIFFS * speed).cumsum()
+  trajectory = np.empty((len(speed), 2), dtype=distance.dtype)
+  trajectory[:, 0] = distance
+  trajectory[:, 1] = speed
+  return trajectory
 
 
 def lead_horizon_matches(model_lead, lead, v_ego, model_v_ego):
@@ -488,7 +494,7 @@ class LongitudinalMpc:
     for i in range(N):
       # TODO don't hardcode A_CHANGE_COST idx
       # reduce the cost on (a-a_prev) later in the horizon.
-      W[4,4] = cost_weights[4] * np.interp(T_IDXS[i], [0.0, 1.0, 2.0], [1.0, 1.0, 0.0])
+      W[4,4] = cost_weights[4] * A_CHANGE_WEIGHTS[i]
       self.solver.cost_set(i, 'W', W)
     # Setting the slice without the copy make the array not contiguous,
     # causing issues with the C interface.
@@ -536,7 +542,7 @@ class LongitudinalMpc:
 
   @staticmethod
   def extrapolate_lead(x_lead, v_lead, a_lead, a_lead_tau):
-    a_lead_traj = a_lead * np.exp(-a_lead_tau * (T_IDXS**2)/2.)
+    a_lead_traj = a_lead * np.exp(-a_lead_tau * T_IDXS_SQUARED/2.)
     return integrate_lead(x_lead, v_lead, a_lead_traj)
 
   def process_lead(self, lead, model_lead=None, *, model_v_ego=None):
@@ -559,9 +565,9 @@ class LongitudinalMpc:
     # MPC will not converge if immediate crash is expected
     # Clip lead distance to what is still possible to brake for
     min_x_lead = MIN_X_LEAD_FACTOR * (v_ego + v_lead) * (v_ego - v_lead) / (-ACCEL_MIN * 2)
-    x_lead = np.clip(x_lead, min_x_lead, 1e8)
-    v_lead = np.clip(v_lead, 0.0, 1e8)
-    a_lead = np.clip(a_lead, -10., 5.)
+    x_lead = clip_float64(x_lead, min_x_lead, 1e8)
+    v_lead = clip_float64(v_lead, 0.0, 1e8)
+    a_lead = clip_float64(a_lead, -10., 5.)
     lead_xv = self.extrapolate_lead(x_lead, v_lead, a_lead, a_lead_tau)
     return lead_xv
 
@@ -596,13 +602,14 @@ class LongitudinalMpc:
       if radarstate.leadTwo.present:
         lead_1_obstacle -= extra_stopped_gap_m * np.clip(1.0 - lead_xv_1[:, 1] / 5.0, 0.0, 1.0)
 
-    x_obstacles = np.column_stack([lead_0_obstacle, lead_1_obstacle])
-    self.source = MPC_SOURCES[np.argmin(x_obstacles[0])]
+    # Only the nearest obstacle at each horizon step enters the solver.
+    nearest = np.minimum(lead_0_obstacle, lead_1_obstacle)
+    self.source = MPC_SOURCES[np.argmin((lead_0_obstacle[0], lead_1_obstacle[0]))]
     if stop_line_m is not None and math.isfinite(stop_line_m) and 0.0 <= stop_line_m <= 500.0:
       stop_obstacle = stop_line_m + STOP_DISTANCE
-      if stop_obstacle < np.min(x_obstacles[0]):
+      if stop_obstacle < nearest[0]:
         self.source = LongitudinalPlanSource.cruise
-      x_obstacles = np.column_stack((x_obstacles, np.full(N + 1, stop_obstacle)))
+      nearest = np.minimum(nearest, stop_obstacle)
 
     self.yref[:,:] = 0.0
     for i in range(N):
@@ -614,8 +621,8 @@ class LongitudinalMpc:
     bounded_accel = (acceleration_max is not None and math.isfinite(acceleration_max) and
                      0.0 <= acceleration_max <= TAKEOFF_ACCEL_MAX)
     self.params[:,1] = min(ceiling, acceleration_max) if bounded_accel else ceiling
-    self.params[:,2] = np.min(x_obstacles, axis=1)
-    self.params[:,3] = np.copy(self.a_prev)
+    self.params[:,2] = nearest
+    self.params[:,3] = self.a_prev
     self.params[:,4] = t_follow
     self.params[:,5] = LEAD_DANGER_FACTOR
 

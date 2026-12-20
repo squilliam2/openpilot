@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from opendbc.can import CANPacker
 from opendbc.car import Bus, gen_empty_fingerprint
+from opendbc.car.brake_lights import BrakeLightReader
 from opendbc.car.hyundai.carstate import CarState
 from opendbc.car.hyundai.interface import CarInterface
 from opendbc.car.interfaces import CarInterfaceBase
@@ -27,7 +28,10 @@ def params(alternate):
 class StockParserTests(unittest.TestCase):
   def host(self, cp):
     cs = CarState(cp)
-    ci = SimpleNamespace(CS=cs, CP=cp, can_parsers=cs.get_can_parsers(cp), v_ego_cluster_seen=False)
+    parsers = cs.get_can_parsers(cp)
+    # CarInterfaceBase.update reads the optional lamp reader that CarInterfaceBase.__init__ builds.
+    ci = SimpleNamespace(CS=cs, CP=cp, can_parsers=parsers, v_ego_cluster_seen=False,
+                         brake_light_reader=BrakeLightReader.for_parsers(parsers))
     ci.update = lambda frames: CarInterfaceBase.update(ci, frames)
     ci.update([])  # register every lazy field the real CarState consumes
     return ci

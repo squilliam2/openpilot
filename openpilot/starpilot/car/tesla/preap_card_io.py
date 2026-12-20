@@ -33,6 +33,7 @@ PREIMPORT = (
   'opendbc.car.hyundai.classic_scc_aol',
   'opendbc.car.hyundai.ecu_startup',
   'opendbc.car.hyundai.ev6_startup',
+  'opendbc.car.hyundai.ev9_long_aol',
   'opendbc.car.hyundai.g90_startup',
   'opendbc.car.hyundai.generic_hda2_startup',
   'opendbc.car.hyundai.left_paddle',

@@ -2,19 +2,21 @@ import numpy as np
 from openpilot.selfdrive.modeld.constants import ModelConstants
 
 def safe_exp(x, out=None):
-  # -11 is around 10**14, more causes float16 overflow
+  # exp(11) still fits in float16. Floating arrays already have a lower bound of -inf.
+  if type(x) is np.ndarray and x.dtype.kind == 'f':
+    return np.exp(np.minimum(x, 11), out=out)
   return np.exp(np.clip(x, -np.inf, 11), out=out)
 
 def sigmoid(x):
   return 1. / (1. + safe_exp(-x))
 
 def softmax(x, axis=-1):
-  x -= np.max(x, axis=axis, keepdims=True)
+  x -= x.max(axis=axis, keepdims=True)
   if x.dtype == np.float32 or x.dtype == np.float64:
     safe_exp(x, out=x)
   else:
     x = safe_exp(x)
-  x /= np.sum(x, axis=axis, keepdims=True)
+  x /= x.sum(axis=axis, keepdims=True)
   return x
 
 class Parser:
@@ -52,10 +54,7 @@ class Parser:
     pred_std = safe_exp(raw[:,:,n_values: 2*n_values])
 
     if in_N > 1:
-      weights = np.zeros((raw.shape[0], in_N, out_N), dtype=raw.dtype)
-      for i in range(out_N):
-        weights[:,:,i - out_N] = softmax(raw[:,:,i - out_N], axis=-1)
-
+      weights = softmax(raw[:, :, -out_N:], axis=1).copy()
       if out_N == 1:
         for fidx in range(weights.shape[0]):
           idxs = np.argsort(weights[fidx][:,0])[::-1]
@@ -67,13 +66,11 @@ class Parser:
       outs[name + '_hypotheses'] = pred_mu.reshape(full_shape)
       outs[name + '_stds_hypotheses'] = pred_std.reshape(full_shape)
 
-      pred_mu_final = np.zeros((raw.shape[0], out_N, n_values), dtype=raw.dtype)
-      pred_std_final = np.zeros((raw.shape[0], out_N, n_values), dtype=raw.dtype)
-      for fidx in range(weights.shape[0]):
-        for hidx in range(out_N):
-          idxs = np.argsort(weights[fidx,:,hidx])[::-1]
-          pred_mu_final[fidx, hidx] = pred_mu[fidx, idxs[0]]
-          pred_std_final[fidx, hidx] = pred_std[fidx, idxs[0]]
+      # Preserve argsort's tie ordering, including after sorting the plan hypotheses.
+      best = weights.argsort(axis=1)[:, -1, :]
+      batch = np.arange(weights.shape[0])[:, None]
+      pred_mu_final = pred_mu[batch, best]
+      pred_std_final = pred_std[batch, best]
     else:
       pred_mu_final = pred_mu
       pred_std_final = pred_std

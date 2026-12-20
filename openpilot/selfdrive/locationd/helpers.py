@@ -1,6 +1,6 @@
 import numpy as np
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, NamedTuple
 from functools import cache
 
 from openpilot.cereal import log
@@ -154,6 +154,16 @@ class Pose:
     )
 
 
+class CalibratedAttitude(NamedTuple):
+  orientation: Measurement
+  angular_velocity: Measurement
+
+
+class CalibratedDynamics(NamedTuple):
+  acceleration: Measurement
+  angular_velocity: Measurement
+
+
 class PoseCalibrator:
   def __init__(self):
     self.calib_valid = False
@@ -169,6 +179,17 @@ class PoseCalibrator:
     ned_from_calib = ned_from_device @ self.calib_from_device.T
     ned_from_calib_euler_meas = Measurement(euler_from_rot(ned_from_calib), np.full(3, np.nan))
     return ned_from_calib_euler_meas
+
+  def calibrated_angular_velocity(self, msg: log.DeviceMotion) -> Measurement:
+    return self._transform_calib_from_device(Measurement.from_measurement_xyz(msg.angularVelocityDevice))
+
+  def calibrated_attitude(self, msg: log.DeviceMotion) -> CalibratedAttitude:
+    orientation = self._ned_from_calib(Measurement.from_measurement_xyz(msg.orientationNED))
+    return CalibratedAttitude(orientation, self.calibrated_angular_velocity(msg))
+
+  def calibrated_dynamics(self, msg: log.DeviceMotion) -> CalibratedDynamics:
+    acceleration = self._transform_calib_from_device(Measurement.from_measurement_xyz(msg.accelerationDevice))
+    return CalibratedDynamics(acceleration, self.calibrated_angular_velocity(msg))
 
   def build_calibrated_pose(self, pose: Pose) -> Pose:
     ned_from_calib_euler = self._ned_from_calib(pose.orientation)

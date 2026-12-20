@@ -22,6 +22,10 @@ def native_template(tmp_path_factory, request):
   cases = ''.join(match[0] for match in matches if match is not None)
   main = (ROOT / 'panda/board/main.c').read_text()
   warning = main[main.index('    bool warning_engaged ='):main.index('    if (is_car_safety_mode(current_safety_mode) && warning_engaged)')]
+  # The d5/f5 cases and the warning block reach safety state through can_common.h's access macros.
+  common = (ROOT / 'panda/board/drivers/can_common.h').read_text()
+  access = common[common.index('#ifdef STM32H7\n#define safety_access_open()'):]
+  access = access[:access.index('#endif') + len('#endif')]
   health = (ROOT / 'panda/board/health.h').read_text()
   health = health[health.index('#define AOL_SAFETY_PROTOCOL_MAGIC'):health.index('} aol_safety_health_t;') + len('} aol_safety_health_t;')]
   cmsis = (ROOT / 'panda/board/stm32h7/inc/core_cm7.h').read_text()
@@ -45,7 +49,7 @@ void register_set(volatile uint32_t *reg, uint32_t value, uint32_t mask) { *reg 
 #define FAULT_REGISTER_DIVERGENT (1UL << 18)
 void fault_occurred_value(uint32_t fault, uint32_t value) { (void)fault; (void)value; }
 uint32_t _stack_guard;
-''' + masks + '\n#include "panda/board/stm32h7/llmpu.h"\n' + health + r'''
+''' + masks + '\n#include "panda/board/stm32h7/llmpu.h"\n' + access + '\n' + health + r'''
 void test_usb(uint16_t request, uint16_t param1) {
  struct { uint16_t param1; } packet = {param1}, *req = &packet;
  unsigned char resp[64];
