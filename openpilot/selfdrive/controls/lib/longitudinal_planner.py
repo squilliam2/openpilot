@@ -491,7 +491,7 @@ class LongitudinalPlanner:
       self.CP, self.v_desired_trajectory, CONTROL_N_T_IDX, action_t,
       fallback=should_stop(v_ego, output_a_target_mpc, self.stop_speed))
     if self.far_lead_approach is not None:
-      # Sonata Hybrid: use only partial relief for a confirmed moving lead on a stable path.
+      # Sonata Hybrid: brake no harder than an unhurried approach to a confirmed, moving car far ahead needs.
       output_a_target_mpc = self.far_lead_approach.limit(
         sm, output_a_target_mpc, v_ego=v_ego, follow_seconds=float(self.mpc.params[0, 4]), now_ns=sample_now_ns,
         drive_id=drive_id,

@@ -3037,3 +3037,102 @@ On the tree with this change (x86, pytest):
   - a test that names no file never touches the car's file.
 - Lint: the changed files are clean.
 - Prebuilt receipt and vendor layout checked on the commit.
+
+## Dec 21 (later): Codex's review of routes 3d and 42, the distance button and the set speed
+
+Codex's commits after d62d5db2 (to 84e930e6) were reviewed and replayed:
+- upstream merges through 1d62d256;
+- `bc193a55` and `e764639d` (far cars, Converge, gas release);
+- three FLM commits;
+- the Safe Mode description;
+- two panda firmware rebuilds.
+
+### Far cars: Codex's version eased only half, and a radar flicker undid it
+
+- **Codex's version (`far_lead_approach.py`):**
+  - eased only halfway to the steady floor;
+  - came in and went at half the rate;
+  - dropped the easing at once whenever:
+    - the set of lead tracks changed in any way;
+    - any lead was not closing;
+    - the blinker was on.
+- **Route 38 (r38b +631 s).** A second lead appeared on the same radar track just as the approach began. A frame later
+  the radar swapped the nearest car's track for one frame (to a car 127 m ahead) and back. Each drop asked for
+  -0.99 m/s^2 for 0.2 s where -0.6 was enough. Codex's version undid route 38's far-car fix entirely: 9.8 s of
+  braking under -0.5 for a slower car 60 m+ ahead (hardest -1.01), the same as before the fix.
+- **Now:**
+  - Codex's guards are kept, and they drop the easing at once:
+    - fresh radar, model and car state;
+    - no radar fault;
+    - radar track IDs on every lead;
+    - no model stop;
+    - a moving lead (4.5 m/s+);
+    - hard braking seen even while something else blocks the easing.
+  - Codex's clamp is kept: the result is never above the current floor.
+  - Full easing to the floor and 1.5 m/s^3 rates are back.
+  - A lead that is not closing sets no floor but still counts if it is slowing. At least one closing lead is needed
+    to ease.
+  - **New radar tracks.** While the nearest car's radar track is less than 1 s old (its acceleration estimate starts
+    at zero), the easing may shrink but not grow. A track that comes back within 1 s keeps its age, so a one-frame
+    flicker no longer resets anything.
+  - **Blinker or lane change.** The easing is held, not dropped. The car being approached is usually the car being
+    passed: dropping the easing braked harder for it just as the driver signalled to pass.
+- **Kept from Codex:**
+  - Converge builds its help more slowly on a steady road (0.32 and 0.28 m/s^3 instead of 0.4 and 0.35).
+  - Behind a car, the help fades from 1.8 m/s under that car's speed.
+  - AccelBoost's remembered gas preference fades out under 0.5 m/s^2 of model demand. It was at most 0.05 on these
+    routes.
+  - The 0.5 s coast limit after the gas is released on a clear road.
+
+Closed loop, no dash-speed match:
+
+| | d62d5db2 + upstream | Codex (84e930e6) | Now |
+| --- | --- | --- | --- |
+| Route 3d 67:56 mean / 77:08 / 119:04 hardest braking | -0.41 / -0.76 / -0.69 | -0.48 / -0.92 / -0.80 | -0.41 / -0.76 / -0.69 |
+| Route 3d 130:45-131:06 hardest braking (pumping) | -0.67 | -0.67 | -0.57 |
+| Route 3d, braking under -0.5 for a slower car 60 m+ ahead | 39.0 s | 45.3 s | 41.0 s |
+| Route 3d, far approaches braking under -0.6 | 16 of 29 | 17 of 30 | 15 of 29 |
+| Route 3d 57:14 (a real slowdown) | -2.35 | -2.33 | -2.33 |
+| Route 38 +631 s far car | -0.63 | -0.99 | -0.62 |
+| Route 38, braking under -0.5 for a slower car 60 m+ ahead | 3.8 s | 9.8 s | 5.0 s |
+| Route 38 clear road, 2+ mph under the set speed; climb | 8.78 %; 8.38 s | 9.27 %; 8.6 s | 9.21 %; 8.6 s |
+| Route 38's 42 cut-ins: worst braking, shortest TTC | -2.15, 3.95 s | -2.13, 3.95 s | -2.13, 3.95 s |
+| Route 42 13:40-14:06: lowest request, end speed, gap | -0.27, 70.0 mph, 62.6 m | -0.06, 70.3, 68.0 | -0.06, 70.3, 68.0 |
+| Collision warnings (3d, 38, 32, 3a) | 0 | 0 | 0 |
+
+- The extra 1.2 s on route 38 is +4399 s. There a car 84 m ahead and 19 mph slower was met earlier and gentler:
+  -1.01 m/s^2 at 84 m, then a peak of -1.47 instead of -1.68.
+- Routes 32 and 3a match Codex's.
+
+### The set speed with alpha longitudinal only
+
+- **Stock longitudinal:** the car's own cruise holds the speed the cluster shows.
+- **openpilot longitudinal:** holds the true speed, so the cluster reads about 2.2 % over (80 at a true 78). Stock
+  openpilot does this too.
+- The dash-speed match (`dash_speed.py`, unchanged by Codex) applies only with openpilot longitudinal. It learns the
+  over-read after 30 s of steady driving in each 4 m/s band, then holds the true speed at which the cluster shows the
+  set speed. Stock longitudinal is not touched.
+
+### Personalities and the distance button
+
+- **The plan follows the selected personality.** The MPC's following time comes from it: Traffic 0.75 s,
+  Aggressive 1.25, Standard 1.45, Relaxed 1.75, or a custom profile's own time. The far-car easing and Converge's
+  5-second rule read the same value (`mpc.params[0, 4]`).
+- **Why 3 settings, not 4.**
+  - The car's own cruise has four gaps.
+  - With openpilot longitudinal, the distance button cycles openpilot's three personalities (`selfdrived.py`,
+    `(personality - 1) % 3`).
+  - StarPilot's fourth, Traffic, is a mode. Turn it on from the onroad Favorites menu ("Traffic Mode").
+  - The long-press distance action that toggles Traffic Mode is offered only on GM cars here
+    (`button_actions.distance_capability`).
+
+### Checks
+
+- **Panda firmware.** Every committed image was rebuilt from Codex's merged sources (paired safety included) and
+  matches byte for byte: F4, H7 (the comma 4's internal panda), body and every variant. The Sonata's safety
+  (`hyundai.h`) is unchanged. The new main-button engage policy is CAN FD only.
+- **FLM:**
+  - Overlapping lane and yaw conflicts are now vetoes.
+  - Auto Learn counts only the last eight recordings.
+  - Wander trials are qualified in the speed band of the repeated motion.
+  - None of them changes driving. They change which offroad suggestions are offered.
