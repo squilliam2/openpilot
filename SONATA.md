@@ -3069,13 +3069,14 @@ Codex's commits after d62d5db2 (to 84e930e6) were reviewed and replayed:
     - a moving lead (4.5 m/s+);
     - hard braking seen even while something else blocks the easing.
   - Codex's clamp is kept: the result is never above the current floor.
-  - Full easing to the floor and 1.5 m/s^3 rates are back.
+  - Easing can build at 1.5 m/s³ up to the current weighted allowance. It falls immediately when that allowance
+    shrinks. With no closing lead or no eligible room, the planner keeps its entire braking request.
   - A lead that is not closing sets no floor but still counts if it is slowing. At least one closing lead is needed
     to ease.
-  - **New radar tracks.** While the nearest car's radar track is less than 1 s old (its acceleration estimate starts
-    at zero), the easing may shrink but not grow. A track that comes back within 1 s keeps its age, so a one-frame
-    flicker no longer resets anything.
-  - **Blinker or lane change.** The easing is held, not dropped. The car being approached is usually the car being
+  - **New radar tracks.** The nearest lead and every lead that limits braking relief need a second of valid radar
+    observations before easing can grow. Either slot can supply the nearest car. Faults and stale samples reset
+    confirmation. A confirmed track can briefly disappear from a slot and return within a second on a healthy stream.
+  - **Blinker or lane change.** Existing easing can continue within the current allowance. The car being approached is usually the car being
     passed: dropping the easing braked harder for it just as the driver signalled to pass.
 - **Kept from Codex:**
   - Converge builds its help more slowly on a steady road (0.32 and 0.28 m/s^3 instead of 0.4 and 0.35).
@@ -3150,9 +3151,11 @@ Closed loop, no dash-speed match:
   - On the Sonata Hybrid with openpilot longitudinal, `distance_cycle.py` decides the next step:
     - from Aggressive, it turns Traffic Mode on through the same path as the Favorites button;
     - from Traffic, it turns Traffic Mode off and selects Relaxed.
-  - A second press within a second, before the planner reports the change, still counts from the new step.
+  - The UI waits up to one second for the planner to confirm the change. It ignores additional presses while waiting.
+    It saves Relaxed only after a fresh confirmation that Traffic is off. If the request expires, press again after
+    the wait. Changing drives or editing the personality cancels a pending save.
 - **Traffic needs openpilot engaged with longitudinal active**, the same rule as the Favorites button. Otherwise,
-  Aggressive goes straight to Relaxed, so the button never gets stuck.
+  Aggressive goes straight to Relaxed when Traffic is off. If Traffic is already active, a failed exit leaves the saved personality alone.
 - **Same everywhere else:**
   - Tapping the onroad personality widget steps the same way.
   - Holding the button for 2.5 s still toggles Traffic on its own (the default very-long-press action).

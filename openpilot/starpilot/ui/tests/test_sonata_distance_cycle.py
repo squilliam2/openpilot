@@ -34,7 +34,8 @@ class Planner:
     return True
 
   def report(self):
-    self.test.shown[0] = replace(self.test.shown[0], traffic_selected=self.requested)
+    self.test.shown[0] = replace(self.test.shown[0], traffic_selected=self.requested,
+                                 traffic_observed_ns=self.test.clock[0] + 20_000_000)
 
 
 def setup(test, cp, *, personality=2, **planner):
@@ -49,7 +50,9 @@ def setup(test, cp, *, personality=2, **planner):
 def press(test):
   test.emit()
   test.poll()
-  test.clock[0] += 300_000_000
+  test.clock[0] += 50_000_000
+  test.poll()  # next UI frame can confirm the planner response, even when the screen is asleep
+  test.clock[0] += 250_000_000
   return test.ui.params.get('LongitudinalPersonality'), test.shown[0].traffic_selected
 
 
@@ -68,12 +71,33 @@ def test_traffic_unavailable_keeps_the_three_personalities(sleeping_wheel):
   assert planner.dispatched == 0
 
 
-def test_a_quick_second_press_leaves_traffic_before_the_planner_reports_it(sleeping_wheel):
+def test_quick_presses_wait_for_the_planner_to_confirm_traffic(sleeping_wheel):
   test = sleeping_wheel
   planner = setup(test, sonata(), personality=0, reports=False)
-  assert press(test) == (0, False)     # Traffic requested; the planner has not reported it yet
-  assert press(test) == (2, False)     # still taken as Traffic: leaves it, to Relaxed
+  assert press(test) == (0, False)
+  assert press(test) == (0, False)
+  assert planner.dispatched == 1 and planner.requested
+  planner.report()
+  test.clock[0] += 30_000_000
+  assert press(test) == (0, True)  # off has been dispatched but is still unconfirmed
   assert planner.dispatched == 2 and not planner.requested
+  planner.report()
+  test.clock[0] += 30_000_000
+  test.poll()
+  assert test.ui.params.get('LongitudinalPersonality') == 2
+
+
+def test_unconfirmed_exit_does_not_transfer_across_drives(sleeping_wheel):
+  test = sleeping_wheel
+  planner = setup(test, sonata(), personality=0)
+  assert press(test) == (0, True)
+  planner.reports = False
+  assert press(test) == (0, True)
+  test.ui.started_frame += 1
+  planner.report()
+  test.clock[0] += 30_000_000
+  test.poll()
+  assert test.ui.params.get('LongitudinalPersonality') == 0
 
 
 @pytest.mark.parametrize('case', ['other_car', 'stock_long'])

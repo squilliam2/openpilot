@@ -468,6 +468,14 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
                   self.mode_actions.dispatch('traffic', ui_state.sm, ui_state.CP, _slc_action_publisher(),
                                              now_ns=time.monotonic_ns()))
 
+    def confirm_distance():
+      if not distance_cycle_eligible(ui_state.CP) or ui_state.started_frame != drive[0] or not ui_state.started:
+        self.distance_cycle.pending = None
+        return
+      latest = self.snapshot(ShellMode.ONROAD).onroad
+      self.distance_cycle.observe(bool(latest.traffic_selected or latest.traffic_mode), latest.traffic_observed_ns,
+                                  time.monotonic_ns(), personality=saved_personality(), set_personality=personality)
+
     def distance_press():
       if not distance_cycle_eligible(ui_state.CP):
         return cycle_personality(-1)
@@ -476,6 +484,9 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
         return False
       if not hasattr(self, 'distance_cycle'):
         self.distance_cycle = DistanceCycle()
+      if self.distance_cycle.pending is not None:
+        return False
+      self._confirm_distance = confirm_distance
       return self.distance_cycle.press(current, bool(state.traffic_selected or state.traffic_mode), time.monotonic_ns(),
                                        set_personality=personality, toggle_traffic=toggle_traffic)
 
@@ -604,6 +615,9 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
   def _poll_wheel(self, now_ns):
     if getattr(ui_state, "replay_clock", None) is not None:
       return
+    # Runs on both rendered and sleeping displays, including frames with no new button event.
+    if hasattr(self, 'distance_cycle') and self.distance_cycle.pending is not None:
+      self._confirm_distance()
     for _ in range(32):
       event = messaging.recv_one_or_none(self._wheel_sock)
       if event is None:

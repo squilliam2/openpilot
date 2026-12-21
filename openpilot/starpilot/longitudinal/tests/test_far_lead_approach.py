@@ -6,7 +6,7 @@ import pytest
 
 from opendbc.car.hyundai.values import CAR
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
-from openpilot.starpilot.longitudinal.far_lead_approach import (APPLY_RATE, HARD_BRAKING_NS, MARGIN, NEW_TRACK_NS, RELEASE_RATE,
+from openpilot.starpilot.longitudinal.far_lead_approach import (APPLY_RATE, HARD_BRAKING_NS, MARGIN, NEW_TRACK_NS,
                                                                 STOP_DISTANCE, FarLeadApproach, eligible, lead_easing)
 from openpilot.starpilot.longitudinal.tests.test_sonata_hybrid_traffic import sonata
 
@@ -131,7 +131,7 @@ def test_no_easing_for_three_seconds_after_a_car_ahead_brakes_hard():
   # route 0000003d 57:14: a car ahead dropping from 45 to 30 mph keeps the plan's full answer
   gate = FarLeadApproach()
   assert run(gate, -1.15, [car_ahead()], 40) == pytest.approx(steady())
-  assert run(gate, -1.6, [car_ahead(accel=-1.5)], start=40) == -1.6   # at once, not at RELEASE_RATE
+  assert run(gate, -1.6, [car_ahead(accel=-1.5)], start=40) == -1.6   # at once
   hold_ticks = HARD_BRAKING_NS // DT_NS
   assert run(gate, -1.15, [car_ahead()], hold_ticks - 1, start=41) == -1.15
   after = run(gate, -1.15, [car_ahead()], 1, start=40 + hold_ticks)
@@ -139,12 +139,13 @@ def test_no_easing_for_three_seconds_after_a_car_ahead_brakes_hard():
   assert run(gate, -1.15, [car_ahead()], 40, start=41 + hold_ticks) == pytest.approx(steady())
 
 
-def test_easing_goes_gradually_when_not_urgent_and_at_once_when_urgent():
+def test_current_weight_caps_residual_easing_even_before_urgent_braking():
   gate = FarLeadApproach()
-  eased = run(gate, -1.15, [car_ahead()], 40)
-  # same forecast lead speed but lower confidence weight: the easing goes at RELEASE_RATE
-  next_out = run(gate, -1.15, [car_ahead(speed=26.8 + .95 * 1.5, accel=-.95)], start=40)
-  assert eased - RELEASE_RATE * DT_NS * 1e-9 - 1e-9 <= next_out < eased
+  assert run(gate, -1.15, [car_ahead()], 40) == pytest.approx(steady())
+  lead = car_ahead(speed=26.8 + .95 * 1.5, accel=-.95)
+  floor, weight, urgent = lead_easing(lead, SPEED, FOLLOW)
+  assert not urgent and weight == pytest.approx(.1)
+  assert run(gate, -1.15, [lead], start=40) == pytest.approx(-1.15 + weight * (floor + 1.15))
   # a car that is reached in 4 s or less: at once
   gate = FarLeadApproach()
   run(gate, -1.15, [car_ahead()], 40)
@@ -322,3 +323,82 @@ def test_a_lead_that_is_not_closing_sets_no_floor_but_its_braking_still_counts()
   # no closing lead at all: nothing to ease
   gate = FarLeadApproach()
   assert run(gate, -.6, [car_ahead(speed=SPEED + 1.)], 60) == -.6
+
+
+@pytest.mark.parametrize('track', [7, 9])
+@pytest.mark.parametrize('distance,speed', [(56., SPEED), (57., 32.5), (68., 32.5)])
+def test_current_room_and_closing_speed_bound_previously_established_easing(track, distance, speed):
+  gate = FarLeadApproach()
+  run(gate, -1.15, [car_ahead()], 60)
+  lead = car_ahead(distance, speed, track=track)
+  floor, weight, _ = lead_easing(lead, SPEED, FOLLOW)
+  allowed = weight * max(0., floor + .55) if floor < 0. else 0.
+  assert step(gate, -.55, [lead], 60) == pytest.approx(-.55 + allowed)
+
+
+@pytest.mark.parametrize('reverse', [True, False])
+@pytest.mark.parametrize('distance,speed', [(95., 27.), (104., 29.), (120., 25.)])
+def test_nearest_tied_and_farther_limiting_leads_must_settle_in_either_slot(reverse, distance, speed):
+  gate = FarLeadApproach()
+  run(gate, 0., [car_ahead()], 25)
+  leads = [car_ahead(), car_ahead(distance, speed, track=8)]
+  if reverse:
+    leads.reverse()
+  for tick in range(25, 45):
+    assert step(gate, -1.15, leads, tick) == -1.15
+  assert step(gate, -1.15, leads, 45) > -1.15
+
+
+@pytest.mark.parametrize('case', ['invalid', 'stale', 'fault', 'low_probability', 'vision', 'nan', 'missing_id'])
+def test_untrusted_radar_cannot_mature_a_track(case):
+  gate = FarLeadApproach()
+  for tick in range(25):
+    lead = car_ahead()
+    sm = frame([lead], tick)
+    if case == 'invalid':
+      sm.valid = dict(sm.valid, radarState=False)
+    elif case == 'stale':
+      sm.logMonoTime['radarState'] -= 300_000_000
+    elif case == 'fault':
+      sm['radarState'].radarErrors.to_dict = lambda: {'canError': True}
+    elif case == 'low_probability':
+      lead.modelProb = .49
+    elif case == 'vision':
+      lead.radar = False
+    elif case == 'nan':
+      lead.dRel = math.nan
+    else:
+      lead.radarTrackId = -1
+    assert gate.limit(sm, -1.15, v_ego=SPEED, follow_seconds=FOLLOW, now_ns=1_000_000_000 + tick * DT_NS,
+                      drive_id=1, blocked=False) == -1.15
+  assert run(gate, -1.15, [car_ahead()], 20, start=25) == -1.15
+  assert step(gate, -1.15, [car_ahead()], 45) > -1.15
+
+
+def test_repeated_or_backward_sample_cannot_grow_easing():
+  gate = FarLeadApproach()
+  run(gate, 0., [car_ahead()], 20)
+  for tick, source in ((20, 19), (21, 18)):
+    sm = frame([car_ahead()], tick)
+    sm.logMonoTime['radarState'] = 1_000_000_000 + source * DT_NS
+    assert gate.limit(sm, -1.15, v_ego=SPEED, follow_seconds=FOLLOW, now_ns=1_000_000_000 + tick * DT_NS,
+                      drive_id=1, blocked=False) == -1.15
+  assert step(gate, -1.15, [car_ahead()], 22) == -1.15
+
+
+def test_missing_observations_cannot_confirm_an_unsettled_track():
+  gate = FarLeadApproach()
+  run(gate, 0., [car_ahead()], 19)
+  step(gate, 0., [car_ahead(track=9)], 19)
+  assert step(gate, -1.15, [car_ahead()], 20) == -1.15
+
+
+@pytest.mark.parametrize('reverse', [True, False])
+def test_near_speed_matched_cut_in_cancels_easing_for_a_distant_closing_car(reverse):
+  gate = FarLeadApproach()
+  run(gate, -1.15, [car_ahead()], 60)
+  leads = [car_ahead(), car_ahead(56., SPEED, track=9)]
+  if reverse:
+    leads.reverse()
+  assert step(gate, -1.15, leads, 60) == -1.15
+  assert run(gate, -1.15, leads, 30, start=61) == -1.15

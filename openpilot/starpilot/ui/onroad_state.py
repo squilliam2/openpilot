@@ -203,6 +203,7 @@ class OnroadState:
   switchback_mode: bool = False
   traffic_mode: bool = False
   traffic_selected: bool = False
+  traffic_observed_ns: int = 0
   traffic_display: TrafficDisplay | None = None
   aol_latched: bool | None = None
   aol_armed_at_stop: bool = False

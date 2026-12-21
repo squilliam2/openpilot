@@ -1034,6 +1034,8 @@ class RuntimeSnapshotAdapter:
                              event_ns=int(sm.logMonoTime['slcState']))),
                          traffic_mode=bool(traffic is not None and traffic.state == 'active'),
                          traffic_selected=bool(started and self._traffic.drive_id == drive_id and self._traffic.requested),
+                         traffic_observed_ns=(self._traffic.observed_ns if traffic is not None and
+                                              traffic.state in ('active', 'paused', 'unavailable_profile', 'off') else 0),
                          traffic_display=traffic,
                          torque_utilization=torque.utilization if torque.utilization is not None else 0.0,
                          torque_source_available=torque.utilization is not None,
