@@ -221,6 +221,8 @@ class CarController(CarControllerBase):
     self._ray_disengage_frame = None
 
   def update(self, CC, CS, now_nanos):
+    if getattr(CS, 'long_buttons', None) is not None:
+      CS.long_buttons.engaged = CC.enabled
     pending_startup_required = self.pe_longitudinal is not None or self.ev9_longitudinal is not None
     if pending_startup_required and (self.pe_startup is None or not self.pe_startup.can_emit(self)):
       return structs.CarControl.Actuators.new_message(), []
@@ -273,7 +275,14 @@ class CarController(CarControllerBase):
                                                                        self.angle_limit_counter, MAX_ANGLE_FRAMES,
                                                                        MAX_ANGLE_CONSECUTIVE_FRAMES)
 
-    if not lat_active:
+    # Preserve the classic high-angle cut indicator independently of rack faults.
+    torque_fault = lat_active and not apply_steer_req
+    # The latest EPS sample can precede the controls loop's disengagement.
+    if self.angle_vm is None and (CS.out.steerFaultTemporary or CS.out.steerFaultPermanent):
+      self.angle_limit_counter = 0
+      apply_steer_req = False
+      apply_torque = 0
+    elif not lat_active:
       apply_torque = 0
 
     self.apply_torque_last = apply_torque
@@ -355,10 +364,6 @@ class CarController(CarControllerBase):
       can_sends.extend(self.create_canfd_msgs(apply_steer_req, apply_torque, set_speed_in_units, accel,
                                               stopping, hud_control, CS, CC, now_nanos))
     else:
-      # Hold torque with induced temporary fault when cutting the actuation bit
-      # FIXME: we don't use this with CAN FD?
-      torque_fault = lat_active and not apply_steer_req
-
       can_sends.extend(self.create_can_msgs(apply_steer_req, apply_torque, torque_fault, set_speed_in_units, accel,
                                             stopping, hud_control, actuators, CS, CC, lead_data=lead_data))
 
@@ -710,7 +715,8 @@ class CarController(CarControllerBase):
         bound = min(bound, target_max)
       ev9_lateral_allowed = lateral_request_allowed(CC, CS.out, CS.angle_steering_fault,
                                                    independent=(ev9_long_aol_qualified(self.CP, marked_only=True) or
-                                                                pe_long_aol_qualified(self.CP, marked_only=True)))
+                                                                pe_long_aol_qualified(self.CP, marked_only=True)),
+                                                   gas_ok=self.CP.carFingerprint == CAR.KIA_EV6_2025)
       active = bool(ev9_lateral_allowed and CC.latActive and not self.angle_fault_driver_override and
                     abs(measured) <= bound and abs(self.apply_angle_last) <= bound)
       self.ev9_angle_filter.update_alpha(float(np.interp(CS.out.vEgo, [5.0, 10.0, 20.0], [0.2, 0.1, 0.0])))
@@ -963,7 +969,11 @@ class CarController(CarControllerBase):
           jerk_lower = tuning.jerk_lower if dynamic else (5.0 if CC.enabled else 1.0)
           jerk_upper = tuning.jerk_upper if dynamic else (3.0 if CC.actuators.longControlState == LongCtrlState.pid else 1.0)
           zero = ccnc_longitudinal.update_stop(CC.enabled, CC.cruiseControl.override, stopping, CS.out.vEgo)
-          if zero is not None:
+          wind_stop_hold = (self.CP.carFingerprint == CAR.KIA_EV6_2025 and CC.enabled and not CC.cruiseControl.override and
+                            ccnc_longitudinal.stop.stop_request)
+          if wind_stop_hold:
+            accel = min(accel, CC.actuators.accel, 0.0)
+          elif zero is not None:
             accel = zero
           lead = (self.ev9_lead_inputs.update(CS.ev9_camera_lead, hud_control.leadVisible, now_nanos)
                   if self.ev9_lead_inputs is not None else ABSENT)
@@ -975,8 +985,7 @@ class CarController(CarControllerBase):
           gas_override = CC.cruiseControl.override
           if self.CP.carFingerprint == CAR.KIA_EV6_2025:
             gas_override = CC.enabled and CS.out.gasPressed
-            enabled = (CC.enabled and (CC.longActive or gas_override) and
-                       not CC.cruiseControl.cancel and CS.out.canValid and not CS.out.canTimeout and
+            enabled = (CC.enabled and (CC.longActive or gas_override) and CS.out.canValid and not CS.out.canTimeout and
                        not CS.out.accFaulted and not CS.out.brakePressed and drive)
             if not enabled:
               accel = 0.0
@@ -984,7 +993,7 @@ class CarController(CarControllerBase):
             self.packer, self.CAN, enabled, accel, enabled and ccnc_longitudinal.stop.stop_request,
             ccnc_longitudinal.stop.cruise_standstill, gas_override, set_speed_in_units,
             int(CS.out.cruiseState.available), lead_distance, lead_rel_speed, lead_visible, CS.out.vEgo,
-            jerk_lower=jerk_lower, jerk_upper=jerk_upper))
+            jerk_lower=jerk_lower, jerk_upper=jerk_upper, **({"stop_hold": True} if wind_stop_hold else {})))
         elif (self.CP.carFingerprint == CAR.KIA_NIRO_EV_2ND_GEN and self.CP.safetyConfigs[-1].safetyParam == 0x1895 and
               not acc_enabled and not CC.longActive and CS.out.standstill and CS.out.canValid and not CS.out.canTimeout and
               CS.out.gearShifter == structs.CarState.GearShifter.park):
