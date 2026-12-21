@@ -186,3 +186,44 @@ def test_turn_regression_can_only_veto_a_straight_trial(phase):
   assert check(trial, [worse], 'different') is None
   assert check(trial, [group(after, 'b', ['training'])], 'car') is None
   assert check(trial, [group(after, 'a', ['training', 'heldout'])], 'car') is None
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_live_sonata_source_rebuild_checks_complete_scope(legacy):
+  from dataclasses import replace
+
+  from opendbc.car.hyundai.interface import CarInterface
+  from opendbc.car.hyundai.values import CAR
+  from openpilot.starpilot.flm.offroad_store import RouteScope
+  from openpilot.starpilot.flm.offroad_surface import REVISION
+  from openpilot.starpilot.flm.runtime_adapter_registry import ControllerDescriptor, baseline_revision, car_params_digest
+
+  cp = CarInterface.get_non_essential_params(CAR.HYUNDAI_SONATA_HYBRID).as_reader()
+  numeric = (1., 2.45, .01, .08, 0., -1., 1., 1., .15)
+  descriptor = ControllerDescriptor('torque', 'sonata', 'policy', 'new', 'stage', car_params_digest(cp), 'conversion', True)
+  scope = RouteScope(descriptor.cp_sha256, 'new', baseline_revision(descriptor, numeric), 'b' * 64, 'generation', 'sonata', 'torque')
+
+  def recording(selector, numbers=numeric):
+    digest = descriptor.cp_sha256
+    if selector is not None:
+      digest = car_params_digest(SimpleNamespace(to_dict=lambda: dict(cp.to_dict(), hyundaiCameraRadarTracks=selector)))
+    old = replace(descriptor, cp_sha256=digest, controller_revision='previous')
+    return replace(scope, cp_sha256=digest, controller_revision='previous', baseline_revision=baseline_revision(old, numbers))
+
+  old_scope = recording(0 if legacy else None)
+  metadata = {'controller_mode': 'sonata', 'controller_revision': 'previous', 'baseline_values': worker.sonata_fixed_baseline(numeric),
+              'cp_sha256': scope.cp_sha256, 'route_scope': old_scope.key(), 'route_revision': REVISION,
+              'baseline_revision': old_scope.baseline_revision, 'domain': 'lateral_acceleration', 'sonata_live_torque': True}
+  with (patch.object(worker, '_current_configuration', return_value=(scope, descriptor, numeric)),
+        patch('openpilot.starpilot.flm.manual_coordinates.selected_manual', return_value=None)):
+    result = worker.recorded_source_contract(cp, metadata, scope, None)
+    assert result['kind'] == 'original_inputs_require_current_controller_native_requalification_v1'
+    assert result['original_scope'] == old_scope.document() and result['current_scope'] == scope.document()
+    assert not result['stored_tune_migrated']
+    for altered in (recording(1), recording(2), recording(0 if legacy else None, (1., 2.65, *numeric[2:])),
+                    replace(old_scope, reset_generation='reset'), replace(old_scope, persistent_source_epoch='c'*64)):
+      wrong = dict(metadata, baseline_revision=altered.baseline_revision, route_scope=altered.key())
+      assert worker.recorded_source_contract(cp, wrong, scope, None) is None
+    for changes in ({'cp_sha256': '0'*64}, {'sonata_live_torque': False}, {'baseline_values': (1., 0., 1., .2)},
+                    {'domain': 'steering_angle'}, {'controller_mode': 'starpilot'}, {'route_revision': 'other'}):
+      assert worker.recorded_source_contract(cp, dict(metadata, **changes), scope, None) is None

@@ -180,3 +180,70 @@ def test_sonata_pedal_release_rechecks_limits_and_restarts_timing(monkeypatch, l
   assert len(records) == 3
   assert records[-1]['source_s'] == 0.
   assert records[-1]['ease'] == 0.
+
+
+def override_frame(i, *, gas, speed=20., target=20.25):
+  sm, now = road(i)
+  cs = sm['carState']
+  cs.vEgo, cs.aEgo, cs.gasPressed, cs.vCruise = speed, -.48, gas, target * 3.6
+  sm['controlsState'].longControlState = 'off' if gas else 'pid'
+  sm['carControl'].longActive = not gas
+  sm['carControl'].orientationNED = [0., -.02, 0.]
+  sm['modelV2'].action.desiredAcceleration = .03
+  sm['modelV2'].init('leadsV3', 3)
+  return sm, now
+
+
+def test_sonata_clear_handoff_keeps_cruise_state_and_leaves_positive_requests_alone():
+  from openpilot.selfdrive.controls.lib.longitudinal_planner import get_coast_accel
+
+  planner = LongitudinalPlanner(sonata(), init_v=20.)
+  for i in range(24):
+    sm, now = override_frame(i, gas=i == 0)
+    planner.update(sm, now_ns=now, drive_id=1, experimental_speed_nudge=True)
+    if i < 3:
+      assert planner.a_cruise < -.35
+      assert planner.output_a_target == pytest.approx(get_coast_accel(-.02))
+    if i >= 11:
+      assert planner.sonata_override_ns is None
+      assert planner.output_a_target <= planner.a_cruise + 1e-6
+
+
+@pytest.mark.parametrize('case', ['over', 'signal', 'lane_change', 'brake', 'model', 'stop', 'radar', 'uncertain', 'stale',
+                                  'gap', 'missed_frames', 'drive', 'fault', 'decel', 'road_grade', 'invalid', 'low_speed'])
+def test_handoff_cancels_on_first_constrained_tick(case):
+  planner = LongitudinalPlanner(sonata(), init_v=20.)
+  sm, now = override_frame(0, gas=True)
+  planner.update(sm, now_ns=now, drive_id=1, experimental_speed_nudge=True)
+  assert planner.sonata_override_ns == now
+  sm, now = override_frame({'gap': 12, 'missed_frames': 4}.get(case, 1), gas=False,
+                           target=19. if case == 'over' else 20.25, speed=13. if case == 'low_speed' else 20.)
+  if case == 'signal':
+    sm['carState'].rightBlinker = True
+  if case == 'lane_change':
+    sm['modelV2'].meta.laneChangeState = 'laneChangeStarting'
+  if case == 'brake':
+    sm['carState'].brakePressed = True
+  if case == 'model':
+    sm['modelV2'].action.desiredAcceleration = -.9
+  if case == 'stop':
+    sm['modelV2'].action.shouldStop = True
+  if case == 'radar':
+    cut_in(sm, 22., -4., 5)
+  if case == 'uncertain':
+    sm['modelV2'].leadsV3[0].prob = .5
+  if case == 'stale':
+    sm.logMonoTime['radarState'] -= 350_000_000
+  if case == 'fault':
+    sm['carState'].canTimeout = True
+  if case == 'decel':
+    sm['controlsState'].forceDecel = True
+  if case == 'road_grade':
+    sm['carControl'].orientationNED = []
+  if case == 'invalid':
+    sm.valid['modelV2'] = False
+  planner.update(sm, now_ns=now, drive_id=2 if case == 'drive' else 1, experimental_speed_nudge=True)
+  assert planner.sonata_override_ns is None
+  assert planner.output_a_target <= planner.a_cruise + 1e-6
+  if case == 'model':
+    assert planner.output_a_target <= -.9 + 1e-6

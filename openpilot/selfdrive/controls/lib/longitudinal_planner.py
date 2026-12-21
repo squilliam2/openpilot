@@ -143,12 +143,30 @@ def get_cruise_accel(e2e, v_cruise, v_ego, a_cruise_prev, angle_steers, CP, dt, 
   return float(min(target_accel, max_accel)) if speed_step or downhill_error is not None else target_accel
 
 
+def _clear_pedal_handoff(sm, now_ns, drive_id):
+  """Confirm a clear path before and throughout an accelerator handoff."""
+  try:
+    car, radar, model = sm['carState'], sm['radarState'], sm['modelV2']
+    return (not car.brakePressed and not car.standstill and car.canValid and not car.canTimeout and
+            not (car.leftBlinker or car.rightBlinker or car.steeringPressed or car.stockAeb or car.espActive) and
+            sm['selfdriveState'].enabled and sm['carControl'].enabled and
+            all(fresh_service(sm, name, drive_id, now_ns, 150_000_000) for name in
+                ('carControl', 'carState', 'controlsState', 'modelV2', 'radarState', 'selfdriveState')) and
+            not (radar.leadOne.present or radar.leadTwo.present or any(radar.radarErrors.to_dict().values())) and
+            not model.action.shouldStop and model.action.desiredAcceleration >= 0. and
+            str(model.meta.laneChangeState) == 'off' and len(model.leadsV3) >= 2 and
+            all(0. <= lead.prob < .1 for lead in model.leadsV3))
+  except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+    return False
+
+
 class LongitudinalPlanner:
   def __init__(self, CP, init_v=0.0, init_a=0.0, dt=DT_MDL, clock_ns: Callable[[], int] = time.monotonic_ns, *,
                developer_tuning=None, navigation_slowdown_percent: int = DEFAULT_SLOWDOWN_PERCENT, downhill_surplus_mps: float = 0.):
     self.CP = CP
     self.last_gap_setting = None
     self.next_gap_log_ns = 0
+    self.sonata_override_ns: int | None = None
     self.sonata_limiter = None
     self.sonata_limiter_since = self.next_sonata_log_ns = self.last_sonata_sample_ns = 0
     self.ev6_stopped_gap = CP.carFingerprint == HYUNDAI.KIA_EV6
@@ -229,6 +247,7 @@ class LongitudinalPlanner:
     if curve_ceiling is not None and curve_provider is not None:
       raise ValueError('choose explicit Curve ceiling or same-cycle provider')
     if self.plan_drive_id != drive_id:
+      self.sonata_override_ns = None
       self.sonata_limiter = None
       self.next_sonata_log_ns = 0
       self.previous_manual_cruise_kph = None
@@ -713,8 +732,39 @@ class LongitudinalPlanner:
           regen_target = max(-1.7, personality_model - .4, a_prev - .7 * self.dt, preview_accel)
           output_a_target_e2e = min(output_a_target_e2e, regen_target)
 
+    # A negative aEgo while the driver is on gas can persist in the cruise slew after
+    # release. Limit just that clear-road candidate to estimated coast. Preserve the
+    # unmodified cruise state so any new constraint immediately has its full effect.
+    cruise_candidate = self.a_cruise
+    if self.far_lead_approach is not None:
+      overriding = cs.gasPressed and long_control_off and not sm['carControl'].longActive
+      resuming = (self.sonata_override_ns is not None and 0 < sample_now_ns - self.sonata_override_ns <= 500_000_000
+                  and 0 < sample_now_ns - self.last_sonata_sample_ns <= 150_000_000
+                  and not cs.gasPressed and profile_eligible and sm['controlsState'].longControlState == LongCtrlState.pid)
+      if ((overriding or resuming) and e2e_active and v_cruise_initialized and
+          (not resuming or (predicted_speed is not None and predicted_speed < v_cruise)) and
+          not cruise_should_stop and curve_offset == 0. and
+          v_ego >= 15. and v_cruise == selected_mps and v_cruise - v_ego >= .05 and
+          -1. < cruise_seed < 0. and -1. < self.a_cruise < accel_coast < 0. and
+          not has_lead and not force_decel and not self.fcw and self.allow_throttle and
+          self.mpc.solution_status == 0 and output_a_target_mpc >= 0. and not output_should_stop_mpc and
+          not self.force_stop_plan.forcing and not self.force_stop_plan.should_stop and
+          self.force_stop_plan.approach_distance_m == 0. and not output_should_stop_e2e and
+          ceiling.effective_mps is None and curve.effective_mps is None and navigation_target is None and
+          self.bump_ceiling_mps is None and downhill_error is None and traffic_mode is False and
+          (coast_plan is None or not (coast_plan.force_decel or coast_plan.pulse_coasting or coast_plan.brake_floor is not None)) and
+          _clear_pedal_handoff(sm, sample_now_ns, drive_id)):
+        if overriding or self.sonata_override_ns is None:
+          self.sonata_override_ns = sample_now_ns
+        # Limit relief to 0.30 m/s² and fade it to zero rather than dropping
+        # the full offset at expiry. The coast estimate is always negative.
+        remaining = .5 - (sample_now_ns - self.sonata_override_ns) * 1e-9
+        cruise_candidate = min(accel_coast, self.a_cruise + .6 * remaining)
+      else:
+        self.sonata_override_ns = None
+
     candidates = [(output_a_target_mpc, self.mpc.source, output_should_stop_mpc),
-                  (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop)]
+                  (cruise_candidate, LongitudinalPlanSource.cruise, cruise_should_stop)]
     if (self.force_stop_distance_braking and self.force_stop_plan.forcing and self.force_stop_plan.obstacle_m is not None and
         (not self.kona_distance_handoff or self.force_stop_plan.should_stop)):
       stop_target = distance_target(v_ego, sm['carState'].aEgo, self.force_stop_plan.obstacle_m, action_t,
@@ -813,6 +863,7 @@ class LongitudinalPlanner:
       if (source is not None and sample_now_ns >= self.next_sonata_log_ns and
           (v_cruise - v_ego > .9 or self.output_a_target < -.25)):
         cloudlog.info({"event": "sonataSpeedLimitSource", "plan_source": source,
+                       "pedal_coast": float(cruise_candidate - self.a_cruise),
                        "source_s": (sample_now_ns - self.sonata_limiter_since) * 1e-9,
                        "model_hold_s": float(self.encouragement.held_seconds),
                        "gap_mps": float(v_cruise - v_ego), "cruise": float(self.a_cruise),

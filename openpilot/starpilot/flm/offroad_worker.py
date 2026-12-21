@@ -118,16 +118,36 @@ def recorded_source_contract(cp, metadata, scope, params):
   revision = metadata['controller_revision']
   if type(revision) is not str or not 1 <= len(revision) <= 192:
     return None
-  recorded_descriptor = replace(descriptor, controller_revision=revision)
-  baseline = baseline_revision(recorded_descriptor, numeric)
-  recorded_scope = replace(scope, controller_revision=revision, baseline_revision=baseline)
-  if (
-    metadata['cp_sha256'] != scope.cp_sha256
-    or metadata['controller_mode'] != scope.controller_mode
-    or tuple(metadata['baseline_values']) != numeric
-    or metadata['baseline_revision'] != baseline
-    or metadata['route_scope'] != recorded_scope.key()
-  ):
+  if metadata['cp_sha256'] != scope.cp_sha256 or metadata['controller_mode'] != scope.controller_mode:
+    return None
+
+  live_sonata = (metadata.get('sonata_live_torque') is True and metadata.get('domain') == 'lateral_acceleration'
+                 and scope.controller_mode == 'sonata' and scope.controller_domain == 'torque' and len(numeric) >= 7
+                 and str(getattr(cp, 'carFingerprint', '')) == 'HYUNDAI_SONATA_HYBRID')
+  # replay_metadata groups live torque estimates by fixed PID terms. Compare like with
+  # like here. The scope hash still has to match the FULL configured baseline below.
+  expected = sonata_fixed_baseline(numeric) if live_sonata else numeric
+  if tuple(metadata['baseline_values']) != expected:
+    return None
+
+  def original_scope(cp_digest):
+    recorded_descriptor = replace(descriptor, cp_sha256=cp_digest, controller_revision=revision)
+    return replace(scope, cp_sha256=cp_digest, controller_revision=revision,
+                   baseline_revision=baseline_revision(recorded_descriptor, numeric))
+
+  recorded_scope = original_scope(scope.cp_sha256)
+  if live_sonata and metadata['baseline_revision'] != recorded_scope.baseline_revision:
+    # Before the camera-SCC schema cleanup the classic Sonata serialized a zero
+    # selector. Reconstruct that old digest only for reading original inputs.
+    # Never substitute this identity for current Params, history or a live grant.
+    from types import SimpleNamespace
+    from openpilot.starpilot.flm.runtime_adapter_registry import car_params_digest
+    fields = cp.to_dict()
+    if 'hyundaiCameraRadarTracks' in fields or car_params_digest(cp) != scope.cp_sha256:
+      return None
+    legacy = dict(fields, hyundaiCameraRadarTracks=0)
+    recorded_scope = original_scope(car_params_digest(SimpleNamespace(to_dict=lambda: legacy)))
+  if metadata['baseline_revision'] != recorded_scope.baseline_revision or metadata['route_scope'] != recorded_scope.key():
     return None
   # This admits original inputs for NEW reconstruction, never an old tune or permission.
   return {
