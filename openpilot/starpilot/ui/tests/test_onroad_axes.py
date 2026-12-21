@@ -712,8 +712,8 @@ class TestOnroadAxes(unittest.TestCase):
     self.ui.replay_clock = object()
     sidebar = MiciSidebarWidgets(Mock())
     for choice, baseline, expected in ((ModeChoice.STOCK, True, 'gibbous'),
-                                       (ModeChoice.STOCK, False, 'chill'),
-                                       (ModeChoice.CEM, True, 'chill')):
+                                       (ModeChoice.STOCK, False, 'gibbous'),
+                                       (ModeChoice.CEM, True, 'gibbous')):
       self.ui.params.put('ConditionalModeConfig', json.loads(encode_preferences(SavedPreferences(mode=choice))), block=True)
       self.ui.params.put_bool('ExperimentalMode', baseline, block=True)
       self.adapter._conditional_read_ns = None

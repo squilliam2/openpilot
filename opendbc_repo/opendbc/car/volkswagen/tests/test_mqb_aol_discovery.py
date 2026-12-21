@@ -11,7 +11,6 @@ from opendbc.can import CANPacker
 from opendbc.car import car_helpers, structs
 from opendbc.car.can_definitions import CanData
 from opendbc.car.fw_versions import match_fw_to_car
-from opendbc.car.volkswagen.stock_aol import GATEWAY_LONG
 from opendbc.car.volkswagen.values import CAR
 from openpilot.common.params import Params
 from openpilot.common.prefix import OpenpilotPrefix
@@ -95,8 +94,7 @@ def test_normal_golf_discovery_and_card_stock_aol_owner(manual, gateway, alpha, 
     card = Car(CI=ci, RI=ci.RadarInterface(cp))
     try:
       assert card.aol_qualified and card.aol_card_intent is not None
-      # Development builds isolate gateway MQB cruise engagement whenever openpilot longitudinal is active.
-      assert card.CP.safetyConfigs[-1].safetyParam == ((24 if manual else 8) | int(alpha) | (GATEWAY_LONG if alpha else 0))
+      assert card.CP.safetyConfigs[-1].safetyParam == ((24 if manual else 8) | (0x41 if alpha else 0))
       assert len(card.CP.safetyConfigs) == (2 if offset else 1)
       if offset:
         assert card.CP.safetyConfigs[0].safetyModel == structs.CarParams.SafetyModel.noOutput

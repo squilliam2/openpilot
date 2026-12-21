@@ -231,17 +231,17 @@ class ShellActionTests(unittest.TestCase):
     requests = []
     touch = TogglesInput(requests.append)
     state = TogglesState()
-    touch.press(1350, 645, state)
-    touch.release(1350, 645, state)
+    touch.press(1350, 630, state)
+    touch.release(1350, 630, state)
     self.assertEqual(requests[0].personality, Personality.AGGRESSIVE)
     self.assertEqual(state.personality, Personality.STANDARD)
 
   def test_below_fold_toggle_uses_supplied_scroll_and_value(self) -> None:
     requests = []
     touch = TogglesInput(requests.append)
-    state = TogglesState(scroll_y=855)
-    touch.press(2000, 135, state)
-    touch.release(2000, 135, state)
+    state = TogglesState(scroll_y=684)
+    touch.press(2000, 240, state)
+    touch.release(2000, 240, state)
     self.assertEqual(requests[-1].key, ToggleKey.ALWAYS_ON_DM)
     self.assertIs(requests[-1].value, True)
     self.assertIs(state.always_on_dm, False)

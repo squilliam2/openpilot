@@ -98,7 +98,7 @@ def test_factory_can_parser_to_publisher_to_consumer(tmp_path, code):
   assert consumer.accept(event, params, cp, services(cp), now_ns=NOW) is None
 
 
-@pytest.mark.parametrize('code', (3, 4, 9))
+@pytest.mark.parametrize('code', (3, 4, 5, 9))
 def test_axis_assignments_cannot_take_native_lkas_or_ccmain_ownership(tmp_path, code):
   params, cp = Params(str(tmp_path)), factory()
   params.put(KEY, code, block=True)
@@ -136,8 +136,8 @@ def test_non_toyota_cancel_contract_preserved(tmp_path):
   assert source.observe(params, cp, state(False, button=TYPE.cancel), now_ns=NOW, drive_id=DRIVE) == (('CancelButtonControl', 8),)
 
 
-@pytest.mark.parametrize('code', (5, 8))
-def test_factory_lkas_reaches_actual_native_action_callback(native_session, monkeypatch, code):
+def test_factory_lkas_reaches_actual_native_action_callback(native_session, monkeypatch):
+  code = 8
   runtime, session, ui, _, _ = native_session
   ui.CP = factory()
   ui.has_longitudinal_control = ui.CP.openpilotLongitudinalControl

@@ -579,12 +579,12 @@ class RuntimeSnapshotAdapter:
     from openpilot.starpilot.navigation.wire import navigation_state
     navigation = navigation_state(_message_at_age(sm, "starpilotNavigation", now_ns, after, 3_000_000_000)) if started else None
     displayed_navigation = navigation_display(navigation, now_ns=now_ns, drive_id=drive_id)
-    if displayed_navigation is None and started and self._navigation_enabled:
-      displayed_navigation = official_navigation_display(
-        _message_at_age(sm, "navInstruction", now_ns, after, 3_000_000_000),
-        _message_at_age(sm, "navRoute", now_ns, after, 30_000_000_000),
-        destination=params.get("NavDestination"), drive_id=drive_id)
-
+    if displayed_navigation is None and started and self._navigation_enabled and drive_id > 0:
+      instruction = _message_at_age(sm, "navInstruction", now_ns, after, 3_000_000_000)
+      if instruction is not None:
+        route = _message_at_age(sm, "navRoute", now_ns, after, 30_000_000_000)
+        if route is not None:
+          displayed_navigation = official_navigation_display(instruction, route, destination=params.get("NavDestination"), drive_id=drive_id)
 
     long_active = bool(control.longActive) if control is not None else False
     system_long = bool(long_active and controls is not None and str(controls.longControlState) != "off" and
@@ -1162,7 +1162,7 @@ class RuntimeSnapshotAdapter:
                                offroad=confirmed_offroad,
                                available_actions=frozenset(device_actions))
     software = SoftwareState(current_version=home_description(_text(params, 'UpdaterCurrentDescription')),
-                             automatic_updates=None, download_status='Updater status unavailable',
+                             automatic_updates=None, offroad=confirmed_offroad, download_status='Updater status unavailable',
                              available_actions=frozenset((SoftwareRequest.OPEN_UNINSTALL_CONFIRMATION, SoftwareRequest.OPEN_ERROR_LOG))
                              if confirmed_offroad else frozenset())
     if mode == ShellMode.SETTINGS and selected == Destination.SOFTWARE and self.software_update is not None:

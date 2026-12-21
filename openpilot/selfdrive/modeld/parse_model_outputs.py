@@ -4,7 +4,8 @@ from openpilot.selfdrive.modeld.constants import ModelConstants
 def safe_exp(x, out=None):
   # exp(11) still fits in float16. Floating arrays already have a lower bound of -inf.
   if type(x) is np.ndarray and x.dtype.kind == 'f':
-    return np.exp(np.minimum(x, 11), out=out)
+    bounded = np.minimum(x, 11)
+    return np.exp(bounded, out=bounded if out is None and x.ndim else out)
   return np.exp(np.clip(x, -np.inf, 11), out=out)
 
 def sigmoid(x):
@@ -13,7 +14,8 @@ def sigmoid(x):
 def softmax(x, axis=-1):
   x -= x.max(axis=axis, keepdims=True)
   if x.dtype == np.float32 or x.dtype == np.float64:
-    safe_exp(x, out=x)
+    # Subtracting the maximum already bounds every finite logit at zero.
+    np.exp(x, out=x)
   else:
     x = safe_exp(x)
   x /= x.sum(axis=axis, keepdims=True)
@@ -61,7 +63,7 @@ class Parser:
           weights[fidx] = weights[fidx][idxs]
           pred_mu[fidx] = pred_mu[fidx][idxs]
           pred_std[fidx] = pred_std[fidx][idxs]
-      full_shape = tuple([raw.shape[0], in_N] + list(out_shape))
+      full_shape = (raw.shape[0], in_N, *out_shape)
       outs[name + '_weights'] = weights
       outs[name + '_hypotheses'] = pred_mu.reshape(full_shape)
       outs[name + '_stds_hypotheses'] = pred_std.reshape(full_shape)
@@ -76,9 +78,9 @@ class Parser:
       pred_std_final = pred_std
 
     if out_N > 1:
-      final_shape = tuple([raw.shape[0], out_N] + list(out_shape))
+      final_shape = (raw.shape[0], out_N, *out_shape)
     else:
-      final_shape = tuple([raw.shape[0],] + list(out_shape))
+      final_shape = (raw.shape[0], *out_shape)
     outs[name] = pred_mu_final.reshape(final_shape)
     outs[name + '_stds'] = pred_std_final.reshape(final_shape)
 

@@ -227,7 +227,7 @@ def test_actual_card_adoption_and_multiple_consumers_keep_live_authority(full_op
              patch.object(worker.view, 'affirm', wraps=worker.view.affirm) as affirm:
           assert receive(now, can_packets=neutral(now), axis=sd.pm.messages['aolAxisState'], event=sd.pm.messages['onroadEvents'])
         assert selection.call_count == 1
-        assert affirm.call_count >= (2 if full_op else 1)
+        assert affirm.call_count >= 2
         assert axis.lateralActive and command.latActive
         assert bool(axis.longitudinalActive) is full_op and bool(command.longActive) is full_op
       # A fresh restrictive worker publication must revoke optional proposals.

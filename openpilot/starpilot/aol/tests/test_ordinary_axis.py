@@ -43,6 +43,7 @@ class TestOrdinaryAxis(unittest.TestCase):
 
   def test_actual_state_machine_keeps_normal_engagement_and_native_loss_disable(self):
     sd = SelfdriveD.__new__(SelfdriveD)
+    sd.requested_experimental_mode = False
     sd.CP = SimpleNamespace(passive=False, openpilotLongitudinalControl=False,
                             minSteerSpeed=0., steerAtStandstill=False)
     sd.aol_replay = False

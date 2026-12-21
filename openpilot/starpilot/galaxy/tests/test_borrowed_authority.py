@@ -116,6 +116,8 @@ def test_actual_ui_constructor_borrows_one_collector_for_both_runtimes():
   created = []
 
   def runtime(*args, **kwargs):
+    if 'actions' in kwargs:
+      assert kwargs['button_actions'] is layout.star.controller_button_actions
     authority = kwargs['authority']
     if 'actions' in kwargs:
       assert kwargs['button_actions'] is layout.star.controller_button_actions

@@ -605,6 +605,8 @@ def _run():
           ),
         )
       elif not parked():
+        if worker is not None:
+          worker.invalidate_parked_idle()
         if not stopped and params.get_bool('IsOffroad'):
           reason = blocker()
           if report.current.get('reason') != reason:
@@ -636,7 +638,6 @@ def _run():
             on_recommendations=lambda value: report.analyzing({**value, 'reason': 'checking_recorded_steering_recommendations'}),
           )
           report.restore(worker.cache)
-        next_analysis = time.monotonic() + 10.0
         interrupted = None
         hardwared = _hardwared_process(sm, time.monotonic())
         hardwared_pid = hardwared.pid if hardwared is not None and hardwared.running and hardwared.pid > 0 else None
@@ -645,8 +646,8 @@ def _run():
         except (OSError, ValueError, RuntimeError):
           cloudlog.exception('Could not complete manual FLM segment review')
         interrupted = None
-        if run_parked_analysis(worker, report, permission_loss=last_blocker):
-          next_analysis = time.monotonic()
+        skipped = worker.parked_analysis_due() and run_parked_analysis(worker, report, permission_loss=last_blocker)
+        next_analysis = time.monotonic() + (0.0 if skipped else 10.0)
       report.publish()
       if not stopped:
         time.sleep(0.05)

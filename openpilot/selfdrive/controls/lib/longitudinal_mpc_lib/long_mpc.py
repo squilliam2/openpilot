@@ -14,7 +14,7 @@ from openpilot.common.scalar_clip import clip_float64
 from openpilot.common.swaglog import cloudlog
 # WARNING: imports outside of constants will not trigger a rebuild
 from openpilot.selfdrive.modeld.constants import index_function, ModelConstants
-from openpilot.selfdrive.controls.radard import _LEAD_ACCEL_TAU, RADAR_TO_CAMERA
+from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA
 
 if __name__ == '__main__':  # generating code
   from acados.acados_template import AcadosModel, AcadosOcp, AcadosOcpSolver
@@ -86,26 +86,22 @@ def build_model_lead_trajectory(model_lead, radar_lead, v_ego, model_v_ego=None)
     return None
 
   try:
-    if not np.isfinite(float(model_lead.prob)) or float(model_lead.prob) <= 0.5:
+    prob = float(model_lead.prob)
+    if not math.isfinite(prob) or prob <= 0.5:
       return None
-    model_x = np.asarray(model_lead.x, dtype=np.float64)
-    model_v = np.asarray(model_lead.v, dtype=np.float64)
-    model_y = np.asarray(model_lead.y, dtype=np.float64)
-    model_t = np.asarray(model_lead.t, dtype=np.float64)
-    model_a = np.asarray(model_lead.a, dtype=np.float64)
+    trajectory = np.asarray((model_lead.x, model_lead.v, model_lead.y, model_lead.t, model_lead.a), dtype=np.float64)
   except (AttributeError, TypeError, ValueError):
     return None
 
-  expected_len = len(LEAD_T_IDXS_MODEL)
-  if any(value.shape != (expected_len,) for value in (model_x, model_v, model_y, model_t, model_a)):
+  if trajectory.shape != (5, len(LEAD_T_IDXS_MODEL)) or not np.isfinite(trajectory).all():
     return None
-  if (any(not np.all(np.isfinite(value)) for value in (model_x, model_v, model_y, model_t, model_a)) or
-      not np.array_equal(model_t, LEAD_T_IDXS_MODEL) or not lead_horizon_matches(model_lead, radar_lead, v_ego, model_v_ego)):
+  model_t, model_a = trajectory[3], trajectory[4]
+  if not np.array_equal(model_t, LEAD_T_IDXS_MODEL) or not lead_horizon_matches(model_lead, radar_lead, v_ego, model_v_ego):
     return None
 
   raw_d_rel = float(getattr(radar_lead, "dRel", float("nan")))
   raw_v_lead = float(getattr(radar_lead, "vLead", float("nan")))
-  if not np.isfinite(raw_d_rel) or not np.isfinite(raw_v_lead):
+  if not math.isfinite(raw_d_rel) or not math.isfinite(raw_v_lead):
     return None
 
   # A predicted departure cannot override a radar lead still measured stopped.
@@ -113,7 +109,7 @@ def build_model_lead_trajectory(model_lead, radar_lead, v_ego, model_v_ego=None)
     return None
 
   raw_accel = float(getattr(radar_lead, "aLeadK", float("nan")))
-  if not np.isfinite(raw_accel) or not np.isfinite(v_ego):
+  if not math.isfinite(raw_accel) or not np.isfinite(v_ego):
     return None
   raw_lead_brake = max(0.0, -raw_accel)
   closing_speed = max(0.0, float(v_ego) - raw_v_lead)
@@ -131,8 +127,8 @@ def build_model_lead_trajectory(model_lead, radar_lead, v_ego, model_v_ego=None)
   a = clip_float64(raw_accel, -10.0, 5.0)
   radar_a = a * np.exp(-tau * T_IDXS_SQUARED / 2.0)
   radar_xv = integrate_lead(x, v, radar_a)
-  model_a = np.interp(T_IDXS, LEAD_T_IDXS_MODEL, np.clip(model_a, -10.0, CLIP_MODEL_LEAD_ACCEL))
-  fused_a = np.clip(model_a + (a - model_a[0]) * RADAR_RESIDUAL_W, -10.0, np.maximum(radar_a, CLIP_MODEL_LEAD_ACCEL))
+  model_a = np.interp(T_IDXS, LEAD_T_IDXS_MODEL, model_a.clip(-10.0, CLIP_MODEL_LEAD_ACCEL))
+  fused_a = (model_a + (a - model_a[0]) * RADAR_RESIDUAL_W).clip(-10.0, np.maximum(radar_a, CLIP_MODEL_LEAD_ACCEL))
   fused_xv = integrate_lead(x, v, fused_a)
 
   radar_obstacle = radar_xv[0, 0] + get_stopped_equivalence_factor(radar_xv[0, 1], brake=max(-ACCEL_MIN, -a))
@@ -232,15 +228,17 @@ class ModelLeadHistory:
       return
     self.latest_stamp = stamp
     self.frames = {key: value for key, value in self.frames.items() if stamp - key <= 150_000_000}
-    if len(model.leadsV3) < 2:
+    candidates = model.leadsV3
+    if len(candidates) < 2:
       return
     leads = []
     for index in range(2):
-      lead = model.leadsV3[index]
-      if any(len(getattr(lead, field)) != len(LEAD_T_IDXS_MODEL) for field in ('x', 'y', 'v', 't')):
+      lead = candidates[index]
+      x, y, v, t = lead.x, lead.y, lead.v, lead.t
+      if not len(x) == len(y) == len(v) == len(t) == len(LEAD_T_IDXS_MODEL):
         return
-      leads.append(LeadHorizon(prob=float(lead.prob), x=tuple(map(float, lead.x)), y=tuple(map(float, lead.y)),
-                               v=tuple(map(float, lead.v)), t=tuple(map(float, lead.t)), a=tuple(map(float, lead.a))))
+      leads.append(LeadHorizon(prob=float(lead.prob), x=tuple(map(float, x)), y=tuple(map(float, y)),
+                               v=tuple(map(float, v)), t=tuple(map(float, t)), a=tuple(map(float, lead.a))))
     self.frames[stamp] = ModelHorizon(stamp, receipt, int(model.timestampEof),
       HorizonVelocity((float(model.velocity.x[0]),)), tuple(leads))
     while len(self.frames) > 4:
@@ -467,6 +465,8 @@ class LongitudinalMpc:
     self.a_solution = np.zeros(N+1)
     self.j_solution = np.zeros(N)
     self.a_prev = np.array(self.a_solution)
+
+    # References stay zero for the lifetime of this solve sequence. Restore them on every reset.
     self.yref = np.zeros((N+1, COST_DIM))
 
     for i in range(N):
@@ -550,26 +550,28 @@ class LongitudinalMpc:
     model_path = build_model_lead_trajectory(model_lead, lead, v_ego, model_v_ego)
     if model_path is not None:
       return model_path
-    if lead is not None and lead.present:
+    present = lead is not None and lead.present
+    if present:
       x_lead = lead.dRel
       v_lead = lead.vLead
-      a_lead = lead.aLeadK
-      a_lead_tau = lead.aLeadTau
     else:
       # Fake a fast lead car, so mpc can keep running in the same mode
       x_lead = 50.0
       v_lead = v_ego + 10.0
-      a_lead = 0.0
-      a_lead_tau = _LEAD_ACCEL_TAU
 
     # MPC will not converge if immediate crash is expected
     # Clip lead distance to what is still possible to brake for
     min_x_lead = MIN_X_LEAD_FACTOR * (v_ego + v_lead) * (v_ego - v_lead) / (-ACCEL_MIN * 2)
     x_lead = clip_float64(x_lead, min_x_lead, 1e8)
     v_lead = clip_float64(v_lead, 0.0, 1e8)
-    a_lead = clip_float64(a_lead, -10., 5.)
-    lead_xv = self.extrapolate_lead(x_lead, v_lead, a_lead, a_lead_tau)
-    return lead_xv
+    if present:
+      return self.extrapolate_lead(x_lead, v_lead, clip_float64(lead.aLeadK, -10., 5.), lead.aLeadTau)
+
+    # The placeholder has zero acceleration. Preserve the same cumulative distance steps.
+    trajectory = np.empty((len(T_DIFFS), 2))
+    trajectory[:, 0] = x_lead + (T_DIFFS * v_lead).cumsum()
+    trajectory[:, 1] = v_lead
+    return trajectory
 
   def update(self, radarstate, personality=log.LongitudinalPersonality.standard,
              *, follow_seconds: float | None = None, acceleration_max: float | None = None, stop_line_m: float | None = None, faster_takeoffs: bool = False,
@@ -611,11 +613,6 @@ class LongitudinalMpc:
         self.source = LongitudinalPlanSource.cruise
       nearest = np.minimum(nearest, stop_obstacle)
 
-    self.yref[:,:] = 0.0
-    for i in range(N):
-      self.solver.set(i, "yref", self.yref[i])
-    self.solver.set(N, "yref", self.yref[N][:COST_E_DIM])
-
     self.params[:,0] = ACCEL_MIN
     ceiling = TAKEOFF_ACCEL_MAX if faster_takeoffs else ACCEL_MAX
     bounded_accel = (acceleration_max is not None and math.isfinite(acceleration_max) and
@@ -627,8 +624,7 @@ class LongitudinalMpc:
     self.params[:,5] = LEAD_DANGER_FACTOR
 
     self.run()
-    if (np.any(lead_xv_0[FCW_IDXS,0] - self.x_sol[FCW_IDXS,0] < CRASH_DISTANCE) and
-            radarstate.leadOne.modelProb > 0.9):
+    if radarstate.leadOne.modelProb > 0.9 and (lead_xv_0[FCW_IDXS, 0] - self.x_sol[FCW_IDXS, 0] < CRASH_DISTANCE).any():
       self.crash_cnt += 1
     else:
       self.crash_cnt = 0

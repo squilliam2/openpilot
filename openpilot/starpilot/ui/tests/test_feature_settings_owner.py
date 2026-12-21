@@ -86,6 +86,7 @@ class FeatureSettingsOwnerTests(FeatureSettingsOwnerFixture):
       rows = {row.key: row for row in state.rows}
       self.assertEqual(state.row_level(rows[advanced]), SettingLevel.ADVANCED)
       self.assertEqual(state.row_level(rows[simple]), SettingLevel.SIMPLE)
+    self.assertFalse(any(row.key.startswith("conditional:") for row in snapshot("lane_change").rows))
     state = snapshot("aol")
     rows = {row.key: row for row in state.rows}
     for key in ("PauseLateralSpeed", "AolBrakePauseSpeedMps", "LateralResumeDelay"):

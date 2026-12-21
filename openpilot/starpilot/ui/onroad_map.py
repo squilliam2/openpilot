@@ -272,7 +272,14 @@ def route_guidance(route, request: CanvasRequest, latitude: float):
   if route is None or len(route) < 2:
     return []
   scale = meters_per_tile(latitude) * request.supersample / request.m_per_px
-  points = ((route - request.center) * scale + request.side / 2).astype(np.float32)
+  if len(route) < 1024:
+    points = ((route - request.center) * scale + request.side / 2).astype(np.float32)
+  else:
+    # Avoid broadcasting a two-column temporary over long routes.
+    center = np.asarray(request.center)
+    points = np.empty(route.shape, np.float32)
+    points[:, 0] = (route[:, 0] - center[0]) * scale + request.side / 2
+    points[:, 1] = (route[:, 1] - center[1]) * scale + request.side / 2
   width_scale = request.supersample * min(1.35, max(0.7, math.sqrt(REFERENCE_M_PER_PX / request.m_per_px)))
   bounds = (-8.0, -8.0, request.side + 8.0, request.side + 8.0)
   # Every frame draws these strips: keep only the stretches that can reach the canvas, widest line included.
@@ -293,8 +300,15 @@ def visible_runs(points: np.ndarray, bounds: tuple[float, float, float, float]) 
   keep = (hi[:, 0] >= x0) & (lo[:, 0] <= x1) & (hi[:, 1] >= y0) & (lo[:, 1] <= y1)
   if keep.all():
     return points, np.array([0, len(points)], np.int32)
-  edges = np.diff(np.concatenate(([0], keep.astype(np.int8), [0])))
-  runs = [points[start:end + 1] for start, end in zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1), strict=True)]
+  # False padding pairs each entry with its exit, including runs at either end.
+  padded = np.empty(len(keep) + 2, bool)
+  padded[0] = padded[-1] = False
+  padded[1:-1] = keep
+  edges = np.flatnonzero(padded[1:] != padded[:-1])
+  if len(edges) == 2:
+    run = points[edges[0]:edges[1] + 1]
+    return run, np.array([0, len(run)], np.int32)
+  runs = [points[start:end + 1] for start, end in edges.reshape(-1, 2)]
   if not runs:
     return points[:0], np.zeros(1, np.int32)
   return np.concatenate(runs), np.concatenate(([0], np.cumsum([len(run) for run in runs]))).astype(np.int32)
@@ -358,12 +372,15 @@ def split_route(route: np.ndarray | None, position: tuple[float, float]) -> tupl
   """(driven, ahead) world polylines, split at the point on the route nearest the car."""
   if route is None or len(route) < 2:
     return None, None
-  a, b = route[:-1], route[1:]
-  ab = b - a
-  t = np.clip(np.einsum("ij,ij->i", np.asarray(position) - a, ab) / np.maximum(np.einsum("ij,ij->i", ab, ab), 1e-12), 0, 1)
-  nearest = a + ab * t[:, None]
-  index = int(np.argmin(np.hypot(*(nearest - position).T)))
-  split = nearest[index]
+  # Project each segment in separate columns to avoid broadcasting the
+  # position over two full route matrices on every guidance refresh.
+  x, y = route[:-1].T
+  dx, dy = (route[1:] - route[:-1]).T
+  px, py = np.asarray(position)
+  t = np.clip(((px - x) * dx + (py - y) * dy) / np.maximum(dx * dx + dy * dy, 1e-12), 0, 1)
+  nx, ny = x + dx * t, y + dy * t
+  index = int(np.argmin(np.hypot(nx - px, ny - py)))
+  split = (nx[index], ny[index])
   return np.vstack((route[:index + 1], split)), np.vstack((split, route[index + 1:]))
 
 
@@ -509,6 +526,18 @@ void main() {
 
 
 # ---------------------------------------------------------------- overlay
+
+def downsample_guidance(route: np.ndarray, height: int, width: int) -> np.ndarray:
+  factor = GUIDANCE_SUPERSAMPLE
+  blocks = route.reshape(height, factor, width, factor, 4)
+  if factor != 2:
+    return blocks.mean(axis=(1, 3), dtype=np.float32)
+  # Summing pairs of RGBA8 pixels in uint16 is exact, including fully opaque white.
+  rows = np.add(blocks[:, 0], blocks[:, 1], dtype=np.uint16)
+  result = np.add(rows[:, :, 0], rows[:, :, 1], dtype=np.float32)
+  result *= .25
+  return result
+
 
 class MapOverlay:
   """Owns two canvases (front/back), a widget texture and the mask shader."""
@@ -963,12 +992,16 @@ class MapOverlay:
 
     base, route = read(self._widget), read(self._guidance)
     assert base.shape[:2] == (height, width)
-    factor = GUIDANCE_SUPERSAMPLE
-    route = route.reshape(height, factor, width, factor, 4).mean(axis=(1, 3), dtype=np.float32)
+    route = downsample_guidance(route, height, width)
     transmitted = 1 - route[:, :, 3:4] / 255
     base_amount = max(0., min(1., opacity)) * top
-    composite = (route + base * base_amount * transmitted) * edge + 255 * rim * base_amount * transmitted
-    pixels = np.rint(np.clip(composite, 0, 255)).astype(np.uint8)
+    background = base * base_amount
+    background *= transmitted
+    route += background
+    route *= edge
+    route += 255 * rim * base_amount * transmitted
+    np.clip(route, 0, 255, out=route)
+    pixels = np.rint(route, out=route).astype(np.uint8)
     rl.cpu.target_raylib()
     rl.cpu.blit(pixels, width, height, 4*width, False, rl.Rectangle(0, 0, width, height), rect, rl.Vector2(0, 0), 0., rl.WHITE, True)
 

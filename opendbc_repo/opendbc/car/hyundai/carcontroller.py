@@ -424,7 +424,9 @@ class CarController(CarControllerBase):
                                                                                       hud_control)
 
     hdai_fca = (self.blended_hdai_stock and bool(self.CP.flags & HyundaiFlags.USE_FCA)) or self.blended_hdai_alpha_fca
-    factory_blended_standby = hdai_fca and not CC.enabled and not CC.latActive
+    # With independent steering, Panda forwards the camera again on neutral LKAS even while ACC holds a stop.
+    independent_alpha = self.blended_hdai_alpha_fca and self.CP.alternativeExperience == 32
+    factory_blended_standby = hdai_fca and not CC.latActive and (not CC.enabled or independent_alpha)
     # Release Panda's active LKAS forwarding lease before leaving standby to the camera.
     release_lkas = factory_blended_standby and self.CP.alternativeExperience == 32 and self.blended_previous_lateral
     if is_blended(self.CP):
@@ -970,15 +972,17 @@ class CarController(CarControllerBase):
           lead_visible, lead_distance, lead_rel_speed = lead.visible, lead.distance, lead.relative_speed
           accel = float(np.clip(accel, -3.5, ACCEL_MAX_TAKEOFF))
           enabled = CC.enabled
+          gas_override = CC.cruiseControl.override
           if self.CP.carFingerprint == CAR.KIA_EV6_2025:
-            enabled = (CC.enabled and CC.longActive and not CC.cruiseControl.cancel and
-                       CS.out.canValid and not CS.out.canTimeout and not CS.out.accFaulted and
-                       not CS.out.brakePressed and not CS.out.gasPressed and drive)
+            gas_override = CC.enabled and CS.out.gasPressed
+            enabled = (CC.enabled and (CC.longActive or gas_override) and
+                       not CC.cruiseControl.cancel and CS.out.canValid and not CS.out.canTimeout and
+                       not CS.out.accFaulted and not CS.out.brakePressed and drive)
             if not enabled:
               accel = 0.0
           can_sends.append(long_sender.create_ccnc_acc_control(
             self.packer, self.CAN, enabled, accel, enabled and ccnc_longitudinal.stop.stop_request,
-            ccnc_longitudinal.stop.cruise_standstill, CC.cruiseControl.override, set_speed_in_units,
+            ccnc_longitudinal.stop.cruise_standstill, gas_override, set_speed_in_units,
             int(CS.out.cruiseState.available), lead_distance, lead_rel_speed, lead_visible, CS.out.vEgo,
             jerk_lower=jerk_lower, jerk_upper=jerk_upper))
         elif (self.CP.carFingerprint == CAR.KIA_NIRO_EV_2ND_GEN and self.CP.safetyConfigs[-1].safetyParam == 0x1895 and

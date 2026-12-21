@@ -59,6 +59,10 @@ class TestUnpublishedBranch(unittest.TestCase):
         return ""
       if command in (["git", "update-ref", f"refs/starpilot/recent/{TARGET}", commit] for commit in (CURRENT, REMOTE)):
         return ""
+      if command[:4] == ['git', 'rev-list', '--count', '--first-parent']:
+        return '1'
+      if command[:3] == ['git', 'rev-parse', '--verify']:
+        raise subprocess.CalledProcessError(1, command)
       raise AssertionError(f"Unexpected command: {command}")
 
     self.updated.run = run
@@ -246,6 +250,15 @@ class TestUnpublishedBranch(unittest.TestCase):
       self.assertEqual(retryable, retry)
     self.assertIn('timed out', self.updated.check_error_detail(subprocess.TimeoutExpired(command, 30)))
     self.assertIsNone(self.updated.branch_check_failure(subprocess.CalledProcessError(128, ['git', 'fetch'])))
+
+
+  def test_remote_check_failure_is_readable_and_preserves_the_error(self):
+    command = ['git', 'ls-remote', '--heads', 'https://gitlab.com/StarPilotHQ/starpilot.git']
+    self.updated.run = Mock(side_effect=subprocess.CalledProcessError(128, command, output='network unavailable'))
+    with self.assertRaises(subprocess.CalledProcessError):
+      self.updater.check_for_update()
+    self.assertEqual(self.updater.params.values['UpdaterFastState']['check']['detail'],
+                     'Could not check the update servers. Check your connection and try again.')
 
 
 if __name__ == "__main__":

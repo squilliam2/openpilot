@@ -37,7 +37,8 @@ def common_join():
         assert sum(isinstance(call, ast.Call) and ast.unparse(call.func) == 'model.get_action_from_model'
                    for call in ast.walk(statements[0])) == 1
         assert ast.unparse(statements[1]) == 'filter_action(action, prev_action, v_ego, steering_smoothing)'
-        assert ast.unparse(statements[2]) == 'prev_action = action'
+        assert ast.unparse(statements[2]) == 'previous_curvature = prev_action.desiredCurvature'
+        assert ast.unparse(statements[3]) == 'prev_action = action'
         matches.append(ast.Module(body=smoothing + statements, type_ignores=[]))
   assert len(matches) == 1
   return compile(matches[0], modeld.__file__, 'exec')

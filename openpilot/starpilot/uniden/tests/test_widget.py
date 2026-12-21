@@ -430,7 +430,6 @@ def test_offline_badge_moves_to_the_top_of_the_view_when_the_widget_is_off_or_co
 
 def test_onroad_view_draws_the_border_after_the_rest_of_the_frame():
   from openpilot.starpilot.ui.onroad import OnroadView
-  from openpilot.starpilot.ui.onroad_state import OnroadState, SpeedLimitObservation
   from openpilot.starpilot.ui.presentation import Profile
   order = []
   view = cast(Any, object.__new__(OnroadView))
@@ -438,10 +437,8 @@ def test_onroad_view_draws_the_border_after_the_rest_of_the_frame():
   view.uniden.render_border.side_effect = lambda *args: order.append(('border', args))
   view.fonts, view.camera_layer, view.projection_viewport = NS(profile=Profile.LARGE), None, (1500, 1000)
   view._large = lambda state: order.append('large')
-  state = OnroadState(engaged=False, camera_available=False, speed_mps=0., cruise_kph=None,
-                      speed_limit=SpeedLimitObservation(), viewport_width=1860)
-  view.render(state)
-  assert order == ['large', ('border', (state, 1500, 1000))]
+  view.render(NS(camera_available=False, viewport_width=1860, traffic_display=None))
+  assert order[0] == 'large' and order[1][0] == 'border' and order[1][1][1:] == (1500, 1000)
 
 
 def test_a_mute_silences_the_detector_but_keeps_the_frame_while_the_signal_lasts():

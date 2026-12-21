@@ -10,7 +10,7 @@ for (const item of items) {
   assert.equal(drivingPage(`/driving/${item.page}`), item.page)
   assert.match(DrivingPage.template, /go\('\/driving\/' \+ item\.page\)/)
 }
-for (const path of ["/driving", "/driving/unknown", "/driving/aol/extra", "/driving/../aol", "/settings/aol"]) {
+for (const path of ["/driving", "/driving/conditional", "/driving/unknown", "/driving/aol/extra", "/driving/../aol", "/settings/aol"]) {
   assert.equal(drivingPage(path), null)
 }
 

@@ -93,8 +93,8 @@ def test_idle_expiry_during_publication_never_sounds_takeover(name):
     cs.gearShifter = fixture.car.CarState.GearShifter.low
     now = [BASE + 29_000_000]
     update_alerts = sd.update_alerts
-    def finish_environment(cs):
-      update_alerts(cs)
+    def finish_environment(_cs):
+      update_alerts(_cs)
       now[0] = BASE + 40_000_000
     with patch('openpilot.selfdrive.selfdrived.selfdrived.time.monotonic_ns', side_effect=lambda: now[0]), \
          patch.object(sd, 'update_alerts', side_effect=finish_environment):

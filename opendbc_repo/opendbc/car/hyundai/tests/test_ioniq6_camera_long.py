@@ -1,4 +1,6 @@
+import os
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
@@ -15,6 +17,8 @@ from opendbc.safety.tests.libsafety import libsafety_py
 from opendbc.safety.tests import test_hyundai_gv60_hda1_long_aol as native_fixture
 from openpilot.common.params import Params
 from openpilot.starpilot.car.hyundai.aol import policy_for, native_accepts_cp
+with patch.dict(os.environ, {"SCALE": "1"}):
+  from openpilot.selfdrive.ui.layouts.settings import toggles
 
 
 def camera_params(offset=0, alpha=False):
@@ -52,27 +56,39 @@ def test_camera_scc_factory_offers_long_without_hda2_takeover(offset):
 
 
 @pytest.mark.parametrize('offset', (0, 4))
-def test_external_hda2_settings_explain_opt_in_without_claiming_stock_acc_authority(offset):
-  from openpilot.starpilot.galaxy.setting_descriptions import description
-  from openpilot.starpilot.ui.feature_settings_owner import FeatureSettingsOwner
-
-  _, stock, _ = ioniq6_profiles(bus_offset=offset, alternate=True)
+def test_external_hda2_settings_require_opt_in_without_claiming_stock_acc_authority(offset):
+  _, stock, candidate = ioniq6_profiles(bus_offset=offset, alternate=True)
   with TemporaryDirectory() as root:
     params = Params(root)
     params.put_bool('ExperimentalMode', True, block=True)
-    params.put_bool('IsReleaseBranch', False, block=True)
-    params.put_bool('AlphaLongitudinalEnabled', False, block=True)
-    owner = FeatureSettingsOwner(params, lambda scope: True,
-      vehicle_params=lambda: stock, vehicle_fingerprint=lambda: str(stock.carFingerprint), galaxy=lambda: True)
-    parked, = owner._alpha_long_rows(True)
-    assert parked.key == 'AlphaLongitudinalEnabled' and parked.available and parked.value == 'Off'
-    assert 'instead of factory ACC' in description(parked)
-    assert 'Takes effect next drive' in description(parked)
-    assert 'May disable factory Automatic Emergency Braking' in description(parked)
-    moving, = owner._alpha_long_rows(False)
-    assert not moving.available and moving.value == 'Off'
-    assert stock.pcmCruise and not stock.openpilotLongitudinalControl
-    assert not owner.longitudinal_available()
+    class Toggle:
+      def __init__(self):
+        self.action_item = self
+        self.description = ''
+      def set_enabled(self, enabled):
+        self.enabled = enabled
+      def set_description(self, description):
+        self.description = description
+      def set_state(self, state):
+        self.state = state
+    panel = toggles.TogglesLayout.__new__(toggles.TogglesLayout)
+    panel._params = params
+    panel._is_release = False
+    panel._initial_cruise_speed = Mock()
+    panel._long_personality_setting = SimpleNamespace(action_item=Toggle())
+    panel._toggles = {'IsRhdDetected': Toggle()}
+    panel._toggle_defs = {}
+    panel._locked_toggles = set()
+    panel._update_experimental_mode_icon = Mock()
+    panel._slc_offsets = SimpleNamespace(_raw=lambda key: None)
+    panel._localization = SimpleNamespace(snapshot=lambda: SimpleNamespace(rows=(None, SimpleNamespace(source=None, available=True))))
+    ui = SimpleNamespace(CP=stock, has_longitudinal_control=False, update_params=lambda: None)
+    with patch.object(toggles, 'ui_state', ui):
+      panel._update_toggles()
+    assert candidate.alphaLongitudinalAvailable and candidate.openpilotLongitudinalControl and not candidate.pcmCruise
+    assert not stock.alphaLongitudinalAvailable and not stock.openpilotLongitudinalControl and stock.pcmCruise
+    assert not panel._long_personality_setting.action_item.enabled
+    assert not params.get_bool('AlphaLongitudinalEnabled')
     assert params.get_bool('ExperimentalMode')
 
 

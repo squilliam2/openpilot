@@ -555,17 +555,18 @@ def test_a_car_that_kept_its_own_screen_is_learned_when_paired_with_hands_free(t
   assert CAR not in str(sup.log.call_args_list) and CAR.lower() not in str(sup.log.call_args_list)
 
 
-@pytest.mark.parametrize('focus, phone, receiver', [
-  ({'granted': 2.0}, car_phone(), None),
-  ({'held': 2.0}, car_phone(), None),
-  ({}, car_phone(paired=False), None),
-  ({}, car_phone(uuids=()), None),
-  ({}, car_phone(), 'AA:BB:CC:DD:EE:99'),
+@pytest.mark.parametrize('session, phone, receiver', [
+  (unfocused_session(granted=2.0), car_phone(), None),
+  (None, car_phone(), None),
+  (unfocused_session(), car_phone(paired=False), None),
+  (unfocused_session(), car_phone(uuids=()), None),
+  (unfocused_session(), car_phone(), 'AA:BB:CC:DD:EE:99'),
 ])
-def test_a_car_is_not_learned_without_evidence_or_after_the_adapter_changed(tmp_path, monkeypatch, focus, phone, receiver):
+def test_a_car_is_not_learned_without_evidence_or_after_the_adapter_changed(tmp_path, monkeypatch, session, phone, receiver):
   sup = adapter_supervisor(tmp_path, monkeypatch, phone)
-  # Start the focus timer here so collection time cannot satisfy the learning interval.
-  sup._learn_adapter_car(unfocused_session(**focus), receiver or sup.config['receiver_address'])
+  if session is None:
+    session = unfocused_session(held=2.0)
+  sup._learn_adapter_car(session, receiver or sup.config['receiver_address'])
   assert sup.config['companion_address'] == '' and not sup.config['companion_learned']
 
 

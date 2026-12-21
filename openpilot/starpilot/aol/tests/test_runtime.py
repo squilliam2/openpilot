@@ -1254,6 +1254,7 @@ class IpcAxisContractTests(availability_fixture.IoniqAuthorityFixture):
         return True
 
     sd = SelfdriveD.__new__(SelfdriveD)
+    sd.requested_experimental_mode = False
     sd.CP = car.CarParams.new_message(passive=False, openpilotLongitudinalControl=True)
     self.enterContext(mock.patch.object(sd, 'sm', SM(), create=True))
     sd.events = Events()
@@ -1338,6 +1339,7 @@ class IpcAxisContractTests(availability_fixture.IoniqAuthorityFixture):
         return True
 
     sd = SelfdriveD.__new__(SelfdriveD)
+    sd.requested_experimental_mode = False
     sd.CP = car.CarParams.new_message(passive=False, openpilotLongitudinalControl=True)
     self.enterContext(mock.patch.object(sd, 'sm', SM(), create=True))
     sd.events, sd.state_machine, sd.AM = Events(), StateMachine(), AlertManager()
@@ -1579,6 +1581,7 @@ class IpcAxisContractTests(availability_fixture.IoniqAuthorityFixture):
     for aol in (True, False):
       with self.subTest(aol=aol):
         sd = SelfdriveD.__new__(SelfdriveD)
+        sd.requested_experimental_mode = False
         sd.CP = cp
         sm = SM(aolSafetyWire=b'', pandaStates=[],
                 driverMonitoringState=SimpleNamespace(alertLevel=0, lockout=False, alwaysOnLockout=False),
@@ -1834,6 +1837,7 @@ class IpcAxisContractTests(availability_fixture.IoniqAuthorityFixture):
     for aol in (True,):
       with self.subTest(aol=aol):
         sd = SelfdriveD.__new__(SelfdriveD)
+        sd.requested_experimental_mode = False
         sd.CP = cp
         sm = SM(aolSafetyWire=b'', pandaStates=[],
                 driverMonitoringState=SimpleNamespace(alertLevel=0, lockout=False, alwaysOnLockout=False),
@@ -1915,6 +1919,7 @@ class IpcAxisContractTests(availability_fixture.IoniqAuthorityFixture):
 
     def driver(aol_enabled):
       sd = SelfdriveD.__new__(SelfdriveD)
+      sd.requested_experimental_mode = False
       sd.CP = car.CarParams.new_message(passive=False, openpilotLongitudinalControl=True)
       self.enterContext(mock.patch.object(sd, 'sm', SM(), create=True))
       sd.events = Events()

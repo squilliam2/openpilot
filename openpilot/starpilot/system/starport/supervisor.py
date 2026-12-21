@@ -55,8 +55,6 @@ TCP_ATTEMPTS = 6
 PATIENT_TCP_SECONDS = 60.0  # owner toggle: keep retrying a refused projection connection this long
 STANDARD_AA_PORT = 5288
 VERSION_WAIT_SECONDS = 90.0
-ENCODER_RECOVERIES = 3       # hardware encoder reopens allowed per window before the session is torn down
-ENCODER_RECOVERY_WINDOW = 10.0
 CAR_LINK_HOLD = 10.0         # a hands-free connection from the car counts as "car present" this long
 HANGUP_PROMPT = 6            # early hang-ups in a row before an unofficial dongle is asked to restart
 DONGLE_RESTART_WAIT = 300.0  # longest wait for that restart
@@ -2381,27 +2379,4 @@ class Supervisor:
         # Nothing was read from the car meanwhile: pings, focus and ACKs all waited on this pass.
         self.log("stream_stall", ms=round(spent * 1000), focused=session.focused, pending=session.unacked)
 
-  def _encode(self, encoder, encode, data: bytes, keyframe: bool, recoveries: list[float]) -> tuple[bytes, bool] | None:
-    """Encode one frame. When the hardware encoder fails (the shared VPU stalled past the
-    deadline), reopen it and drop this frame instead of tearing down the whole session:
-    the next frame is an IDR, and the car waits 3 s for video before taking its screen back.
-    Repeated failures still end the attempt, which reconnects from scratch."""
-    started = time.monotonic()
-    try:
-      return encode(data, keyframe=keyframe)
-    except Exception as error:
-      failed = time.monotonic()
-      recent = sum(1 for at in recoveries if failed - at <= ENCODER_RECOVERY_WINDOW)
-      reopen = getattr(encoder, "reopen", None)  # libx264 has nothing to reopen
-      if reopen is None or recent >= ENCODER_RECOVERIES:
-        self.log("encoder_failed", error=str(error), encode_ms=round((failed - started) * 1000), recent_recoveries=recent)
-        raise
-      try:
-        reopen()
-      except Exception as reopen_error:
-        self.log("encoder_reopen_failed", error=str(error), reopen_error=str(reopen_error))
-        raise error from reopen_error
-      recoveries.append(failed)
-      self.log("encoder_recovered", error=str(error), encode_ms=round((failed - started) * 1000),
-               reopen_ms=round((time.monotonic() - failed) * 1000), recent_recoveries=recent + 1, total=len(recoveries))
-      return None
+  from openpilot.starpilot.system.starport.video_output import _encode as _encode, _unavailable_frame as _unavailable_frame
