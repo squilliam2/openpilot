@@ -3115,9 +3115,9 @@ Closed loop, no dash-speed match:
 
 ### Personalities and the distance button
 
-- **The plan follows the selected personality.** The MPC's following time comes from it: Traffic 0.75 s,
-  Aggressive 1.25, Standard 1.45, Relaxed 1.75, or a custom profile's own time. The far-car easing and Converge's
-  5-second rule read the same value (`mpc.params[0, 4]`).
+- **The plan follows the selected personality.** The MPC's following time comes from it: Traffic 0.75 s
+  near a stop (1.25 s from 56 mph; see the 4-step section below), Aggressive 1.25, Standard 1.45, Relaxed 1.75, or a
+  custom profile's own time. The far-car easing and Converge's 5-second rule read the same value (`mpc.params[0, 4]`).
 - **Why 3 settings, not 4 (before the change below).**
   - The car's own cruise has four gaps.
   - With openpilot longitudinal, the distance button cycled openpilot's three personalities (`selfdrived.py`,
@@ -3129,7 +3129,22 @@ Closed loop, no dash-speed match:
 ### 4-step distance button (Sonata Hybrid, openpilot longitudinal)
 
 - **The cycle:** a short press now steps Relaxed → Standard → Aggressive → Traffic → Relaxed, like the stock
-  cruise's four gaps. Traffic follows at 0.75 s.
+  cruise's four gaps.
+- **What Traffic changes** (Custom Personalities off, as on this car; `profile_runtime.resolve`):
+  - Following time: 0.75 s near a stop, rising evenly to Aggressive's 1.25 s at 56 mph (25 m/s) and above. The other
+    three are stock: Aggressive 1.25, Standard 1.45, Relaxed 1.75 at every speed.
+  - Response: the same quick jerk weighting as Aggressive (0.5). Standard and Relaxed use 1.0. The saved Traffic jerk
+    values (100) only apply with Custom Personalities on.
+  - Acceleration ceiling (`A_CRUISE_MAX_VALS_TRAFFIC_ALL`): 1.10 m/s² from a stop, 0.67 at 22 mph, 0.34 at 56 mph.
+    The stock ceiling for the other three is 1.6, 1.2, 0.8 at the same speeds. Traffic's is an extra cap on top of
+    every other limit.
+  - Slowing for a lower set speed: up to 0.42 m/s², against the stock 0.5. The limits on braking for cars are the same.
+  - Off while Traffic is on (`longitudinal_planner.py`):
+    - the personality acceleration boost and Converge's extra boost;
+    - the takeoff helper;
+    - the downhill set-speed hold;
+    - the gas-pedal handoff;
+    - Enhanced Stops, unless Force Stops is stopping the car.
 - **How it works:**
   - The press reaches the comma's UI, as before (`wheel_actions`, action 1).
   - On the Sonata Hybrid with openpilot longitudinal, `distance_cycle.py` decides the next step:
