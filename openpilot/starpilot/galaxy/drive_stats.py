@@ -564,17 +564,19 @@ class DriveStatsOwner:
       now = self.monotonic()
       if now < self._next_scan or not self._allowed():
         return
+      worker = threading.Thread(target=self._run, name='galaxy-drive-stats', daemon=True)
+      worker.start()
+      self._worker = worker
       self._next_scan = now + SCAN_INTERVAL_SECONDS
-      self._worker = threading.Thread(target=self._run, name='galaxy-drive-stats', daemon=True)
-      self._worker.start()
 
   def start(self):
     """Start the device-owned analysis lifecycle independently of HTTP requests."""
     with self._lock:
       if self._closed.is_set() or self._scheduler is not None:
         return
-      self._scheduler = threading.Thread(target=self._schedule, name='galaxy-drive-history', daemon=True)
-      self._scheduler.start()
+      scheduler = threading.Thread(target=self._schedule, name='galaxy-drive-history', daemon=True)
+      scheduler.start()
+      self._scheduler = scheduler
 
   def _schedule(self):
     was_allowed = False
@@ -740,9 +742,10 @@ class DriveStatsOwner:
 
   def close(self):
     self._closed.set()
-    scheduler = self._scheduler
+    # Wait for any in-flight start to publish its joinable thread. Join outside the lock.
+    with self._lock:
+      scheduler, worker = self._scheduler, self._worker
     if scheduler is not None and scheduler is not threading.current_thread():
       scheduler.join(timeout=2)
-    worker = self._worker
     if worker is not None and worker is not threading.current_thread():
       worker.join(timeout=31)

@@ -1,4 +1,3 @@
-from unittest.mock import Mock
 """Device lifecycle analysis continues with no HTTP clients."""
 
 import tempfile
@@ -6,12 +5,25 @@ import threading
 import time
 from pathlib import Path
 from unittest import TestCase
+from unittest.mock import Mock, patch
 
 from openpilot.common.test import require_value
 from openpilot.starpilot.galaxy.drive_stats import DriveStatsOwner
 
 
 class BackgroundHistoryTest(TestCase):
+  def test_threads_become_visible_only_after_start(self):
+    with tempfile.TemporaryDirectory() as directory:
+      root = Path(directory)
+      owner = DriveStatsOwner(root=root, store=root / 'cache.json', permitted=lambda: True, analyzer=Mock())
+      self.addCleanup(owner.close)
+      for attr, start in (('_scheduler', owner.start), ('_worker', owner._start)):
+        with self.subTest(attr=attr), patch('openpilot.starpilot.galaxy.drive_stats.threading.Thread') as thread:
+          thread.return_value.start.side_effect = lambda key=attr: self.assertIsNone(getattr(owner, key))
+          start()
+          thread.return_value.start.assert_called_once_with()
+          self.assertIs(getattr(owner, attr), thread.return_value)
+
   def test_no_browser_pause_resume_and_restart_reuses_completion(self):
     with tempfile.TemporaryDirectory() as directory:
       root = Path(directory)
