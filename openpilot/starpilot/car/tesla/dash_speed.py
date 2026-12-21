@@ -11,6 +11,10 @@ MIN_SAMPLES; with none learned nothing changes. The held speed is set - over(hel
 speed and by at most MAX_RATIO of it plus one mph. Only the driver's or the speed-limit controller's selected speed is
 corrected, never curve, navigation or other ceilings. Saved per car model (its fingerprint) so a drive starts with what earlier ones
 learned. Pure Python apart from the file, so it tests on the PC.
+
+The 2022 Sonata Hybrid (openpilot longitudinal) has the same gap: on route 0000003d the plan held the true speed at the
+set speed exactly (78.3 mph for a set 78) while the cluster, which the comma also shows, read 80 at 78 and 59 at 57
+(about 2.2 % over). It learns and corrects the same way.
 """
 from __future__ import annotations
 
@@ -31,21 +35,25 @@ MAX_RATIO = 0.03                  # never more than 3 % of the speed + 1 mph (Te
 MAX_EXTRA_MPS = 1.0 * MPH_TO_MS
 SAVE_EVERY_S = 120.0
 TESLA_PLATFORMS = ('TESLA_MODEL_3', 'TESLA_MODEL_Y', 'TESLA_MODEL_X')
+OTHER_PLATFORMS = ('HYUNDAI_SONATA_HYBRID',)  # the dash over-reads (vEgoCluster) and the plan holds the true speed
 VERSION = 1
 
 
-def default_path() -> Path:
+def default_path() -> Path | None:
   if os.environ.get('STARPILOT_DASH_SPEED_PATH'):  # tests and tools never touch the car's own file
     return Path(os.environ['STARPILOT_DASH_SPEED_PATH'])
+  if os.environ.get('PYTEST_CURRENT_TEST'):  # nor does a test that names no file: it learns for itself only
+    return None
   if os.path.isdir('/data'):
     return Path('/data/starpilot/tesla_dash_speed.json')
   return Path(os.path.expanduser('~/.comma/starpilot/tesla_dash_speed.json'))
 
 
 def enabled(CP) -> bool:
-  """The modern Tesla port with openpilot longitudinal: only it reads DI_uiSpeed and holds a target."""
+  """The modern Tesla port (it reads DI_uiSpeed) and the Sonata Hybrid (its cluster speed), with openpilot
+  longitudinal holding a target."""
   try:
-    return str(CP.carFingerprint) in TESLA_PLATFORMS and bool(CP.openpilotLongitudinalControl)
+    return str(CP.carFingerprint) in TESLA_PLATFORMS + OTHER_PLATFORMS and bool(CP.openpilotLongitudinalControl)
   except AttributeError:
     return False
 
@@ -74,7 +82,7 @@ def _valid_band(i: int, b: list[float]) -> bool:
 class DashSpeed:
   def __init__(self, car: str = '', path: Path | None = None, now_s: float = 0.0):
     self.car = str(car or '')
-    self.path = path if path is not None else default_path()
+    self.path: Path | None = path if path is not None else default_path()
     # per band: [samples, mean true speed, mean dash - true], m/s
     self.bands = [[0.0, 0.0, 0.0] for _ in range(BANDS)]
     self.dirty = False
@@ -133,7 +141,7 @@ class DashSpeed:
 
   # ---- saving
   def _load(self) -> None:
-    if not self.car:  # no car key: learn for this drive only
+    if not self.car or self.path is None:  # no car key or file: learn for this drive only
       return
     try:
       data = json.loads(self.path.read_text())
@@ -146,7 +154,7 @@ class DashSpeed:
       pass
 
   def maybe_save(self, now_s: float, *, force: bool = False) -> bool:
-    if not self.car:
+    if not self.car or self.path is None:
       return False
     if not self.dirty or (not force and now_s - self.last_save_s < SAVE_EVERY_S):
       return False

@@ -1252,3 +1252,77 @@ def test_every_other_car_still_drops_help_at_once():
 def test_only_a_far_lead_that_is_not_closing_in_fast_counts_as_receding(distance, closing, accel, speed, receding):
   lead = SimpleNamespace(dRel=distance, vRel=closing, aLeadK=accel)
   assert receding_lead(lead, speed) is receding
+
+
+def bend_behind_a_far_car(seconds, *, distance=80., lead_speed=29.5, lead_accel=0., lateral=.95, params=None, change=None):
+  """Route 00000042 13:43-14:03: 66 mph with the set speed at 77, a car 65-88 m ahead on a long gentle bend, the model
+  holding the speed while the plan allows +0.5 m/s^2. Open loop (the speed stays). Returns the request per cycle."""
+  owner, speed, rows = Encouragement(), 29.5, []
+  for tick in range(round(seconds / .05)):
+    sm, now = frame(tick)
+    sm['carState'].vEgo, sm['carState'].aEgo = speed, 0.
+    sm['modelV2'].velocity.x = [speed] * 33
+    sm['modelV2'].orientationRate.z = [lateral / speed] * 33
+    lead = sm['radarState'].leadOne
+    lead.present, lead.dRel, lead.vLead, lead.vLeadK = True, distance, lead_speed, lead_speed
+    lead.vRel, lead.aLeadK = lead_speed - speed, lead_accel
+    args = {'now_ns': now, 'drive_id': 1, 'dt': .05, 'target_speed': 34.4, 'model_accel': -.05, 'mpc_accel': .5,
+            'cruise_accel': .9, 'lateral_accel': lateral, 'blocked': False, 'converge': True, 'follow_seconds': 1.45,
+            'uncapped': True}
+    if change is not None:
+      change(tick, sm, args)
+    rows.append(owner.update(sm, params or sonata(), **args))
+  return rows
+
+
+def first_help(rows, model=-.05):
+  return next((i for i, row in enumerate(rows) if row > model + 1e-6), None)
+
+
+def test_sonata_helps_after_the_model_holds_it_under_the_set_speed_for_five_seconds_on_a_gentle_bend():
+  rows = bend_behind_a_far_car(10.)
+  start = first_help(rows)
+  assert start is not None and start >= round(encouragement_module.HOLD_SECONDS / .05) - 1
+  assert max(rows) > .1
+  assert max(rows) <= .5 + 1e-9   # never past the plan
+
+
+@pytest.mark.parametrize('case', ['near_car', 'closing_fast', 'car_braking', 'tight_bend', 'near_set_speed',
+                                  'model_braking', 'plan_allows_no_more', 'convergence_off', 'other_car'])
+def test_no_hold_help_unless_every_part_of_the_hold_is_true(case):
+  options = {}
+  def change(tick, sm, args):
+    if case == 'near_set_speed':
+      args['target_speed'] = 31.
+    elif case == 'model_braking':
+      args['model_accel'] = -.3
+    elif case == 'plan_allows_no_more':
+      args['mpc_accel'] = .1
+    elif case == 'convergence_off':
+      args['converge'] = False
+  if case == 'near_car':
+    options['distance'] = 50.
+  elif case == 'closing_fast':
+    options['lead_speed'] = 23.5    # 13 s from reaching it
+  elif case == 'car_braking':
+    options['lead_accel'] = -.4
+  elif case == 'tight_bend':
+    options['lateral'] = 1.3
+  elif case == 'other_car':
+    options['params'] = cp()
+  rows = bend_behind_a_far_car(12., change=change, **options)
+  model = -.3 if case == 'model_braking' else -.05
+  assert first_help(rows, model) is None
+
+
+def test_hold_starts_over_after_an_interruption():
+  def change(tick, sm, args):
+    args['blocked'] = tick == 60
+  start = first_help(bend_behind_a_far_car(12., change=change))
+  assert start is not None and start >= 61 + round(encouragement_module.HOLD_SECONDS / .05) - 1
+
+
+def test_hold_changes_nothing_on_a_straight(monkeypatch):
+  with_hold = bend_behind_a_far_car(10., lateral=0.)
+  monkeypatch.setattr(encouragement_module, 'HOLD_SECONDS', float('inf'))
+  assert bend_behind_a_far_car(10., lateral=0.) == with_hold

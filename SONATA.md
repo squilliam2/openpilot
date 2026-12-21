@@ -2914,3 +2914,126 @@ On the tree with these commits and the changes above (x86, pytest):
 - Against Codex's version, 10 of the new cut-in tests and both upload tests fail.
 - Lint: the changed files are clean.
 - Prebuilt receipt and vendor layout checked on the commit.
+
+## Dec 21: routes 3d, 42 and 43 (early braking for far cars, a car that never came over, the dash speed, wobble)
+
+Routes 0000003d (165 min, 66 min with openpilot longitudinal, big model to 101:22 and then the small model), 00000042
+(38 min, 5 min longitudinal) and 00000043 (32 min, none: SET was never pressed), all on 24bea4db. The routes were
+analysed first without the owner's notes. The findings are compared with the owner's notes at the end.
+
+### Found
+
+- **Early braking for a slower car far ahead.** At 70-80 mph, approaching a car 60-120 m ahead and 5-15 mph slower,
+  the plan braked at once at two to three times the steady deceleration that brings the car to its following gap at
+  that car's speed. Examples (time into route 3d):
+  - 67:56: -0.93 m/s^2 for a car 109 m ahead and 15 mph slower, where about -0.4 would have done;
+  - 77:08: -1.15 for a car 101 m ahead and 15 mph slower;
+  - 119:04: -0.98.
+  The driver pressed the gas after the first two. The deceleration profile (Eco, 0.6 m/s^2, the default) is off
+  whenever any slower car is ahead (`slc_coast.braking_lead_relevant`), so with a car in view only the plan decided.
+  This code is the same as route 38's.
+- **Route 42, 13:43-14:03.** The car held 66 mph with the set speed at 77 for 20 s on a long, gentle left bend. The
+  model asked for -0.05 m/s^2 while the plan allowed +0.5. Camera and radar agreed on a car in our lane 65-95 m ahead,
+  itself doing 61-68 mph. Converge's help behind a car waits for a straight (0.8 m/s^2 of lateral acceleration, also
+  over the model's forecast), so it never came. The driver pressed the gas at 14:03. Nothing in openpilot reads other
+  cars' turn signals.
+- **The set speed is held exactly; the dash reads over.** True speed 78.3 mph at a set 78. The cluster, which the
+  comma also shows, read 80 at 78 and 59 at 57: about 2.2 % over. Stock openpilot holds the true speed too.
+- **Lane changes.** At 67:50 it braked -0.78 m/s^2 during a lane change for the car in the lane it was leaving.
+  "Close lane-change gap" is off (`LaneChangePreferences` is empty).
+- **Pumping, 130:52-131:02 (not changed).** Converge's help pushed +0.6 to +0.84 toward a car pulling away, overshot
+  that car's speed (71.9 against 69.5 mph), then the plan braked -0.82 when that car slowed at a 2.2 s gap. The
+  driver pressed the gas at 131:04. This is route 38's code.
+- **57:14 was real.** A car ahead dropped from 45 to 30 mph; -2.3 m/s^2, then the driver braked.
+- **No phantom braking with longitudinal engaged.** Every frame under -0.25 m/s^2 with no slower car ahead was
+  checked. Only 107:17 (over the set speed, the cruise law) and 68:33 (-0.47 right after the gas was released, the
+  plan restarting from the car's acceleration, as upstream) remain.
+- **Steering (not changed):**
+  - The car rides left of centre: a median of 22 cm in the middle lanes of the highway.
+  - The driver pushed right against the controller 42 times (59 s in all), mostly at 71:08-74:49 and 95:12-95:33.
+  - Lane Centering is off.
+  - On straights the response near centre lags 0.56-0.65 s (about 0.3 s in curves), a slow ping-pong of 5-7 cm.
+  - The big model's request has 2.5 times the small model's 0.5-2 Hz jitter (0.038 against 0.015 m/s^2), in bursts
+    at 62:12, 63:26, 69:07, 79:07 and 83:23.
+- **Calibration reset (route 42).** It wiped the learned values: lateral acceleration factor 2.5 to 2.9, offset to 0,
+  delay 0.285 to 0.338 s. Wobble on the same model was the same before and after. Route 42 ran on the small model
+  only, which has the smaller jitter.
+- **Jetlink.** At 101:22 on route 3d a frame send failed, and the laptop never attached again ("no jetson attached
+  within 45s", over and over on 3d, 42 and 43). The comma kept retrying, so the laptop or its USB link had stopped.
+
+### Changed
+
+- **Far cars (`starpilot/longitudinal/far_lead_approach.py`, Sonata Hybrid with radar and openpilot longitudinal).**
+  - The plan's braking for a slower car far ahead is limited to 1.3 times the steady deceleration that brings the car
+    to its following gap at that car's speed.
+  - It applies only while the approach is unhurried: a radar-confirmed car at least 6 s and 10 m (beyond the gap)
+    away, and not braking. A car slowing a little counts at the speed it is heading for.
+  - It fades in over the next 2 s and 10 m and as that car brakes from -0.5 to -1.0 m/s^2. It comes and goes at
+    1.5 m/s^3.
+  - It is gone at once when the car is 4 s away or a car ahead brakes at -1 m/s^2 or harder, and nothing is eased for
+    3 s after that. Route 3d 57:14 is answered exactly as before.
+  - Only the plan's request is eased; it never adds acceleration. The cruise, the model and every later limit still
+    apply.
+- **The 5-second rule (`encouragement.py`, Sonata Hybrid with Converge).** Once the model has held the car 5+ mph
+  under the set speed for 5 s, help may come on bends up to 1.15 m/s^2 too (as on a clear road). Every car ahead has
+  to be:
+  - at least 15 m beyond the following gap;
+  - not braking;
+  - not closing in faster than 15 s to reach it.
+  The plan must also allow 0.2 m/s^2 more than the model asks. The help never passes the speed of the car ahead or
+  any ceiling, and anything that stops the help starts the 5 s over.
+- **Dash speed (`starpilot/car/tesla/dash_speed.py`).** The Tesla learning is turned on for the Sonata Hybrid. It
+  learns how far the cluster reads over at each speed (in 4 m/s bands, after 30 s of steady driving in a band, kept in
+  `/data/starpilot/tesla_dash_speed.json`), and holds the true speed at which the dash shows the set speed. That is at
+  most 3 % + 1 mph under the set speed. Before a band has been learned nothing changes.
+- **Tests never read or write the car's dash-speed file** unless they name one. Closed-loop replays had written a
+  learned Sonata file that changed a planner test.
+
+### Measured
+
+Closed loop (0.1 s dead time, 0.3 s lag) on the logged model, radar and owner inputs, with the dash-speed match left
+out so the rest can be compared with the pushed code:
+
+| | Pushed (24bea4db) | Now |
+| --- | --- | --- |
+| Route 3d 67:56 / 77:08 / 119:04, hardest braking | -0.95 / -1.13 / -0.98 | -0.57 / -0.76 / -0.68 |
+| Route 3d, braking under -0.5 m/s^2 for a slower car 60 m+ ahead | 50.3 s | 39.0 s |
+| Route 3d, approaches that brake under -0.6 | 20 of 34 | 16 of 29 |
+| Route 3d 57:14 (a real slowdown), hardest braking | -2.34 | -2.35 |
+| Route 38, braking under -0.5 for a slower car 60 m+ ahead | 9.7 s (hardest -1.01) | 3.8 s (-0.63) |
+| Route 38 clear road, time 2+ mph under the set speed | 8.93 % | 8.75 % |
+| Route 38's 42 cut-ins: worst braking, shortest time to collision | -2.15 m/s^2, 3.95 s | -2.15, 3.95 s |
+| Route 42 13:40-14:02, speed reached | 68.2 mph | 70.0 mph |
+| Collision warnings on 3d, 38, 32 and 3a | 0 | 0 |
+
+- Routes 32 and 3a: unchanged apart from route 32's two cut-ins, answered at -0.20 instead of -0.18 m/s^2.
+- **Still braking firmly:** approaches where the car ahead itself braked hard (85:54, 126:37, 128:18, 130:30) and cars
+  already near the following gap (87:01). These keep the plan's answer on purpose.
+- **Trade-off.** At 121:19 a car moved in 49 m ahead just after a softened approach. The car was 2 mph faster and 5 m
+  nearer than before, and braked -0.83 instead of -0.54 m/s^2.
+- **Route 42.** The car ahead was itself doing 61-68 mph, so the 5-second rule added about 2 mph there. It helped at
+  13:42-13:43 and 13:58-14:00.
+- **With the dash-speed match**, the replay learned the cluster's over-read within a few minutes and held 75.9 mph at
+  a set 78 (126:30-126:52). That is where the cluster shows 78.
+
+### Not changed
+
+- **Pumping behind a car that pulls away and slows again** (130:52). Converge's help is route 38's.
+- **Steering:**
+  - Big-model request smoothing: Nov 30 found that smoothing added highway ping-pong.
+  - Lane centering: a Galaxy toggle, off.
+  - Both are worth an opt-in try.
+
+### Checks
+
+On the tree with this change (x86, pytest):
+- Controls, controllers, longitudinal, lateral and the dash-speed tests: 7,821 passed, 1 skipped.
+- New tests:
+  - the far-car easing (where it applies, every case where it does not, the 3 s after hard braking, how fast it comes
+    and goes, never adding acceleration, a new drive);
+  - the 5-second rule (it waits 5 s, nine cases where it must not help, an interruption starts it over, and on a
+    straight it changes nothing);
+  - the Sonata dash speed (on only with openpilot longitudinal; a set 78 is held at 76.0-76.6 mph true);
+  - a test that names no file never touches the car's file.
+- Lint: the changed files are clean.
+- Prebuilt receipt and vendor layout checked on the commit.

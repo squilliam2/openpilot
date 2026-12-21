@@ -21,6 +21,7 @@ from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.personality_accel_boost import PersonalityAccelBoost
 from openpilot.starpilot.longitudinal.encouragement import Encouragement
 from openpilot.starpilot.longitudinal.merge_risk import LeadTransition, MergeRisk, eligible as merge_risk_eligible
+from openpilot.starpilot.longitudinal.far_lead_approach import FarLeadApproach, eligible as far_lead_eligible
 from openpilot.starpilot.longitudinal.traffic_coast import TrafficCoast, supported as traffic_coast_supported
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import (LongitudinalMpc, LongitudinalPlanSource, get_T_FOLLOW, get_jerk_factor,
@@ -52,7 +53,7 @@ from openpilot.starpilot.longitudinal.lead_takeoff import LeadTakeoff, project a
 from openpilot.starpilot.longitudinal.hkg_vision_stop import owner_for as vision_stop_owner
 from openpilot.starpilot.car.ford.stopped_lead import owner_for as ford_stop_owner
 from openpilot.starpilot.car.volkswagen.stopped_lead import owner_for as vw_stop_owner
-from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import STOP_DISTANCE
+from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import MPC_SOURCES, STOP_DISTANCE
 from openpilot.starpilot.longitudinal.lead_approach import LeadApproach, LeadApproachKey, project as project_approach
 from openpilot.starpilot.lateral.lane_change_preferences import LaneChangePolicy
 from openpilot.starpilot.car.tesla import dash_speed as tesla_dash_speed
@@ -149,7 +150,7 @@ class LongitudinalPlanner:
     self.last_gap_setting = None
     self.next_gap_log_ns = 0
     self.ev6_stopped_gap = CP.carFingerprint == HYUNDAI.KIA_EV6
-    # Tesla: hold the true speed at which the car's own dash shows the set speed, learned per car (dash_speed.py)
+    # Tesla and Sonata Hybrid: hold the true speed at which the car's own dash shows the set speed, learned per car (dash_speed.py)
     self.dash_speed = (tesla_dash_speed.DashSpeed(tesla_dash_speed.car_key(CP), now_s=clock_ns() * 1e-9)
                        if tesla_dash_speed.enabled(CP) else None)
     tuning = developer_tuning or {}
@@ -175,6 +176,7 @@ class LongitudinalPlanner:
     self.encouragement = Encouragement()
     self.merge_risk = MergeRisk() if merge_risk_eligible(CP) else None
     self.lead_transition = LeadTransition() if self.merge_risk is not None else None
+    self.far_lead_approach = FarLeadApproach() if far_lead_eligible(CP) else None
     self.plan_drive_id = 0
     self.throttle_gate = ModelThrottleGate()
     self.ioniq6_throttle_gate_enabled = ioniq6_long_eligible(CP)
@@ -458,6 +460,15 @@ class LongitudinalPlanner:
     output_should_stop_mpc = forecast_should_stop(
       self.CP, self.v_desired_trajectory, CONTROL_N_T_IDX, action_t,
       fallback=should_stop(v_ego, output_a_target_mpc, self.stop_speed))
+    if self.far_lead_approach is not None:
+      # Sonata Hybrid: no harder braking for a slower car far ahead than the approach needs (far_lead_approach.py)
+      output_a_target_mpc = self.far_lead_approach.limit(
+        sm, output_a_target_mpc, v_ego=v_ego, follow_seconds=float(self.mpc.params[0, 4]), now_ns=sample_now_ns,
+        drive_id=drive_id,
+        blocked=bool(reset_state or not profile_eligible or self.fcw or output_should_stop_mpc or
+                     self.mpc.solution_status != 0 or self.mpc.source not in MPC_SOURCES or
+                     sm['controlsState'].forceDecel or self.force_stop_plan.forcing or self.force_stop_plan.should_stop or
+                     sm['carState'].gasPressed or sm['carState'].brakePressed or sm['carState'].standstill))
     output_a_target_e2e = sm['modelV2'].action.desiredAcceleration
     output_should_stop_e2e = sm['modelV2'].action.shouldStop
     if (self.force_stop_plan.resume_override and not self.force_stop_plan.forcing and

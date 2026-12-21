@@ -159,6 +159,26 @@ def test_only_the_modern_tesla_port_with_comma_speed_control():
   assert not ds.enabled(CP)
 
 
+def test_sonata_hybrid_matches_its_cluster_too():
+  """Route 0000003d: the true speed sat at the set speed (78.3 for 78) and the cluster read 80, about 2.2 % over."""
+  class CP:
+    carFingerprint = 'HYUNDAI_SONATA_HYBRID'
+    openpilotLongitudinalControl = True
+  assert ds.enabled(CP)
+  CP.openpilotLongitudinalControl = False
+  assert not ds.enabled(CP), "stock cruise holds the dash speed itself"
+  CP.openpilotLongitudinalControl, CP.carFingerprint = True, 'HYUNDAI_SONATA'
+  assert not ds.enabled(CP)
+  learner = DashSpeed('', None, now_s=0.)
+  mph = ds.MPH_TO_MS
+  for i in range(2000):  # about 76 to 79 mph, the cluster at 2.2 % over, shown in whole mph
+    true = (76.0 + 3.0 * (i % 100) / 100) * mph
+    learner.observe(true, round(true / mph * 1.022) * mph, 0.0)
+  held = learner.planner_target(78 * mph)
+  assert abs(round(held / mph * 1.022) - 78) < 1e-9, held / mph
+  assert 76.0 * mph < held < 76.6 * mph
+
+
 def test_the_file_is_kept_per_fingerprint_whatever_the_vin():
   class CP:
     carFingerprint = 'TESLA_MODEL_3'
@@ -176,3 +196,16 @@ def test_planner_checks_compare_with_the_dash_corrected_speed():
   from openpilot.selfdrive.controls.lib import longitudinal_planner
   source = inspect.getsource(longitudinal_planner)
   assert 'v_cruise == v_cruise_kph * CV.KPH_TO_MS' not in source, 'compare with selected_mps instead'
+
+
+def test_a_test_that_names_no_file_never_reads_or_writes_the_cars_file(monkeypatch, tmp_path):
+  # route replays and planner tests build Sonata Hybrid planners on machines that have a /data: what one learned must
+  # not change the next (PYTEST_CURRENT_TEST is set by pytest itself)
+  monkeypatch.delenv('STARPILOT_DASH_SPEED_PATH', raising=False)
+  assert ds.default_path() is None
+  learner = DashSpeed('HYUNDAI_SONATA_HYBRID', now_s=0.)
+  drive(learner, 78, .022, 'round', seconds=60)
+  assert learner.learned()
+  assert not learner.maybe_save(1_000., force=True)
+  monkeypatch.setenv('STARPILOT_DASH_SPEED_PATH', str(tmp_path / 'd.json'))
+  assert ds.default_path() == tmp_path / 'd.json'

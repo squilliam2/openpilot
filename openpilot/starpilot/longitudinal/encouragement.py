@@ -99,6 +99,21 @@ RELEASE_LEAD_SECONDS = 2.0    # s: a far lead is at least this far ahead...
 RELEASE_LEAD_MIN_ACCEL = -.5  # m/s^2: ...not braking harder than this...
 RELEASE_LEAD_TTC = 10.        # s: ...and pulling away, or this long or more from reaching it (route 38: leads 71-100 m
                               # ahead closing at about 1 m/s ended the help in one frame 3 times)
+# Sonata Hybrid: on route 00000042 (Dec 21, 13:43-14:03) the model held 66 mph, 11 under the set speed, for 20 s on a long
+# gentle bend behind a car 65-88 m ahead while the plan allowed +0.5 m/s^2. Help behind a lead waits for a straight
+# (MAX_STEADY_LATERAL_ACCEL, also over the model's forecast), so it never came, and the driver pressed the gas. Once the
+# model has held the car like that for HOLD_SECONDS (well under the set speed, the plan allowing more, every lead far
+# beyond the following gap and not braking or closing fast) help may come on bends up to HOLD_LATERAL_ACCEL too, until
+# the set speed or a lead's speed is reached or any of that stops being true.
+HOLD_SECONDS = 5.
+HOLD_LATERAL_ACCEL = GENTLE_BEND_LATERAL_ACCEL
+HOLD_MIN_SPEED = 15.          # m/s (34 mph)
+HOLD_MIN_GAP = FAST_RECOVERY_MIN_GAP  # m/s (5 mph) under the target to start...
+HOLD_KEEP_GAP = .45           # ...and to keep it going once it has (1 mph)
+HOLD_MIN_HEADROOM = .2        # m/s^2: the plan and cruise allow at least this much more than the model asks
+HOLD_MIN_ROOM = 15.           # m beyond the following gap (follow_seconds * speed + 6 m)
+HOLD_MIN_TTC = 15.            # s: a lead closing in may not be reached sooner than this
+HOLD_MIN_LEAD_ACCEL = -.25    # m/s^2: nor be braking
 
 
 def converge_tune(cp, converge):
@@ -164,6 +179,15 @@ def lead_recovery_speed(lead, speed, target_speed, follow_seconds, *, allow_near
   return max(opening_recovery, projected_speed)
 
 
+def held_behind(lead, speed, follow_seconds):
+  """A lead far beyond the following gap that is not braking and not closing in fast (for HOLD_SECONDS)."""
+  if not all(math.isfinite(x) for x in (lead.dRel, lead.vLead, lead.vLeadK, lead.aLeadK)):
+    return False
+  closing = speed - min(lead.vLead, lead.vLeadK)
+  return (lead.aLeadK > HOLD_MIN_LEAD_ACCEL and lead.dRel - (6. + follow_seconds * speed) >= HOLD_MIN_ROOM and
+          (closing <= 0. or lead.dRel >= HOLD_MIN_TTC * closing))
+
+
 def steady_road_forecast(model, speed, lateral_limit=MAX_STEADY_LATERAL_ACCEL, *, speed_drop=MAX_STEADY_SPEED_DROP):
   velocities, yaw_rates = model.velocity.x, model.orientationRate.z
   if len(velocities) < STEADY_FORECAST_SAMPLES or len(yaw_rates) < STEADY_FORECAST_SAMPLES:
@@ -190,12 +214,17 @@ class Encouragement:
     # Sonata Hybrid: whether help may be let go gradually this frame (_release), and the last request sent with help in it
     self.gentle = False
     self._released: tuple[int, float, float] | None = None
+    # Sonata Hybrid: how long the model has held the car well under the set speed behind a far lead (HOLD_SECONDS)
+    self.held_seconds = 0.
+    self.holding = False
 
   def update(self, sm, cp, *, converge=False, **inputs):
     tune = converge_tune(cp, converge)
     release = tune is SONATA_HYBRID_TUNE and HELP_RELEASE_RATE > 0.
-    accel, steady_road, effective_target = self._update(sm, cp, tune, converge=converge, release=release, **inputs)
+    hold = tune is SONATA_HYBRID_TUNE and self._track_hold(sm, converge=converge, **inputs)
+    accel, steady_road, effective_target = self._update(sm, cp, tune, converge=converge, release=release, hold=hold, **inputs)
     if tune is DEFAULT_TUNE:
+      self.held_seconds, self.holding = 0., False
       self.stock = None
       self._steady_extra = None
       self._released = None
@@ -223,6 +252,32 @@ class Encouragement:
       # the next steady frame climbs from what was actually sent
       self._steady_extra = self._steady_extra[:4] + (sent, self._steady_extra[5])
     return sent
+
+  def _track_hold(self, sm, *, converge, now_ns, drive_id, dt, target_speed, model_accel, mpc_accel, cruise_accel,
+                  lateral_accel, blocked, follow_seconds=None, uncapped=False, slc_limited=False, **_) -> bool:
+    """Sonata Hybrid: True once the model has held the car well under the set speed behind only far, steady leads for
+    HOLD_SECONDS (see HOLD_SECONDS), and for as long as that lasts."""
+    held = False
+    try:
+      car = sm['carState']
+      leads = [lead for lead in (sm['radarState'].leadOne, sm['radarState'].leadTwo) if lead.present]
+      speed = car.vEgo
+      gap = HOLD_KEEP_GAP if self.holding else HOLD_MIN_GAP
+      held = bool(converge and not blocked and (uncapped or slc_limited) and leads and drive_id == self.drive_id and
+                  sm['selfdriveState'].experimentalMode and sm['carControl'].longActive and
+                  not (car.gasPressed or car.brakePressed or car.standstill) and
+                  follow_seconds is not None and math.isfinite(follow_seconds) and follow_seconds > 0. and
+                  all(math.isfinite(x) for x in (dt, speed, target_speed, model_accel, mpc_accel, cruise_accel, lateral_accel)) and
+                  0. < dt <= .1 and speed >= HOLD_MIN_SPEED and target_speed - speed >= gap and
+                  MIN_STEADY_MODEL_ACCEL <= model_accel <= HESITATION_ACCEL and
+                  min(mpc_accel, cruise_accel) >= model_accel + HOLD_MIN_HEADROOM and
+                  abs(lateral_accel) < HOLD_LATERAL_ACCEL and
+                  all(held_behind(lead, speed, follow_seconds) for lead in leads))
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+      held = False
+    self.held_seconds = self.held_seconds + dt if held else 0.
+    self.holding = self.held_seconds >= HOLD_SECONDS - 1e-9
+    return self.holding
 
   def _release(self, request: float, model: float, now_ns: int, ceiling: float, release: bool) -> float:
     """Sonata Hybrid: help that goes for a reason that is not urgent (`gentle`: the end of a steady road, the
@@ -274,7 +329,7 @@ class Encouragement:
 
   def _update(self, sm, cp, tune, *, now_ns, drive_id, dt, target_speed, model_accel, mpc_accel, cruise_accel,
               lateral_accel, blocked, scale=1.0, converge=False, follow_seconds=None, uncapped=False, slc_limited=False,
-              release=False):
+              release=False, hold=False):
     eligible = gentle = False
     model_ns = 0
     steady_road = False
@@ -294,8 +349,10 @@ class Encouragement:
       grade_recovery = (converge and len(orientation) == 3 and math.isfinite(orientation[1]) and
                         abs(orientation[1]) >= RECOVERY_GRADE_RAD and target_speed - car.vEgo >= FAST_RECOVERY_MIN_GAP)
       forecast_speed_drop = MAX_GRADE_SPEED_DROP if grade_recovery else MAX_STEADY_SPEED_DROP
-      allow_lead_recovery = (converge and recovery_allowed and bool(leads) and abs(lateral_accel) < MAX_STEADY_LATERAL_ACCEL and
-                             steady_road_forecast(model, car.vEgo, speed_drop=forecast_speed_drop))
+      # a long model hold behind far leads (HOLD_SECONDS) also allows gentle bends
+      lead_lateral_limit = HOLD_LATERAL_ACCEL if hold and leads else MAX_STEADY_LATERAL_ACCEL
+      allow_lead_recovery = (converge and recovery_allowed and bool(leads) and abs(lateral_accel) < lead_lateral_limit and
+                             steady_road_forecast(model, car.vEgo, lead_lateral_limit, speed_drop=forecast_speed_drop))
       recovery_speed = target_speed
       if allow_lead_recovery:
         recovery_speed = min(lead_recovery_speed(lead, car.vEgo, target_speed, follow_seconds, allow_near_opening=uncapped)
@@ -328,13 +385,13 @@ class Encouragement:
                         steady_road_forecast(model, car.vEgo, speed_drop=MAX_DRIFT_SPEED_DROP))))
       gentle_bend = not leads and (slc_limited or deeper_coast or
                                   uncapped and cp.carFingerprint in NO_ACC_BOLT_CAR and is_bolt_pedal_profile(cp))
-      steering_limit = GENTLE_BEND_LATERAL_ACCEL if gentle_bend else MAX_STEADY_STEERING_ACCEL
+      steering_limit = GENTLE_BEND_LATERAL_ACCEL if gentle_bend else max(MAX_STEADY_STEERING_ACCEL, lead_lateral_limit)
       # Once active on a clear road, let the existing taper carry boost toward set speed.
       if (eligible and converge and recovery_allowed and (model_accel >= MIN_STEADY_MODEL_ACCEL or deeper_coast) and
           (speed_gap >= tune.steady_gap or (self.boost > 0. and not leads)) and
           abs(lateral_accel) < steering_limit and unimpeded):
         try:
-          lateral_limit = GENTLE_BEND_LATERAL_ACCEL if gentle_bend else MAX_STEADY_LATERAL_ACCEL
+          lateral_limit = GENTLE_BEND_LATERAL_ACCEL if gentle_bend else lead_lateral_limit
           steady_road = steady_road_forecast(model, car.vEgo, lateral_limit,
                                             speed_drop=MAX_STEADY_SPEED_DROP if deeper_coast else forecast_speed_drop)
           recovery_road = (speed_gap > FAST_RECOVERY_MIN_GAP and
