@@ -149,6 +149,8 @@ class LongitudinalPlanner:
     self.CP = CP
     self.last_gap_setting = None
     self.next_gap_log_ns = 0
+    self.sonata_limiter = None
+    self.sonata_limiter_since = self.next_sonata_log_ns = self.last_sonata_sample_ns = 0
     self.ev6_stopped_gap = CP.carFingerprint == HYUNDAI.KIA_EV6
     # Tesla and Sonata Hybrid: hold the true speed at which the car's own dash shows the set speed, learned per car (dash_speed.py)
     self.dash_speed = (tesla_dash_speed.DashSpeed(tesla_dash_speed.car_key(CP), now_s=clock_ns() * 1e-9)
@@ -227,6 +229,8 @@ class LongitudinalPlanner:
     if curve_ceiling is not None and curve_provider is not None:
       raise ValueError('choose explicit Curve ceiling or same-cycle provider')
     if self.plan_drive_id != drive_id:
+      self.sonata_limiter = None
+      self.next_sonata_log_ns = 0
       self.previous_manual_cruise_kph = None
       self.manual_cruise_step_until_ns = 0
       self.model_lead_history.clear()
@@ -468,7 +472,7 @@ class LongitudinalPlanner:
       self.CP, self.v_desired_trajectory, CONTROL_N_T_IDX, action_t,
       fallback=should_stop(v_ego, output_a_target_mpc, self.stop_speed))
     if self.far_lead_approach is not None:
-      # Sonata Hybrid: no harder braking for a slower car far ahead than the approach needs (far_lead_approach.py)
+      # Sonata Hybrid: use only partial relief for a confirmed moving lead on a stable path.
       output_a_target_mpc = self.far_lead_approach.limit(
         sm, output_a_target_mpc, v_ego=v_ego, follow_seconds=float(self.mpc.params[0, 4]), now_ns=sample_now_ns,
         drive_id=drive_id,
@@ -686,6 +690,10 @@ class LongitudinalPlanner:
       personality_model = output_a_target_e2e + scale * (boosted_model - output_a_target_e2e)
       encouraged_model = max(personality_model, encouraged_model)
     manual_model = self.accel_boost.update(sm, output_a_target_e2e, output_a_target_mpc, self.a_cruise)
+    if self.far_lead_approach is not None:
+      # AccelBoost remembers gas overrides until disengagement. A previous press must not
+      # offset a later braking request. Fade in the saved preference only on positive demand.
+      manual_model = output_a_target_e2e + (manual_model - output_a_target_e2e) * min(1., max(0., output_a_target_e2e / .5))
     output_a_target_e2e = output_a_target_e2e + curve_offset if curve_offset < 0.0 else max(manual_model, encouraged_model)
 
     # Start using regen while the model still has room in its slowing trajectory.
@@ -794,6 +802,24 @@ class LongitudinalPlanner:
       self.extra_boost_mps2 = max(0., min(self.output_a_target, extra_boost_ceiling) - without_extra_boost)
 
     self.v_desired_filter.x = self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev) / 2.0
+
+    if self.far_lead_approach is not None:
+      # Diagnose held speed and braking after pedal release without changing any planner input.
+      # Measure the continuous winning source, independently of the Converge hold timer.
+      source = None if reset_state or cs.gasPressed or cs.brakePressed else int(self.mpc.source)
+      if source != self.sonata_limiter or not 0 < sample_now_ns - self.last_sonata_sample_ns <= 250_000_000:
+        self.sonata_limiter, self.sonata_limiter_since = source, sample_now_ns
+      self.last_sonata_sample_ns = sample_now_ns
+      if (source is not None and sample_now_ns >= self.next_sonata_log_ns and
+          (v_cruise - v_ego > .9 or self.output_a_target < -.25)):
+        cloudlog.info({"event": "sonataSpeedLimitSource", "plan_source": source,
+                       "source_s": (sample_now_ns - self.sonata_limiter_since) * 1e-9,
+                       "model_hold_s": float(self.encouragement.held_seconds),
+                       "gap_mps": float(v_cruise - v_ego), "cruise": float(self.a_cruise),
+                       "mpc": float(output_a_target_mpc), "model": float(output_a_target_e2e) if e2e_active else None,
+                       "request": float(self.output_a_target), "ease": float(self.far_lead_approach.easing),
+                       "merge_weight": float(self.merge_risk.weight) if self.merge_risk is not None else 0.})
+        self.next_sonata_log_ns = sample_now_ns + 1_000_000_000
 
   def publish(self, sm, pm):
     plan_send = messaging.new_message('longitudinalPlan')

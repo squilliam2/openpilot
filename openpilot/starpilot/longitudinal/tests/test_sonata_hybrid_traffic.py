@@ -149,3 +149,34 @@ def test_rolling_buffer_is_confined_to_a_confirmed_gentle_approach(case):
     else:
       assert usual == follow
   assert policy.step(None, None, 1.45) is None
+
+
+@pytest.mark.parametrize("lead", [False, True])
+def test_sonata_pedal_release_rechecks_limits_and_restarts_timing(monkeypatch, lead):
+  from openpilot.selfdrive.controls.lib import longitudinal_planner
+
+  reports = []
+  monkeypatch.setattr(longitudinal_planner.cloudlog, 'info', lambda row: reports.append(row))
+  planner = LongitudinalPlanner(sonata(), init_v=20.)
+  for i in range(55):
+    sm, now = road(i)
+    car = sm['carState']
+    car.vCruise = 25. * 3.6
+    car.gasPressed = 22 <= i < 45
+    if i >= 45 and lead:
+      cut_in(sm, 26. - (i - 45) * .2, -4., 8)
+      sm['modelV2'].action.desiredAcceleration = -.8
+    planner.update(sm, now_ns=now, drive_id=1, experimental_speed_nudge=True)
+    if car.gasPressed:
+      assert planner.sonata_limiter is None
+    if i >= 45:
+      assert planner.far_lead_approach.easing == 0.
+      assert planner.output_a_target <= planner.a_cruise + 1e-6
+      if lead:
+        assert planner.output_a_target <= -.8 + 1e-6
+      else:
+        assert planner.output_a_target >= -.01
+  records = [r for r in reports if isinstance(r, dict) and r.get('event') == 'sonataSpeedLimitSource']
+  assert len(records) == 3
+  assert records[-1]['source_s'] == 0.
+  assert records[-1]['ease'] == 0.

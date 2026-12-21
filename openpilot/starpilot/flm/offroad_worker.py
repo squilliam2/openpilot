@@ -316,6 +316,45 @@ def pending_routes(root, latest, *, on_skip=None):
   return [latest] + [route for distance, _, route in sorted(candidates) if distance not in ambiguous]
 
 
+def _wander_curve_regression(trial, groups, scope_key):
+  """Comparable turn tracking may veto a center change. It can never earn a straight-road confirmation."""
+  prior = trial.get('assessment', {}).get('groups', ())
+  for source in prior:
+    metadata = source.get('original_metadata', {})
+    if (metadata.get('route_scope') != scope_key or metadata.get('domain') != 'lateral_acceleration'
+        or _recorded_values(metadata) != trial['previous']):
+      continue
+    for target in groups:
+      current = target['original_metadata']
+      if (current.get('route_scope') != scope_key or _recorded_values(current) != trial['values'] or
+          any(_digest(metadata.get(k)) != _digest(current.get(k)) for k in
+              ('controller_mode', 'cp_sha256', 'controller_revision', 'domain', 'baseline_values'))):
+        continue
+      by_name = {row['cohort']: row for row in target['cohorts']}
+      for row in source['cohorts']:
+        name = row['cohort']
+        if not name.endswith((':turn_in', ':steady', ':unwind')) or name not in by_name:
+          continue
+        # Match side, speed, turn phase and comparable demand. Require a
+        # regression in both independently selected partitions, not a single spike.
+        for role in ('training', 'heldout'):
+          if role not in row or role not in by_name[name]:
+            break
+          old, new = (_est(entry[role]) for entry in (row, by_name[name]))
+          if (not isinstance(old, TrackingEstimate) or not isinstance(new, TrackingEstimate)
+              or old.cohort != name or new.cohort != name or old.domain != new.domain
+              or min(old.reference_rms, new.reference_rms) <= 0.
+              or max(old.reference_rms, new.reference_rms) > 1.1 * min(old.reference_rms, new.reference_rms)
+              or set(old.windows).intersection(new.windows)):
+            break
+          result = compare_observed(replace(old, context=scope_key), replace(new, context=scope_key))
+          if not result['worse']:
+            break
+        else:
+          return name
+  return None
+
+
 def assess_next_drive(trial, assessment, scope, *, trial_started=True, recorded_backlog=False, previous_segments=()):
   """Compare independently held-out actual observations; no raw-RMS reward."""
   partial = type(getattr(assessment, 'receipt', None)) is PartialRouteReceipt
@@ -427,7 +466,10 @@ def assess_next_drive(trial, assessment, scope, *, trial_started=True, recorded_
       comparisons.append({'original_context_sha256': group['original_context_sha256'], 'comparison_contract_sha256': contract, 'independent': results})
   improved = bool(comparisons and all(all(r['improved'] for r in c['independent']) for c in comparisons))
   worse = any(r['worse'] for c in comparisons for r in c['independent'])
-  if worse:
+  curve = None
+  if trial.get('wander_trial') and not incomparable and scope.controller_mode == 'sonata':
+    curve = _wander_curve_regression(trial, assessment.groups, scope.key())
+  if worse or curve is not None:
     outcome, reason = 'rolled_back', 'next_drive_observed_tracking_worse'
   elif incomparable and (comparisons or trial_started and not partial):
     # Never bypass a quality withdrawal or measured regression above. Do not credit a different calibration.
@@ -443,7 +485,8 @@ def assess_next_drive(trial, assessment, scope, *, trial_started=True, recorded_
   return {
     'outcome': outcome,
     'reason': reason,
-    **({'counts_as_new_drive': bool(comparisons)} if partial else {}),
+    **({'counts_as_new_drive': bool(comparisons) or curve is not None} if partial else {}),
+    **({'regressed_turn_cohort': curve} if curve is not None else {}),
     'observed_only': True,
     'causal_road_benefit_proven': False,
     'comparisons': comparisons,
@@ -722,10 +765,17 @@ def wander_outcome(trial, outcome, checks, previous_review, report, values, atte
     # Reconstruct the starting counts from immutable source evidence. In particular,
     # pre-update trials did not store the total rate alongside the motion rate.
     for kind in (('total', 'motion') if tag.get('motion') else ('total',)):
-      before = wander_review.counts(trial['assessment'], trial['previous'], name, zone, motion=kind == 'motion')
-      now = wander_review.counts(report, values, name, zone, motion=kind == 'motion')
-      progress[kind] = wander_review.accumulate(progress.get(kind, [[0, 0]] * len(now)), now)
-      verdicts.append(wander_review.compare(before, progress[kind], wander_reduced))
+      motion = kind == 'motion'
+      # Keep the original all-model veto, then require improvement on each
+      # driving model that actually produced events in the affected speed zone.
+      # Old saved reports lack these arrays and keep their original comparison.
+      models = wander_review.event_models(trial['assessment'], trial['previous'], name, zone, motion=motion)
+      for model in [None, *models]:
+        key = kind if model is None else f'{kind}:{model}'
+        before = wander_review.counts(trial['assessment'], trial['previous'], name, zone, motion=motion, model=model)
+        now = wander_review.counts(report, values, name, zone, motion=motion, model=model)
+        progress[key] = wander_review.accumulate(progress.get(key, [[0, 0]] * len(now)), now)
+        verdicts.append(wander_review.compare(before, progress[key], wander_reduced))
     if 'original_zone' in progress:
       # Continue using the original measurement definition for this extra guard.
       # Its observations must never be assigned to invented speed bands.
@@ -1206,7 +1256,11 @@ class OffroadWorker:
 
     paths = [self.root, self.cache.directory]
     if self.evidence_bank is not None:
-      paths.append(self.evidence_bank.cache.directory)
+      directory = getattr(getattr(self.evidence_bank, 'cache', None), 'directory', None)
+      if directory is None:
+        # A history provider without a local cache marker cannot prove an idle hit.
+        return None
+      paths.append(directory)
     try:
       return logger_marker(self.params), self._settings_snapshot(), tuple(revision(path) for path in paths)
     except (OSError, ValueError):
@@ -1571,7 +1625,8 @@ class OffroadWorker:
                   'center_chatter_events': sum(p['center_chatter_events'] for p in centers)}
         if any('center_motion_counts' in p for p in centers):
           counts['center_motion_checked_windows'] = sum(len(p.get('center_motion_checked_speeds', ())) for p in centers)
-          for label, field in (('drift', 'drift'), ('bias', 'persistent_bias'), ('overshoot', 'overcorrection')):
+          counts['center_settling_windows'] = sum(p.get('center_settling_windows', 0) for p in centers)
+          for label, field in (('fast', 'fast_corrections'), ('drift', 'drift'), ('bias', 'persistent_bias'), ('overshoot', 'overcorrection')):
             counts[f'center_{label}_events'] = sum(p.get('center_motion_counts', {}).get(field, 0) for p in centers)
         recorded['analysis_counts'].update(counts)
         report['counts'].update(counts)

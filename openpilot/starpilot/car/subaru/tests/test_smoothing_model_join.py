@@ -29,11 +29,7 @@ def common_join():
           ast.unparse(statement.value.func) == 'filter_action'):
         assert index > 0
         statements = body[index - 1:index + 3]
-        if len(statements) == 4 and ast.unparse(statements[2]) == 'previous_curvature = prev_action.desiredCurvature':
-          # The creep-turn departure check keeps the previous curvature before prev_action is replaced.
-          del statements[2]
-        statements = statements[:3]
-        assert len(statements) == 3
+        assert len(statements) == 4
         assert sum(isinstance(call, ast.Call) and ast.unparse(call.func) == 'model.get_action_from_model'
                    for call in ast.walk(statements[0])) == 1
         assert ast.unparse(statements[1]) == 'filter_action(action, prev_action, v_ego, steering_smoothing)'

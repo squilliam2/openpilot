@@ -151,3 +151,22 @@ def test_veto_matches_the_actual_wander_vote_at_and_between_interpolation_knots(
 
 def test_mixed_signs_block_even_friction_curve_adjustments():
   assert not motion_proof([.65] * 3 + [1.] * 2)[1]['coordinate_candidates']
+
+
+def test_steering_settling_screens_before_and_after_across_spans():
+  from openpilot.starpilot.flm.sonata_center_motion import settling_windows
+
+  spans = [(second, {'start_ns': second * 10**9, 'end_ns': (second + 1) * 10**9}) for second in range(4, 19)]
+  assert list(settling_windows(spans, [10_000_000_000])) == list(range(7, 16))
+  assert not list(settling_windows(spans, []))
+
+
+def test_fast_wheel_motion_needs_physical_yaw_and_does_not_vote_as_slow_wander():
+  samples = []
+  for i, sample in enumerate(drive(18., gain=1., amplitude=.01, seconds=10)):
+    rotation = .10 * math.sin(2 * math.pi * i / 10)
+    samples.append(replace(sample, steering_angle_deg=-5 * rotation, motion=CenterMotion(rotation, .01, 3.5)))
+  metrics = assess_motion(samples)
+  assert metrics['fast_corrections'] and not metrics['overcorrection']
+  assert not assess_motion([replace(s, steering_angle_deg=0.) for s in samples])['fast_corrections']
+  assert not assess_motion([replace(s, motion=replace(s.motion, yaw_accel=0.)) for s in samples])['fast_corrections']

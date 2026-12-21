@@ -85,7 +85,10 @@ DEFAULT_TUNE = ConvergeTune()
 # mph under the set speed on 8.9 % of route 38's clear road (13.1 % with both), 5.6 % on route 32 (7.5 %), climbed
 # from 40.5 to 50 mph at route 3a 27:34 in 5.8 s (5.9 s; 15.9 s) and braked for route 38's 42 replayed cut-ins alike
 # (worst -2.15 m/s^2 at 58:03; -1.58 with the hold). The gradual release below stays.
-SONATA_HYBRID_TUNE = ConvergeTune(steady_gap=.4, settle=1.0, steady_taper=.9, rate=.4)
+# Routes 3D and 42: keep the clear-road onset and ceiling, but build positive help
+# more slowly. Leave the stock curve/recovery path and all braking ceilings alone.
+SONATA_HYBRID_TUNE = ConvergeTune(steady_gap=.4, settle=1.0, steady_taper=.9, rate=.32)
+SONATA_STEADY_RECOVERY_RATE = .28
 # Sonata Hybrid (Encouragement._release): help that goes for a reason that is not urgent (the end of a steady road,
 # the fast-recovery extra, a far lead pulling away or closing in slowly) falls at most this fast (m/s^3) instead of in
 # one frame. In the same replays the route-38 code had 18 throttle cuts of more than 0.25 m/s^2 within 0.25 s (up to
@@ -330,6 +333,7 @@ class Encouragement:
   def _update(self, sm, cp, tune, *, now_ns, drive_id, dt, target_speed, model_accel, mpc_accel, cruise_accel,
               lateral_accel, blocked, scale=1.0, converge=False, follow_seconds=None, uncapped=False, slc_limited=False,
               release=False, hold=False):
+    requested_speed = target_speed
     eligible = gentle = False
     model_ns = 0
     steady_road = False
@@ -452,13 +456,19 @@ class Encouragement:
     self.clear_seconds += dt
     large_gap = (steady_road or recovery_road) and speed_gap >= LARGE_STEADY_SPEED_GAP
     settle = LARGE_STEADY_SETTLE_SECONDS if large_gap else (tune.settle if steady_road else SETTLE_SECONDS)
-    build_rate = (tune.rate if steady_road else BOOST_RATE) + tune.recovery_rate * recovery_scale
+    sonata_steady = steady_road and tune is SONATA_HYBRID_TUNE
+    recovery_rate = SONATA_STEADY_RECOVERY_RATE if sonata_steady else tune.recovery_rate
+    build_rate = (tune.rate if steady_road else BOOST_RATE) + recovery_rate * recovery_scale
     self.build_rate = scale * build_rate
     if (self.clear_seconds > settle and car.aEgo < RECOVERY_ACCEL + extra_accel and
         (not steady_road or speed_gap >= tune.steady_gap)):
       self.boost += build_rate * dt
     self.boost = min(self.boost, boost_limit * grade_scale)
     taper_range = tune.steady_taper if steady_road else 1.8
+    # When the lead sets our recovery speed, fade the extra help earlier as
+    # the two speeds converge. Neither the unassisted request nor the gap changes.
+    if sonata_steady and leads and target_speed < requested_speed:
+      taper_range = max(taper_range, 1.8)
     gap_scale = min(1., max(0., (speed_gap - .2) / taper_range))
     turn_scale = min(1., (CONVERGENCE_MAX_LATERAL_ACCEL - abs(lateral_accel)) / .25) if converge else 1.
     bonus = max(0.0, self.boost * gap_scale * turn_scale - max(0., model_accel))

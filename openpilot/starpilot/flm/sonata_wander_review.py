@@ -40,30 +40,37 @@ def affected(name, zone, speed, demand):
   return sigmoid(None, (speed - midpoint) / width) * sigmoid(None, (lat - abs(demand)) / lat_width) >= MIN_WEIGHT
 
 
-def speeds(proof, field, name, zone):
+def speeds(proof, field, name, zone, model=None):
   samples = proof.get(field + '_speeds', ())
-  if name not in TAPERS:
-    return [v for v in samples if zone[0] <= v < zone[1]]
-  # Earlier immutable trials only stored speeds. Include their entire speed range
-  # without inventing a measured demand. Newly recorded arrays must be aligned.
-  demands = proof.get(field + '_demands')
-  if demands is None:
-    return [v for v in samples if zone[0] <= v < zone[1]]
-  return [v for v, demand in zip(samples, demands, strict=True) if affected(name, zone, v, demand)]
+  identities = proof.get(field + '_models', [None] * len(samples))
+  # Earlier immutable trials only stored speeds. Never invent missing demand or model data.
+  demands = proof.get(field + '_demands', [None] * len(samples))
+  return [v for v, demand, identity in zip(samples, demands, identities, strict=True)
+          if (model is None or model == identity) and zone[0] <= v < zone[1]
+          and (demand is None or affected(name, zone, v, demand))]
 
 
-def counts(report, values, name, zone, *, motion=False):
+def event_models(report, values, name, zone, *, motion):
+  """Only models that observed a symptom in this setting's actual response range."""
+  field = 'center_motion' if motion else 'center_wander'
+  return sorted({identity for proof in report.get('observed_profile_reports', ())
+                 if not proof.get('unknown_recorded_tune') and proof.get('source_baseline') == values
+                 for identity in set(proof.get(field + '_models', ()))
+                 if identity and speeds(proof, field, name, zone, identity)})
+
+
+def counts(report, values, name, zone, *, motion=False, model=None):
   """Independent events and eligible windows by speed. Missing sensors supply no quiet exposure."""
   rows = [[0, 0] for _ in range(len(SPEED_EDGES) + 1)]
   for proof in report.get('observed_profile_reports', ()):
     if proof.get('unknown_recorded_tune') or proof.get('source_baseline') != values:
       continue
-    exposure = speeds(proof, 'center_motion_checked' if motion else 'center_run', name, zone)
+    exposure = speeds(proof, 'center_motion_checked' if motion else 'center_run', name, zone, model)
     if motion and not exposure:
       continue
     for v in exposure:
       rows[bisect_right(SPEED_EDGES, v)][1] += 1
-    for v in speeds(proof, 'center_motion' if motion else 'center_wander', name, zone):
+    for v in speeds(proof, 'center_motion' if motion else 'center_wander', name, zone, model):
       rows[bisect_right(SPEED_EDGES, v)][0] += 1
   return rows
 

@@ -224,6 +224,8 @@ class StatusReport:
         details['Straight steering checks'] = [count('center_runs'), count('center_wander_events'), count('center_chatter_events')]
         if count('center_conflicting_settings'):
           details['Conflicting straight settings'] = count('center_conflicting_settings')
+        if count('center_fast_events') or count('center_settling_windows'):
+          details['Steering context checks'] = [count('center_fast_events'), count('center_settling_windows')]
         if count('center_motion_checked_windows'):
           details['Straight motion checks'] = [count('center_drift_events'), count('center_bias_events'), count('center_overshoot_events')]
       details['Controller eligibility refusals'] = count('controller_fit_refusals')

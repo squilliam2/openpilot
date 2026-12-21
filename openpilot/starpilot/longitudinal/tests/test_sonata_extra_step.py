@@ -13,7 +13,7 @@ SCALE = SONATA_HYBRID_TUNE.max_boost / MAX_BOOST
 # The ramp moves as fast as the boost itself builds: on a steady road at the tune's rate, plus the fast-recovery rate
 # when far under the target (lead_release below is 5 m/s under, past FAST_RECOVERY_FULL_GAP).
 STEP = SONATA_HYBRID_TUNE.rate * .05
-LEAD_STEP = (SONATA_HYBRID_TUNE.rate + SONATA_HYBRID_TUNE.recovery_rate) * .05
+LEAD_STEP = (SONATA_HYBRID_TUNE.rate + encouragement_module.SONATA_STEADY_RECOVERY_RATE) * .05
 
 
 def run_step(*, model=.10, change=.44704, drop=None, alternating=False, coast=False, ticks=132, **overrides):
@@ -143,7 +143,8 @@ def lead_release(*, source='leadOne', vanish=True, model=.10, interrupt=None):
 def test_lead_release_at_fixed_cruise(source, vanish, model):
   values = lead_release(source=source, vanish=vanish, model=model)
   # The effective speed used by the taper rises even though set speed is unchanged.
-  assert values[99] == pytest.approx(.21149425 * SCALE + min(model, 0.), abs=1e-5)
+  # The lead-limited taper now spans 1.8 m/s instead of the .9 m/s clear-road ramp.
+  assert values[99] == pytest.approx(.21149425 * (.9 / 1.8) * SCALE + min(model, 0.), abs=1e-5)
   assert values[100] == pytest.approx(values[99] + LEAD_STEP)
   assert all(0. <= b - a <= LEAD_STEP + 1e-8 for a, b in zip(values[99:-1], values[100:], strict=True))
   assert values[-1] == pytest.approx(SONATA_HYBRID_TUNE.max_boost + SONATA_HYBRID_TUNE.recovery_extra + min(model, 0.))
@@ -174,9 +175,10 @@ def test_one_frame_dropout_does_not_continue_ramping_on_a_tightening_limit():
 
   values = lead_release(model=-.08, interrupt=back)
   assert values[100] == pytest.approx(values[99] + LEAD_STEP)
-  assert values[101] == pytest.approx(values[100])
-  # With the lower ceiling the tapered request toward the returned lead can be under one more step.
-  assert values[101] < values[102] <= values[101] + LEAD_STEP + 1e-8
+  # The returning lead immediately restores the tighter 1.8 m/s taper.
+  assert values[101] < values[100]
+  assert values[101] == pytest.approx(.05448276, abs=1e-6)
+  assert values[102:] == pytest.approx([values[101]] * (len(values) - 102))
 
 
 @pytest.mark.parametrize('strength', [.5, 2.])

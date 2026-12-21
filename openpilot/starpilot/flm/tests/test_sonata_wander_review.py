@@ -141,3 +141,48 @@ def test_pending_pre_update_totals_are_preserved_without_inventing_speeds():
   assert review.combined(progress['motion']) == (0, 72)
   with pytest.raises(ValueError):
     worker.wander_progress({'wander_after': [0, -1]})
+
+
+def test_quiet_fallback_model_cannot_confirm_a_jetlink_wander_trial():
+  def drive(values, events, model):
+    proof = {'source_baseline': values, 'center_run_speeds': [18.] * 72, 'center_run_models': [model] * 72,
+             'center_wander_speeds': [18.] * events, 'center_wander_models': [model] * events}
+    return {'observed_profile_reports': [proof]}
+
+  trial = {'wander_trial': {'parameter': 'center_taper_max'}, 'previous': {}, 'assessment': drive({}, 12, 'big')}
+  values = {'center_taper_max': -.005}
+  outcome = {'outcome': 'accepted_after_drive'}
+  first, attempts, progress = worker.wander_outcome(trial, outcome, [], {}, drive(values, 0, 'small'), values, 0)
+  assert first['outcome'] == 'pending'
+  assert review.combined(progress['total:big']) == (0, 0)
+  prior = worker.wander_record(trial['wander_trial'], progress)
+  kept, _, _ = worker.wander_outcome(trial, outcome, [], prior, drive(values, 0, 'big'), values, attempts)
+  assert kept['outcome'] == 'accepted_after_drive'
+  rejected, _, _ = worker.wander_outcome(trial, outcome, [], prior, drive(values, 15, 'big'), values, attempts)
+  assert rejected['outcome'] == 'rolled_back'
+
+
+@pytest.mark.parametrize('phase', ['turn_in', 'steady', 'unwind'])
+def test_turn_regression_can_only_veto_a_straight_trial(phase):
+  from dataclasses import asdict
+  from openpilot.starpilot.flm.offroad_tracking import TrackingEstimate
+
+  name = '1:left:' + phase
+  def group(values, route, worse):
+    roles = {}
+    for role in ('training', 'heldout'):
+      peak = .5 if role in worse else .1
+      roles[role] = asdict(TrackingEstimate('context', 'lateral_acceleration', name, 1., 0, 0., (1., 1.), (0, 0), (0., 0.),
+                                           .7, .01, (route + role,), route, .1, 0., peak))
+    return {'original_metadata': {'route_scope': 'car', 'domain': 'lateral_acceleration', 'route_values': tuple(values.items()),
+                                  'route_revision': fx.REVISION}, 'cohorts': [dict(cohort=name, **roles)]}
+
+  before = dict.fromkeys(ROUTE_NAMES, 0.)
+  after = dict(before, center_taper_max=.005)
+  trial = {'previous': before, 'values': after, 'assessment': {'groups': [group(before, 'a', [])]}}
+  check = worker._wander_curve_regression
+  worse = group(after, 'b', ['training', 'heldout'])
+  assert check(trial, [worse], 'car') == name
+  assert check(trial, [worse], 'different') is None
+  assert check(trial, [group(after, 'b', ['training'])], 'car') is None
+  assert check(trial, [group(after, 'a', ['training', 'heldout'])], 'car') is None

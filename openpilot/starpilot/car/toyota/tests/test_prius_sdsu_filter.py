@@ -39,8 +39,6 @@ def test_full_factory_cp_and_numeric_tunes(label):
   alpha = alpha == 'alpha=True'
   cp = factory(version, hardware=hardware, alpha=alpha)
   expected = deepcopy(BASE[label])
-  # The archived factory snapshots predate the Hyundai-only radar selector.
-  expected['hyundaiCameraRadarTracks'] = 0
   expected['flags'] |= int(ToyotaFlags.HYBRID)
   if version != b'8965B47060' + bytes(6):
     expected['steerActuatorDelay'] = pytest.approx(.14)

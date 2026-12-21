@@ -12,11 +12,6 @@ from openpilot.starpilot.car.toyota.tests.test_rav4h_caller_native import firmwa
 BASE = json.loads((Path(__file__).parent / 'data/camera-2aa-factory-before.json').read_text())
 
 
-def expected_cp(candidate, size):
-  # The archived factory snapshots predate the Hyundai-only radar selector.
-  return BASE[candidate.name][f'2FF{size}'] | {'hyundaiCameraRadarTracks': 0}
-
-
 def factory(candidate, *, mirror=False):
   fp = gen_empty_fingerprint()
   fp[0][0x2AA] = 8
@@ -31,7 +26,7 @@ def test_complete_factory_cp_tunes_and_stock(candidate):
   assert camera_2aa_filter.configured(cp) and advert_filter.configured(cp)
   data = cp.to_dict()
   data['safetyConfigs'][0]['safetyParam'] = advert_filter.LONG_WORD
-  assert data == expected_cp(candidate, 4)
+  assert data == BASE[candidate.name]['2FF4']
   original = cp.to_dict()
   assert advert_filter.prepare_stock(cp) and camera_2aa_filter.configured(cp)
   expected = deepcopy(original)
@@ -47,7 +42,7 @@ def test_complete_factory_cp_tunes_and_stock(candidate):
 def test_previous_filter_factory_cp_exact(candidate, size):
   fp = gen_empty_fingerprint()
   fp[0][0x2FF] = size
-  assert CarInterface.get_params(candidate, fp, firmware(candidate), False, False, False).to_dict() == expected_cp(candidate, size)
+  assert CarInterface.get_params(candidate, fp, firmware(candidate), False, False, False).to_dict() == BASE[candidate.name]['2FF' + str(size)]
 
 
 @pytest.mark.parametrize('candidate', sorted(camera_2aa_filter.CARS))

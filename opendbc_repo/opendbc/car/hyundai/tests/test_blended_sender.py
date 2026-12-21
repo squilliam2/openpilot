@@ -28,6 +28,9 @@ def selected_interface(hdaii, fca=False, *, aol=False):
     fingerprint[2][0x50] = 16
   if fca:
     fingerprint[2][0x38D] = 8
+    if not hdaii:
+      fingerprint[0].update({0x38D: 8, 0x420: 8, 0x421: 8})
+      fingerprint[2][0x340] = 8
   stock = CarInterface.get_params(CAR.HYUNDAI_PALISADE_2023, fingerprint, [], False, False, False)
   cp = candidate_from_stock(stock, alpha_requested=True, native_qualified=True)
   assert bool(cp.flags & HyundaiFlags.USE_FCA) == fca
@@ -74,7 +77,6 @@ class TestBlendedSender(unittest.TestCase):
           self.assertEqual(int.from_bytes(packets[0x340][2:4], 'little') & 0x1fff, 1024)
         else:
           self.assertFalse({0x340, 0x364, 0x485} & packets.keys())
-
 
   def test_whole_controller_order_cadence_crc_and_hda2_mirror(self):
     for hdaii, fca in ((False, False), (True, False), (True, True)):
@@ -172,6 +174,11 @@ class TestBlendedSender(unittest.TestCase):
           candidate = candidate_from_stock(stock, alpha_requested=True, native_qualified=True)
           self.assertIsNone(candidate_from_stock(stock, alpha_requested=True, native_qualified=False))
           self.assertIsNone(candidate_from_stock(stock, alpha_requested=False, native_qualified=True))
+          if expected_fca and not hdaii:
+            # An isolated FCA packet cannot qualify the full HDA I radar topology.
+            self.assertFalse(stock.alphaLongitudinalAvailable)
+            self.assertIsNone(candidate)
+            continue
           self.assertIsNotNone(candidate)
           self.assertEqual(candidate.safetyConfigs[0].safetyParam, 0x2014 if hdaii else 0x2004)
           self.assertEqual(bool(candidate.flags & HyundaiFlags.USE_FCA), expected_fca)

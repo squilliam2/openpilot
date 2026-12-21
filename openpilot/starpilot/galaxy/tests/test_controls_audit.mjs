@@ -11,7 +11,7 @@ const cameraGroups = SettingsPage.computed.controlGroups.call({
   controlCategory: category('cameras'), advancedMode: false,
   state: { data: { rows: [] }, pageLevels: {} },
 })
-assert.deepEqual(cameraGroups.flatMap(group => group.entries.map(row => row.page)), ['pip', 'sentry'])
+assert.deepEqual(cameraGroups.flatMap(group => group.entries.map(row => row.page)), ['pip', 'sentry', 'vasm'])
 assert.equal(cameraGroups[0].entries.find(row => row.page === 'pip').label, 'Adj Spot Camera & Preview')
 const sounds = SettingsPage.computed.controlGroups.call({ controlCategory: category('sounds'), advancedMode: false,
   state: { data: { rows: [] }, pageLevels: {} } })

@@ -98,7 +98,6 @@ DESCRIPTIONS = {
   'ShowCSCStatus': 'Shows when Curve Speed Controller is adjusting speed on the driving screen.',
   'curve_reset': 'Deletes saved cornering learning so Curve Speed Controller can learn your preferences again.',
   'SpeedLimitController': 'Follows accepted limits plus offsets up to SET speed. Missing data uses the previous accepted limit.',
-  'SLCVisionMinimumMPH': 'Ignores speed limits below this speed when detected by the camera. Off accepts all detected speeds.',
   'SLCOnEngage': ('Starts software cruise SET at the SLC limit plus offset. ' +
                   'A limit accepted this session remains available during data gaps. Previous-drive history does not initialize SET. ' +
                   'RES restores the previous SET. Redneck Cruise lowers the new SET only when a current limit is available.'),
@@ -159,6 +158,8 @@ DESCRIPTIONS = {
   'HideLeadMarker': 'Shows lines on the driving path for the lead vehicle and for planned stops.',
   'LeadInfo': 'Shows the lead vehicle distance or speed below its line.',
   'SignalMetrics': 'Shows an amber border for turn signals on comma 4.',
+  'ReduceBorderAnimations': 'Plays one sweep when the border changes and keeps the glow.',
+  'DisableBorderAnimations': 'Keeps the border gradient without sweeps or glow. This overrides Reduce border animations.',
   'BlindSpotMetrics': 'Shows a red border for blind-spot warnings on comma 4.',
   'StarPilotDisplayPreferencesEnabled': 'Uses your configured screen brightness and display timeouts.',
   'ScreenBrightness': 'Sets screen brightness while parked. Auto follows the normal brightness policy.',

@@ -194,6 +194,13 @@ for (const bad of [[2, 3], [0, 0, 1], [0, 1, -1], [0, 1.5, 3], ['1', 2, 3]]) {
 }
 delete straightReview.current.details['Steering checks after calibration']
 assert.equal(offroadView(straightReview).motionChecks, undefined)
+assert.equal(offroadView(straightReview).steeringContext, undefined)
+straightReview.current.details['Steering context checks'] = [2, 9]
+assert(validTrainingResults(straightReview))
+assert.deepEqual(offroadView(straightReview).steeringContext, [2, 9])
+straightReview.current.details['Steering context checks'] = [1, -1]
+assert.equal(offroadView(straightReview).steeringContext, undefined)
+delete straightReview.current.details['Steering context checks']
 straightReview.current.details['Straight motion checks'] = [2, 3, 4]
 assert(validTrainingResults(straightReview))
 assert.deepEqual(offroadView(straightReview).motionChecks, [2, 3, 4])

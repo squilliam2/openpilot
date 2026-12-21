@@ -32,6 +32,31 @@ def read_motion(model, control, stamp, speed):
   return CenterMotion(yaw, (l + r) / 2, r - l)
 
 
+def settling_windows(spans, maneuvers):
+  """Exclude two seconds before through five seconds after a maneuver, even between source windows."""
+  from bisect import bisect_left
+
+  stamps = sorted(maneuvers)
+  for key, span in spans:
+    index = bisect_left(stamps, span['start_ns'] - 5_000_000_000)
+    if index < len(stamps) and stamps[index] <= span['end_ns'] + 2_000_000_000:
+      yield key
+
+
+def _fast_corrections(wheel, yaw):
+  """Separate 0.5–2 Hz wheel/yaw chatter from the slower lane excursions.
+  Require a full regular series. Never fill a dropout or vote on spectral power alone.
+  """
+  if len(yaw) != 100:
+    return False
+  band = (np.fft.rfftfreq(100, .1) >= .5) & (np.fft.rfftfreq(100, .1) <= 2.)
+  def component(values):
+    return np.fft.irfft(np.fft.rfft((values - np.mean(values)) * np.hanning(100)) * band)
+  angle, rotation = component(wheel), component(yaw)
+  return bool(np.std(angle) >= .08 and np.std(rotation) >= .025 and
+              max(_similarity(-angle[:100 - lag], rotation[lag:]) for lag in range(4)) > .65)
+
+
 def _reversals(signal, level):
   """Count complete opposite excursions, never zero crossings inside the noise band."""
   evidence = np.sign(signal[np.abs(signal) >= level])
@@ -79,7 +104,8 @@ def assess_motion(samples):
 
   # Use simultaneous observations at their original positions on the 10 Hz grid.
   slots = np.array(indices)
-  wheel = _slow(np.array([s.steering_angle_deg for s in samples]))
+  raw_wheel = np.array([s.steering_angle_deg for s in samples])
+  wheel = _slow(raw_wheel)
   actual = _slow(np.array([s.actual_la for s in samples]))
   target = _slow(desired)
   centers = slots[(slots >= 2) & (slots < 98)]
@@ -92,6 +118,10 @@ def assess_motion(samples):
   offset = midpoint - midpoint.mean() - times * ((times @ midpoint) / (times @ times))
   rotational = yaw[supported]
   rotational = rotational - rotational.mean() - times * ((times @ rotational) / (times @ times))
+  # The raw yaw sensor can contain much quicker steering chatter. Compare
+  # the slow components on the same support when every sample is available.
+  if len(indices) == 100:
+    rotational = _slow(yaw)
   angle = wheel[signal]
   threshold = min(.045, max(.012, .0006 * speed**2))
   swing = float(np.ptp(np.percentile(offset, [5, 95])))
@@ -99,7 +129,7 @@ def assess_motion(samples):
     'lane_swing_m': round(swing, 3), 'lane_median_m': round(float(np.median(lane)), 3),
     'persistent_bias': bool(np.mean(lane > .20) >= .90 or np.mean(lane < -.20) >= .90),
     'drift': bool(abs(np.median(lane[-15:]) - np.median(lane[:15])) > .22),
-    'overcorrection': False,
+    'fast_corrections': _fast_corrections(raw_wheel, yaw), 'overcorrection': False,
   }
   if (swing < .13 or not 2 <= _reversals(offset, .05) <= 8 or not 2 <= _reversals(angle, .10) <= 8 or
       not 2 <= _reversals(actual, threshold) <= 8 or

@@ -258,7 +258,7 @@ class TestUnpublishedBranch(unittest.TestCase):
     with self.assertRaises(subprocess.CalledProcessError):
       self.updater.check_for_update()
     self.assertEqual(self.updater.params.values['UpdaterFastState']['check']['detail'],
-                     'Could not check the update servers. Check your connection and try again.')
+                     'Could not read the update branch list (Git exit 128). Check the repository and network.')
 
 
 if __name__ == "__main__":

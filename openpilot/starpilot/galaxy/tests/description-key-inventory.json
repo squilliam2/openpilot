@@ -16,6 +16,8 @@
   "AolBrakePauseSpeedMps",
   "AolEngageVolume",
   "BlindSpotMetrics",
+  "DisableBorderAnimations",
+  "ReduceBorderAnimations",
   "CameraView",
   "CoastDownhills",
   "ConvergeToSetSpeed",

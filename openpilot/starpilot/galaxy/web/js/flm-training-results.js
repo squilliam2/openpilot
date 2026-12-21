@@ -510,6 +510,7 @@ export function offroadView(report) {
       overallRoutes.map(([route, found]) => ({ route, found })) : [] } : null
   const centerChecks = details['Straight steering checks']
   const motionChecks = details['Straight motion checks']
+  const steeringContext = details['Steering context checks']
   const chatter = wheelChatter(details)
   const settled = details['Steering checks after calibration']
   return { route: details['Completed drive analyzed'], samples: details['Recorded steering observations'], overall,
@@ -524,6 +525,7 @@ export function offroadView(report) {
     } : {}),
     ...(stamp(details['Conflicting straight settings']) && details['Conflicting straight settings'] > 0 ?
       { centerConflicts: details['Conflicting straight settings'] } : {}),
+    ...(Array.isArray(steeringContext) && steeringContext.length === 2 && steeringContext.every(stamp) ? { steeringContext } : {}),
     ...(Array.isArray(motionChecks) && motionChecks.length === 3 && motionChecks.every(stamp) ? { motionChecks } : {}),
     partial, truncatedTail, partialSegments: partial ? partialSegments : null,
     evidenceDrives: stamp(details['Drives in steering evidence history']) && details['Drives in steering evidence history'] <= 8 ?

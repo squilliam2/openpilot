@@ -1,4 +1,4 @@
-"""Sonata Hybrid: a slower car far ahead gets no harder braking than the approach needs (route 0000003d, Dec 21)."""
+"""Sonata Hybrid: a slower car far ahead gets partial braking relief on an unhurried approach (route 0000003d, Dec 21)."""
 import math
 from types import SimpleNamespace
 
@@ -15,19 +15,30 @@ FOLLOW = 1.45
 SPEED = 33.5  # 75 mph
 
 
-def car_ahead(distance=104., speed=26.8, accel=0., *, radar=True, prob=.9, present=True):
-  return SimpleNamespace(present=present, dRel=distance, vLead=speed, vLeadK=speed, aLeadK=accel, modelProb=prob, radar=radar)
+def car_ahead(distance=104., speed=26.8, accel=0., *, radar=True, prob=.9, present=True, track=7):
+  return SimpleNamespace(radarTrackId=track, present=present, dRel=distance, vLead=speed, vLeadK=speed, aLeadK=accel, modelProb=prob, radar=radar)
 
 
-def radar(*leads):
+class Samples(dict):
+  pass
+
+
+def radar(*leads, now=1_000_000_000):
   leads = list(leads) + [car_ahead(present=False)] * (2 - len(leads))
-  return {'radarState': SimpleNamespace(leadOne=leads[0], leadTwo=leads[1])}
+  errors = SimpleNamespace(to_dict=dict)
+  sm = Samples(radarState=SimpleNamespace(leadOne=leads[0], leadTwo=leads[1], radarErrors=errors))
+  sm['carState'] = SimpleNamespace(leftBlinker=False, rightBlinker=False)
+  sm['modelV2'] = SimpleNamespace(meta=SimpleNamespace(laneChangeState='off'), action=SimpleNamespace(shouldStop=False))
+  sm.valid = sm.alive = sm.seen = dict.fromkeys(sm, True)
+  sm.logMonoTime = dict.fromkeys(sm.valid, now)
+  sm.recv_time = dict.fromkeys(sm.valid, now / 1e9)
+  return sm
 
 
 def run(gate, request, leads, ticks=1, *, start=0, speed=SPEED, blocked=False, drive_id=1):
   out = None
   for tick in range(start, start + ticks):
-    out = gate.limit(radar(*leads), request, v_ego=speed, follow_seconds=FOLLOW, now_ns=1_000_000_000 + tick * DT_NS,
+    out = gate.limit(radar(*leads, now=1_000_000_000 + tick * DT_NS), request, v_ego=speed, follow_seconds=FOLLOW, now_ns=1_000_000_000 + tick * DT_NS,
                      drive_id=drive_id, blocked=blocked)
   return out
 
@@ -58,16 +69,16 @@ def test_planner_owns_one_only_for_the_sonata_hybrid():
   assert LongitudinalPlanner(cp, init_v=20.).far_lead_approach is None
 
 
-def test_route_3d_77_08_approach_is_eased_to_what_it_needs():
+def test_route_3d_77_08_approach_keeps_half_the_planner_margin():
   # a car 104 m ahead and 15 mph slower at 75 mph: the plan asked for -1.15 m/s^2 where about -0.38 reaches the gap
   floor, weight, urgent = lead_easing(car_ahead(), SPEED, FOLLOW)
   assert floor == pytest.approx(steady()) and -.55 < floor < -.4
   assert weight == 1. and not urgent
   gate = FarLeadApproach()
   outputs = [run(gate, -1.15, [car_ahead()], start=tick) for tick in range(40)]
-  # comes in at APPLY_RATE, then holds the floor
+  # comes in at APPLY_RATE, then holds the midpoint
   assert all(b - a <= APPLY_RATE * DT_NS * 1e-9 + 1e-9 for a, b in zip(outputs, outputs[1:], strict=False))
-  assert outputs[-1] == pytest.approx(steady())
+  assert outputs[-1] == pytest.approx((steady() - 1.15) / 2)
 
 
 @pytest.mark.parametrize('request_accel', [-.3, 0., .4])
@@ -117,20 +128,20 @@ def test_a_car_that_slows_a_little_counts_at_the_speed_it_is_heading_for():
 def test_no_easing_for_three_seconds_after_a_car_ahead_brakes_hard():
   # route 0000003d 57:14: a car ahead dropping from 45 to 30 mph keeps the plan's full answer
   gate = FarLeadApproach()
-  assert run(gate, -1.15, [car_ahead()], 40) > -.6
+  assert run(gate, -1.15, [car_ahead()], 40) == pytest.approx((steady() - 1.15) / 2)
   assert run(gate, -1.6, [car_ahead(accel=-1.5)], start=40) == -1.6   # at once, not at RELEASE_RATE
   hold_ticks = HARD_BRAKING_NS // DT_NS
   assert run(gate, -1.15, [car_ahead()], hold_ticks - 1, start=41) == -1.15
   after = run(gate, -1.15, [car_ahead()], 1, start=40 + hold_ticks)
   assert -1.15 < after <= -1.15 + APPLY_RATE * DT_NS * 1e-9 + 1e-9
-  assert run(gate, -1.15, [car_ahead()], 40, start=41 + hold_ticks) == pytest.approx(steady())
+  assert run(gate, -1.15, [car_ahead()], 40, start=41 + hold_ticks) == pytest.approx((steady() - 1.15) / 2)
 
 
 def test_easing_goes_gradually_when_not_urgent_and_at_once_when_urgent():
   gate = FarLeadApproach()
   eased = run(gate, -1.15, [car_ahead()], 40)
-  # the car ahead starts to slow (weight falls): the easing goes at RELEASE_RATE
-  next_out = run(gate, -1.15, [car_ahead(accel=-.95)], start=40)
+  # same forecast lead speed but lower confidence weight: the easing goes at RELEASE_RATE
+  next_out = run(gate, -1.15, [car_ahead(speed=26.8 + .95 * 1.5, accel=-.95)], start=40)
   assert eased - RELEASE_RATE * DT_NS * 1e-9 - 1e-9 <= next_out < eased
   # a car that is reached in 4 s or less: at once
   gate = FarLeadApproach()
@@ -141,12 +152,12 @@ def test_easing_goes_gradually_when_not_urgent_and_at_once_when_urgent():
 def test_easing_that_is_let_go_never_adds_acceleration():
   gate = FarLeadApproach()
   run(gate, -1.15, [car_ahead()], 40)
-  assert gate.easing > .5
+  assert gate.easing > .25
   assert run(gate, .3, [car_ahead()], start=40) == .3      # the plan no longer brakes
   gate = FarLeadApproach()
   run(gate, -1.15, [car_ahead()], 40)
-  # no longer allowed (7 m beyond the gap) but not urgent: let go gradually, and never past zero
-  assert run(gate, -.1, [car_ahead(distance=52.)], start=40) == 0.
+  # No longer eligible (7 m beyond the gap), so return the full request immediately.
+  assert run(gate, -.1, [car_ahead(distance=52.)], start=40) == -.1
   assert run(gate, -.1, [car_ahead(distance=52.)], 20, start=41) == -.1
 
 
@@ -156,7 +167,85 @@ def test_new_drive_and_stale_frames_start_from_nothing():
   assert run(gate, -1.15, [car_ahead()], start=40, drive_id=2) == -1.15
   gate = FarLeadApproach()
   run(gate, -1.15, [car_ahead()], 40)
-  # a frame a second late adds no easing: the plan braking harder is passed on in full
-  before = gate.easing
-  assert run(gate, -1.3, [car_ahead()], start=60) == pytest.approx(-1.3 + before)
-  assert gate.easing == pytest.approx(before)
+  # Do not carry a previous adjustment across a missing second.
+  assert run(gate, -1.3, [car_ahead()], start=60) == -1.3
+  assert gate.easing == 0.
+
+
+@pytest.mark.parametrize('case', ['lost', 'vision', 'low_prob', 'second_uncertain', 'cutin', 'track', 'no_id',
+                                  'radar_fault', 'invalid', 'stale', 'model_stale', 'future', 'dead', 'unseen'])
+def test_confirmation_loss_cancels_existing_easing(case):
+  gate = FarLeadApproach()
+  assert run(gate, -1.15, [car_ahead()], 40) == pytest.approx((steady() - 1.15) / 2)
+  now = 3_000_000_000
+  leads = {'lost': [], 'vision': [car_ahead(60, 15, radar=False)], 'low_prob': [car_ahead(60, 15, prob=.2)],
+           'second_uncertain': [car_ahead(), car_ahead(60, 15, prob=.2)], 'cutin': [car_ahead(60, 20)],
+           'track': [car_ahead(track=9)], 'no_id': [car_ahead(track=-1)]}.get(case, [car_ahead()])
+  sm = radar(*leads, now=now)
+  if case == 'radar_fault':
+    sm['radarState'].radarErrors.to_dict = lambda: {'canError': True}
+  elif case == 'invalid':
+    sm.valid = dict(sm.valid, radarState=False)
+  elif case in ('stale', 'model_stale'):
+    sm.logMonoTime['modelV2' if case == 'model_stale' else 'radarState'] -= 300_000_000
+  elif case == 'future':
+    sm.recv_time['radarState'] += 1.
+  elif case == 'dead':
+    sm.alive = dict(sm.alive, radarState=False)
+  elif case == 'unseen':
+    sm.seen = dict(sm.seen, modelV2=False)
+  assert gate.limit(sm, -3., v_ego=SPEED, follow_seconds=FOLLOW, now_ns=now, drive_id=1, blocked=False) == -3.
+  assert gate.easing == 0.
+
+
+def test_hard_braking_during_block_preserves_cooldown():
+  gate = FarLeadApproach()
+  assert run(gate, -1.15, [car_ahead()], 40) == pytest.approx((steady() - 1.15) / 2)
+  assert run(gate, -2., [car_ahead(accel=-1.5)], start=40, blocked=True) == -2.
+  assert run(gate, -1.15, [car_ahead()], 40, start=41) == -1.15
+
+
+@pytest.mark.parametrize('lead_speed', [0., 2., 4.49])
+@pytest.mark.parametrize('ego', [16., 25., 33.5, 40.])
+def test_stopped_queue_never_gets_comfort_relief(ego, lead_speed):
+  # Even with plenty of room and TTC, do not relax the planner for stopped or crawling traffic.
+  gate = FarLeadApproach()
+  assert run(gate, -1.15, [car_ahead()], 40) > -1.15
+  lead = car_ahead(distance=360., speed=lead_speed)
+  assert run(gate, -3.5, [lead], start=40, ticks=40, speed=ego) == -3.5
+  assert gate.easing == 0.
+
+
+def test_stored_relief_cannot_erase_braking_on_same_track():
+  gate = FarLeadApproach()
+  assert run(gate, -1.15, [car_ahead()], 40) > -1.15
+  assert run(gate, -.25, [car_ahead()], start=40) == -.25
+  assert gate.easing == 0.
+
+
+@pytest.mark.parametrize('bad_slot', [0, 1])
+def test_loss_of_either_radar_track_ends_relief_immediately(bad_slot):
+  gate = FarLeadApproach()
+  leads = [car_ahead(), car_ahead(track=9)]
+  assert run(gate, -1.15, leads, 40) > -1.15
+  leads[bad_slot].radar = False
+  assert run(gate, -1.15, leads, start=40) == -1.15
+  assert gate.easing == 0.
+
+
+@pytest.mark.parametrize('case', ['signal', 'maneuver', 'stop', 'stale_car'])
+def test_uncertain_path_cancels_easing_before_the_lead_changes(case):
+  gate = FarLeadApproach()
+  assert run(gate, -1.15, [car_ahead()], 40) > -1.15
+  now = 1_000_000_000 + 40 * DT_NS
+  sm = radar(car_ahead(), now=now)
+  if case == 'signal':
+    sm['carState'].leftBlinker = True
+  if case == 'maneuver':
+    sm['modelV2'].meta.laneChangeState = 'laneChangeStarting'
+  if case == 'stop':
+    sm['modelV2'].action.shouldStop = True
+  if case == 'stale_car':
+    sm.logMonoTime['carState'] -= 300_000_000
+  assert gate.limit(sm, -1.15, v_ego=SPEED, follow_seconds=FOLLOW, now_ns=now, drive_id=1, blocked=False) == -1.15
+  assert gate.easing == 0.

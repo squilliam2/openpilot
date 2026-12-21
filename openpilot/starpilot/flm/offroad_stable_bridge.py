@@ -22,7 +22,8 @@ from openpilot.starpilot.flm.offroad_stable_policy import (
   CURRENT_CLASSIFIER_SOURCE,
 )
 from openpilot.starpilot.flm.offroad_route import RETAIN
-from openpilot.starpilot.flm.sonata_center_motion import motion_windows, read_motion
+from openpilot.starpilot.flm.sonata_center_motion import motion_windows, read_motion, settling_windows
+from openpilot.starpilot.flm.sonata_wheel_review import check_model, model_receipt
 from openpilot.starpilot.flm.offroad_evidence import read_point, MAX_GAP_NS, RouteWindow
 from openpilot.starpilot.flm.offroad_processor import CompletedAssessment
 from openpilot.starpilot.flm.log_decode import decode_full_rlog_segment
@@ -161,6 +162,8 @@ class StableRouteSelector:
     self.policy = StablePolicy(self.catalog, {self.family: factors})
     self.rows: dict[str, list[FLMSample] | None] | None = None
     self.signaled = set()
+    self.models = {}
+    self.settling = set()
     self.spans: dict[str, dict] = {}
     self.contexts: dict[str, str] = {}
     for group, ids in groups:
@@ -203,6 +206,7 @@ class StableRouteSelector:
       for route, source in self.assessment.evidence_sources.items():
         reader = copy(self)
         reader.assessment = source
+        reader.signaled, reader.models, reader.settling = set(), {}, set()
         reader.spans = {key: span for key, span in self.spans.items() if span['route'] == route}
         try:
           reader._load()
@@ -210,6 +214,9 @@ class StableRouteSelector:
           reader.rows = dict.fromkeys(reader.spans)
         assert reader.rows is not None
         self.rows.update(reader.rows)
+        self.signaled.update(reader.signaled)
+        self.models.update(reader.models)
+        self.settling.update(reader.settling)
       return
     rows = {key: [] for key in self.spans}
     original_points = {key: [] for key in self.spans}
@@ -219,6 +226,7 @@ class StableRouteSelector:
       by_segment.setdefault(span['segment'], []).append((key, span))
     receipt = self.assessment.receipt
     inventory = self.assessment.source_inventory
+    maneuvers = []
     for segment, spans in sorted(by_segment.items()):
       if not self.permitted():
         raise ValueError('Parked Stable analysis cancelled')
@@ -233,12 +241,27 @@ class StableRouteSelector:
         if len(raw) != size or hashlib.sha256(raw).hexdigest() != digest:
           raise ValueError('Original Stable input changed')
         sonata = self.scope.controller_mode == 'sonata'
-        retain = RETAIN | {'modelV2'} if sonata else RETAIN
+        retain = RETAIN | {'modelV2', 'logMessage', 'drivingModelData'} if sonata else RETAIN
+        plans, receipts = [], []
         events = decode_full_rlog_segment(raw, codec, cancelled=lambda: not self.permitted(), retain=retain)
         for index, event in enumerate(events):
           if index % 128 == 0 and not self.permitted():
             raise ValueError('Parked Stable analysis cancelled')
           kind = event.which()
+          if sonata:
+            timestamp = int(event.logMonoTime)
+            if kind == 'drivingModelData':
+              plans.append((timestamp, bool(event.drivingModelData.big) if event.valid else None))
+            elif kind == 'logMessage' and event.valid:
+              identity = model_receipt(str(event.logMessage))
+              if identity is not False:
+                receipts.append((timestamp, identity))
+            elif kind == 'carState':
+              car = event.carState
+              if car.leftBlinker or car.rightBlinker or car.steeringPressed or car.brakePressed:
+                maneuvers.append(timestamp)
+            elif kind == 'modelV2' and str(event.modelV2.meta.laneChangeState) != 'off':
+              maneuvers.append(timestamp)
           if kind in ('carState', 'carControl', 'carOutput', 'modelV2'):
             companions[kind] = event
           if kind != 'controlsState':
@@ -296,8 +319,16 @@ class StableRouteSelector:
           for key in members:
             rows[key].append(sample)
             original_points[key].append(point)
+        if sonata:
+          plans.sort(key=lambda pair: pair[0])
+          receipts.sort(key=lambda pair: pair[0])
+          planned = ([t for t, _ in plans], [flag for _, flag in plans])
+          loaded = ([t for t, _ in receipts], [name for _, name in receipts])
+          for key, span in spans:
+            self.models[key] = check_model(planned, loaded, span['start_ns'], span['end_ns'])
         if not current() or not self.permitted():
           raise ValueError('Original Stable source changed during analysis')
+    self.settling.update(settling_windows(self.spans.items(), maneuvers))
     for key, span in self.spans.items():
       values = rows[key]
       if (
@@ -336,7 +367,7 @@ class StableRouteSelector:
     wander = 0
     checked_windows: set[str] = set()
     motion_checked: set[str] = set()
-    motion_counts = {'drift': 0, 'persistent_bias': 0, 'overcorrection': 0}
+    motion_counts = {'drift': 0, 'persistent_bias': 0, 'overcorrection': 0, 'fast_corrections': 0}
     conflicts = set()
     from openpilot.starpilot.flm.offroad_coordinate_policy import coordinate_candidates, recorded_observation
 
@@ -344,7 +375,11 @@ class StableRouteSelector:
     # center runs alone (buckets ('center_wander',)), never from a stable cohort, where it would become an ordinary trial.
     # Other cars keep the earlier count and paths.
     sonata = getattr(self.scope, 'controller_mode', None) == 'sonata'
-    sections, owners = profile_sections(windows, rows, self.contexts)
+    contexts = self.contexts
+    if sonata and buckets == ('center_wander',) and getattr(self, 'models', None):
+      # A Jetlink fallback is a boundary even without a datalog gap.
+      contexts = {k: (self.contexts[k], self.models.get(k)) for k in windows}
+    sections, owners = profile_sections(windows, rows, contexts)
     for values in sections:
       for run in cadenced_runs(values):
         coverage: set[int] | None = set() if buckets == ('center_wander',) else None
@@ -518,12 +553,14 @@ class StableRouteSelector:
       self._load()
     assert self.rows is not None
     # Count only windows with actual samples. Missing rows are not evidence of a quiet steering wheel.
-    samples = {key: row for key in keys if (row := self.rows.get(key)) and key not in getattr(self, 'signaled', ())}
+    settling = getattr(self, 'settling', set())
+    models = getattr(self, 'models', {})
+    samples = {key: row for key in keys if (row := self.rows.get(key)) and key not in getattr(self, 'signaled', ()) and key not in settling}
     observations, profiles, unavailable = [], [], []
     chatter = wander = 0
     checked: set[str] = set()
     motion_checked: set[str] = set()
-    counts = {'drift': 0, 'persistent_bias': 0, 'overcorrection': 0}
+    counts = {'drift': 0, 'persistent_bias': 0, 'overcorrection': 0, 'fast_corrections': 0}
     conflicts = set()
     for run in runs:
       if not self.permitted():
@@ -561,7 +598,12 @@ class StableRouteSelector:
                                            if all(p['values'][name] == self.previous[name] for name in conflicts)]
       # A wander trial is judged on the drive's own wander rate inside one speed zone (offroad_worker.wander_measure):
       # Never treat a fragment too short to classify as quiet driving.
-      report.update(center_motion_counts=counts,
+      if models:
+        report.update(center_motion_checked_models=[models.get(k) for k in keys if k in motion_checked],
+                      center_motion_models=[models.get(k) for k, row in observations if row.get('overcorrection')],
+                      center_run_models=[models.get(k) for k in keys if k in checked],
+                      center_wander_models=[models.get(k) for k, row in observations if row['bucket'] == 'center_wander'])
+      report.update(center_motion_counts=counts, center_settling_windows=len(set(keys) & settling),
                     center_motion_checked_demands=[round(fmean(abs(s.desired_la) for s in samples[k]), 4) for k in keys if k in motion_checked],
                     center_motion_demands=[round(row['mean_demand'], 4) for _, row in observations if row.get('overcorrection')],
                     center_run_demands=[round(fmean(abs(s.desired_la) for s in samples[k]), 4) for k in keys if k in checked],

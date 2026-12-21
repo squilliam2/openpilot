@@ -712,6 +712,21 @@ class TestOnroadAxes(unittest.TestCase):
     self.ui.replay_clock = object()
     sidebar = MiciSidebarWidgets(Mock())
     for choice, baseline, expected in ((ModeChoice.STOCK, True, 'gibbous'),
+                                       (ModeChoice.STOCK, False, 'chill'),
+                                       (ModeChoice.CEM, True, 'chill')):
+      self.ui.params.put('ConditionalModeConfig', json.loads(encode_preferences(SavedPreferences(mode=choice))), block=True)
+      self.ui.params.put_bool('ExperimentalMode', baseline, block=True)
+      self.adapter._conditional_read_ns = None
+      for gear in ('drive', 'reverse'):
+        self.ui.sm['carState'].gearShifter = gear
+        for live in (False, True):
+          self.ui.sm['selfdriveState'].experimentalMode = live
+          self.assertEqual(sidebar._cue_name(self.state(False, False)), expected, (choice, baseline, gear, live))
+
+  def test_retired_mode_settings_cannot_override_the_resting_e2e_moon(self):
+    # ConditionalModeConfig is a legacy route preference. Live selection uses vehicle capability and SafeMode.
+    sidebar = MiciSidebarWidgets(Mock())
+    for choice, baseline, expected in ((ModeChoice.STOCK, True, 'gibbous'),
                                        (ModeChoice.STOCK, False, 'gibbous'),
                                        (ModeChoice.CEM, True, 'gibbous')):
       self.ui.params.put('ConditionalModeConfig', json.loads(encode_preferences(SavedPreferences(mode=choice))), block=True)

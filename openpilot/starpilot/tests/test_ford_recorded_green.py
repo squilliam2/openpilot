@@ -58,17 +58,19 @@ def test_captured_green_forecast_and_enhanced_stop_deadline(ford_joined, monkeyp
       assert all(committed), committed
 
     # The live planner uses strict spatial geometry. The recorded prefix
-    # does not satisfy it. Only the configured hold deadline may expire.
+    # does not satisfy it. A malformed path must keep the stop held even
+    # past the normal deadline. The unmodified forecast can still time out.
+    invalid_path = geometry != 'recorded'
     assert all(held and stop and target <= 0 for held, stop, target in plans), plans
     for _ in range(8):
       held, plan = case.cycle(stopped=True, position=sample['model']['position']['x'],
         velocity=sample['model']['velocity']['x'], should_stop=sample['model']['action']['shouldStop'],
         desired_accel=sample['model']['action']['desiredAcceleration'], lead=False)
-      if always_hold or case.owner.plan.model_ns - case.hold_start_ns < STANDSTILL_HOLD_NS:
+      if invalid_path or always_hold or case.owner.plan.model_ns - case.hold_start_ns < STANDSTILL_HOLD_NS:
         assert held and plan.shouldStop and plan.aTarget <= 0
       else:
         assert not held
-    if not always_hold:
+    if not always_hold and not invalid_path:
       assert not plan.shouldStop and plan.aTarget > 0
   finally:
     observer.doCleanups()
