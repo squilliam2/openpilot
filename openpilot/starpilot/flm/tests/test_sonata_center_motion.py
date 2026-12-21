@@ -170,3 +170,25 @@ def test_fast_wheel_motion_needs_physical_yaw_and_does_not_vote_as_slow_wander()
   assert metrics['fast_corrections'] and not metrics['overcorrection']
   assert not assess_motion([replace(s, steering_angle_deg=0.) for s in samples])['fast_corrections']
   assert not assess_motion([replace(s, motion=replace(s.motion, yaw_accel=0.)) for s in samples])['fast_corrections']
+
+
+def test_overlapping_lane_yaw_disagreement_vetoes_without_adding_a_vote(monkeypatch):
+  from openpilot.starpilot.flm import offroad_stable_bridge as bridge
+
+  # As in segment 18, the first 10 s tracking window wins the independent
+  # vote. Only a later overlapping window disagrees on steering direction.
+  original = bridge.motion_windows
+
+  def later_only(run, coverage):
+    for start, evidence in original(run, coverage):
+      if start == 51:
+        yield start, evidence
+
+  monkeypatch.setattr(bridge, 'motion_windows', later_only)
+  _, proof = contradictory_straights()
+  assert proof['center_motion_counts']['overcorrection'] == 3
+  assert len(proof['center_wander_speeds']) == 6
+  assert not proof['center_motion_speeds']
+  assert 'center_taper_max' in proof['center_motion_conflicts']
+  assert 'center_deadband_fast_deg' in proof['center_motion_conflicts']
+  assert not proof['coordinate_candidates']

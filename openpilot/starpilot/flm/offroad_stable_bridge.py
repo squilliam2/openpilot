@@ -417,7 +417,9 @@ class StableRouteSelector:
               independent.add(start)
               last_end = end
           if ambiguous and str(getattr(self.assessment.cp, 'carFingerprint', '')) == 'HYUNDAI_SONATA_HYBRID':
-            for start in independent & ambiguous:
+            # Independence controls votes, never vetoes. An earlier overlapping
+            # tracking slice can otherwise hide a later exact lane/yaw conflict.
+            for start in ambiguous:
               speed = fmean(s.v_ego for s in run[start:windows_by_start[start] + 1])
               conflicts.update(_conflicting_center_coordinates(speed))
           for start in sorted(independent & overshoot):
