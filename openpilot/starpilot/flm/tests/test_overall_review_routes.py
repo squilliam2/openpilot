@@ -61,7 +61,7 @@ def test_the_whole_drive_review_replaces_its_sections(review):  # noqa: F811
   assert whole['overall_review']['routes'] == [[route(2), 2_000_000_000, False], [route(1), 1_000_000_000, True]]
 
 
-def test_sixteen_drives_all_count_with_no_eight_drive_cap(review):  # noqa: F811
+def test_manual_review_keeps_sixteen_drives_after_automatic_votes_age_out(review):  # noqa: F811
   # Each drive finds a different setting, so each carried-forward finding keeps naming its own drive. Only 8 reviews
   # are kept, but the findings of drives 1-8 are carried forward, so all 16 drives vote (as on StarPilot).
   names = [n for n in ROUTE_NAMES if route_bounds(n)[0] <= .004 <= route_bounds(n)[1]][:16]
@@ -74,6 +74,21 @@ def test_sixteen_drives_all_count_with_no_eight_drive_cap(review):  # noqa: F811
   assert overall['drives_reviewed'] == 16 and overall['drives_with_findings'] == 16
   assert routes(result) == [route(n) for n in range(16, 0, -1)]
   assert {row['parameter'] for row in result['recommendations']} == set(names)
+
+  automatic = recent_findings(review.cache, [result], result, automatic=True)
+  assert routes(automatic) == [route(n) for n in range(16, 8, -1)]
+  assert {row['parameter'] for row in automatic['recommendations']} == set(names[8:])
+  assert len(review.cache.route_reviews()) == 16
+
+
+def test_old_vote_across_logger_gap_cannot_confirm_automatic_trial(review):  # noqa: F811
+  first = pool(review, drive(review, 1, {NAME: .004}))
+  latest = pool(review, drive(review, 9, {NAME: .004}))
+  assert coordinates(latest)[NAME] == (2, 0, 'agreed')
+  for inputs in ([latest], [first, latest]):
+    automatic = recent_findings(review.cache, inputs, inputs[0], automatic=True)
+    assert routes(automatic) == [route(9)]
+    assert coordinates(automatic)[NAME] == (1, 0, 'agreed')
 
 
 def test_older_independent_votes_survive_eight_abstentions_and_a_disagreement(review):  # noqa: F811

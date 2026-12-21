@@ -419,16 +419,23 @@ class TestCompletedDriveBacklog(unittest.TestCase):
     routes = [self.route(i) for i in (16, 18, 17, 14, 19, 9)]
     inventory = {'scanIncomplete': False, 'routes': routes}
     with patch('openpilot.starpilot.galaxy.drive_history.DriveHistory.snapshot', return_value=inventory):
-      self.assertEqual(pending_routes('.', self.route(18)), [self.route(i) for i in (18, 17, 16, 14, 9)])
+      self.assertEqual(pending_routes('.', self.route(18)), [self.route(i) for i in (18, 17, 16, 14)])
       inventory['routes'].append(dict(self.route(17), routeId='00000011--bbbbbbbbbb'))
       skipped = []
       self.assertEqual(pending_routes('.', self.route(18), on_skip=lambda *args: skipped.append(args)),
-                       [self.route(i) for i in (18, 16, 14, 9)])
+                       [self.route(i) for i in (18, 16, 14)])
       self.assertEqual(len(skipped), 2)
       self.assertTrue(all(reason == 'Ambiguous logger counter' for _, reason in skipped))
       inventory['scanIncomplete'] = True
       with self.assertRaisesRegex(ValueError, 'incomplete'):
         pending_routes('.', self.route(18))
+
+  def test_wrap_includes_seventh_prior_counter_and_no_older_gap_fill(self):
+    from openpilot.starpilot.flm.offroad_worker import pending_routes
+
+    rows = [self.route(i) for i in (2, 1, 0xffffffff, 0xfffffffb, 0xfffffffa)]
+    with patch('openpilot.starpilot.galaxy.drive_history.DriveHistory.snapshot', return_value={'scanIncomplete': False, 'routes': rows}):
+      self.assertEqual(pending_routes('.', rows[0]), rows[:-1])
 
   def test_checkpoints_survive_newest_then_backlog_without_repeating_failed_inputs(self):
     from openpilot.starpilot.flm import offroad_worker as module
@@ -490,7 +497,7 @@ class TestCompletedDriveBacklog(unittest.TestCase):
       params = Params(directory)
       worker = module.OffroadWorker(params, directory, Path(directory) / 'cache', permitted=lambda: True, assessor=assess,
                                     scope_for=lambda cp, params: scope())
-      for route in routes:
+      for route in routes[:module.MAX_CHECKPOINTS]:
         result = worker.run_once()
         self.assertEqual(result['completed_route'], route['routeId'])
         self.assertEqual(result['source_is_latest'], route == latest)
@@ -500,7 +507,7 @@ class TestCompletedDriveBacklog(unittest.TestCase):
       reported = restarted.run_once()
       self.assertEqual(reported['completed_route'], latest['routeId'], 'A backlog checkpoint is not the newest recording')
       self.assertTrue(reported['source_is_latest'])
-      self.assertEqual(calls, routes)
+      self.assertEqual(calls, routes[:module.MAX_CHECKPOINTS])
       self.assertEqual(len(worker.cache.checkpoints()), module.MAX_CHECKPOINTS)
       self.assertEqual(read_saved(params, KEY, MAX_BYTES), (None, True))
 

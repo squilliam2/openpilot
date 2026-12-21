@@ -5,7 +5,8 @@ from statistics import median
 from typing import Any
 
 from openpilot.starpilot.flm import sonata_wander_review as wander_review
-from openpilot.starpilot.flm.offroad_route import original_segment_hashes
+from openpilot.starpilot.flm.offroad_cache import MAX_CHECKPOINTS
+from openpilot.starpilot.flm.offroad_route import LOCAL_ID, original_segment_hashes
 from openpilot.starpilot.flm.offroad_store import MAX_ROUTE_STEP, RouteScope
 from openpilot.starpilot.flm.offroad_surface import ROUTE_NAMES as NAMES
 
@@ -221,9 +222,17 @@ def recent_findings(cache, results, display, *, automatic=False):
         best[route] = (rank, digest)
       order += 1
   note(latest['completed_route'], latest_stamp)
-  # Every drive in the pool, newest first: the pooled reviews' routes and the routes their carried findings came
-  # from (no age limit, as StarPilot; the owner saw 16 drives this way).
+  # Manual review keeps compatible pending suggestions. Automatic trials
+  # only count original evidence in the logger window, even when a newer
+  # checkpoint carries a copy or we are assessing a backlog recording.
   pooled = sorted(reviewed, key=lambda route: (-reviewed[route], route))
+  if automatic:
+    newest = max(compatible, key=lambda row: row[0])[3]['completed_route']
+    if LOCAL_ID.fullmatch(newest):
+      counter = int(newest.split('--')[0], 16)
+      pooled = [route for route in pooled if LOCAL_ID.fullmatch(route) and
+                (counter - int(route.split('--')[0], 16)) % 2**32 < MAX_CHECKPOINTS]
+    pooled = pooled[:MAX_CHECKPOINTS]
   votes, contributing, counted_segments = {}, set(), set()
   for route in pooled:  # newest route first, so a name's first vote is the newest route's
     if route not in best:
@@ -322,8 +331,10 @@ def recent_findings(cache, results, display, *, automatic=False):
   rows = [found[name] for name in NAMES if name in found]
   # Drives reviewed: the current drive and every drive behind a pooled finding or refusal, so the summary is the
   # same whichever kept reviews a caller passes (a fresh review or a repeated poll of the same drive).
-  voters = {latest['completed_route']} | {entry[3] for entries in votes.values() for entry in entries}
-  voters.update(route for route in reviewed if route in history)
+  voters = {entry[3] for entries in votes.values() for entry in entries}
+  if latest['completed_route'] in pooled:
+    voters.add(latest['completed_route'])
+  voters.update(route for route in pooled if route in history)
   listed = sorted(voters, key=lambda route: (-reviewed[route], route))
   own = 'drive_recommendations' in display
   return dict(display, recommendations=rows, recommendation_count=len(rows),

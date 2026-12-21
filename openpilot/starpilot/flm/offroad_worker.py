@@ -299,7 +299,7 @@ def recovered_withdrawal(cache, row, assessment, scope):
 
 
 def pending_routes(root, latest, *, on_skip=None):
-  """Review retained local logger inputs in chronological order, newest first."""
+  """Review the latest eight logger counters, including gaps and rollover."""
   name = latest['routeId']
   if type(name) is not str or not LOCAL_ID.fullmatch(name):
     if type(latest.get('loggerCounter')) is not int:
@@ -310,19 +310,19 @@ def pending_routes(root, latest, *, on_skip=None):
   inventory = route_inventory(root)
   if on_skip is not None:
     for row in inventory.get('routeErrors', ()):
-      if LOCAL_ID.fullmatch(row['routeId']) and (counter - int(row['routeId'].split('--')[0], 16)) % 2**32 < 2**31:
+      if LOCAL_ID.fullmatch(row['routeId']) and (counter - int(row['routeId'].split('--')[0], 16)) % 2**32 < MAX_CHECKPOINTS:
         on_skip(row['routeId'], row['reason'])
   candidates = []
   for error in inventory.get('routeErrors', ()):
     if LOCAL_ID.fullmatch(error['routeId']):
       distance = (counter - int(error['routeId'].split('--')[0], 16)) % 2**32
-      if 0 < distance < 2**31:
+      if 0 < distance < MAX_CHECKPOINTS:
         candidates.append((distance, error['routeId'], {'routeId': error['routeId'], 'segments': [], 'selection_error': error['reason']}))
   for route in inventory['routes']:
     if not LOCAL_ID.fullmatch(route['routeId']):
       continue
     distance = (counter - int(route['routeId'].split('--')[0], 16)) % 2**32
-    if 0 < distance < 2**31:
+    if 0 < distance < MAX_CHECKPOINTS:
       if any(s['files']['rlog'] for s in route.get('segments', ())):
         candidates.append((distance, route['routeId'], route))
       elif on_skip is not None:
