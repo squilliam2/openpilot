@@ -62,7 +62,7 @@ def recent_findings(cache, results, display, *, automatic=False):
     if digest not in documents:
       original = cache.get(digest)
       # Retain only the identity fields during this pass, not whole decoded reports.
-      keys = ('current_scope', 'route', 'review_settings_sha256', 'vehicle', 'steering_calibration', 'wander_coordinates', 'straight_conflicts')
+      keys = ('current_scope', 'route', 'review_settings_sha256', 'vehicle', 'steering_calibration', 'wander_coordinates', 'straight_conflicts', 'wander_bands')
       documents[digest] = {'kind': original['kind'], 'assessment': {k: original['assessment'][k] for k in keys if k in original['assessment']}}
     return documents[digest]
 
@@ -281,10 +281,24 @@ def recent_findings(cache, results, display, *, automatic=False):
       if automatic and name in latest_evidence.get('wander_coordinates', ()) and entry[0] is not None:
         # A turn symptom can touch the same threshold. It is not a second wander observation.
         own = binding(entry[2]['assessment_sha256'])['assessment']
-        if name not in own.get('wander_coordinates', ()) and entry[1]['reason'] != 'observed_center_wander_center':
-          if any(entry[0] * (row['target'] - current[name]) > 0 for row in latest.get('recommendations', ())
-                 if row['parameter'] == name and row.get('target') is not None):
-            continue  # Only discard spurious support. Opposing evidence still counts.
+        supporting = any(entry[0] * (row['target'] - current[name]) > 0 for row in latest.get('recommendations', ())
+                         if row['parameter'] == name and row.get('target') is not None)
+        if supporting:
+          if name not in own.get('wander_coordinates', ()) and entry[1]['reason'] != 'observed_center_wander_center':
+            continue
+          band = latest_evidence.get('wander_bands', {}).get(name)
+          if band is not None:
+            prior_band = own.get('wander_bands', {}).get(name)
+            if 'wander_bands' not in own:
+              # Existing reports may predate the compact speed evidence.
+              # Reconstruct only from original windows at this tune.
+              try:
+                original = cache.get(entry[2]['assessment_sha256'])['assessment']
+                prior_band = wander_review.event_band(original, current, name, wander_speeds(name), motion=entry[0] > 0)
+              except (KeyError, OSError, TypeError, ValueError):
+                continue
+            if prior_band != band:
+              continue  # Never discard opposing evidence or a refusal by speed.
       votes.setdefault(name, []).append(entry)
       if entry[0] is not None:
         contributing.add(route)

@@ -75,6 +75,17 @@ def counts(report, values, name, zone, *, motion=False, model=None):
   return rows
 
 
+def event_band(report, values, name, zone, *, motion):
+  """Choose an input speed band for replay. Keep the outcome over the full affected range."""
+  rows = counts(report, values, name, zone, motion=motion)
+  return max((i for i, (events, windows) in enumerate(rows) if events and windows), key=rows.__getitem__, default=None)
+
+
+def band_zone(zone, band):
+  edges = (0., *SPEED_EDGES, math.inf)
+  return max(zone[0], edges[band]), min(zone[1], edges[band + 1])
+
+
 def combined(rows):
   return tuple(map(sum, zip(*rows, strict=True)))
 

@@ -227,3 +227,30 @@ def test_live_sonata_source_rebuild_checks_complete_scope(legacy):
     for changes in ({'cp_sha256': '0'*64}, {'sonata_live_torque': False}, {'baseline_values': (1., 0., 1., .2)},
                     {'domain': 'steering_angle'}, {'controller_mode': 'starpilot'}, {'route_revision': 'other'}):
       assert worker.recorded_source_contract(cp, dict(metadata, **changes), scope, None) is None
+
+
+def test_40_mph_needs_repeat_evidence_in_the_same_speed_band():
+  # All three are in the same broad 10-20 m/s cohort and affect the same taper.
+  history, rows, decisions = drive([dict(SOFTEN, speed=32 * MPH), SOFTEN, dict(SOFTEN, speed=42 * MPH)])
+  assert history[1][0] == 'collecting'
+  assert history[2][0] == 'ready_for_next_drive'
+  assert decisions[-1]['pooled_agreement']['drives'] == 2
+  assert rows[fx.OWNER.key()]['values']['center_taper_max'] > 0
+
+
+def test_40_mph_training_and_validation_both_have_to_exercise_that_band():
+  name = 'center_taper_max'
+  zone = worker.wander_speeds(name)
+  report = {'observed_profile_reports': [{'source_baseline': {}, 'center_run_speeds': [32 * MPH, 40 * MPH],
+                                         'center_motion_checked_speeds': [40 * MPH], 'center_motion_speeds': [40 * MPH]}]}
+  band = review.event_band(report, {}, name, zone, motion=True)
+  assert review.band_zone(zone, band) == (35 * MPH, 45 * MPH)
+  group = {'selected_original_windows': [{'identity': i, 'demand': {'goal_rms': .06, 'speed_low': mph * MPH, 'speed_high': mph * MPH}}
+                                         for i, mph in enumerate([32, 39, 41])]}
+  cohort = {'cohort': '1:both:center', 'training': {'windows': [1]}, 'heldout': {'windows': [0]}}
+  assert worker.center_windows_match(name, group, cohort)
+  assert not worker.center_windows_match(name, group, cohort, band=band)
+  cohort['heldout']['windows'] = [2]
+  assert worker.center_windows_match(name, group, cohort, band=band)
+  cohort['training']['windows'] = [0]
+  assert not worker.center_windows_match(name, group, cohort, band=band)

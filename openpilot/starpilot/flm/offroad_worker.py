@@ -692,11 +692,13 @@ def straight_guard_matches(name, cohort):
   )
 
 
-def center_windows_match(name, group, cohort):
+def center_windows_match(name, group, cohort, *, band=None):
   """Both partitions must include an affected straight. Choose by original input only."""
   if not straight_guard_matches(name, cohort['cohort']):
     return False
   zone = wander_speeds(name)
+  if band is not None:
+    zone = wander_review.band_zone(zone, band)
   roles = cohort.get('qualification_roles', cohort)
   source = 'qualification_original_windows' if 'qualification_roles' in cohort else 'selected_original_windows'
   matching = set()
@@ -741,6 +743,10 @@ def wander_plan(cache, row, report, current, proposal):
     return None
   motion = target > current[name]
   before = wander_measure(report, current, zone, motion=motion, name=name)
+  event_band = wander_review.event_band(report, current, name, zone, motion=motion)
+  if event_band is None:
+    return None
+  speeds = wander_review.band_zone(zone, event_band)
   cohort, most = None, None
   for band, (low, high) in enumerate(COHORT_BANDS):
     part = [max(low, speeds[0]), min(high, speeds[1])]
@@ -1732,6 +1738,12 @@ class OffroadWorker:
       report['straight_conflicts'] = sorted(conflicts)
       if reserved:
         report['wander_coordinates'] = sorted(reserved)
+        # One deadband can be active across several review bands. Bind
+        # supporting votes to the band that will be used for qualification.
+        report['wander_bands'] = {
+          name: wander_review.event_band(report, current, name, wander_speeds(name), motion=item['target'] > current[name])
+          for item in recorded['recommendations'] if (name := item['parameter']) in reserved and item['target'] is not None
+        }
       if conflicts:
         report['counts']['center_conflicting_settings'] = recorded['analysis_counts']['center_conflicting_settings'] = len(conflicts)
     if provisional_only:
@@ -2030,8 +2042,11 @@ class OffroadWorker:
           if (plan is None or rejected_trial_change(self.cache, row, proposal)
               or newer_original_refusal(self.cache, assessment.receipt, scope, proposal['values']) is not None):
             continue
+          band = report.get('wander_bands', {}).get(name)
+          if band is None:
+            continue
           for group, cohort in center_guards:
-            if cohort['cohort'] == plan[0]['cohort'] and center_windows_match(name, group, cohort):
+            if cohort['cohort'] == plan[0]['cohort'] and center_windows_match(name, group, cohort, band=band):
               priority.append((group, cohort, proposal))
               break
       training_seen = set()
