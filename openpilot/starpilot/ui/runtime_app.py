@@ -86,6 +86,7 @@ from openpilot.starpilot.ui.wheel_input import onroad_action_context
 from openpilot.starpilot.system.starport.projection_bookmark import BookmarkReceiver
 from openpilot.starpilot.system.starport.projection_slc_action import SlcActionReceiver
 from openpilot.starpilot.controllers.mode_actions import ModeActionPublisher, producer_available, authority as mode_action_authority
+from openpilot.starpilot.longitudinal.distance_cycle import DistanceCycle, eligible as distance_cycle_eligible
 from openpilot.starpilot.favorites.actions import (BOOKMARK, CYCLE_PERSONALITY, INCREASE_SPEED, DECREASE_SPEED, SET_SPEED,
                                                   FORCE_COAST, PULSE_GLIDE, DISENGAGE, TOGGLE_AOL, TRAFFIC, SWITCHBACK, SCREEN_OFF,
                                                   END_NAVIGATION, NAVIGATE_TO, end_navigation_action, mapped_actions, saved_navigation_actions)
@@ -443,22 +444,44 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
     def guarded(callback):
       return self._favorite_authority() and callback()
 
-    def cycle_personality(direction):
+    def saved_personality():
       if not (self._favorite_authority(allow_personality_notice=True) and ui_state.CP is not None and
               ui_state.has_longitudinal_control and not ui_state.params.get_bool("SafeMode")):
-        return False
+        return None
       try:
         raw, readable = read_saved(ui_state.params, "LongitudinalPersonality", 8)
       except (AttributeError, OSError, TypeError, ValueError):
-        return False
+        return None
       if not readable or raw not in (None, b"0", b"1", b"2"):
+        return None
+      return int(raw) if raw is not None else 1  # Factory Standard when the setting is absent.
+
+    def cycle_personality(direction):
+      current = saved_personality()
+      return current is not None and personality((current + direction) % 3)
+
+    def toggle_traffic():
+      # The distance button's own press: a personality notice from the previous press does not block it.
+      if not hasattr(self, 'mode_actions'):
+        self.mode_actions = ModeActionPublisher()
+      return bool(self._favorite_authority(allow_personality_notice=True) and not ui_state.params.get_bool("SafeMode") and
+                  self.mode_actions.dispatch('traffic', ui_state.sm, ui_state.CP, _slc_action_publisher(),
+                                             now_ns=time.monotonic_ns()))
+
+    def distance_press():
+      if not distance_cycle_eligible(ui_state.CP):
+        return cycle_personality(-1)
+      current = saved_personality()
+      if current is None:
         return False
-      current = int(raw) if raw is not None else 1  # Factory Standard when the setting is absent.
-      return personality((current + direction) % 3)
+      if not hasattr(self, 'distance_cycle'):
+        self.distance_cycle = DistanceCycle()
+      return self.distance_cycle.press(current, bool(state.traffic_selected or state.traffic_mode), time.monotonic_ns(),
+                                       set_personality=personality, toggle_traffic=toggle_traffic)
 
     personality_available = bool(self._favorite_authority(allow_personality_notice=True) and ui_state.CP is not None and
                                  ui_state.has_longitudinal_control and not ui_state.params.get_bool("SafeMode"))
-    self._wheel_personality = lambda: cycle_personality(-1)
+    self._wheel_personality = distance_press
     actions = {
       BOOKMARK: FavoriteAction(BOOKMARK, "Bookmark", available=bookmark_available, reason="" if bookmark_available else "Fresh onroad state required",
                                token=repr((drive, bookmark_available)),

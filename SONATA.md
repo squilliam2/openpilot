@@ -3118,13 +3118,38 @@ Closed loop, no dash-speed match:
 - **The plan follows the selected personality.** The MPC's following time comes from it: Traffic 0.75 s,
   Aggressive 1.25, Standard 1.45, Relaxed 1.75, or a custom profile's own time. The far-car easing and Converge's
   5-second rule read the same value (`mpc.params[0, 4]`).
-- **Why 3 settings, not 4.**
+- **Why 3 settings, not 4 (before the change below).**
   - The car's own cruise has four gaps.
-  - With openpilot longitudinal, the distance button cycles openpilot's three personalities (`selfdrived.py`,
+  - With openpilot longitudinal, the distance button cycled openpilot's three personalities (`selfdrived.py`,
     `(personality - 1) % 3`).
-  - StarPilot's fourth, Traffic, is a mode. Turn it on from the onroad Favorites menu ("Traffic Mode").
-  - The long-press distance action that toggles Traffic Mode is offered only on GM cars here
+  - StarPilot's fourth, Traffic, is a mode, toggled from the onroad Favorites menu ("Traffic Mode").
+  - The Settings page lets only GM cars reassign the long-press distance actions
     (`button_actions.distance_capability`).
+
+### 4-step distance button (Sonata Hybrid, openpilot longitudinal)
+
+- **The cycle:** a short press now steps Relaxed → Standard → Aggressive → Traffic → Relaxed, like the stock
+  cruise's four gaps. Traffic follows at 0.75 s.
+- **How it works:**
+  - The press reaches the comma's UI, as before (`wheel_actions`, action 1).
+  - On the Sonata Hybrid with openpilot longitudinal, `distance_cycle.py` decides the next step:
+    - from Aggressive, it turns Traffic Mode on through the same path as the Favorites button;
+    - from Traffic, it turns Traffic Mode off and selects Relaxed.
+  - A second press within a second, before the planner reports the change, still counts from the new step.
+- **Traffic needs openpilot engaged with longitudinal active**, the same rule as the Favorites button. Otherwise,
+  Aggressive goes straight to Relaxed, so the button never gets stuck.
+- **Same everywhere else:**
+  - Tapping the onroad personality widget steps the same way.
+  - Holding the button for 2.5 s still toggles Traffic on its own (the default very-long-press action).
+  - Other cars, and the Sonata on stock longitudinal, keep 3 steps.
+- **What you see:**
+  - The comma screen shows the Traffic icon.
+  - The dash gap bars come from the personality, so Traffic shows 1 bar, like Aggressive.
+- **Tests:**
+  - `longitudinal/tests/test_distance_cycle.py` covers the rules.
+  - `ui/tests/test_sonata_distance_cycle.py` drives real distance-button events through the UI: two full cycles,
+    Traffic unavailable, a quick second press, a Civic and the Sonata on stock longitudinal.
+- **Not road-tested yet.**
 
 ### Checks
 
