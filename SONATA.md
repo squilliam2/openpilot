@@ -3658,10 +3658,10 @@ time the start of a movement. The numbers are the recomputed, more careful ones.
   controllers and selfdrived 1,532, with the 4 known LKAS-long-only failures, which the branch had before the merge too.
 - Scripts and raw results are kept outside the branch.
 
-## Dec 22 (night): StarPilot testing merged up to 39c908fb
+## Dec 22 (night): StarPilot testing merged up to 6f4cc4df
 
-34 commits, from 052f4a66 to 39c908fb (GitHub StarPilotHQ), in two merges, because eight of them arrived during the tests.
-Most are for other cars: Jeep Cherokee, Volt and Bolt, EV6, EV9, Honda, VW, Tesla, F-150 Lightning.
+41 commits, from 052f4a66 to 6f4cc4df (GitHub StarPilotHQ), in three merges, because eight and then seven of them arrived
+during the tests. Most are for other cars: Jeep Cherokee, Volt and Bolt, EV6, EV9, Honda, VW, Tesla, Rivian, F-150 Lightning.
 
 ### What reaches the Sonata Hybrid
 
@@ -3672,6 +3672,9 @@ Most are for other cars: Jeep Cherokee, Volt and Bolt, EV6, EV9, Honda, VW, Tesl
   changing the speed, like the wheel buttons. Accept and Reject Speed Limit can be put on buttons of their own.
 - **Screen.** "Auto hide the widget bar" in Galaxy now also works for the big screen. Off keeps the bar open.
 - **Updater.** The first check after a start waits up to 45 s until the clock is set.
+- **Jetlink.** The drive's page in Galaxy names the Jetlink model that drove, for drives recorded from now on. modeld writes
+  its hash into the log for that.
+- **Galaxy's Advanced mark** is a small slider icon instead of "Adv".
 
 ### Conflicts
 
@@ -3682,14 +3685,17 @@ Most are for other cars: Jeep Cherokee, Volt and Bolt, EV6, EV9, Honda, VW, Tesl
   dialog and the Jetlink stand-in notice kept in it.
 - Not reported by git: both sides had added a description for Safe Mode, StarPilot's is kept. Long Auto Tune got its
   breadcrumb and the new page heading.
-- **Panda firmware.** All 25 images and 17 bootstubs were rebuilt from the merged sources (`DEV-bace177b-Pf38f504f-DEBUG`).
+- `drive_analysis.py`: this branch's clock repair and StarPilot's Jetlink model names are both kept.
+- Not reported by git: Auto Tune's wheel review ends a model's identity when Jetlink takes over. StarPilot now logs that as
+  `modeld.loaded_jetlink` instead of `modeld.identity-unavailable`, so the review knows the new name too.
+- **Panda firmware.** All 25 images and 17 bootstubs were rebuilt from the merged sources, the last time for 6f4cc4df's Rivian
+  rule (`DEV-1ff0cb74-Pf38f504f-DEBUG`).
   - The safety sources differ from StarPilot's in one file, `hyundai_daw.h` (coffee-break).
-  - The build reproduces StarPilot's committed 17 main images and 17 bootstubs from its sources byte for byte. The merged
-    sources with StarPilot's `hyundai_daw.h` and version give the same images (checked on 4).
-  - StarPilot did not rebuild its 8 `panda_paired` images, so its own lack the new GM and Chrysler rules. Here they have
-    them.
-  - Compared with the firmware before the merge, only GM and Chrysler functions changed in the H7 image.
-  - The last eight commits change no firmware or safety source, so the images from the first merge stay.
+  - The build reproduces StarPilot's committed 25 main images and 17 bootstubs of 6f4cc4df byte for byte. The merged sources
+    with StarPilot's `hyundai_daw.h` and version give the same images (checked on 22).
+  - The same messages went through StarPilot's safety code and this one: 2.0 million from three recorded minutes of this car,
+    a quarter million of them steering, gas and brake commands, many with changed values, and 4.5 million random ones in all
+    car modes. No answer differs.
   - The comma flashes it at the next start.
 
 ### After the update
@@ -3722,4 +3728,4 @@ tied to it.
     every version.
   - CI tool tests 618 passed, 89 failed and 1 not loaded, the same ones as before the merge. Most need the release build of
     the safety code.
-- **Not checked:** nothing ran on a comma, and Galaxy's new pages were not looked at in a browser.
+- **Not checked:** nothing ran on a comma.

@@ -61,7 +61,8 @@ def model_receipt(raw):
   message = record.get('msg') if isinstance(record, dict) else None
   if message == 'modeld init':
     return None
-  if isinstance(message, dict) and message.get('event') in ('modeld.loaded', 'modeld.identity-unavailable', 'modeld.loaded_pair', 'jetlinkHandover'):
+  if isinstance(message, dict) and message.get('event') in ('modeld.loaded', 'modeld.identity-unavailable', 'modeld.loaded_pair',
+                                                            'modeld.loaded_jetlink', 'jetlinkHandover'):
     return None
   return False
 

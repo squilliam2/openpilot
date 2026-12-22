@@ -217,6 +217,7 @@ def test_modeld_load_receipts_name_the_exact_model_and_everything_else_ends_or_i
   # and receipts the models package's reader refuses (malformed digest, a model this device's catalog does not know, a variant the
   # model's hardware cannot run, a process that is not the one that loaded it).
   for ended in ({'msg': {'event': 'modeld.identity-unavailable', 'sinceMonoNs': 5}}, {'msg': {'event': 'modeld.loaded_pair'}},
+                {'msg': {'event': 'modeld.loaded_jetlink', 'version': 1, 'loadedMonoNs': 5, 'sha256': SHA}},
                 {'msg': 'modeld init', 'module': 'modeld'}, {'msg': {'event': 'jetlinkHandover', 'state': 'running', 'handovers': 9}}):
     assert model_receipt(json.dumps(ended)) is None
   for bad in (loaded(digest='84905EE2BBBBB042' + '0' * 48), loaded(digest=SHA[:-1]), loaded(model='ch2'), loaded(model='c h3'),
