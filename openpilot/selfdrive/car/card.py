@@ -461,9 +461,6 @@ class Car(VehicleKeepalive):
         self.sm.update(0)
         if self.sm.valid['pandaStates'] and self.sm.alive['pandaStates']:
           configure_sportage_standby(self.CP, self.sm['pandaStates'])
-    if self.CP.brand == 'volkswagen' and self.CP.openpilotLongitudinalControl and not is_release:
-      from opendbc.car.volkswagen.long_aol import configure_gateway_long
-      configure_gateway_long(self.CP)
     self.vehicle_startup.finalize_aol_configuration(self.CI)
     from openpilot.starpilot.car.hyundai.redneck_cruise import configure
     self.redneck_cruise = configure(self, subscribed_services)
@@ -704,7 +701,7 @@ class Car(VehicleKeepalive):
               request, self.sm, self.CP, now_ns=time.monotonic_ns() if not REPLAY else now_ns, car_state=CS)
           continue
         self.controller_cruise_consumer.apply(request, self.CP, CS, self.sm, self.v_cruise_helper,
-                                             now_ns=now_ns, is_metric=self.is_metric,
+                                             now_ns=now_ns, is_metric=self.is_metric, slc_pending=pending,
                                              enabled=bool((host_control_enabled or cruise_helper.tesla_set_speed and host_enabled) and
                                                           can_rcv_valid and not self.params.get_bool("SafeMode")))
     if getattr(cruise_helper, 'tesla_set_speed', False):

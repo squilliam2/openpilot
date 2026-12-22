@@ -77,6 +77,7 @@ class TransportPauseFeedback(HondaTransportPause, FordTransportPause):
     self.cold_main_wait_ns = 0
     self.cold_main_source_ns = 0
     self.cold_main_sparse_waiting = False
+    self.ev9_stopped_native = None
     self.pe_stopped_native = None
     self.pe_stopped_brake_ns = 0
     self.ccnc_main_off_source_ns = 0
@@ -93,7 +94,7 @@ class TransportPauseFeedback(HondaTransportPause, FordTransportPause):
     self.tesla_brake_native_ns = 0
     self.tesla_brake_pause_ns = 0
     self.tesla_brake_eps_ns = 0
-    self.fit_eps_intent = self.fit_eps_grant = None
+    self.honda_eps_intent = self.honda_eps_grant = None
     self.subaru_eps_brake_event_ns = 0
     self.hkg_eps_join_until_ns = 0
     self.lateral_source_ns = 0
@@ -1011,7 +1012,7 @@ class TransportPauseFeedback(HondaTransportPause, FordTransportPause):
       if not latched or not same_cp or self.session and str(axis.sessionId) != self.session:
         self.lateral_events_ns = 0
         self.lateral_events = ()
-        self.fit_eps_intent = self.fit_eps_grant = None
+        self.honda_eps_intent = self.honda_eps_grant = None
         self.ordinary_warning_retained = False
         self.ordinary_brake_proof = None
         self.volkswagen_brake_event = None
@@ -1021,6 +1022,7 @@ class TransportPauseFeedback(HondaTransportPause, FordTransportPause):
         self.mazda_restriction_ns = 0
         self.mazda_brake = (0, 0)
         self.hkg_eps_join_until_ns = 0
+        self.ev9_stopped_native = None
         self.pe_stopped_native = None
         self.pe_stopped_brake_ns = 0
         self.ccnc_main_off_source_ns = 0
@@ -1255,10 +1257,10 @@ class TransportPauseFeedback(HondaTransportPause, FordTransportPause):
         if retain_paused_restriction(self, sm, cp, cs, axis, stamp, now_ns, latched=latched, producer=intent_producer_session):
           self.sequence, self.signature = int(axis.sequence), signature
           return False
-      fit_eps_retained = False
-      if cp.carFingerprint == 'HONDA_FIT' and current and continuity:
-        from openpilot.starpilot.aol.temporary_steering import retain_fit_eps_intent
-        fit_eps_retained = retain_fit_eps_intent(self, sm, cp, cs, axis, now_ns, latched=latched, producer=intent_producer_session)
+      honda_eps_retained = False
+      if brand == 'honda' and current and continuity:
+        from openpilot.starpilot.aol.temporary_steering import retain_honda_eps_intent
+        honda_eps_retained = retain_honda_eps_intent(self, sm, cp, cs, axis, now_ns, latched=latched, producer=intent_producer_session)
       if current and continuity and self._temporary_steering_intent_current(sm, cp, cs, axis, stamp, now_ns,
           latched=latched, producer=intent_producer_session, signature=signature):
         self.sequence, self.signature = int(axis.sequence), signature
@@ -1273,7 +1275,7 @@ class TransportPauseFeedback(HondaTransportPause, FordTransportPause):
         if honda_eps_recovery_intent_current(self, sm, cp, cs, axis, stamp, now_ns, latched=latched, producer=intent_producer_session):
           self.sequence, self.signature = int(axis.sequence), signature
           return False
-      if fit_eps_retained:
+      if honda_eps_retained:
         self.sequence, self.signature = int(axis.sequence), signature
         return False
       if brand == 'volkswagen' and current and continuity:

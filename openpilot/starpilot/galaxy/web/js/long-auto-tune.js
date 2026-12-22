@@ -76,7 +76,7 @@ export const LongAutoTunePage = {
     value(number) { return Number.isFinite(number) ? number.toFixed(2) : "—" },
   },
   template: `<div class="gx-view gx-tuner gx-long">
-    <header class="gx-page-header gx-settings__header gx-tuner__heading"><div><h2>Long Auto Tune</h2>
+    <header class="gx-page-header gx-settings__header gx-tuner__heading"><div><h1>Long Auto Tune</h1>
       <p>Galaxy learns from local recordings while parked. You decide which settings to change.</p></div></header>
     <GxState v-if="mode !== 'local'">Connect to your device to see your drives.</GxState>
     <GxNotice v-else-if="error" tone="danger">{{ error }}</GxNotice>
