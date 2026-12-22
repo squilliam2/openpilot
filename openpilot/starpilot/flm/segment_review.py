@@ -164,6 +164,8 @@ def _review(worker, job):
 
   assessment = analyze_partial(worker.root, job['routeId'], prior, permitted=worker.permitted, selected_segment=job['segment'], on_segment=record_model)
   report = assessment.report()
+  if scope is not None:
+    report['current_scope'] = scope.document()
   if scope is not None and scope.controller_domain == 'torque':
     from openpilot.starpilot.flm.offroad_stable_bridge import StableRouteSelector
 

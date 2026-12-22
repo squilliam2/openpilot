@@ -59,6 +59,7 @@ def _explanation(reason):
     'pooled_agreement_trial_configured_for_next_drive':
       'Two or more drives agreed on a bounded adjustment; it was saved for the next drive and is rolled back if that drive steers worse.',
     'no_consistent_adjustment_in_completed_drive': 'The analyzed evidence did not support a consistent adjustment.',
+    'recorded_with_other_sonata_steering': 'This drive used another version of the Sonata steering, so it cannot change the present tune.',
   }
   if reason.startswith('waiting_for_valid_'):
     return 'Analysis is waiting for valid ' + reason.removeprefix('waiting_for_valid_') + ' status.'

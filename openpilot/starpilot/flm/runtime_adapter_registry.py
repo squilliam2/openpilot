@@ -10,6 +10,7 @@ import time
 from functools import cache
 from pathlib import Path
 import importlib
+from openpilot.starpilot.flm.sonata_law import named
 from openpilot.starpilot.lateral.learning_preferences import read_preference, KEY as PREFERENCE_KEY
 from openpilot.starpilot.lateral.torque_settings import DOCUMENT_KEY, LEGACY_KEYS, MAX_DOCUMENT_BYTES, parse_document, interpret_legacy
 from openpilot.starpilot.saved_source import read_saved
@@ -432,7 +433,7 @@ def selected_descriptor(cp, ci, controller, *, expected_baseline=None):
   )
   from opendbc.car.vin import VIN_UNKNOWN, is_valid_vin
   vin_compatible = is_valid_vin(str(cp.carVin)) and str(cp.carVin) != VIN_UNKNOWN
-  implementation = implementation_revision(type(controller), type(ci), vin_compatible=vin_compatible)
+  implementation = named(implementation_revision(type(controller), type(ci), vin_compatible=vin_compatible), mode)
   descriptor = ControllerDescriptor(domain, mode, policy, implementation, stage, car_params_digest(cp), conversion, turn_assist)
   if expected_baseline is None:
     expected_baseline = getattr(getattr(controller, 'route_flm_scope', None), 'baseline_revision', None)

@@ -288,6 +288,7 @@ const REASONS = {
   independent_drive_tracking_does_not_support_change: "The separate drive did not support the same adjustment. Your saved tune was kept.",
   no_new_native_feasible_training_step: "No bounded training step passed the original steering-output checks. The saved tune was kept.",
   no_consistent_adjustment_in_completed_drive: "The independent parts of this drive did not support the same adjustment. The saved tune was kept.",
+  recorded_with_other_sonata_steering: "This drive used another version of the Sonata steering. It stays in your list, but only drives with the present version can change the tune.",
   more_independent_eligible_tracking_required: "The drive was analyzed. More complete independent steering windows are needed before saving a tune.",
   bounded_trial_configured_for_next_drive: "Auto Learn saved your steering adjustments for the next drive.",
   pooled_agreement_trial_configured_for_next_drive: "Two or more of your drives agreed on this change, so Auto Learn saved it for the next drive. It is rolled back if that drive steers worse.",

@@ -290,9 +290,11 @@ class FlmBackup:
         raise BackupRefused('Manual overrides are saved. Review them before restoring an Auto Learn setup.')
       from openpilot.starpilot.flm.runtime_adapter_registry import implementation_revision
       from openpilot.starpilot.flm.native_primitives import native_identity
+      from openpilot.starpilot.flm.sonata_law import current_law
 
       implementation_revision.cache_clear()
       native_identity.cache_clear()
+      current_law.cache_clear()
       scope = current_scope(ctx.cp, self.settings.params)
       selected = learned.get(scope.key())
       if selected is None:
@@ -332,8 +334,10 @@ class FlmBackup:
     recovery = backup['recovery']
     from openpilot.starpilot.flm.runtime_adapter_registry import implementation_revision
     from openpilot.starpilot.flm.native_primitives import native_identity
+    from openpilot.starpilot.flm.sonata_law import current_law
     implementation_revision.cache_clear()
     native_identity.cache_clear()
+    current_law.cache_clear()
     expected, readable = read_saved(self.settings.params, DOCUMENT_KEY, MAX_DOCUMENT_BYTES)
     if not readable:
       raise BackupRefused('Existing manual settings are unreadable. Nothing was changed.')

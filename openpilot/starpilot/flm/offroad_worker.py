@@ -33,6 +33,7 @@ from openpilot.starpilot.flm.offroad_route import (
 from openpilot.starpilot.flm.offroad_runtime import current_configuration as _current_configuration, VehicleIdentityUnavailable
 from openpilot.starpilot.flm.offroad_store import RouteScope, RouteStorage, KEY, MAX_BYTES, MAX_ROUTE_STEP, NAMESPACE, WANDER_MAX_OFFSET
 from openpilot.starpilot.flm.sonata_archive import INACTIVE, retire_oldest, route_count
+from openpilot.starpilot.flm.sonata_law import other_law, recorded_law
 from openpilot.starpilot.flm.offroad_surface import REVISION, revision_for_manual
 from openpilot.starpilot.flm.offroad_tracking import TrackingEstimate, compare_observed
 from openpilot.starpilot.saved_source import read_saved
@@ -66,6 +67,7 @@ SETTINGS = tuple(
 
 
 WHEEL_VETO = 'wheel_chatter_increased_after_drive'
+EARLIER_LAW = 'recorded_with_other_sonata_steering'
 
 
 def _digest(value):
@@ -118,6 +120,8 @@ def recorded_source_contract(cp, metadata, scope, params):
   revision = metadata['controller_revision']
   if type(revision) is not str or not 1 <= len(revision) <= 192:
     return None
+  if scope.controller_mode == 'sonata' and recorded_law(revision) != recorded_law(scope.controller_revision):
+    return None  # Steered by another Sonata law: no evidence for or against this one.
   if metadata['cp_sha256'] != scope.cp_sha256 or metadata['controller_mode'] != scope.controller_mode:
     return None
 
@@ -969,6 +973,8 @@ def recorded_recommendations(assessment, previous, report, voted=None):
   single = getattr(assessment, 'single_drive', None) if len(getattr(assessment, 'evidence_sources', {})) > 1 else None
   own = single or assessment
   for group in (*own.groups, *own.diagnostic_groups):
+    if other_law(group, report.get('current_scope')):
+      continue
     for cohort in group['cohorts']:
       diagnostic = 'original_tracking_context_sha256' in group
       baseline = (dict(ZERO, **group.get('diagnostic_baselines', {})) if diagnostic else
@@ -2183,7 +2189,8 @@ class OffroadWorker:
           for name, value in offered['values'].items()
           if value != current[name]
         ]
-    diagnostics = [(g, c, c['proposal']) for g in assessment.diagnostic_groups for c in g['cohorts'] if c.get('proposal') is not None]
+    diagnostics = [(g, c, c['proposal']) for g in assessment.diagnostic_groups if not other_law(g, scope.document())
+                   for c in g['cohorts'] if c.get('proposal') is not None]
     diagnostics.sort(key=lambda v: (-v[1]['whole_windows'], v[1]['cohort'], v[0]['original_tracking_context_sha256']))
     if offered is None:
       if diagnostics:
@@ -2204,6 +2211,8 @@ class OffroadWorker:
         reason = 'recorded_steering_window_inputs_unavailable'
       elif proofs:
         reason = 'no_consistent_adjustment_in_completed_drive'
+      elif assessment.diagnostic_groups and all(other_law(g, scope.document()) for g in assessment.diagnostic_groups):
+        reason = EARLIER_LAW
     result = {
       **{key: recorded[key] for key in ('partial_drive', 'partial_segments', 'omitted_segments', 'truncated_tail') if key in recorded},
       'status': status,
