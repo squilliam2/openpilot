@@ -1856,8 +1856,16 @@ Now (`jetlink_repo/jetlink/openpilot/joining.py`; the plan and load checks are `
 - Galaxy's Jetlink line reads "ready to switch" while a ready link waits (it read "re-engage to switch"); during a
   warm-up the card shows "Fell back · retrying".
 - `JETLINK_ENGAGED_SWAP=0` in modeld's environment keeps the old rule.
-- **Not yet tried on the car.** It runs both models for up to 20 s; the checks above end it at the first sign of
-  strain.
+- **On the road once, with a fault (route 3d, 4:31.8, 20 mph; fixed Dec 22).** The takeover itself was smooth (.007
+  m/s^2 of lateral acceleration and .025 m/s^2 of acceleration apart), but the car let go of the wheel for 16.6 s. The
+  one-second "no engaging after a swap" event (`bigModelLoading`) is also a reason to turn off the axes that are on.
+  Upstream only swaps with nothing on, so there it does no harm. While engaged it took steering, gas and brake away
+  for 1.01 s without a word and cleared the AOL latch; with only steering on, steering stayed off until LKAS was
+  pressed. Now `helpers.update_jetlink_swaps` raises it only when nothing was in control at the switch, decided once,
+  so a button pressed later in that second still waits. The real card, selfdrived, controlsd and panda code keep
+  steering, gas and brake through the switch (engaged, braking, steering only, big-small-big within a second).
+- **"Big Model Lost" shows with only steering on too (Dec 22).** It was typed as an ordinary warning, and those are
+  cleared while openpilot itself is off: on 3d the driver was not told at 4:25 and 101:22.
 
 ### Switching big models in Galaxy without deleting
 

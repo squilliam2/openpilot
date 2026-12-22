@@ -4,14 +4,16 @@ from unittest.mock import Mock, patch
 from types import SimpleNamespace
 
 from openpilot.cereal import messaging
+from opendbc.car.structs import car
 from jetlink.openpilot.hooks import Hooks
 from openpilot.common.realtime import DT_CTRL
 from openpilot.selfdrive.selfdrived.events import Events, ET, EventName
 from openpilot.selfdrive.selfdrived.helpers import jetlink_in_control, update_jetlink_swaps
 from openpilot.selfdrive.selfdrived.selfdrived import SelfdriveD
-from openpilot.starpilot.aol.runtime import AxisDecision
+from openpilot.starpilot.aol.runtime import AxisDecision, decide_axes
 from openpilot.starpilot.models import jetlink_adapter
 from openpilot.starpilot.models.tests.jetlink_fixture import ARMED_PAUSED, AXES_IDLE, rule
+from openpilot.starpilot.nostalgia import aol_no_entry
 
 
 class Sources:
@@ -252,6 +254,54 @@ class TestJetlinkSwaps(unittest.TestCase):
     self.assertTrue(flags[0].no_entry and not flags[-1].no_entry)
     self.assertEqual(drive.big_model_ready_t, 0.)  # no native grace restart
     self.assertFalse(drive.jetlink_link_lost)
+
+  def dropped(self, drive):
+    """Whether this tick's events would take the axes that are on away from the car, by selfdrived's own rules."""
+    no_entry = aol_no_entry(drive.events.names, SimpleNamespace(), paddle_only_cancel=False)
+    native = SimpleNamespace(requestedLateral=True, requestedLongitudinal=True, lateralAllowed=True, longitudinalAllowed=True)
+    axes = decide_axes(standard_lateral=True, standard_longitudinal=True,
+                       intent=SimpleNamespace(pauseLateral=False, pauseLongitudinal=False, allowedLatch=True), native=native,
+                       car_state=SimpleNamespace(canValid=True, gearShifter=car.CarState.GearShifter.drive, steerFaultPermanent=False,
+                                                 steerFaultTemporary=False, brakePressed=False, vEgo=20., standstill=False, doorOpen=False,
+                                                 seatbeltUnlatched=False),
+                       initialized=True, model_ready=True, no_entry=no_entry, immediate_disable=False, dm_lockout=False, pause_brake_mps=0.)
+    return not (axes.lateral_active and axes.longitudinal_active)
+
+  def swap_ticks(self, drive, ticks, state, big):
+    """[no engaging allowed, steering and gas/brake taken away] for each tick, with the events cleared as selfdrived does."""
+    out = []
+    for _ in range(ticks):
+      drive.events.clear()
+      self.swaps(drive, 1, state, big)
+      out.append((EventName.bigModelLoading in drive.events.names, self.dropped(drive)))
+    return out
+
+  def test_taking_over_while_engaged_keeps_steering_and_gas_and_brake(self):
+    # route 3d, 4:31.8: steering went off for 16.6 s when the big model took over at 20 mph
+    for name, engaged in (('openpilot', True), ('steering only', False)):
+      with self.subTest(name):
+        drive = jetlink_drive(axes=None if engaged else AxisDecision(desired_lateral=True, lateral_active=True))
+        drive.enabled = drive.active = engaged
+        self.swaps(drive, 10, 'ready', False)
+        ticks = self.swap_ticks(drive, 200, 'running', True)
+        self.assertEqual(set(ticks), {(False, False)})
+        # and there, gone and there again within a second
+        ticks = self.swap_ticks(drive, 30, 'retrying', False) + self.swap_ticks(drive, 200, 'running', True)
+        self.assertEqual(set(ticks), {(False, False)})
+
+  def test_a_button_pressed_after_an_idle_takeover_waits_out_the_second(self):
+    # nothing was on, so the big model took over without a warm-up: LKAS or SET right after it must not start it early
+    drive = jetlink_drive()
+    self.swaps(drive, 10, 'ready', False)
+    ticks = self.swap_ticks(drive, 20, 'running', True)
+    drive.enabled = drive.active = True
+    ticks += self.swap_ticks(drive, 180, 'running', True)
+    refused = [no_entry for no_entry, _ in ticks]
+    self.assertEqual(refused, [True] * sum(refused) + [False] * (200 - sum(refused)))
+    self.assertGreaterEqual(sum(refused) * DT_CTRL, 1.)
+    # the next takeover of the same drive, now engaged, is judged on its own
+    self.swap_ticks(drive, 30, 'retrying', False)
+    self.assertEqual(set(self.swap_ticks(drive, 200, 'running', True)), {(False, False)})
 
   def test_hand_back_during_an_aol_pause_warns_and_never_disables(self):
     # AOL armed but paused: its axes are idle and only its intent says so, as the swap itself reads it

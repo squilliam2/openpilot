@@ -214,3 +214,13 @@ class TestJetlinkLinkLostAlert(unittest.TestCase):
       drive.update_alerts(cs)
     self.assertEqual(drive.AM.current_alert.alert_type, 'jetlinkLinkLost/warning')
     self.assertEqual(drive.AM.current_alert.alert_text_1, 'Big Model Lost')
+
+  def test_it_shows_while_only_always_on_lateral_steers(self):
+    # openpilot itself off: update_alerts clears ordinary warnings then (route 3d, 101:22: the driver was not told)
+    drive, cs = fixture()
+    drive.enabled = drive.active = False
+    drive.state_machine.current_alert_types = [ET.PERMANENT]
+    drive.jetlink_link_lost = True
+    with patch('openpilot.selfdrive.selfdrived.selfdrived.time.monotonic_ns', return_value=NOW):
+      drive.update_alerts(cs)
+    self.assertEqual(drive.AM.current_alert.alert_text_1, 'Big Model Lost')

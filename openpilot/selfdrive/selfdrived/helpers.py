@@ -153,8 +153,14 @@ def update_jetlink_swaps(owner, in_control, state=None):
       owner._jetlink_model_provenance = True
     model_ok = model_ok and runtime_valid
   swap = owner.jetlink_swaps.update(model_ok, big, in_control, state=state)
-  if swap.no_entry:
-    owner.events.add(log.OnroadEvent.EventName.bigModelLoading)  # no engaging for the second after a swap
+  # No engaging for the second after a swap, but only if nothing was in control when it began. A no-entry event also turns
+  # off the axes that are on (aol_no_entry), and a big model that takes over while engaged has already warmed up beside
+  # the small one. Decided once at the switch: a button pressed later in the second must not lift the block.
+  if swap.no_entry and not getattr(owner, '_jetlink_no_entry', False):
+    owner._jetlink_swap_engaged = bool(in_control)
+  owner._jetlink_no_entry = swap.no_entry
+  if swap.no_entry and not owner._jetlink_swap_engaged:
+    owner.events.add(log.OnroadEvent.EventName.bigModelLoading)
   # Jetlink settling is bookkeeping only. It cannot restart the native
   # five-second global communication/localization grace period.
   owner.jetlink_settling, owner.jetlink_link_lost = swap.settling, swap.link_lost
@@ -163,9 +169,10 @@ def update_jetlink_swaps(owner, in_control, state=None):
 
 def jetlink_lost_alert():
   """The Jetlink big model left while in control: the small model drives on and nothing disengages."""
-  from openpilot.selfdrive.selfdrived.events import ET, Alert, Priority
+  from openpilot.selfdrive.selfdrived.events import Alert, Priority
   alert = Alert("Big Model Lost", "Using small model", log.SelfdriveState.AlertStatus.userPrompt,
                 log.SelfdriveState.AlertSize.mid, Priority.MID, car.CarControl.HUDControl.VisualAlert.steerRequired,
                 log.SelfdriveState.AudibleAlert.warningSoft, .2)
-  alert.alert_type, alert.event_type = 'jetlinkLinkLost/warning', ET.WARNING
+  # Its own event type, not ET.WARNING: update_alerts clears every ET.WARNING while only always-on lateral is steering
+  alert.alert_type, alert.event_type = 'jetlinkLinkLost/warning', 'jetlinkLinkLost'
   return alert
