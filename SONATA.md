@@ -3116,58 +3116,41 @@ Closed loop, no dash-speed match:
 
 ### Personalities and the distance button
 
-- **The plan follows the selected personality.** The MPC's following time comes from it: Traffic 0.75 s
-  near a stop (1.25 s from 56 mph; see the 4-step section below), Aggressive 1.25, Standard 1.45, Relaxed 1.75, or a
-  custom profile's own time. The far-car easing and Converge's 5-second rule read the same value (`mpc.params[0, 4]`).
-- **Why 3 settings, not 4 (before the change below).**
-  - The car's own cruise has four gaps.
-  - With openpilot longitudinal, the distance button cycled openpilot's three personalities (`selfdrived.py`,
-    `(personality - 1) % 3`).
-  - StarPilot's fourth, Traffic, is a mode, toggled from the onroad Favorites menu ("Traffic Mode").
-  - The Settings page lets only GM cars reassign the long-press distance actions
-    (`button_actions.distance_capability`).
+- **The plan follows the selected personality.** The MPC's following time comes from it: Aggressive 1.25 s, Standard
+  1.45, Relaxed 1.75, or a custom profile's own time. The far-car easing and Converge's 5-second rule read the same value
+  (`mpc.params[0, 4]`).
+- **The distance button steps those three personalities**, as in openpilot and StarPilot (`selfdrived.py`,
+  `(personality - 1) % 3`): Relaxed, Standard, Aggressive, Relaxed. The car's own cruise has four gaps, so with stock
+  longitudinal there are four settings and with openpilot longitudinal three.
+- **A fourth step, Traffic, was on the button for one day and is gone again** (Dec 21 to 22, never driven). Traffic is a
+  mode, not a personality, and the owner asked for the button to match openpilot and StarPilot. The UI files are
+  StarPilot's again, byte for byte.
 
-### 4-step distance button (Sonata Hybrid, openpilot longitudinal)
+### Traffic Mode
 
-- **The cycle:** a short press now steps Relaxed → Standard → Aggressive → Traffic → Relaxed, like the stock
-  cruise's four gaps.
-- **What Traffic changes** (Custom Personalities off, as on this car; `profile_runtime.resolve`):
-  - Following time: 0.75 s near a stop, rising evenly to Aggressive's 1.25 s at 56 mph (25 m/s) and above. The other
-    three are stock: Aggressive 1.25, Standard 1.45, Relaxed 1.75 at every speed.
-  - Response: the same quick jerk weighting as Aggressive (0.5). Standard and Relaxed use 1.0. The saved Traffic jerk
-    values (100) only apply with Custom Personalities on.
-  - Acceleration ceiling (`A_CRUISE_MAX_VALS_TRAFFIC_ALL`): 1.10 m/s² from a stop, 0.67 at 22 mph, 0.34 at 56 mph.
-    The stock ceiling for the other three is 1.6, 1.2, 0.8 at the same speeds. Traffic's is an extra cap on top of
-    every other limit.
-  - Slowing for a lower set speed: up to 0.42 m/s², against the stock 0.5. The limits on braking for cars are the same.
-  - Off while Traffic is on (`longitudinal_planner.py`):
-    - the personality acceleration boost and Converge's extra boost;
-    - the takeoff helper;
-    - the downhill set-speed hold;
-    - the gas-pedal handoff;
-    - Enhanced Stops, unless Force Stops is stopping the car.
-- **How it works:**
-  - The press reaches the comma's UI, as before (`wheel_actions`, action 1).
-  - On the Sonata Hybrid with openpilot longitudinal, `distance_cycle.py` decides the next step:
-    - from Aggressive, it turns Traffic Mode on through the same path as the Favorites button;
-    - from Traffic, it turns Traffic Mode off and selects Relaxed.
-  - The UI waits up to one second for the planner to confirm the change. It ignores additional presses while waiting.
-    It saves Relaxed only after a fresh confirmation that Traffic is off. If the request expires, press again after
-    the wait. Changing drives or editing the personality cancels a pending save.
-- **Traffic needs openpilot engaged with longitudinal active**, the same rule as the Favorites button. Otherwise,
-  Aggressive goes straight to Relaxed when Traffic is off. If Traffic is already active, a failed exit leaves the saved personality alone.
-- **Same everywhere else:**
-  - Tapping the onroad personality widget steps the same way.
-  - Holding the button for 2.5 s still toggles Traffic on its own (the default very-long-press action).
-  - Other cars, and the Sonata on stock longitudinal, keep 3 steps.
-- **What you see:**
-  - The comma screen shows the Traffic icon.
-  - The dash gap bars come from the personality, so Traffic shows 1 bar, like Aggressive.
-- **Tests:**
-  - `longitudinal/tests/test_distance_cycle.py` covers the rules.
-  - `ui/tests/test_sonata_distance_cycle.py` drives real distance-button events through the UI: two full cycles,
-    Traffic unavailable, a quick second press, a Civic and the Sonata on stock longitudinal.
-- **Not road-tested yet.**
+- **Turning it on and off:**
+  - Hold the wheel's distance button for 2.5 s. Hold it again to turn it off. This is StarPilot's default
+    (`VeryLongDistanceButtonControl` = 6) and needs no setup.
+  - Or give it a tap zone: in Galaxy, Quick Select, choose "Traffic Mode" for the left, middle or right third of the
+    comma 4's driving screen. No zone is set on this car yet.
+  - It needs openpilot engaged and controlling gas and brake.
+- **Other presses:** a tap only steps the personality, a hold shorter than 2.5 s does nothing. With Traffic on, a tap
+  changes the saved personality underneath and Traffic stays on.
+- **It lasts** until it is held off or the drive ends. After a disengage the screen shows it as paused, and it resumes
+  with openpilot.
+- **When to use it:** stop-and-go traffic, where a normal gap invites cut-ins. Leave it off on open roads: it follows as
+  closely as Aggressive or closer, and speeds up gently.
+- **What it changes** (Custom Personalities off, as on this car; `profile_runtime.resolve`):
+  - Following time: 0.75 s near a stop, rising evenly to Aggressive's 1.25 s at 56 mph (25 m/s) and above.
+  - Response: the same quick jerk weighting as Aggressive (0.5). Standard and Relaxed use 1.0.
+  - Acceleration ceiling (`A_CRUISE_MAX_VALS_TRAFFIC_ALL`): 1.10 m/s² from a stop, 0.67 at 22 mph, 0.34 at 56 mph, on
+    top of every other limit.
+  - Slowing for a lower set speed: up to 0.42 m/s² instead of 0.5. The limits on braking for cars are the same.
+  - Off while Traffic is on: the takeoff helper, the downhill set-speed hold, the gas-pedal handoff and the personality
+    acceleration boost. The clear-road boost stays on.
+- **Tests:** `controllers/tests/test_sonata_distance_button.py` presses the button on the Sonata Hybrid: taps step three
+  personalities and never touch Traffic, a short hold does nothing, a 2.5 s hold toggles Traffic once and leaves the
+  personality alone.
 
 ### Checks
 
