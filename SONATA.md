@@ -3657,3 +3657,69 @@ time the start of a movement. The numbers are the recomputed, more careful ones.
 - Tests (x86, pytest), passed: longitudinal 2,561; FLM 4,364; steering, controls and conditional mode 2,123; car,
   controllers and selfdrived 1,532, with the 4 known LKAS-long-only failures, which the branch had before the merge too.
 - Scripts and raw results are kept outside the branch.
+
+## Dec 22 (night): StarPilot testing merged up to 39c908fb
+
+34 commits, from 052f4a66 to 39c908fb (GitHub StarPilotHQ), in two merges, because eight of them arrived during the tests.
+Most are for other cars: Jeep Cherokee, Volt and Bolt, EV6, EV9, Honda, VW, Tesla, F-150 Lightning.
+
+### What reaches the Sonata Hybrid
+
+- **Steering, gas and brake: nothing changed.** See the replay under Checks.
+- **Galaxy** has StarPilot's new settings layout, navigation and Home shortcuts. Sonata Controller, Fast Auto Tune and
+  Highway Smoothing are still on the steering page. Long Auto Tune still opens from the button on the FLM page.
+- **Bluetooth controller.** While a speed limit waits for a confirmation, plus and minus answer that question instead of
+  changing the speed, like the wheel buttons. Accept and Reject Speed Limit can be put on buttons of their own.
+- **Screen.** "Auto hide the widget bar" in Galaxy now also works for the big screen. Off keeps the bar open.
+- **Updater.** The first check after a start waits up to 45 s until the clock is set.
+
+### Conflicts
+
+- `lead_takeoff.py`: this car's gentle launch and StarPilot's Odyssey pedal exception both apply, each to its own car.
+- `navigation/intent.py`: this car's stop handling runs first, then StarPilot's Model Y departure check.
+- `enhanced_stop.py`: this car's sign brake lag and the Lightning's braking onset are separate options.
+- Galaxy (`app.js`, `flm.js`, `models.js`, three tests): StarPilot's new form, with Long Auto Tune, the notes in the accept
+  dialog and the Jetlink stand-in notice kept in it.
+- Not reported by git: both sides had added a description for Safe Mode, StarPilot's is kept. Long Auto Tune got its
+  breadcrumb and the new page heading.
+- **Panda firmware.** All 25 images and 17 bootstubs were rebuilt from the merged sources (`DEV-bace177b-Pf38f504f-DEBUG`).
+  - The safety sources differ from StarPilot's in one file, `hyundai_daw.h` (coffee-break).
+  - The build reproduces StarPilot's committed 17 main images and 17 bootstubs from its sources byte for byte. The merged
+    sources with StarPilot's `hyundai_daw.h` and version give the same images (checked on 4).
+  - StarPilot did not rebuild its 8 `panda_paired` images, so its own lack the new GM and Chrysler rules. Here they have
+    them.
+  - Compared with the firmware before the merge, only GM and Chrysler functions changed in the H7 image.
+  - The last eight commits change no firmware or safety source, so the images from the first merge stay.
+  - The comma flashes it at the next start.
+
+### After the update
+
+Auto Tune's version of the steering code changes again, because StarPilot changed Hyundai files for the EV6. Values saved by
+its automatic trials are not loaded after the update and need a new review. Accepted findings and manual sliders are not
+tied to it.
+
+### Checks
+
+- **Replay of five recorded minutes** (route 23 minutes 11, 13 and 24 with a stop and a start each, route 43 minute 10,
+  route 38 minute 60), recorded inputs, not a closed loop: CAN sent, CarState, radar and the steering and gas/brake commands
+  are identical before and after the merge. The speed plan is identical in four. In the fifth its jerk differs by up to
+  0.0009 m/s^3, and by 0.0006 between two runs of the same version. As a control, StarPilot 83470a63 without this branch
+  gives other steering in all five.
+- The first version of that replay was worthless: controlsd never engaged in it, because the replay clock refused every
+  steering permission. Earlier controlsd comparisons made with the same script have that flaw.
+- **Tests** (x86, pytest). Every failure was run again on StarPilot 83470a63 and on this branch before the merge, and fails
+  there too.
+  - Hyundai and Honda car and CAN tests 12,775 passed. Steering, controls, controllers, longitudinal and navigation 5,450
+    passed.
+  - All safety tests 8,685 passed, 1 failed: MISRA style in StarPilot's own `chrysler_cusw.h` and `gm_camera_acc_pedal.h`.
+  - FLM 4,353 passed, 2 failed. Galaxy, favorites, Bluetooth and updater 2,012 passed, 1 failed. Galaxy's node tests 129
+    passed, 2 failed. These need process rights, a browser driver or a 3D context that this PC does not give.
+  - Always-on lateral 15,258 passed, pandad and paired panda 140 passed.
+  - Car, selfdrived, speed limits and curve speed 2,246 passed. The 4 known LKAS-long-only tests fail, and 76 vision tests
+    need OpenCV, which is not installed here.
+  - UI 4,316 passed. 9 need a real window. One lane-change menu test failed in the full run and passes when run alone.
+  - Models, Jetlink and StarPilot tests without the Ford files 1,152 passed. The tinygrad replay tests time out here in
+    every version.
+  - CI tool tests 618 passed, 89 failed and 1 not loaded, the same ones as before the merge. Most need the release build of
+    the safety code.
+- **Not checked:** nothing ran on a comma, and Galaxy's new pages were not looked at in a browser.
