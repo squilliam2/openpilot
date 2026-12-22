@@ -219,7 +219,7 @@ def get_radar_can_parser(CP, camera_family: int = 0):
   sonata_long = (CP.carFingerprint == CAR.HYUNDAI_SONATA_HYBRID and CP.openpilotLongitudinalControl and
                  not CP.pcmCruise and radar_dbc(CP, camera_family) == "hyundai_kia_mando_front_radar_generated")
   return CANParser(radar_dbc(CP, camera_family), messages, radar_bus(CP, camera_family) if mrr35 or mrr30 or gv70 else 1,
-                   signals=selected, store_history=not sonata_long)
+                   signals=selected, store_history=not (g90 or sonata_long))
 
 
 def radar_message_range(CP, camera_family: int = 0) -> tuple[int, int]:

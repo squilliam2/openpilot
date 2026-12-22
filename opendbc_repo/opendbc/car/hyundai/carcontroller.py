@@ -137,6 +137,12 @@ class CarController(CarControllerBase):
     self.reset_pulse_pacing = (ResetPulsePacing() if CP.carFingerprint == CAR.HYUNDAI_SONATA_HYBRID and
                                not CP.flags & HyundaiFlags.CANFD else None)
     self.reset_pulse = False
+    self.ioniq6_angle_start_ns = 0
+    self.ioniq6_last_tick_ns = 0
+    self.ioniq6_short_tick = False
+    self.ioniq6_shift_pause = False
+    self.ioniq6_neutral_pause = False
+    self.ioniq6_stop_sent = False
     self.angle_vm = VehicleModel(CP) if CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING else None
     self.apply_angle_last = 0.0
     self.angle_gain_last = 0.0
@@ -264,16 +270,49 @@ class CarController(CarControllerBase):
     # steering torque
     if self.CP.flags & HyundaiFlags.CANFD.value and self.angle_vm is None:
       self.params = CarControllerParams(self.CP, CS.out.vEgoRaw)
+    high_angle = abs(CS.out.steeringAngleDeg) >= MAX_ANGLE
+    previous_count = self.angle_limit_counter
     new_torque = int(round(actuators.torque * self.params.STEER_MAX))
+    angle_frames = MAX_ANGLE_FRAMES
+    if self.ioniq6_longitudinal is not None and self.angle_vm is None:
+      # A short tick followed by a late tick can compress the next two
+      # sends. During unwind, phase the whole pause one tick later, once.
+      elapsed = now_nanos - self.ioniq6_last_tick_ns
+      if not previous_count or not (high_angle and lat_active):
+        self.ioniq6_angle_start_ns = now_nanos
+        self.ioniq6_shift_pause = False
+      elif previous_count == MAX_ANGLE_FRAMES:
+        self.ioniq6_shift_pause = (
+          self.ioniq6_short_tick and 12_500_000 <= elapsed < 15_000_000 and
+          880_000_000 <= now_nanos - self.ioniq6_angle_start_ns < 895_000_000 and
+          CS.out.canValid and not CS.out.canTimeout and not CS.out.steeringPressed and
+          0. < CS.out.vEgoRaw < 15. and abs(self.apply_torque_last) > 8 * self.params.STEER_DELTA_DOWN and
+          new_torque * self.apply_torque_last > 0 and abs(new_torque) < abs(self.apply_torque_last))
+      self.ioniq6_short_tick = 5_000_000 < elapsed <= 7_500_000
+      self.ioniq6_last_tick_ns = now_nanos
+      angle_frames += int(self.ioniq6_shift_pause)
+    self.angle_limit_counter, apply_steer_req = common_fault_avoidance(high_angle, lat_active, previous_count,
+                                                                     angle_frames, MAX_ANGLE_CONSECUTIVE_FRAMES)
+
+    # A driver-held high-angle turn can miss the two-frame release. Only
+    # taper small requests that can reach zero by the end of that release.
+    if self.ioniq6_longitudinal is not None and self.angle_vm is None:
+      extend = self.ioniq6_neutral_pause and self.apply_torque_last == 0
+      self.ioniq6_neutral_pause = False
+      if lat_active and high_angle and CS.out.steeringPressed:
+        if extend:
+          # One extra neutral sample, never a third torque/request mismatch.
+          new_torque = 0
+          apply_steer_req = False
+        else:
+          remaining = angle_frames + MAX_ANGLE_CONSECUTIVE_FRAMES - previous_count
+          if remaining <= 8 and abs(self.apply_torque_last) <= remaining * self.params.STEER_DELTA_DOWN:
+            new_torque = 0
+            self.ioniq6_neutral_pause = remaining == 1
     if _projection is not None:
       _projection.input(new_torque, self.params.STEER_MAX, self.apply_torque_last, CS.out.steeringTorque, self.params, limiter='driver')
     apply_torque = (0 if self.angle_vm is not None else
                     apply_driver_steer_torque_limits(new_torque, self.apply_torque_last, CS.out.steeringTorque, self.params))
-
-    # >90 degree steering fault prevention
-    self.angle_limit_counter, apply_steer_req = common_fault_avoidance(abs(CS.out.steeringAngleDeg) >= MAX_ANGLE, lat_active,
-                                                                       self.angle_limit_counter, MAX_ANGLE_FRAMES,
-                                                                       MAX_ANGLE_CONSECUTIVE_FRAMES)
 
     # Preserve the classic high-angle cut indicator independently of rack faults.
     torque_fault = lat_active and not apply_steer_req
@@ -955,6 +994,15 @@ class CarController(CarControllerBase):
           lead = (self.ioniq6_lead_inputs.update(CS.ioniq6_camera_lead, hud_control.leadVisible, now_nanos)
                   if self.ioniq6_lead_inputs is not None else
                   select_lead(None, None, hud_visible=hud_control.leadVisible, observed_ns=now_nanos, epoch_floor_ns=0))
+          # A rolling lead can briefly trip the low-speed forecast. Keep the
+          # full deceleration command and defer only the initial hold bit.
+          if (stopping and not self.ioniq6_stop_sent and CC.longActive and not CC.cruiseControl.override and
+              CS.out.canValid and not CS.out.canTimeout and not (CS.out.standstill or CS.out.brakePressed or CS.out.gasPressed) and
+              0.3 <= CS.out.vEgo < 1.0 and -1. <= accel < 0. and self.CP.stopAccel < CC.actuators.accel < 0. and
+              hud_control.leadVisible and lead.visible and 6. <= lead.distance <= 10. and
+              abs(lead.relative_speed) <= .4 and CS.out.vEgo + lead.relative_speed >= .2):
+            stop_request = False
+          self.ioniq6_stop_sent = stop_request
           acc_enabled = CC.enabled
           acc_options = {"direct_accel": True, "main_mode_acc": int(CS.out.cruiseState.available),
                          "jerk_upper": self.ioniq6_accel_request.jerk_upper, "jerk_lower": self.ioniq6_accel_request.jerk_lower,

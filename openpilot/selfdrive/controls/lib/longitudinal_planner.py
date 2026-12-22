@@ -19,7 +19,7 @@ from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.personality_accel_boost import PersonalityAccelBoost
-from openpilot.starpilot.longitudinal.encouragement import Encouragement
+from openpilot.starpilot.longitudinal.encouragement import BOOST_RATE, Encouragement
 from openpilot.starpilot.longitudinal.merge_risk import LeadTransition, MergeRisk, eligible as merge_risk_eligible
 from openpilot.starpilot.longitudinal.far_lead_approach import FarLeadApproach, eligible as far_lead_eligible
 from openpilot.starpilot.longitudinal.traffic_coast import TrafficCoast, supported as traffic_coast_supported
@@ -193,6 +193,7 @@ class LongitudinalPlanner:
     self.bump_ceiling_applied = False
     self.personality_accel_boost = PersonalityAccelBoost(dt)
     self.personality_boost_scale = 1.0
+    self.excess_personality_boost = 0.0
     self.encouragement = Encouragement()
     self.merge_risk = MergeRisk() if merge_risk_eligible(CP) else None
     self.lead_transition = LeadTransition() if self.merge_risk is not None else None
@@ -703,10 +704,15 @@ class LongitudinalPlanner:
     personality_model = output_a_target_e2e
     if boost_blocked or relaxed or traffic_mode is True or self.personality_boost_scale == 0.0:
       self.personality_accel_boost.reset()
+      self.excess_personality_boost = 0.0
     else:
       boosted_model = self.personality_accel_boost.update(sm, output_a_target_e2e, 0.0)
-      scale = self.personality_boost_scale if output_a_target_e2e > 0.0 else min(self.personality_boost_scale, 1.0)
-      personality_model = output_a_target_e2e + scale * (boosted_model - output_a_target_e2e)
+      # Crossing zero must not instantly multiply the bias accumulated while coasting.
+      bonus = boosted_model - output_a_target_e2e
+      scale = self.personality_boost_scale
+      excess = (scale - 1.0) * bonus if scale > 1.0 and output_a_target_e2e > 0.0 else 0.0
+      self.excess_personality_boost = min(excess, self.excess_personality_boost + BOOST_RATE * self.dt)
+      personality_model = output_a_target_e2e + min(scale, 1.0) * bonus + self.excess_personality_boost
       encouraged_model = max(personality_model, encouraged_model)
     manual_model = self.accel_boost.update(sm, output_a_target_e2e, output_a_target_mpc, self.a_cruise)
     if self.far_lead_approach is not None:
@@ -791,7 +797,7 @@ class LongitudinalPlanner:
                                       self.a_cruise < output_a_target_mpc and
                                       (not e2e_active or self.a_cruise < output_a_target_e2e))
     self.output_should_stop = self.force_stop_plan.should_stop or any(should_stop for _, _, should_stop in candidates)
-    if faster_lead_takeoff:
+    if faster_lead_takeoff or (profile_eligible and self.force_stop_plan.queue_creep):
       # Dom takeoff bypasses the standstill cruise slew, never its final bounds.
       takeoff_max = accel_ceiling if e2e_active else get_max_accel(v_ego, faster_takeoffs)
       if selected_acceleration is not None and not e2e_active:
@@ -809,7 +815,7 @@ class LongitudinalPlanner:
         blocked=bool(reset_state or self.fcw or not self.allow_throttle or traffic_mode is not False or curve_offset < 0.0 or
                      self.mpc.solution_status != 0))
       output_a_target, self.output_should_stop = self.lead_takeoff.step(
-        True, takeoff_frame, output_a_target, self.output_should_stop)
+        faster_lead_takeoff, takeoff_frame, output_a_target, self.output_should_stop)
     else:
       self.lead_takeoff.reset()
     if self.vehicle_far_follow is not None:

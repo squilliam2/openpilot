@@ -145,9 +145,12 @@ def test_lead_release_at_fixed_cruise(source, vanish, model):
   # The effective speed used by the taper rises even though set speed is unchanged.
   # The lead-limited taper now spans 1.8 m/s instead of the .9 m/s clear-road ramp.
   assert values[99] == pytest.approx(.21149425 * (.9 / 1.8) * SCALE + min(model, 0.), abs=1e-5)
-  assert values[100] == pytest.approx(values[99] + LEAD_STEP)
-  assert all(0. <= b - a <= LEAD_STEP + 1e-8 for a, b in zip(values[99:-1], values[100:], strict=True))
-  assert values[-1] == pytest.approx(SONATA_HYBRID_TUNE.max_boost + SONATA_HYBRID_TUNE.recovery_extra + min(model, 0.))
+  # The fast-recovery rate and extra need a clear road or a lead pulling away. A slower lead that only moves far ahead
+  # gets the car's ordinary rate and ceiling.
+  step, extra = (LEAD_STEP, SONATA_HYBRID_TUNE.recovery_extra) if vanish else (STEP, 0.)
+  assert values[100] == pytest.approx(values[99] + step)
+  assert all(0. <= b - a <= step + 1e-8 for a, b in zip(values[99:-1], values[100:], strict=True))
+  assert values[-1] == pytest.approx(SONATA_HYBRID_TUNE.max_boost + extra + min(model, 0.))
 
 
 def test_returning_close_lead_and_model_brake_take_priority():

@@ -62,7 +62,8 @@ def recent_findings(cache, results, display, *, automatic=False):
     if digest not in documents:
       original = cache.get(digest)
       # Retain only the identity fields during this pass, not whole decoded reports.
-      keys = ('current_scope', 'route', 'review_settings_sha256', 'vehicle', 'steering_calibration', 'wander_coordinates', 'straight_conflicts', 'wander_bands')
+      keys = ('current_scope', 'route', 'review_settings_sha256', 'vehicle', 'recommendation_policy', 'steering_calibration', 'wander_coordinates',
+              'straight_conflicts', 'wander_bands')
       documents[digest] = {'kind': original['kind'], 'assessment': {k: original['assessment'][k] for k in keys if k in original['assessment']}}
     return documents[digest]
 
@@ -84,10 +85,11 @@ def recent_findings(cache, results, display, *, automatic=False):
     vehicle = assessment.get('vehicle', value.get('vehicle'))
     if vehicle is not None and value.get('vehicle') != vehicle:
       raise ValueError('Recent finding vehicle fingerprint changed')
-    return scope, partial, stamp, assessment.get('review_settings_sha256'), vehicle, partial and receipt.get('truncated_tail') is True
+    return (scope, partial, stamp, assessment.get('review_settings_sha256'), vehicle, assessment.get('recommendation_policy'),
+            partial and receipt.get('truncated_tail') is True)
 
   try:
-    current_scope, _, latest_stamp, current_settings, current_vehicle, _ = source(latest)
+    current_scope, _, latest_stamp, current_settings, current_vehicle, _, _ = source(latest)
     latest_evidence = binding(latest['assessment_sha256'])['assessment']
     active_phase = latest_evidence.get('steering_calibration')
     if 'configured_values' in latest:
@@ -112,7 +114,7 @@ def recent_findings(cache, results, display, *, automatic=False):
   compatible = []
   for index, value in enumerate([*results, *(entry['result'] for entry in history.values())]):
     try:
-      scope, partial, stamp, settings, vehicle, _ = source(value)
+      scope, partial, stamp, settings, vehicle, _, _ = source(value)
     except (KeyError, OSError, TypeError, ValueError):
       continue
     if is_compatible(scope, settings, vehicle):
@@ -186,7 +188,9 @@ def recent_findings(cache, results, display, *, automatic=False):
         origin = dict(value, assessment_sha256=links[0][1], source_sha256=links[0][2], completed_route=routes[name]) if links else value
         if links:
           origin['partial_drive'] = binding(links[0][1])['kind'] == 'partial_assessment'
-        origin_scope, origin_partial, origin_stamp, origin_settings, origin_vehicle, origin_tail = source(origin)
+        origin_scope, origin_partial, origin_stamp, origin_settings, origin_vehicle, origin_policy, origin_tail = source(origin)
+        if origin_partial and current[name] != 0 and origin_policy != 'recorded_baseline_v1':
+          continue  # Older partial reports may contain steps rebased onto a saved value.
         if not is_compatible(origin_scope, origin_settings, origin_vehicle):
           continue
         if automatic and origin_partial and (not origin_tail or origin_scope.controller_mode != 'sonata'):

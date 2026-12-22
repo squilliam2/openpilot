@@ -11,12 +11,12 @@ from openpilot.starpilot.flm.offroad_store import KEY
 from openpilot.starpilot.flm.offroad_surface import ROUTE_NAMES
 from openpilot.starpilot.flm.runtime_adapter_registry import car_params_digest
 from openpilot.starpilot.flm.tests.test_combined_limit import SONATA_TUNE, SONATA_FINDINGS
-from openpilot.starpilot.galaxy.tests import test_flm_acceptance as acceptance  # module import: its tests run once, in their own file
+from openpilot.starpilot.galaxy.tests import test_flm_acceptance_history as acceptance  # module import: its tests run once, in their own file
 
 
 class TestCombinedLimitAcceptance(unittest.TestCase):
   def setUp(self):
-    self.base = acceptance.TestFindingAcceptance('test_every_supported_coordinate_can_be_accepted_without_locking_it')
+    self.base = acceptance.TestSavedTuneFindingAcceptance('test_acceptance_preserves_other_values_learning_history_and_repeated_readback')
     self.base.setUp()
     self.addCleanup(self.base.doCleanups)
     # No automatic tune: accepted findings build on each other in the saved steering settings, as on the car.

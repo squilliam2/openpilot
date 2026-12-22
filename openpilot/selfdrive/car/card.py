@@ -726,8 +726,7 @@ class Car(VehicleKeepalive):
         self.aol_card_intent, cancel_source_ns=cancel_source_ns, now_ns=now_ns,
         producer=getattr(self, 'slc_producer_session', ''))
       if hkg_cancel_retained and not feedback.longitudinal_cancel_ns:
-        # Bind the verified CANCEL/FULL pair at first receipt. Held samples cannot
-        # renew withdrawal, source, native or output deadlines.
+        # Latch the verified CANCEL/FULL join once. Held samples renew no deadlines.
         if cancel_source_ns > feedback.last_cancel_source_ns:
           feedback.longitudinal_cancel_ns = cancel_source_ns
           feedback.last_cancel_source_ns = cancel_source_ns
@@ -857,7 +856,7 @@ class Car(VehicleKeepalive):
       self.aol_card_intent.update(CS, consumed_buttons=consumed_buttons, fault_active=fault_active, now_ns=now_ns, native_rejection_ns=rejection_ns,
                                   standard_enabled=(host_enabled if getattr(self.aol_card_intent, 'observe_stock_engagement', False)
                                                     else host_control_enabled))
-      # AOL actuation alone cannot establish ordinary engagement after preEnabled.
+      # AOL activity cannot prove ordinary engagement.
       engagement_ns = int(self.sm.logMonoTime.get('selfdriveState', 0))
       engagement_seen = self.sm.seen.get('selfdriveState', False)
       engagement = self.sm['selfdriveState'] if engagement_seen else None
@@ -868,9 +867,7 @@ class Car(VehicleKeepalive):
         observation_valid=bool(engagement_seen and self.sm.valid['selfdriveState'] and self.sm.alive['selfdriveState'] and
           0 < engagement_ns <= now_ns and now_ns - engagement_ns <= AXIS_MAX_AGE_NS))
     if self.aol_card_intent is not None and preap_aol:
-      # Full engagement via double pull replaces the AOL latch. Relying on that latch
-      # pinned steering to the measured angle despite latActive on route 00000014
-      # (2026-12-08, 338–352 s).
+      # Double pull clears the AOL latch but still authorizes lateral (route 00000014).
       self.CI.CS.preap_lateral_authorized = bool(
         native is not None and native.lateralAllowed and
         (self.aol_card_intent.allowed_latch or host_enabled) and
@@ -998,9 +995,7 @@ class Car(VehicleKeepalive):
         slc_target_mps=target, is_metric=self.is_metric)
       if adopted and initial is not None:
         self.slc_receipts.append(('engagementAdopt', initial, 0.0, float(self.v_cruise_helper.v_cruise_kph / 3.6), now_ns))
-    # Tesla Pre-AP pedal cruise follows carstate's pedal_speed_kph. Its stalk
-    # detents step by 1 or 5 immediately. Generic buttons require a half-second
-    # hold to step by 5 and cannot distinguish detents.
+    # Pre-AP uses carstate's +1/+5 detents. Generic buttons cannot distinguish them.
     if (self.CP.brand == 'tesla' and self.CP.carFingerprint == 'TESLA_MODEL_S_PREAP' and
         self.CP.openpilotLongitudinalControl and not self.CP.pcmCruise and CS.cruiseState.available and CS.cruiseState.enabled):
       preap_kph = float(CS.cruiseState.speed) * 3.6
@@ -1039,7 +1034,7 @@ class Car(VehicleKeepalive):
       return 0
     _, received_ns, can_source_ns, boot_ns = observation
     stamp = int(state.ev6_aol_sample_stamp_ns)
-    # Compare parser and CAN producer timestamps. Retain intent from local MONOTONIC receipt.
+    # Compare parser and CAN producer clocks. Retain intent on local MONOTONIC time.
     if (not 0 < received_ns <= now_ns or now_ns - received_ns > 30_000_000 or
         not 0 < stamp <= can_source_ns <= boot_ns or
         boot_ns - stamp > min(int(state.ev6_aol_timeout_ns), 30_000_000) or
@@ -1134,7 +1129,7 @@ class Car(VehicleKeepalive):
       try:
         axis = current_axis(self.sm, now_ns=now_ns)
         feedback = self.aol_transport_feedback
-        # Ignore OFF before this request. Other denials keep the pending timeout.
+        # Earlier OFF cannot revoke a newer request. Unmatched denial still times out.
         host_requested = bool(feedback is not None and axis is not None and axis.sessionId == native.axisSessionId and
           axis.observedMonoTime == self.sm.logMonoTime['aolAxisState'] and
           axis.validUntilMonoTime == axis.observedMonoTime + AXIS_MAX_AGE_NS and
@@ -1198,14 +1193,14 @@ class Car(VehicleKeepalive):
     capture = self._feedback_capture(int(co_send.logMonoTime))
     if capture is not None:
       try:
-        # Parked readers cannot recover a command from invalid or unpaired applied evidence.
+        # Replay needs valid, paired evidence.
         paired = capture.applied is None or capture.applied is self.learning_applied_evidence
         self.learning_feedback_publication = capture.publication(co_send, defer_hashes=bool(CS.canValid and paired))
       except Exception:
         capture.invalidate()  # Optional observation cannot affect the original CO.
     self.pm.send('carOutput', co_send)
 
-    # kick off controlsd step while we actuate the latest carControl packet
+    # Wake controlsd while applying the last command.
     cs_send = messaging.new_message('carState')
     if (self.slc_replay or self.curve_replay or getattr(self, 'conditional_replay', False)) and REPLAY and hasattr(self, 'can_log_mono_time'):
       cs_send.logMonoTime = int(self.can_log_mono_time)

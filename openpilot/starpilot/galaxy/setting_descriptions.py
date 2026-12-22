@@ -105,6 +105,7 @@ DESCRIPTIONS = {
                       'Holding your speed uses the highest speed you reached, up to SET.'),
   'SLCWheelOverride': 'Press + to raise SET past the adjusted limit and use your new SET speed.',
   'ShowSpeedLimits': 'Shows recognized speed-limit signs on the driving screen.',
+  'SLCConfirmationChime': 'Plays a chime when a new speed limit needs your confirmation. Automatic changes stay silent.',
   'SLCConfirmation': ('Off adopts new limits automatically. Both, Higher only, and Lower only prompt relative to the last accepted limit. ' +
                       '+ accepts and − declines within 30 seconds.'),
   'SLCAdvanceHigherSeconds': ('Offers higher mapped limits early using road distance and current speed. ' +
@@ -148,6 +149,8 @@ DESCRIPTIONS = {
   'StarPortDedicatedWifi': "Joins the car's Wi-Fi on a second interface so the comma stays on its home Wi-Fi or phone hotspot.",
   'TeslaWakeOnCAN': WAKE_DESCRIPTION,
   'RadarRecoveryAlert': 'Play a chime and show a brief message when a radar fault clears. You must re-engage manually.',
+  'ReduceBorderAnimations': 'Plays one sweep per change and keeps the border glow.',
+  'DisableBorderAnimations': 'Keeps the gradient without sweeps or glow. Overrides Reduce.',
   'CameraView': 'Chooses the camera view shown on the driving screen.',
   'SafeMode': 'Limits StarPilot features for troubleshooting and may return acceleration and braking to factory cruise control.',
   'DeveloperSidebar': 'Shows live developer metrics on the right of the Big driving screen. Off gives that space back to the road view.',
@@ -159,8 +162,6 @@ DESCRIPTIONS = {
   'HideLeadMarker': 'Shows lines on the driving path for the lead vehicle and for planned stops.',
   'LeadInfo': 'Shows the lead vehicle distance or speed below its line.',
   'SignalMetrics': 'Shows an amber border for turn signals on comma 4.',
-  'ReduceBorderAnimations': 'Plays one sweep when the border changes and keeps the glow.',
-  'DisableBorderAnimations': 'Keeps the border gradient without sweeps or glow. This overrides Reduce border animations.',
   'BlindSpotMetrics': 'Shows a red border for blind-spot warnings on comma 4.',
   'StarPilotDisplayPreferencesEnabled': 'Uses your configured screen brightness and display timeouts.',
   'ScreenBrightness': 'Sets screen brightness while parked. Auto follows the normal brightness policy.',

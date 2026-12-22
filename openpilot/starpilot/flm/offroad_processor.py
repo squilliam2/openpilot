@@ -14,6 +14,7 @@ from openpilot.starpilot.flm.offroad_route import (
   latest_route, walk_completed_route, RouteInputCancelled, RouteReceipt, SelectedSourceReceipt, PartialRouteReceipt, route_permission,
 )
 from openpilot.starpilot.flm.runtime_adapter_registry import car_params_digest
+from openpilot.starpilot.flm.offroad_surface import ROUTE_NAMES, current_revision
 
 
 # Straights: the slow center-wander detector needs one piece of at least 10 s. Evenly spread 2 s windows are
@@ -853,6 +854,15 @@ def assess_recording(route, collected, previous, *, permitted):
   return replace(selected, full_calibration_drive=whole)
 
 
+def _recorded_values(metadata):
+  pairs = metadata['route_values']
+  if not pairs:
+    return dict.fromkeys(ROUTE_NAMES, 0.0) if not metadata['route_revision'] else None
+  if not current_revision(metadata['route_revision']) or tuple(n for n, _ in pairs) != ROUTE_NAMES:
+    return None
+  return dict(pairs)
+
+
 def _assess_inputs(route, collected, previous, *, permitted, sources=None, route_order=None):
   sources = {} if sources is None else sources
   comparisons = {}
@@ -884,7 +894,13 @@ def _assess_inputs(route, collected, previous, *, permitted, sources=None, route
   for key, values in sorted(proposal_windows.items()):
     if not values:
       continue
-    report = analyze(tuple(values), amplitude_prior, permitted=permitted, route_order=route_order, comparison=comparisons.get(key))
+    prior_values = amplitude_prior
+    if type(receipt) is PartialRouteReceipt:
+      recorded = _recorded_values(context_metadata[key])
+      if recorded is None:
+        continue
+      prior_values = {name: recorded[name] for name in AMPLITUDE_NAMES}
+    report = analyze(tuple(values), prior_values, permitted=permitted, route_order=route_order, comparison=comparisons.get(key))
     if key in proposal_grades:
       report['tracking_source_grade'] = proposal_grades[key]
       _separate_qualification(report, windows.get(key, ()), route_order=route_order, role_windows=values)
@@ -1008,6 +1024,14 @@ def _assess_inputs(route, collected, previous, *, permitted, sources=None, route
           if all(collected.center_sources[w.identity] == setup for w in available):
             runs = observed_center_runs(available)
             center_setup = {'tracking_center_scope': setup['route_scope'], 'tracking_center_values': setup['route_values']}
+    observed = merge_sources(collected.observed_sources.get(key, ()))
+    # An existing adjustment needs coverage at its recorded baseline.
+    # Unknown coordinates can still offer a first adjustment from the default.
+    covered = {window['identity'] for source in observed for window in source['windows']}
+    baselines = {}
+    if observed and covered == {window.identity for window in values}:
+      baselines = {name: value for name, value in observed[0]['coordinate_baselines'].items()
+                   if all(source['coordinate_baselines'].get(name) == value for source in observed[1:])}
     diagnostic.append(
       {
         'original_tracking_context_sha256': key,
@@ -1016,10 +1040,11 @@ def _assess_inputs(route, collected, previous, *, permitted, sources=None, route
           [{'identity': w.identity, 'route': w.points[0].route, 'segment': w.points[0].segment,
             'start_ns': w.points[0].mono_ns, 'end_ns': w.points[-1].mono_ns} for w in run] for run in runs
         ]} if runs else {}),
-        **analyze(tuple(values), amplitude_prior, permitted=permitted),
+        **analyze(tuple(values), {name: baselines.get(name, 0.0) for name in AMPLITUDE_NAMES}, permitted=permitted),
+        'diagnostic_baselines': baselines,
         'qualification': 'recorded_tracking_only_not_controller_or_native_qualification',
         'automatic_application_allowed': False,
-        'observed_sources': merge_sources(collected.observed_sources.get(key, ())),
+        'observed_sources': observed,
       }
     )
   counts['diagnostic_whole_windows'] = sum(map(len, raw_windows.values()))
