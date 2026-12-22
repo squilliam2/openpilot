@@ -1310,8 +1310,8 @@ From 20 mph up the car delivers 95-100% of the request in gentle and tight curve
 1.5 m/s^2 or more it delivered 91% overall; the shortfall is on tight ramps at 22-30 mph asking for 2.7-3.6 m/s^2,
 where steering torque is at the car's cap. That cap is a safety limit and is not changed. The model chose those
 speeds (plan source e2e); Curve Speed Controller is a setting that slows for such curves.
-Tyres: stiffness, steer ratio (learned 13.9-14.1 against a nominal 15.26), friction and lateral gain are learned
-live per car and persist, so the CrossClimate 2s are already in the learned values. No steering change is supported
+Tyres: steer ratio (learned 13.9-14.1 against a nominal 15.26), friction and lateral gain are learned live per car and
+persist (stiffness is learned too, but starts at 1.0 on every drive), so the CrossClimate 2s are already in the learned values. No steering change is supported
 by the data.
 
 ### Lane wander and the published steering request
@@ -2840,6 +2840,8 @@ asked for.
 
 ### Next-lane cars: only a car that moves over counts
 
+(Removed on Dec 22 with `merge_risk.py`: no rule for next-lane cars is left.)
+
 Codex's `starpilot/longitudinal/merge_risk.py` reduced Converge's extra help (never the model's own request) for
 either of two reasons:
 - a next-lane car moving toward our lane;
@@ -2880,6 +2882,8 @@ Codex's version.
   reason could act on it. That is the trade the owner chose when the blanket rule came out on Dec 20.
 
 ### Firmer braking after a collision warning: kept
+
+(Since Dec 22 in `lead_transition.py`.)
 
 `LeadTransition` acts only after the planner itself has raised a forward collision warning. That needs a new lead
 that radar and camera agree on, in our path, close and closing fast, with no pedal or blinker. Then, for half a
@@ -2996,7 +3000,8 @@ analysed first without the owner's notes. The findings are compared with the own
 - **Dash speed (`starpilot/car/tesla/dash_speed.py`).** The Tesla learning is turned on for the Sonata Hybrid. It
   learns how far the cluster reads over at each speed (in 4 m/s bands, after 30 s of steady driving in a band, kept in
   `/data/starpilot/tesla_dash_speed.json`), and holds the true speed at which the dash shows the set speed. That is at
-  most 3 % + 1 mph under the set speed. Before a band has been learned nothing changes.
+  most 3 % + 1 mph under the set speed. Until a band has been learned it uses this car's measured line
+  (dash = 1.0263 x true - 0.41 mph; since Dec 22).
 - **Tests never read or write the car's dash-speed file** unless they name one. Closed-loop replays had written a
   learned Sonata file that changed a planner test.
 
@@ -3121,9 +3126,10 @@ Closed loop, no dash-speed match:
 - **Stock longitudinal:** the car's own cruise holds the speed the cluster shows.
 - **openpilot longitudinal:** holds the true speed, so the cluster reads about 2.2 % over (80 at a true 78). Stock
   openpilot does this too.
-- The dash-speed match (`dash_speed.py`, unchanged by Codex) applies only with openpilot longitudinal. It learns the
-  over-read after 30 s of steady driving in each 4 m/s band, then holds the true speed at which the cluster shows the
-  set speed. Stock longitudinal is not touched.
+- The dash-speed match (`dash_speed.py`, unchanged by Codex) applies only with openpilot longitudinal. It starts
+  from this car's measured over-read, refines it in each 4 m/s band while driving, and holds the true speed at which the
+  cluster shows the set speed. SET stores the number on the dash, so the car keeps its speed (since Dec 22). Stock
+  longitudinal is not touched.
 
 ### Personalities and the distance button
 
@@ -3146,19 +3152,24 @@ Closed loop, no dash-speed match:
     comma 4's driving screen. No zone is set on this car yet.
   - It needs openpilot engaged and controlling gas and brake.
 - **Other presses:** a tap only steps the personality, a hold shorter than 2.5 s does nothing. With Traffic on, a tap
-  changes the saved personality underneath and Traffic stays on.
+  changes the saved personality and the bars on the dash, and Traffic stays on. The dash never shows Traffic; only the
+  comma's screen does.
 - **It lasts** until it is held off or the drive ends. After a disengage the screen shows it as paused, and it resumes
   with openpilot.
 - **When to use it:** stop-and-go traffic, where a normal gap invites cut-ins. Leave it off on open roads: it follows as
-  closely as Aggressive or closer, and speeds up gently.
+  closely as Aggressive or closer, and speeds up gently (50 to 70 mph takes about 27 s, against about 12 s in the others).
 - **What it changes** (Custom Personalities off, as on this car; `profile_runtime.resolve`):
   - Following time: 0.75 s near a stop, rising evenly to Aggressive's 1.25 s at 56 mph (25 m/s) and above.
   - Response: the same quick jerk weighting as Aggressive (0.5). Standard and Relaxed use 1.0.
   - Acceleration ceiling (`A_CRUISE_MAX_VALS_TRAFFIC_ALL`): 1.10 m/s² from a stop, 0.67 at 22 mph, 0.34 at 56 mph, on
-    top of every other limit.
-  - Slowing for a lower set speed: up to 0.42 m/s² instead of 0.5. The limits on braking for cars are the same.
-  - Off while Traffic is on: the takeoff helper, the downhill set-speed hold, the gas-pedal handoff and the personality
-    acceleration boost. The clear-road boost stays on.
+    top of every other limit. The other three have no such ceiling on this car: with Faster Lead Takeoff on, the code
+    allows 3.5 m/s², and on a clear road they ask for about 1.0.
+  - Slowing for a lower set speed: up to 0.60 m/s² in all four settings on a clear road or with the car ahead more than
+    about 2 s away; with a closer car 0.50, and 0.42 in Traffic. The limits on braking for cars are the same.
+  - Off while Traffic is on: the takeoff helper, the gas-pedal handoff, the personality acceleration boost, the downhill
+    set-speed hold (off in this car's settings anyway), and Enhanced Stops unless it is already stopping the car. The
+    model can still stop for lights and signs by itself. The clear-road boost stays on, even with Converge off, at no
+    more than 100 % on this car (StarPilot ships 200 %).
 - **Tests:** `controllers/tests/test_sonata_distance_button.py` presses the button on the Sonata Hybrid: taps step three
   personalities and never touch Traffic, a short hold does nothing, a 2.5 s hold toggles Traffic once and leaves the
   personality alone.
@@ -3194,9 +3205,11 @@ about 8 % (30-36 of 384 units) before it moves.
 
 ### What changed (`sonata_shaping.py`, `sonata_policy.py`)
 
-- **Above 38 mph the law is openpilot's standard torque law, firmer** (proportional gain 1.6 at 38 mph and 1.2 from
+- **Above 38 mph the law is openpilot's standard torque law, firmer** (proportional gain 1.6 at 38 mph and 1.0 from
   56 mph, openpilot 0.8 at 67 mph; integral 0.35, openpilot 0.15), blended in from 25 mph: full feed-forward, no center
-  tapers, the error taken from the delayed request, no derivative, friction threshold 0.2, request smoothing 0.075 s.
+  tapers, the error taken from the delayed request, no derivative, friction threshold 0.3, request smoothing 0.05 s.
+  (Until the evening of Dec 22: gain 1.2 from 56 mph, threshold 0.2, smoothing 0.075 s. The results below were measured with
+  those; "Every speed and every road" at the end has the present ones.)
   Below 25 mph those parts are as before.
 - **Follow help, from 22 mph** (half at 38 mph, full from 60 mph). Friction compensation in the direction the request is
   moving. It is full once the request has moved 0.14-0.4 m/s^2 one way (by speed), and fades with a time constant of 2 s
@@ -3309,3 +3322,337 @@ then rejected its saved values: wheel offset -3.80 to 0 degrees, steering ratio 
 torque factor 2.58 to 2.90. The one former layout is now accepted for the two records of the last car. The identification
 itself is still redone. `test_schema_cache.py` rebuilds that layout and checks its fingerprint, and fails if a later field
 ever takes the same place.
+
+## Dec 22 (later): StarPilot testing merged up to 052f4a66 (7.1.5)
+
+40 commits, from c4900078 to 052f4a66. Most are for other cars (Volt ASCM, Ioniq 6, EV6, Prius, Toyota/Lexus, Honda, RAV4).
+
+### What reaches the Sonata Hybrid
+
+- **Converge To Set Speed behind a lead** (e2478d4c). The fast recovery (up to 1.0 instead of 0.6 m/s^2) now needs a clear
+  road or a lead that is at least 5 mph faster than the car. Before, a long free gap was enough. Taken over. The car's own
+  steady-road gap, rate and settle time stay. Without the fast recovery, help also waits while the car already gains more
+  than 0.3 m/s^2, so behind a lead that pulls away slowly it began up to 3 s later. The commit after this merge corrects
+  that for this car.
+- **Screen.** The torque bar's fill now covers the center dot. The version shows 7.1.5.
+- **Galaxy.** Both border animation switches are back, the Widget Stack can be moved and removed, and FLM's suggestions from
+  part of a drive are bound to the settings recorded in that drive.
+- **Sounds & Alerts.** "Speed Limit Changed Alert" is a new optional chime for limits that need a confirmation. It is off.
+- **No effect with the current settings:** the boost ramp for a Boost Strength above 1 (82c5172a), the faster and larger side
+  camera view (080b67c4, 62b29694, ad1fb2bc; the side camera preview is off), the repeated steering-loss warning (06a97641;
+  only for cars that need 25 mph or more to steer, this one needs 0).
+- **CarState is faster** (8f98fc0c, e9fbfd64), with the same values.
+
+### Left out: queue creep
+
+StarPilot's Faster Lead Takeoff can now creep forward in a queue (1721f0b5, a1ab7596). It is switched off for the Sonata
+Hybrid in `enhanced_stop_runtime.py`. On route 3d at 8:39, the one recorded queue where it would have acted, it gave a 5 cm
+nudge at 0.09 m/s and a second stop, and the real departure came no earlier. To turn it on, remove the fingerprint condition
+of `monitor_queue`.
+
+### Conflicts
+
+- `encouragement.py`, `lead_takeoff.py`: the Sonata's rates and gentle launch stay, StarPilot's lead condition and queue
+  creep are added around them.
+- `hyundai/carstate.py`, `carcontroller.py`, `radar_interface.py`: StarPilot's new form, with this car's parser list for
+  openpilot longitudinal and the reset-button pacing.
+- FLM offroad files: StarPilot's recorded-settings policy moved into this branch's split files. The receipt for GM's saved
+  profiles was regenerated for the merged sources.
+- `longitudinal_planner.py`: only the imports.
+- **Panda firmware.** StarPilot's images do not contain the coffee-break change (`hyundai_daw.h`), so all 25 images and 17
+  bootstubs were rebuilt (`DEV-93dd7ddd-Pf38f504f-DEBUG`, named after the first parent).
+  - The build reproduces StarPilot's committed images from its own sources byte for byte, and this branch's H7 image too.
+  - Compared with the firmware before the merge, only GM functions changed in the H7 image. The Sonata's safety code is the same.
+  - The comma flashes it at the next start.
+
+### After the update
+
+Auto Tune stores the version of the steering code with its saved values, and this merge changes that version. Values saved
+before the update may ask for a review before they are used again. This could not be checked from the logs. The live learners
+(torque, steering ratio, wheel offset) are not affected.
+
+### Checks
+
+- **The car's own messages:** four recorded minutes of route 3d (7, 8, 118, 119) through card: CAN sent, CarState, car output,
+  radar tracks and the StarPilot state are byte-identical before and after the merge (23,998 steps).
+- **Stops:** the two recorded engaged standstills (routes 38 and 3d) replay identically with queue creep off.
+- **Closed loop, 119 engaged minutes** (routes 3d, 42, 3a, 32 and part of 38), merge alone, before the correction on top: the
+  request differs by more than 0.01 m/s^2 for 2.4 minutes in 26 stretches. The largest speed differences are 1.9 mph
+  slower and 0.6 mph faster, the car is at most 4.5 m further back, and in the hardest braking of these stretches (-1.9 m/s^2)
+  the request is 0.06 m/s^2 weaker. In every replay the first difference is in Converge To Set Speed's boost (e2478d4c).
+- **Tests** (x86, pytest):
+  - Hyundai car 11,015 passed; Hyundai and GM safety 3,216 passed; selfdrive car, controls, lateral, controllers and audio
+    3,260 passed, with the 4 known LKAS-long-only failures.
+  - Longitudinal 2,554 passed after `test_lead_release_at_fixed_cruise` was changed to StarPilot's slower recovery behind a
+    slower lead.
+  - FLM 4,355 passed.
+  - UI 3,731 and Galaxy 1,830 passed, some of them only when run again alone. One Galaxy browser test runs into its time
+    limit, as before the merge.
+  - StarPilot tests without the Ford files 581 passed, 1 skipped.
+  - On-device UI, selfdrived and pandad 567 passed, 6 failed (camera speed gates 2, mici projection 4); system 1,286 passed, 3
+    failed (headunit 2, USB accessory 1, waiting-time limits). The same 9 fail without the merge.
+  - Not run to the end: the StarPilot car tests of the other brands (Ford included) and always-on lateral.
+- Prebuilt receipt and vendor layout checked on the commit.
+- **Not checked:** nothing ran on a comma. The new `_ribbon.so`, `libparams_c.so` and `libcommon.a` are StarPilot's own arm64
+  builds and were not rebuilt here.
+## Dec 22 (evening): what was still open, every speed and road, and this car's steering against others
+
+Asked for by the owner: fix what was open, let go of the gas for cars ahead instead of braking early, check every speed from 1 to 90
+mph and every kind of road, and compare the steering with other owners' cars. Nothing here has been driven yet.
+
+### Coast first behind slower cars (`starpilot/longitudinal/far_lead_approach.py`)
+
+The owner's wish: let go of the gas for a slower car ahead and keep the brakes for when that is not enough. The Dec 21 version
+only acted on far cars that closed slowly. It is replaced by one rule at every distance.
+
+- **The rule.** While the planner (MPC) wants to brake for a lead, the request is held at no less than
+
+      -max(min(coast(v), easy), need, 0.2)
+      easy = 1.2 * closing^2 / (2 * room to the wanted gap)
+      need = 1.2 * closing^2 / (2 * room to a gap of 0.65 * follow time + 4 m)
+
+  so it is what this car does with both feet off the pedals (measured on the recordings: 0.35 m/s^2 up to 18 mph, 0.42 at 25, 0.53
+  at 35, 0.60 from 45 mph on, plus or minus the slope), unless the gap would end below about two thirds of the wanted one. That
+  smaller gap is never less than 0.65 s + 4 m, also with a shorter following time (Traffic, "Close lane-change gap").
+- **It lets go at once** for a lead that brakes harder than 2 m/s^2, a plan that itself asks for more than 2, an urgent closing
+  time (4 s), a collision warning, and a lead that is braking to a stop when stopping behind it needs more than 1.5-2.2 m/s^2. It
+  fades out below 6 m/s, for slow or stopped leads and for a new radar track in its first second.
+- **There is always room to stop.** Should the car ahead brake at 3.5 m/s^2 from now on, the hardest openpilot may, this car has
+  to be able to stop behind it with one second of delay (full effect with 8 m to spare). The first version asked for this only
+  behind a car that was already slowing. An independent check showed why that is not enough: a car that holds its speed gives no
+  warning (table below). At highway speed the easing therefore ends well before the smaller gap is reached.
+- Reacts in both directions with rate limits (1.5 m/s^3 into the ease, 3 out of it), so there is no step in the request.
+- The turn-signal guard is gone: a lane change no longer switches it off.
+- **Recorded traffic, closed loop, settings as driven** (3d 48 min, 38 33 min with openpilot above 18 mph):
+
+| per 10 min | 3d before | 3d now | 38 before | 38 now |
+| --- | --- | --- | --- | --- |
+| Real brakings (more than coasting) | 5.79 | 4.34 | 4.83 | 3.92 |
+| Seconds of real braking | 12.6 | 8.1 | 12.2 | 10.2 |
+| ... for a car more than 60 m away | 3.64 | 2.46 | 0.87 | 0.06 |
+| Peaks below -1 / -1.5 / -2 m/s^2 (whole drive) | 12/6/4 | 11/5/4 | 7/3/1 | 6/2/1 |
+| Smallest time to collision | 7.5 s | 7.4 s | 4.9 s | 4.9 s |
+
+- Routes 3a and 42 (4 and 5 min above 18 mph) the same way: brakings per 10 min 17.0 to 9.7 and 8.1 to 8.1, seconds of braking 45
+  to 36 and 23 to 16. All four routes together, 91 min: 55 to 42 brakings, 132 to 96 s.
+- In the city event of route 3d (52:46) the peak is -2.68 instead of -2.43, with the car ahead 26.0 instead of 29.9 m away
+  (smallest gap 23.2 instead of 24.5 m).
+- **A slower car that holds its speed for 3-9 s and then brakes at 3.5 m/s^2** (576 made-up approaches, 29-78 mph, closing at 7-20
+  mph, radard's own lead filter), impacts:
+
+| | plan without easing | before (Dec 21 rule) | first version | now | with 1.15 s | with 1.3 s |
+| --- | --- | --- | --- | --- | --- | --- |
+| Contacts | 16 | 33 | 108 | 28 | 24 | 18 |
+| Sum of the impact speeds, mph | 98 | 260 | 1040 | 160 | 129 | 108 |
+| Real brakings in the 91 recorded minutes | - | 55 | 38 | 42 | 46 | 50 |
+
+  Relaxed: 2 contacts at 4 mph at most in all of them except the first version (21). In 7 of the 576 the car now touches at 1-5
+  mph where it stopped with 0.3-1.9 m left before, all at 78 mph; in 12 it no longer touches.
+- **From normal following** (35-85 mph, the car ahead slows by 0-1.2 m/s^2 for 3-4 s, then brakes to a stop, 252 cases):
+  - at 3.5 m/s^2 the result is the same as before in every case: no contact on Relaxed, 4 of 42 on Standard and 7 of 42 on
+    Aggressive, all from 65-85 mph;
+  - at 5 m/s^2, more than openpilot may brake, most cases end in contact, before and now. Relaxed loses most: from 55 mph at up to
+    11 mph where it was 0-6, from 65 at up to 19 where it was up to 16.
+
+  The factory AEB is off with alpha long, so the driver has to brake there, as before.
+- A car that leaves the lane no longer drops the easing in one frame. The plan holds its braking for a few frames then, and the
+  request jumped from -0.94 to -1.32 m/s^2.
+
+### Turn help keeps the wheel during a brake tap (`starpilot/lateral/sonata_turn_assist.py`, `controlsd.py`)
+
+`ModelTurnAssist` (shared with the Ioniq 6, unchanged) drops a held turn in one 10 ms cycle when the brake or a stop refuses it,
+and the motor then drove the wheel back: at route 42 28:09 from 95 to 47 degrees. The Sonata Hybrid now uses a subclass:
+
+- While only the brake or a stop refuses the turn, the request is the least curvature the wheel has had since, for at most 3 m of
+  travel (1.5 m for a wheel that a standstill or the driver left turned). Afterwards the turn comes back at 0.1 1/m per second.
+- It needs a planned path that still turns to the signalled side (0.01 1/m). A straight path ends the turn, and it does not come
+  back after the brake. This and the next rule come from an independent check.
+- Hands that turn back a wheel left turned (50 units, a press is 150) end it too. At route 39 30:51 the motor now helps the driver
+  unwind again. A held turn does not end that way, because hands also resist the motor in a wanted turn (route 42 28:09).
+- Every other ending (signal off, 10 mph, hand-over to the model) fades with a 0.5 s time constant.
+- A press of the wheel, a blind-spot warning, the opposite signal, steering off or a model that asks for the other way end it at
+  once, as before.
+- **Cost:** creeping with the brake held in a turn that the model wants and the driver does not keeps the wheel turned for up to 3
+  m.
+- Not driven. The replays use the recorded wheel, and the simulated low-speed wheel is rough (16 degrees rms). In that simulation
+  a wheel that is still on its way in when the brake comes winds on for a few degrees, never past what the turn asked for.
+
+Looked at and left alone: the push-back against the hand above 30 mph (54 of 384 units, openpilot's own controller 49, no integral
+wind-up; yielding by half lets the car move 17 % further), and the saved Auto Tune map switching on and off in bends (at most 0.7
+of 384 units, and there is no saved map now).
+
+### Stop signs without a car ahead: no more pulses (`starpilot/longitudinal/enhanced_stop.py`)
+
+The stop-sign request was worked out with the car's measured acceleration, which trails the request by about half a second, so the
+request swung. For the Sonata Hybrid it now comes from speed and distance alone: `speed^2 / (2 * (distance - 0.1 s * speed))`
+(`StopTune.sign_brake_lag_s`; every other car keeps the old way). The floor (2.6 m/s^2), the build-up (1.8 m/s^3) and the easing
+at walking pace are unchanged. Red lights use other code and are not touched.
+
+- Closed loop on the route 38 stop at 137:17: the request turns round 3 times instead of 11, hardest -1.23 instead of -1.37. The
+  simulated car itself still changes direction 4 times, peak -1.15 instead of -1.18.
+- Stop point: at most 2 cm later in the five recorded stops. In 75 made-up approaches 0.17 m earlier on average; a late, hard stop
+  (1.7 m/s^2 needed) can end 0.3 m later, 0.6 m with quicker brakes and a noisy stop point.
+
+### Hard braking for a radar echo below 9 mph: understood, not changed
+
+Below 4 m/s openpilot takes the nearest radar return within 1 m of the path as a lead, whether or not the camera sees anything
+there. At route 3a 29:41 that was metal in the road the car ahead had just driven over: -2.5 m/s^2 for nothing. In 93.6 min of
+slow driving 19 such echoes lay on the line the car ahead had just driven; the car then drove over 18, and never reached the last.
+
+- A limit of 2.0 m/s^2 for exactly these echoes takes the worst case from -2.51 to -1.95. If the thing were real and the driving
+  model missed it, the car would hit it at up to 2 mph more (4.9 instead of 2.8, 6.4 instead of 5.0).
+- A stricter limit that never made a made-up hit clearly worse left the worst case as it was.
+- So it stays openpilot's own rule until the owner decides. The capped version is kept outside the branch.
+
+Also left alone: the last step at the end of the launch ramp (2 steps above 0.2 m/s^2 in 182 min; 16 tests pin today's behaviour),
+and a lead that appears during a stop (once in five drives, no effect in the closed loop).
+
+### SET keeps the speed you pressed it at (`cruise.py`, `dash_speed.py`)
+
+Since Dec 21 the plan holds a dash speed, but SET still stored the true speed, so the car slowed 1 to 2 mph after every press. On
+the Sonata Hybrid with openpilot longitudinal SET (also with the gas pressed) now stores the whole number on the dash.
+
+- The learner starts from this car's measured line (dash = 1.0263 x true - 0.41 mph, eight drives) instead of from nothing, so the
+  first drive neither misses the dash nor steps. Bands with 30 s of their own samples keep them.
+- A missing or implausible dash speed stores exactly what was stored before. So do +, - and RESUME, stock cruise and every other
+  car.
+- The owner's 13 SET presses above 25 mph put through the code: the held speed changed by -1.78 / -1.23 / -0.41 mph (most / median
+  / least) before, now by -0.61 / +0.15 / +0.94. What is left is the dash rounding to whole km/h and then to whole mph.
+
+### Lane-change gap before the approach buffer (`lane_change_gap.py`, `lead_approach.py`)
+
+With both settings on the buffer kept "Close lane-change gap" from ever closing behind a slower car. On the Sonata Hybrid a
+signalled lane change now goes first: the buffer ramps back to the base, the gap closes from there, and the buffer waits until the
+gap has been given back. A car in the blind spot, a lead braking at 0.8 m/s^2 or more, or a speed under the minimum leaves the
+buffer in charge. On this car a lead that slows by 0.4 m/s^2 or more opens the gap again, for at least a second (`slowing_limit`):
+without that, a car that slowed gently and then braked at 3.5 m/s^2 was hit at 13 mph from 65 mph with the gap closed, now 3.3 m
+are left. Replay of route 3d with both on: the following time jumps by at most 0.2 s in a frame (0.75 before). With the signal on
+the car brakes up to -0.6 m/s^2 for a car 10 mph slower, with the buffer alone -0.3. The owner has never had this setting on. It
+also closes up when the driver signals for a turn.
+
+### Next-lane rule removed, the part after a collision warning kept (`lead_transition.py`)
+
+`merge_risk.py` held two things. What was left of `MergeRisk` after Dec 20 (less help while a next-lane car moves over) noticed 6
+of 46 recorded cut-ins and changed none of them, so it is gone together with its radar subscription. No rule for next-lane cars is
+left. `LeadTransition` lets the planner brake sooner for half a second after its own collision warning for a confirmed new lead.
+It has nothing to do with the next lane, never acted in 64 engaged minutes of route 3d, and leaves up to 0.5 m more in a
+near-crash cut-in, so it stays in its own file.
+
+### Traffic Mode's help limited to 100 % (`plannerd.py`)
+
+StarPilot ships it at 200 %. On this car that doubled the help in the frame Traffic came on (request 1.00 to 1.90 m/s^2 in a
+climb), followed by a sag. The push is gone. The car still eases off afterwards because of Traffic's low ceiling. A higher
+strength in the settings has no effect on this car. Traffic now pulls away like Relaxed: 0 to 45 mph on a free road in 24 s
+instead of 19 (Aggressive 21, simulated).
+
+
+### Quick recovery behind a car that pulls away: kept (`encouragement.py`)
+
+StarPilot's e2478d4c14 gives the fast recovery to the set speed only on a clear road or behind a lead more than 5 mph faster. On
+this car that also delayed the help behind a lead that was already leaving: route 3d 68:33, 5 mph under the set speed, lead 64 m
+ahead and 4.6 mph faster, help 3 s later and the car up to 1.9 mph slower. Here the lead's opening speed now counts in full from 1
+m/s (`SONATA_FULL_OPENING_SPEED`). Behind a car that does not pull away StarPilot's gentler recovery applies. Closed loop on the
+four stretches where the merge alone was slowest (3d 68:33, 32 at 16 min, 38 at 69 min, up to 1.9 mph slower; and 3d 42-62): at
+most 0.4 mph slower than before the merge, route 32 identical.
+
+### Every speed and every road (simulation, 1-90 mph)
+
+The owner asked for all speeds and all kinds of road. 4,208 made-up runs (straight, banked, rough road, gusts, gentle and sharp
+bends, S-bends, ramps with changing speed, lane changes, engaging in a bend) with friction from 0.6 to 1.5 of the measured one,
+and the bend, bank and speed of 811 minutes of this car's own drives, driven again. The simulated law equals the real Python code
+in every step. Values: old tune / law pushed this morning / law now / openpilot's.
+
+| On the car's own roads | mph | weave, cm | motor work | farthest from the line (95 %), cm |
+| --- | --- | --- | --- | --- |
+| Straight | 10-30 | 1.8-2.0 in all, openpilot 2.0-2.2 | equal | 14-20 |
+| | 30-45 | 3.2 / 2.8 / 2.9 / 2.9 | 51 / 59 / 57 / 68 | 22 / 21 / 21 / 23 |
+| | 45-60 | 4.2 / 3.5 / 3.7 / 3.6 | 46 / 60 / 54 / 66 | 22 / 21 / 21 / 21 |
+| | 60-75 | 4.1 / 3.3 / 3.5 / 3.5 | 50 / 69 / 62 / 73 | 20 / 18 / 18 / 20 |
+| | 75-90 | 3.9 / 3.4 / 3.5 / 3.5 | 61 / 87 / 79 / 95 | 19 / 17 / 17 / 19 |
+| Banked | 45-75 | 4.2 / 3.8 / 3.9 / 3.8 | 54 / 66 / 60 / 72 | 22 / 21 / 21 / 21 |
+| Gentle bend | 30-60 | 4.5 / 5.0 / 5.1 / 5.0 | 66 / 70 / 66 / 77 | 37 / 41 / 40 / 38 |
+| Sharp curve | 45-60 | 7.1 / 8.9 / 8.9 / 7.7 | 70 / 76 / 73 / 82 | 63 / 70 / 67 / 62 |
+| Ramp | 30-45 | 7.6 / 9.8 / 9.5 / 7.7 | 77 / 84 / 78 / 88 | 197 / 231 / 226 / 210 |
+
+- **Three constants changed because of this check** (`sonata_shaping.py`): full friction help from an error of 0.3 instead of 0.2
+  m/s^2 (StarPilot's own controller has 0.3, openpilot 0.2), gain 1.1 instead of 1.29 from 56 mph on, request smoothing 0.05
+  instead of 0.075 s.
+  - Why: with a steering that sticks 40 % less than today's, 14 % of the runs at 75-90 mph and 9 % at 30-45 mph kept shaking (old
+    tune 0.5 and 5 %, openpilot 0 and 0.6 %). The owner may have the column repaired, so that has to work. Now it is 0 and 1 %. On
+    made-up rough roads as many runs stay restless as with openpilot's law.
+  - In the separate bench (80 mph, 40 % less friction, 20 % more torque) the extra steering delay at which a shake starts rises
+    from 0.07-0.08 to 0.14-0.16 s (openpilot 0.07-0.13).
+  - Farthest point past the new lane in the worst lane changes: 102 to 88 cm at 30-45 mph, 83 to 75 at 45-60 (old tune 60 and 54).
+  - Price: 0.1-0.2 cm more weave on straights. Motor work 5-10 % lower. Stops of the wheel per curve unchanged (96 curves per
+    speed).
+- **With the real driving models** (Scarab and Impala v1.3 steering through recorded video), old tune / law pushed this morning /
+  law now / openpilot's:
+  - 15 stretches of recorded road, 27-80 mph: weave 9.5 / 7.2 / 7.4 / 7.7 cm, farthest from the line 43 / 39 / 40 / 39 cm, motor
+    travel 0.23 / 0.25 / 0.23 / 0.50. Against the old tune the weave is 24 % lower (95 % range 14-33 %, lower on 14 of 15),
+    against openpilot's law 3 % (0-7 %).
+  - The wheel changes direction more often than with the old tune, in smaller moves: 20 times a minute (old 15, openpilot 18,
+    recorded 14). Movements of the car at 0.2-0.5 Hz are 21 % larger than with the other two. Jerk is the same for all.
+  - 20 bends: farthest from the line 67 / 74 / 73 / 74 cm, time with a wheel over the inner line 5.7 / 10.6 / 9.1 / 15.8 s in all.
+  - The two bends that were worst with the big model (route 38 120:12, route 3d 47:12): 62 / 91 / 84 cm and 43 / 84 / 86 cm with
+    Impala, 58 / 89 / 85 / 98 and 65 / 107 / 106 / 118 with Scarab.
+- **Below 25 mph** the law is the old tune, so nothing changes there. Tight turns below 20 mph are limited by the motor: full
+  torque holds about 200 degrees of wheel at 10 mph and 82 at 20 mph. In the recordings the motor was at its limit for 20 % of the
+  hands-off time in turns below 10 mph.
+- **Bends are still the weaker side.** In the simulation the car swings wider in sharp curves than with openpilot's law. The
+  simulated driving model keeps to the outside there, while the real one cuts 14-43 cm to the inside, so the 3 % hold-back
+  (`SONATA_BEND_EASE`) stays.
+- **At friction 0.6 about half the runs at 10-30 mph keep rocking**, with the old tune as well (openpilot 7-11 %). The recordings
+  with the old tune show nothing like it, so the simulated car is too lively there. Watch for it after a column repair.
+- **Little or no recorded driving to compare with:** any bend at 75-90 mph, S-bends at 60-75, roundabouts, U-turns, ramps at
+  45-60. Gusts and rough roads are made up. Lane changes below 20 mph and junction turns at 20-30 mph were not simulated.
+
+### This car's steering against other Sonatas, and the tires
+
+18 drives of this car (729 min, Nov 21 to Dec 20) against 16 other Sonata Hybrids (296 min) and 40 ordinary Sonatas of the same
+generation (158 min) from `commaCarSegments`, all through the same scripts, then recomputed independently with a different way to
+time the start of a movement. The numbers are the recomputed, more careful ones.
+
+| Torque to start the wheel moving from rest, Nm | this car | other hybrids | ordinary Sonatas |
+| --- | --- | --- | --- |
+| Hands off, 20-45 mph | 1.28 | 0.87 | 0.84 |
+| Hands off, 45-60 mph | 1.37 | 0.77 | 0.78 |
+| Hands off, 60-92 mph | 1.51 | 0.69 | 0.73 |
+| A person steering, 10-30 mph | 1.65 | 1.23 | 1.28 |
+| A person steering, 30-45 mph | 1.79 | 1.30 | 1.19 |
+
+- **The sticking is real and in the car.** At 45-92 mph this car is above all 33 others that could be measured, and it is there
+  with openpilot off. Below about 20 mph, hands off, no difference can be shown. In other cars friction falls with speed, here
+  not.
+- **At rest the column locks.** The power steering's own 20 Hz pulses (not in openpilot's command) keep the wheel loose in most
+  other cars. Here they do not move it: 4 against about 100 mNm per Nm.
+- **By road:** clearest on straights and gentle bends, nearly gone in bends above 1.5 m/s^2. Nothing to compare for ramps,
+  junction turns and hands-off lane changes.
+- **It moves differently, not more.** Above 60 mph the wheel is motionless 75 % of the time (others 51 %) and then steps. The
+  total wheel wander on straights is ordinary (47th percentile of 5,578 windows at 60-75 mph).
+- **Not the tires (CrossClimate 2, stock size), as far as this can show.** Torque per m/s^2 (4.8-5.1 against 5.4-5.9 and about 5),
+  understeer and turning delay are ordinary. Across the other cars stickiness goes with neither. A rolling tire can change the
+  effort by an estimated 10-15 %, the extra friction is 50-110 %. The fitting date is unknown, so there is no before and after.
+- **Also ruled out:** the motor (same torque for the same command), its software (five hybrids with the same version need
+  0.63-0.91 Nm), mileage, and cool weather down to about 5 C. Frost is open.
+- **openpilot's part:** this car's command was about three times calmer than the others', which makes the sticking show more. At
+  equal roughness before the move the gap stays (60-92 mph: 1.47 against 0.73 Nm).
+- **Separate from the sticking:** in the Dec 13-20 drives it needs +0.8 Nm to the left to go straight, more than any of 44 others,
+  and the wheel sits about 3.5 degrees off center on every date. The left tires have read 1-3 psi higher than the right since Dec
+  8-12.
+- Forks do not differ in torque limits or base tune for this car (comma, StarPilot and this branch read; sunnypilot and FrogPilot
+  as reported). They differ in the control law.
+- Hyundai bulletin 20-ST-001H-2 (Sep 2020, lists the DN8 HEV) says to replace the column and housing for a binding or sticking
+  feel without fault codes. It is a repair guide, not proof of a common fault.
+- An earlier note in this file says the learned tire stiffness survives a restart. It does not: it starts at 1.0 on every drive.
+
+### Checks of this round
+
+- Two independent reviews of the finished change. Findings that changed the code: the room to stop behind a car that holds its
+  speed (above) and the request that jumped when the car ahead left the lane. The others were wrong or missing descriptions. Other
+  cars gave the same output as before in every comparison (cruise speed 160,000 frames on 10 car setups, dash speed 120,000
+  samples, lane-change gap, encouragement, enhanced stop).
+- Known and left: when the driving model itself gives a turn up in one frame, the 0.5 s fade turns the car 3-5 degrees further
+  than before.
+- Tests (x86, pytest), passed: longitudinal 2,561; FLM 4,364; steering, controls and conditional mode 2,123; car, controllers and selfdrived
+  1,532, with the 4 known LKAS-long-only failures, which the branch had before the merge too.
+- Scripts and raw results are kept outside the branch.

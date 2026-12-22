@@ -2,6 +2,7 @@
 import os
 from collections import deque
 
+from opendbc.car.hyundai.values import CAR as HYUNDAI
 from opendbc.car.structs import car
 from openpilot.common.params import Params
 from openpilot.common.realtime import Priority, config_realtime_process, set_core_affinity
@@ -19,7 +20,6 @@ from openpilot.starpilot.longitudinal.lane_change_gap import LaneGapPreferences
 from openpilot.starpilot.longitudinal.lead_approach import LeadApproachKey
 from openpilot.starpilot.longitudinal.lead_takeoff_preferences import TakeoffPreferences
 from openpilot.starpilot.longitudinal.encouragement import NudgePreferences
-from openpilot.starpilot.longitudinal.merge_risk import SERVICE as MERGE_TRACKS, eligible as merge_risk_eligible
 from openpilot.starpilot.longitudinal.enhanced_stop_runtime import EnhancedStopRuntime
 from openpilot.starpilot.longitudinal.stop_resume import collect_resume
 from openpilot.starpilot.longitudinal.lead_approach_runtime import LeadApproachPreferences
@@ -173,6 +173,15 @@ def update_curve_frame(planner: LongitudinalPlanner, sm, CP, now_ns: int, *, hos
   return results[0] if results else None
 
 
+def personality_boost_scale(CP, boost_scales: dict[str, float], personality, traffic_mode: bool | None) -> float:
+  """The saved strength of the help for the active personality."""
+  if traffic_mode is not True:
+    return boost_scales.get(str(personality), 1.0)
+  scale = boost_scales.get("traffic", 1.0)
+  # Traffic ships at 200 %: the help doubles in the frame Traffic comes on, a push followed by a sag.
+  return min(scale, 1.0) if CP.carFingerprint == HYUNDAI.HYUNDAI_SONATA_HYBRID else scale
+
+
 def queue_cruise_event(event, slc_events, curve_events, traffic_events=None) -> None:
   """One nonconflated Card stream preserves both physical and cruise changes."""
   if not event.valid:
@@ -301,9 +310,6 @@ def starpilot_main():
   subscribed_services.extend(optional_slc)
   subscribed_services.append('starpilotNavigation')
   optional_conditional = ['starpilotNavigation'] + optional_slc
-  if merge_risk_eligible(CP) and MERGE_TRACKS not in subscribed_services:
-    subscribed_services.append(MERGE_TRACKS)
-    optional_conditional.append(MERGE_TRACKS)
   if downhill_available:
     subscribed_services.append('deviceMotion')
     optional_conditional.append('deviceMotion')
@@ -459,8 +465,8 @@ def starpilot_main():
         speed_nudge = nudge_preferences.sample(now_ns)
         longitudinal_planner.bump_ceiling_mps = bump_runtime.sample(sm) if bump_runtime is not None else None
         longitudinal_planner.gentle_curve_slowdown = nudge_preferences.gentle_curve_slowdown
-        personality = "traffic" if traffic_mode is True else str(sm["selfdriveState"].personality)
-        longitudinal_planner.personality_boost_scale = nudge_preferences.boost_scales.get(personality, 1.0)
+        longitudinal_planner.personality_boost_scale = personality_boost_scale(CP, nudge_preferences.boost_scales,
+                                                                               sm["selfdriveState"].personality, traffic_mode)
         curve_result = update_curve_frame(longitudinal_planner, sm, CP, now_ns, host=curve_host,
                                           cruise_ceiling=cruise_ceiling,
                                           profile_tuning=profile_tuning,

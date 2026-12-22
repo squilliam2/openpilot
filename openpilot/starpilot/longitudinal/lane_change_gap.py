@@ -10,6 +10,7 @@ MAX_MODEL_GAP_NS = 150_000_000
 RAMP_IN_PER_SECOND = 0.6
 RAMP_OUT_PER_SECOND = 4.0
 LEAD_BRAKE_ABORT_MPS2 = 0.8
+SLOWING_HOLD_NS = 1_000_000_000
 
 
 @dataclass(frozen=True)
@@ -62,8 +63,18 @@ def project(sm, now_ns: int) -> GapFrame | None:
     return None
 
 
+def _vetoed(frame: GapFrame) -> bool:
+  """A stop, a car in the blind spot on the signalled side or a hard-braking lead: the full gap is back at once."""
+  return (frame.standstill or (frame.direction == 'left' and frame.left_blindspot) or
+          (frame.direction == 'right' and frame.right_blindspot) or
+          (frame.lead_present and max(0.0, -frame.lead_accel_mps2) >= LEAD_BRAKE_ABORT_MPS2))
+
+
 class LaneChangeGap:
-  def __init__(self):
+  def __init__(self, slowing_limit: float | None = None):
+    """slowing_limit (m/s^2): behind a car that brakes this hard the gap opens again and stays open for SLOWING_HOLD_NS."""
+    self.slowing_limit = slowing_limit
+    self.slowing_ns: int | None = None
     self.last_model_ns: int | None = None
     self.last_policy: LaneChangePolicy | None = None
     self.ramped_follow: float | None = None
@@ -72,6 +83,23 @@ class LaneChangeGap:
     self.last_model_ns = None
     self.last_policy = None
     self.ramped_follow = None
+
+  def _closing(self, policy: LaneChangePolicy, frame: GapFrame) -> bool:
+    """A signalled lane change, fast enough for the saved minimum speed, with no car ahead that is slowing."""
+    if self.slowing_limit is not None and frame.lead_present and -frame.lead_accel_mps2 >= self.slowing_limit:
+      self.slowing_ns = frame.now_ns
+    slowing = self.slowing_ns is not None and 0 <= frame.now_ns - self.slowing_ns < SLOWING_HOLD_NS
+    return (frame.lane_state in ('preLaneChange', 'laneChangeStarting', 'laneChangeFinishing') and
+            frame.direction in ('left', 'right') and
+            frame.speed_mps >= policy.minimum_speed_mps and
+            not frame.standstill and not slowing)
+
+  def claims(self, policy: LaneChangePolicy | None, frame: GapFrame | None, base_follow: float) -> bool:
+    """Whether another owner of the following time should step back to the base: this one may close the gap for a
+    signalled lane change, or is still giving a closed gap back."""
+    if policy is None or not policy.enabled or not policy.close_gap or frame is None:
+      return False
+    return (self.ramped_follow is not None and self.ramped_follow < base_follow) or (self._closing(policy, frame) and not _vetoed(frame))
 
   def step(self, policy: LaneChangePolicy | None, frame: GapFrame | None, *, base_follow: float,
            long_active: bool) -> float | None:
@@ -101,16 +129,10 @@ class LaneChangeGap:
     self.last_policy = policy
     self.last_model_ns = frame.model_ns
     current = min(base_follow, self.ramped_follow if self.ramped_follow is not None else base_follow)
-    if (frame.standstill or (frame.direction == 'left' and frame.left_blindspot) or
-        (frame.direction == 'right' and frame.right_blindspot) or
-        (frame.lead_present and max(0.0, -frame.lead_accel_mps2) >= LEAD_BRAKE_ABORT_MPS2)):
+    if _vetoed(frame):
       self.reset()
       return None
-    safe = (frame.lane_state in ('preLaneChange', 'laneChangeStarting', 'laneChangeFinishing') and
-            frame.direction in ('left', 'right') and
-            frame.speed_mps >= policy.minimum_speed_mps and
-            not frame.standstill)
-    target = min(base_follow, policy.close_gap_seconds) if safe else base_follow
+    target = min(base_follow, policy.close_gap_seconds) if self._closing(policy, frame) else base_follow
     dt = 0.0 if previous is None else (frame.model_ns - previous) / 1e9
     rate = RAMP_IN_PER_SECOND if target < current else RAMP_OUT_PER_SECOND
     step = rate * dt

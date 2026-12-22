@@ -5,6 +5,7 @@ import numpy as np
 
 from opendbc.car.structs import car
 from openpilot.common.constants import CV
+from openpilot.starpilot.car.tesla import dash_speed
 from openpilot.starpilot.longitudinal.cruise_intervals import CruiseIntervals
 
 
@@ -68,6 +69,7 @@ class VCruiseHelper:
     self.tesla_set_speed = False
     self.tesla_pedal_hold = False  # After an accelerator override: Hold the speed you reached, applied by card there
     self.slc_pcm = False  # live Speed Limit Controller writes SET on that Tesla
+    self.set_from_dash = dash_speed.set_from_dash(CP)  # Sonata Hybrid: the planner holds a dash speed, so SET stores one
     self.intervals = CruiseIntervals()
     self.low_speed_on_set = False
     self.v_cruise_kph = V_CRUISE_UNSET
@@ -249,6 +251,12 @@ class VCruiseHelper:
     if changed and button_type == ButtonType.accelCruise and not long_press and self.button_timers[button_type] > 0:
       self.slc_wheel_tap = self.slc_wheel_press
 
+  def dash_set_kph(self, CS, is_metric: bool) -> float | None:
+    """The whole number on the dash, for SET on a car whose set speed is a dash speed. None: SET takes the true speed."""
+    if not self.set_from_dash or not dash_speed.readable(CS.vEgo, CS.vEgoCluster):
+      return None
+    return slc_target_kph(CS.vEgoCluster, is_metric)
+
   def adjust_v_cruise(self, button_type, CS, is_metric: bool, *, long_press: bool = False) -> bool:
     """Apply the normal software cruise step without synthesizing button events."""
     from opendbc.car.subaru.software_cruise import selected as subaru_software_selected
@@ -273,7 +281,8 @@ class VCruiseHelper:
 
     # If set is pressed while overriding, clip cruise speed to minimum of vEgo
     if CS.gasPressed and button_type in (ButtonType.decelCruise, ButtonType.setCruise):
-      self.v_cruise_kph = max(self.v_cruise_kph, CS.vEgo * CV.MS_TO_KPH)
+      dash_kph = self.dash_set_kph(CS, is_metric)
+      self.v_cruise_kph = max(self.v_cruise_kph, CS.vEgo * CV.MS_TO_KPH if dash_kph is None else dash_kph)
 
     self.v_cruise_kph = np.clip(round(self.v_cruise_kph, 1), V_CRUISE_MIN, V_CRUISE_MAX)
     self.v_cruise_cluster_kph = self.v_cruise_kph
@@ -329,7 +338,11 @@ class VCruiseHelper:
       floor = validated_initial_cruise_speed(initial_speed)
       if self.low_speed_on_set and math.isfinite(self.CP.minEnableSpeed):
         floor = max(V_CRUISE_MIN, math.ceil(self.CP.minEnableSpeed * CV.MS_TO_KPH))
-      self.v_cruise_kph = int(round(np.clip(CS.vEgo * CV.MS_TO_KPH, floor, V_CRUISE_MAX)))
+      dash_kph = self.dash_set_kph(CS, is_metric)
+      if dash_kph is None:
+        self.v_cruise_kph = int(round(np.clip(CS.vEgo * CV.MS_TO_KPH, floor, V_CRUISE_MAX)))
+      else:
+        self.v_cruise_kph = float(np.clip(dash_kph, floor, V_CRUISE_MAX))
 
     self.v_cruise_cluster_kph = self.v_cruise_kph
     return False

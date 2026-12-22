@@ -16,6 +16,7 @@ from openpilot.starpilot.longitudinal.lead_approach import LeadApproachKey, SOUR
 from openpilot.starpilot.longitudinal.lead_approach_runtime import LeadApproachPreferences
 from openpilot.starpilot.longitudinal.profile_runtime import ProfileTuning
 from openpilot.starpilot.longitudinal.tests.test_cruise_ceiling import messages, message_bytes, snapshot
+from openpilot.starpilot.longitudinal.tests.test_sonata_hybrid_traffic import sonata
 
 BASE_NS = 10_000_000_000
 DRIVE_NS = BASE_NS - 1_000_000_000
@@ -124,6 +125,75 @@ class NativeLeadApproachTests(unittest.TestCase):
     self.assertGreater(first_base, 8)
     self.assertAlmostEqual(follows[first_base + 1], 1.42)
     self.assertLess(follows[-1], 1.45)
+
+  def follow_times(self, change, *, cp=None, key=KEY, close_gap=True, frames=140, edit=None):
+    """The MPC's following time each frame while closing on a slower car, with a signalled change during `change`."""
+    planner = LongitudinalPlanner(cp or sonata(), init_v=SPEED)
+    policy = LaneChangePolicy(minimum_speed_mps=0., close_gap=close_gap, close_gap_seconds=.75)
+    follows = []
+    for index in range(frames):
+      sm = Frame(index, lane_change=index in change)
+      for lead in (sm['radarState'].leadOne, sm['radarState'].leadTwo):
+        lead.radar = True
+      if edit is not None:
+        edit(index, sm)
+      planner.update(sm, now_ns=sm.now_ns, lead_approach_key=key, lane_change_policy=policy)
+      self.assertEqual(planner.mpc.solution_status, 0)
+      follows.append(float(planner.mpc.params[0, 4]))
+    return follows
+
+  def test_sonata_lane_change_takes_over_from_the_buffer_and_back_without_a_jump(self):
+    follows = self.follow_times(range(40, 90))
+    buffered = follows[39]
+    self.assertGreater(buffered, 1.5)
+    steps = np.diff(follows)
+    # Down at 0.6 s per second from the buffered time through the base to the saved gap
+    first_base = next(i for i in range(40, 90) if follows[i] <= 1.45)
+    self.assertLess(first_base, 48)
+    self.assertAlmostEqual(min(follows), .75)
+    self.assertTrue(all(-.0301 <= step <= 1e-9 for step in steps[39:89]))
+    down = follows[39:follows.index(min(follows)) + 1]
+    self.assertTrue(all(b < a for a, b in zip(down, down[1:], strict=False)))  # and never waits on the way
+    # Back at the gap's own 4 s per second to the base, never past it in one frame, then the buffer grows again
+    self.assertLessEqual(max(steps[89:]), .2 + 1e-6)
+    self.assertIn(1.45, [round(x, 6) for x in follows[90:96]])
+    after = follows.index(1.45, 90)
+    self.assertTrue(all(step <= .0501 for step in steps[after:]))
+    self.assertAlmostEqual(follows[-1], buffered)
+
+  def test_sonata_alone_with_both_settings_changes(self):
+    never = range(0)
+    # Without the lane-change setting, or without a signalled change, the buffer works as before
+    self.assertEqual(self.follow_times(range(40, 90), close_gap=False), self.follow_times(never))
+    # Without the buffer the lane-change gap works as before
+    gap_only = self.follow_times(range(40, 90), key=None)
+    self.assertEqual(gap_only[39], 1.45)
+    self.assertAlmostEqual(min(gap_only), .75)
+    # Another car keeps the buffer first
+    other = self.follow_times(range(40, 90), cp=self.cp)
+    self.assertGreater(min(other[2:]), 1.45)
+    self.assertEqual(other, self.follow_times(never, cp=self.cp))
+
+  def test_sonata_buffer_returns_when_the_change_is_vetoed(self):
+    def blindspot(index, sm):
+      sm['carState'].leftBlindspot = index >= 60
+    def braking(index, sm):
+      if index >= 60:
+        sm['radarState'].leadOne.aLeadK = -1.
+    for edit in (blindspot, braking):
+      follows = self.follow_times(range(40, 140), edit=edit)
+      self.assertLess(follows[59], 1.1)
+      self.assertAlmostEqual(follows[60], 1.45)  # the gap setting's own rule: the full gap back at once
+      self.assertGreater(follows[61], 1.45)
+      self.assertGreater(follows[-1], 1.5)
+
+  def test_sonata_flickering_signal_never_jumps_up_more_than_the_gap_setting_does(self):
+    rng = np.random.default_rng(4)
+    ends = np.cumsum(rng.integers(1, 12, 60))
+    signal = {i for i in range(200) if np.searchsorted(ends, i) % 2}
+    steps = np.diff(self.follow_times(signal, frames=200))
+    self.assertGreaterEqual(min(steps), -.0301)
+    self.assertLessEqual(max(steps), .2 + 1e-6)
 
   def test_custom_profile_and_curve_use_same_selected_follow_time(self):
     profile = ProfileTuning('standard', 1.8, 1., 1., 1., 1., 1.)

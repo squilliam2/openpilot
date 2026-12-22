@@ -1,4 +1,4 @@
-"""Dec 22 road law: above 38 mph the Sonata controller is openpilot's torque law with a firmer proportional gain, plus
+"""Dec 22 road law: above 38 mph the Sonata controller is openpilot's torque law with firmer gains, plus
 friction help in the direction the request moves (SONATA.md, "Dec 22"). The owner's ask: stay centered without
 ping-pong, and turn the wheel in one motion in curves instead of in steps."""
 from types import SimpleNamespace
@@ -11,7 +11,7 @@ from opendbc.car.car_helpers import interfaces
 from opendbc.car.hyundai.values import CAR
 from opendbc.car.vehicle_model import VehicleModel
 from openpilot.common.realtime import DT_CTRL
-from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
+from openpilot.selfdrive.controls.lib.latcontrol_torque import INTERP_SPEEDS, KP_INTERP, LatControlTorque
 from openpilot.starpilot.lateral import sonata_shaping as shaping
 from openpilot.starpilot.lateral.controller_selection import ControllerMode
 
@@ -42,10 +42,12 @@ def test_the_road_law_fades_in_between_25_and_38_mph():
   assert weights == sorted(weights) and max(np.diff(weights)) < 0.02
 
 
-def test_road_gains_are_firmer_than_openpilots_but_bounded():
-  for mph in (40, 60, 80):
+def test_road_gains_are_close_to_openpilots_up_to_60_mph_firmer_above_and_bounded():
+  for mph in (40, 50, 60, 70, 80, 90):
     kp, ki, kd = shaping.gains(mph * MPH)
-    assert 1.0 < kp / shaping.SONATA_BASE_LAT_ACCEL_FACTOR_MULT <= 1.65  # openpilot: 0.8 at 67 mph; 2+ gets busy on an easier wheel
+    kp_openpilot = np.interp(mph * MPH, INTERP_SPEEDS, KP_INTERP)
+    assert 1.0 < kp / shaping.SONATA_BASE_LAT_ACCEL_FACTOR_MULT <= 1.65  # 2 and more gets busy on an easier wheel
+    assert kp / shaping.SONATA_BASE_LAT_ACCEL_FACTOR_MULT > kp_openpilot * (1.25 if mph >= 70 else 0.85)
     assert ki / shaping.SONATA_BASE_LAT_ACCEL_FACTOR_MULT == pytest.approx(0.35) and kd == 0.0  # openpilot: 0.15
 
 
@@ -57,7 +59,7 @@ def test_nothing_is_taken_away_near_center_on_the_road():
     for a in (0.0, 0.05, -0.05, 0.5, -0.5):
       assert policy.feedforward(1.0, a, 0.0, v) == pytest.approx(policy.FACTOR_MULT)
       assert policy.output(1.0, a, v) == pytest.approx(1.0)
-      assert policy.friction(a, 0.0, v) == (pytest.approx(0.2), 1.0)
+      assert policy.friction(a, 0.0, v) == (pytest.approx(0.3), 1.0)
 
 
 def test_below_the_road_speeds_the_low_speed_tune_is_untouched():

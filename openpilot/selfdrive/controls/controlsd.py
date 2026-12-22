@@ -41,6 +41,7 @@ from openpilot.starpilot.lateral.model_turn_assist import (
   limit_curvature_to_plan,
   update_twitch_guard,
 )
+from openpilot.starpilot.lateral.sonata_turn_assist import SonataTurnAssist
 from openpilot.starpilot.lateral.turn_unlock import TurnUnlock
 from openpilot.starpilot.lateral.turn_initiation_preferences import TurnInitiationPreference
 from openpilot.starpilot.aol.runtime import (
@@ -202,7 +203,7 @@ class Controls:
     self.steer_limited_by_safety = False
     self.curvature = 0.0
     self.desired_curvature = 0.0
-    self.model_turn_assist = ModelTurnAssist()
+    self.model_turn_assist = SonataTurnAssist() if self.CP.carFingerprint == HYUNDAI_CAR.HYUNDAI_SONATA_HYBRID else ModelTurnAssist()
     self.turn_unlock = TurnUnlock()
     self.turn_initiation_preferences = TurnInitiationPreference(self.params)
     self.subaru_twitch_guard_armed = False
@@ -707,10 +708,11 @@ class Controls:
     automatic_turn = self.turn_initiation_preferences.sample(lane_policy_now_ns,
       signaling=bool(CS.leftBlinker or CS.rightBlinker), maneuver_active=lane_change_active)
     resume_turn = self.turn_unlock.slow_turn or self.turn_unlock.measured_turn
-    turn_ready = self.turn_unlock.permits(unlocked=unlocked or resume_turn, automatic=automatic_turn,
+    turn_wanted = self.turn_unlock.permits(unlocked=unlocked or resume_turn, automatic=automatic_turn,
       lateral_ready=CC.latActive and not CS.steeringPressed and self.sm.all_checks(['modelV2', 'longitudinalPlan']),
-      stopping=model_action.shouldStop or long_plan.shouldStop, driver_braking=CS.brakePressed,
+      stopping=False, driver_braking=False,
       blindspot=CS.leftBlindspot if direction < 0 else CS.rightBlindspot)
+    turn_ready = turn_wanted and not (model_action.shouldStop or long_plan.shouldStop or CS.brakePressed)
     rolling = math.isfinite(v_ego) and v_ego > max(0.1 * CV.MPH_TO_MS, self.CP.minSteerSpeed)
     assist_ready = (
       assist
@@ -735,6 +737,7 @@ class Controls:
                       rolling and not self.sm.valid['lateralManeuverPlan'] and not (assist and turn_admitted) and
                       new_desired_curvature == model_action.desiredCurvature))
     if assist_ready and rolling and not CS.standstill:
+      self.model_turn_assist.turn_paused = bool(turn_wanted and unlocked and not turn_ready and not self.turn_unlock.rolling_turn)
       self.model_turn_assist.curvature = self.curvature
       self.model_turn_assist.twitch_guard_armed = update_twitch_guard(self.model_turn_assist.twitch_guard_armed, v_ego, CS.standstill)
       new_desired_curvature = self.model_turn_assist.update(CS, model_v2, CC, new_desired_curvature,

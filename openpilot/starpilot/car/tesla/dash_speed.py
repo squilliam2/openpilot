@@ -14,7 +14,8 @@ learned. Pure Python apart from the file, so it tests on the PC.
 
 The 2022 Sonata Hybrid (openpilot longitudinal) has the same gap: on route 0000003d the plan held the true speed at the
 set speed exactly (78.3 mph for a set 78) while the cluster, which the comma also shows, read 80 at 78 and 59 at 57
-(about 2.2 % over). It learns and corrects the same way.
+(about 2.2 % over). It learns and corrects the same way, from a starting table instead of from nothing (SEEDS), and SET
+takes the number on the dash (cruise.py): with the true speed stored, the car slowed 1 to 2 mph after every SET.
 """
 from __future__ import annotations
 
@@ -37,6 +38,9 @@ SAVE_EVERY_S = 120.0
 TESLA_PLATFORMS = ('TESLA_MODEL_3', 'TESLA_MODEL_Y', 'TESLA_MODEL_X')
 OTHER_PLATFORMS = ('HYUNDAI_SONATA_HYBRID',)  # the dash over-reads (vEgoCluster) and the plan holds the true speed
 VERSION = 1
+# What a car holds before it has measured its own: dash = slope x true + offset (mph), here the 2022 Sonata Hybrid over eight
+# drives. It counts as MIN_SAMPLES samples in each band that has fewer, so the car's own figures soon outweigh it.
+SEEDS = {'HYUNDAI_SONATA_HYBRID': (1.0263, -0.407)}
 
 
 def default_path() -> Path | None:
@@ -56,6 +60,18 @@ def enabled(CP) -> bool:
     return str(CP.carFingerprint) in TESLA_PLATFORMS + OTHER_PLATFORMS and bool(CP.openpilotLongitudinalControl)
   except AttributeError:
     return False
+
+
+def set_from_dash(CP) -> bool:
+  """Whether SET stores the dash's number: a car on the comma's own set speed that is held as a dash speed. Not a Tesla,
+  whose own cruise picks its set speed."""
+  return enabled(CP) and str(CP.carFingerprint) in OTHER_PLATFORMS and not CP.pcmCruise
+
+
+def readable(v_ego: float, v_cluster: float) -> bool:
+  """A dash number SET may take: moving, and no further from the true speed than observe() believes."""
+  return (math.isfinite(v_ego) and math.isfinite(v_cluster) and v_cluster > 0 and
+          abs(v_cluster - v_ego) <= MAX_RATIO * v_ego + 2 * MAX_EXTRA_MPS)
 
 
 def car_key(CP) -> str:
@@ -88,6 +104,18 @@ class DashSpeed:
     self.dirty = False
     self.last_save_s = now_s
     self._load()
+    self._seed()
+
+  def _seed(self) -> None:
+    """Fill the bands this car has not measured yet, so the first drive neither misses the dash nor steps when a band is
+    learned. Without a file (a test that names none) the table starts empty."""
+    if self.car not in SEEDS or self.path is None:
+      return
+    slope, offset = SEEDS[self.car]
+    for i, band in enumerate(self.bands):
+      if band[0] < MIN_SAMPLES:
+        true_mps = BAND_MIN_MPS + (i + .5) * BAND_MPS
+        self.bands[i] = [float(MIN_SAMPLES), true_mps, max(0., (slope - 1.) * true_mps + offset * MPH_TO_MS)]
 
   # ---- learning
   def observe(self, v_ego: float, v_cluster: float, a_ego: float, *, standstill: bool = False) -> None:

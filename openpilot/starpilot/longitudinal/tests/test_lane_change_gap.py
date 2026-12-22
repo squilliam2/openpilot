@@ -105,6 +105,42 @@ class LaneGapPolicyTests(unittest.TestCase):
                                base_follow=1.45, long_active=True))
     self.assertIsNone(gap.step(POLICY, frame(4), base_follow=1.45, long_active=True))
 
+  def test_a_car_ahead_that_slows_stops_the_closing_for_a_second(self):
+    gap = LaneChangeGap(slowing_limit=0.4)
+    for index in range(26):
+      gap.step(POLICY, frame(index, lead_accel=-0.39), base_follow=1.45, long_active=True)
+    self.assertAlmostEqual(required_float(gap.ramped_follow), 0.75)
+    self.assertAlmostEqual(required_float(gap.step(POLICY, frame(26, lead_accel=-0.4), base_follow=1.45, long_active=True)), 0.95)
+    for index in range(27, 46):  # opens again, and stays open although the car ahead no longer slows
+      gap.step(POLICY, frame(index), base_follow=1.45, long_active=True)
+    self.assertEqual(gap.ramped_follow, 1.45)
+    self.assertFalse(gap.claims(POLICY, frame(45), 1.45))
+    self.assertTrue(gap.claims(POLICY, frame(46), 1.45))
+    self.assertAlmostEqual(required_float(gap.step(POLICY, frame(46), base_follow=1.45, long_active=True)), 1.42)
+    other = LaneChangeGap()  # other cars: only LEAD_BRAKE_ABORT_MPS2 ends it
+    for index in range(26):
+      other.step(POLICY, frame(index, lead_accel=-0.79), base_follow=1.45, long_active=True)
+    self.assertAlmostEqual(required_float(other.ramped_follow), 0.75)
+
+  def test_claims_the_follow_time_only_for_a_change_it_may_close_or_a_gap_it_still_owes(self):
+    gap = LaneChangeGap()
+    self.assertTrue(gap.claims(POLICY, frame(0), 1.45))
+    for policy in (None, LaneChangePolicy(), replace(POLICY, enabled=False), replace(POLICY, minimum_speed_mps=20.1)):
+      self.assertFalse(gap.claims(policy, frame(0), 1.45))
+    for flags in ({'lane_state': 'off'}, {'direction': 'none'}, {'left_blindspot': True}, {'lead_accel': -0.8}, {'speed': 0.0}):
+      self.assertFalse(gap.claims(POLICY, frame(0, **flags), 1.45))
+    self.assertFalse(gap.claims(POLICY, None, 1.45))
+    for index in range(26):
+      gap.step(POLICY, frame(index), base_follow=1.45, long_active=True)
+    released = 0
+    for index in range(26, 40):  # the change is over: the reduced time is given back first
+      if not gap.claims(POLICY, frame(index, lane_state='off'), 1.45):
+        break
+      gap.step(POLICY, frame(index, lane_state='off'), base_follow=1.45, long_active=True)
+      released += 1
+    self.assertEqual(gap.ramped_follow, 1.45)
+    self.assertEqual(released, 4)
+
 
 class NativeFrame(dict):
   def __init__(self, payloads):

@@ -20,8 +20,8 @@ from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.personality_accel_boost import PersonalityAccelBoost
 from openpilot.starpilot.longitudinal.encouragement import BOOST_RATE, Encouragement
-from openpilot.starpilot.longitudinal.merge_risk import LeadTransition, MergeRisk, eligible as merge_risk_eligible
 from openpilot.starpilot.longitudinal.far_lead_approach import FarLeadApproach, eligible as far_lead_eligible
+from openpilot.starpilot.longitudinal.lead_transition import LeadTransition, eligible as lead_transition_eligible
 from openpilot.starpilot.longitudinal.traffic_coast import TrafficCoast, supported as traffic_coast_supported
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import (LongitudinalMpc, LongitudinalPlanSource, get_T_FOLLOW, get_jerk_factor,
@@ -195,8 +195,7 @@ class LongitudinalPlanner:
     self.personality_boost_scale = 1.0
     self.excess_personality_boost = 0.0
     self.encouragement = Encouragement()
-    self.merge_risk = MergeRisk() if merge_risk_eligible(CP) else None
-    self.lead_transition = LeadTransition() if self.merge_risk is not None else None
+    self.lead_transition = LeadTransition() if lead_transition_eligible(CP) else None
     self.far_lead_approach = FarLeadApproach() if far_lead_eligible(CP) else None
     self.plan_drive_id = 0
     self.throttle_gate = ModelThrottleGate()
@@ -204,7 +203,7 @@ class LongitudinalPlanner:
     self.bolt_regen_preview = CP.carFingerprint in NO_ACC_BOLT_CAR and is_bolt_pedal_profile(CP)
     self.force_stop_distance_braking = distance_braking_eligible(CP)
     self.kona_distance_handoff = self.force_stop_distance_braking and kona_eligible(CP)
-    self.lane_change_gap = LaneChangeGap()
+    self.lane_change_gap = LaneChangeGap(slowing_limit=.4 if CP.carFingerprint == HYUNDAI.HYUNDAI_SONATA_HYBRID else None)
     self.lead_approach = LeadApproach(dt, CP.longitudinalActuatorDelay)
 
     self.v_desired_filter = FirstOrderFilter(init_v, 2.0, self.dt)
@@ -348,11 +347,16 @@ class LongitudinalPlanner:
     dial_follow = planner_dial_follow(self.CP, sm, sample_now_ns)
     profile_follow = dial_follow if dial_follow is not None else (self.last_profile.follow_seconds if self.last_profile is not None else None)
     base_follow = profile_follow if profile_follow is not None else get_T_FOLLOW(personality)
+    lane_gap = project_lane_gap(sm, sample_now_ns) if lane_change_policy is not None else None
+    # Sonata Hybrid with both settings on: a signalled lane change comes first, or a slower car ahead would keep its gap from ever
+    # closing. The buffer ramps back to the base, the gap closes from there, and the buffer waits until that gap is given back.
+    gap_first = (self.CP.carFingerprint == HYUNDAI.HYUNDAI_SONATA_HYBRID and
+                 self.lane_change_gap.claims(lane_change_policy, lane_gap, base_follow))
     approach_follow = self.lead_approach.step(
       lead_approach_key, project_approach(sm, self.CP, sample_now_ns, lead_approach_key) if lead_approach_key is not None else None,
-      base_follow, blocked=reset_state)
+      base_follow, blocked=reset_state, release=gap_first)
     gap_follow = self.lane_change_gap.step(
-      lane_change_policy, project_lane_gap(sm, sample_now_ns) if lane_change_policy is not None else None,
+      lane_change_policy, lane_gap,
       base_follow=base_follow, long_active=bool(self.CP.openpilotLongitudinalControl and sm['carControl'].longActive and
                                                 not reset_state and sm['selfdriveState'].enabled and approach_follow is None))
     follow = approach_follow if approach_follow is not None else gap_follow
@@ -492,7 +496,7 @@ class LongitudinalPlanner:
       self.CP, self.v_desired_trajectory, CONTROL_N_T_IDX, action_t,
       fallback=should_stop(v_ego, output_a_target_mpc, self.stop_speed))
     if self.far_lead_approach is not None:
-      # Sonata Hybrid: brake no harder than an unhurried approach to a confirmed, moving car far ahead needs.
+      # Sonata Hybrid: let off the throttle for a slower car ahead first, and brake only for what that leaves.
       output_a_target_mpc = self.far_lead_approach.limit(
         sm, output_a_target_mpc, v_ego=v_ego, follow_seconds=float(self.mpc.params[0, 4]), now_ns=sample_now_ns,
         drive_id=drive_id,
@@ -697,9 +701,6 @@ class LongitudinalPlanner:
       follow_seconds=float(self.mpc.params[0, 4]) if converge else None,
       uncapped=ceiling.effective_mps is None and navigation_target is None,
       slc_limited=ceiling.effective_mps is not None and navigation_target is None)
-    if self.merge_risk is not None:
-      encouraged_model = self.merge_risk.limit(sm, encouraged_model, output_a_target_e2e, now_ns=sample_now_ns, drive_id=drive_id,
-                                                enabled=converge and not (boost_blocked or convergence_blocked))
     extra_boost_model = encouraged_model
     personality_model = output_a_target_e2e
     if boost_blocked or relaxed or traffic_mode is True or self.personality_boost_scale == 0.0:
@@ -874,8 +875,7 @@ class LongitudinalPlanner:
                        "model_hold_s": float(self.encouragement.held_seconds),
                        "gap_mps": float(v_cruise - v_ego), "cruise": float(self.a_cruise),
                        "mpc": float(output_a_target_mpc), "model": float(output_a_target_e2e) if e2e_active else None,
-                       "request": float(self.output_a_target), "ease": float(self.far_lead_approach.easing),
-                       "merge_weight": float(self.merge_risk.weight) if self.merge_risk is not None else 0.})
+                       "request": float(self.output_a_target), "ease": float(self.far_lead_approach.easing)})
         self.next_sonata_log_ns = sample_now_ns + 1_000_000_000
 
   def publish(self, sm, pm):

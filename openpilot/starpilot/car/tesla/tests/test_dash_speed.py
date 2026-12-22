@@ -209,3 +209,104 @@ def test_a_test_that_names_no_file_never_reads_or_writes_the_cars_file(monkeypat
   assert not learner.maybe_save(1_000., force=True)
   monkeypatch.setenv('STARPILOT_DASH_SPEED_PATH', str(tmp_path / 'd.json'))
   assert ds.default_path() == tmp_path / 'd.json'
+
+
+SONATA = 'HYUNDAI_SONATA_HYBRID'
+
+
+def seed_mph(true_mph):
+  slope, offset = ds.SEEDS[SONATA]
+  return (slope - 1.) * true_mph + offset
+
+
+def test_the_sonata_starts_from_its_measured_line(tmp_path):
+  learner = DashSpeed(SONATA, tmp_path / 'd.json')
+  assert len(learner.learned()) == ds.BANDS
+  for mph in range(20, 95):
+    assert learner.overread_mps(mph * MPH_TO_MS) / MPH_TO_MS == pytest.approx(seed_mph(mph), abs=.02), mph
+  # What the eight drives taught an empty table, per band: true m/s, over-read m/s
+  for true, over in ((14.09, .191), (18.01, .286), (22.02, .403), (25.85, .490), (30.18, .601), (33.91, .708), (36.61, .784)):
+    assert abs(learner.overread_mps(true) - over) < .015
+  for i, band in enumerate(learner.bands):
+    assert ds._valid_band(i, band), "or a saved table would be thrown away"
+  assert not learner.dirty and not learner.maybe_save(1_000., force=True), 'only what the car measured is written'
+  # Never above the set speed, and no step anywhere in it
+  held = [learner.planner_target(tenth / 10 * MPH_TO_MS) / MPH_TO_MS for tenth in range(110, 901)]
+  assert all(.05 < b - a < .15 for a, b in zip(held, held[1:], strict=False))
+  assert all(h <= tenth / 10 + 1e-9 for h, tenth in zip(held, range(110, 901), strict=True))
+
+
+def test_only_the_sonata_is_seeded(tmp_path):
+  for car in ('TESLA_MODEL_3', 'TESLA_MODEL_Y', 'TESLA_MODEL_X', 'HYUNDAI_SONATA', ''):
+    assert DashSpeed(car, tmp_path / 'd.json').learned() == []
+
+
+def test_a_learned_sonata_file_stays_authoritative(tmp_path):
+  path = tmp_path / 'd.json'
+  bands = [[5_000., 6. + 4. * i, .012 * (6. + 4. * i)] for i in range(ds.BANDS)]  # other tires: 1.2 % over, not 2 %
+  path.write_text(json.dumps({'version': ds.VERSION, 'car': SONATA, 'bands': bands}))
+  learner = DashSpeed(SONATA, path)
+  assert learner.bands == bands
+  assert learner.planner_target(77 * MPH_TO_MS) / MPH_TO_MS == pytest.approx(77 / 1.012, abs=.01)
+
+
+def test_a_half_learned_sonata_file_keeps_its_own_bands_and_does_not_step(tmp_path):
+  path = tmp_path / 'd.json'
+  bands = [[0., 0., 0.] for _ in range(ds.BANDS)]
+  bands[1], bands[2], bands[3] = [2_113., 9.8, .10], [900., 14.1, .20], [MIN_SAMPLES - 1., 17.6, .10]
+  path.write_text(json.dumps({'version': ds.VERSION, 'car': SONATA, 'bands': bands}))
+  learner = DashSpeed(SONATA, path)
+  assert learner.bands[1:3] == bands[1:3]
+  assert learner.bands[3][0] == MIN_SAMPLES and learner.bands[3] != bands[3]
+  # Driving on at a set 77 mph: the band that was empty adjusts from the seed without a jump
+  previous = learner.planner_target(77 * MPH_TO_MS) / MPH_TO_MS
+  assert previous == pytest.approx(77 - seed_mph(75.4), abs=.05)
+  for _ in range(4_000):
+    true = learner.planner_target(77 * MPH_TO_MS)
+    learner.observe(true, dash_mph(true / MPH_TO_MS, .025, 'round') * MPH_TO_MS, 0.)
+    now = learner.planner_target(77 * MPH_TO_MS) / MPH_TO_MS
+    assert abs(now - previous) < .005
+    previous = now
+
+
+def test_the_first_band_learned_no_longer_steps_the_speed(tmp_path):
+  """An empty table stepped 1 to 2 mph in the frame a band reached MIN_SAMPLES."""
+  steps = {}
+  for name, car in (('empty', 'TESLA_MODEL_3'), ('seeded', SONATA)):
+    learner = DashSpeed(car, tmp_path / f'{name}.json')
+    rng, previous, biggest = random.Random(3), learner.planner_target(77 * MPH_TO_MS), 0.
+    for _ in range(MIN_SAMPLES + 200):
+      true = previous + rng.uniform(-.2, .2)
+      learner.observe(true, dash_mph(true / MPH_TO_MS, .0205, 'round') * MPH_TO_MS, 0.)
+      target = learner.planner_target(77 * MPH_TO_MS)
+      biggest, previous = max(biggest, abs(target - previous) / MPH_TO_MS), target
+    steps[name] = biggest
+  assert steps['empty'] > .8 and steps['seeded'] < .01
+
+
+def test_a_seeded_table_still_learns_another_tire(tmp_path):
+  learner = DashSpeed(SONATA, tmp_path / 'd.json')
+  for _ in range(3):
+    drive(learner, 77, .005, 'round', seconds=240)
+  assert shown_at_target(learner, 77, .005, 'round') == 77
+  assert learner.maybe_save(1_000., force=True)
+  again = DashSpeed(SONATA, tmp_path / 'd.json')
+  assert again.bands == learner.bands
+
+
+def test_which_cars_take_the_dash_number_on_set():
+  class CP:
+    carFingerprint = SONATA
+    openpilotLongitudinalControl = True
+    pcmCruise = False
+  assert ds.set_from_dash(CP)
+  CP.pcmCruise = True
+  assert not ds.set_from_dash(CP)
+  CP.pcmCruise, CP.carFingerprint = False, 'TESLA_MODEL_3'
+  assert not ds.set_from_dash(CP), "a Tesla's own cruise picks its set speed"
+
+
+@pytest.mark.parametrize('true,dash,ok', [(75., 77., True), (75., 79.2, True), (75., 79.3, False), (75., 71., True), (75., 70., False),
+                                          (30., 0., False), (30., -5., False), (30., math.nan, False), (math.nan, 30., False)])
+def test_a_dash_number_set_may_take(true, dash, ok):
+  assert ds.readable(true * MPH_TO_MS, dash * MPH_TO_MS) is ok

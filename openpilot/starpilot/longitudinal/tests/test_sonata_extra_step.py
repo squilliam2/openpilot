@@ -153,6 +153,31 @@ def test_lead_release_at_fixed_cruise(source, vanish, model):
   assert values[-1] == pytest.approx(SONATA_HYBRID_TUNE.max_boost + extra + min(model, 0.))
 
 
+@pytest.mark.parametrize('model', [.10, -.08])
+def test_fast_recovery_behind_a_lead_that_pulls_away(model):
+  def settled(opening, cp=None):
+    owner, cp, values = Encouragement(), cp or sonata(), []
+    for tick in range(120):
+      sm, now = frame(tick)
+      sm['carState'].vEgo, sm['carState'].aEgo = 30., .05
+      sm['modelV2'].velocity.x = [30.] * 33
+      sm['modelV2'].orientationRate.z = [0.] * 33
+      lead = sm['radarState'].leadOne
+      lead.present = opening is not None
+      if lead.present:
+        lead.dRel, lead.vRel, lead.vLead, lead.vLeadK, lead.aLeadK = 180., opening, 30. + opening, 30. + opening, 0.
+      values.append(owner.update(sm, cp, now_ns=now, drive_id=1, dt=.05, target_speed=35., model_accel=model, mpc_accel=1.1, cruise_accel=1.1,
+                                 lateral_accel=0., blocked=False, converge=True, follow_seconds=1.6, uncapped=True))
+    return values
+  ordinary, clear = SONATA_HYBRID_TUNE.max_boost, SONATA_HYBRID_TUNE.max_boost + SONATA_HYBRID_TUNE.recovery_extra
+  assert settled(None)[-1] == pytest.approx(clear + min(model, 0.))
+  for opening, expected in ((-.5, ordinary), (0., ordinary), (.5, (ordinary + clear) / 2.), (1., clear), (2.06, clear), (4., clear)):
+    assert settled(opening)[-1] == pytest.approx(expected + min(model, 0.)), opening
+  other = sonata()
+  other.carFingerprint = 'HYUNDAI_SONATA'
+  assert settled(2.06, other)[-1] < settled(4., other)[-1]  # other cars keep StarPilot's rule
+
+
 def test_returning_close_lead_and_model_brake_take_priority():
   def close(sm, args):
     lead = sm['radarState'].leadTwo

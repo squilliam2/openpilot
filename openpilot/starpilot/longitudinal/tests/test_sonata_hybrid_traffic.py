@@ -1,3 +1,5 @@
+import math
+from collections import deque
 from dataclasses import replace
 
 import pytest
@@ -5,6 +7,7 @@ import pytest
 from opendbc.car.hyundai.interface import CarInterface as HyundaiInterface
 from opendbc.car.hyundai.values import CAR
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
+from openpilot.selfdrive.controls.radard import KalmanParams, Track
 from openpilot.starpilot.longitudinal.lead_approach import LeadApproach, project
 from openpilot.starpilot.longitudinal.tests.test_encouragement import frame
 from openpilot.starpilot.longitudinal.tests.test_lead_approach import KEY, NOW, sample
@@ -27,6 +30,41 @@ def road(i):
   model.position.x, model.position.y = [i * 4. for i in range(33)], [0.] * 33
   sm.recv_time = dict.fromkeys(sm, (now - 5_000_000) / 1e9)
   return sm, now
+
+
+def drive_up_to(lead_speed, distance, *, speed, personality, seconds, dead_time=.1, lag=.3):
+  """Closed loop with radard's own lead filter: drive up to a car of lead_speed(t) and return the smallest gap."""
+  planner, track = LongitudinalPlanner(sonata(), init_v=speed), Track(7, lead_speed(0.), KalmanParams(.05))
+  v, a, gap, smallest, pending = speed, 0., distance, distance, deque([0.] * round(dead_time / .05))
+  for i in range(round(seconds / .05)):
+    sm, now = road(i)
+    CS, model, ahead = sm['carState'], sm['modelV2'], lead_speed(i * .05)
+    CS.vCruise, CS.vEgo, CS.aEgo, CS.standstill = speed * 3.6, v, a, v < .01
+    model.velocity.x, model.action.desiredAcceleration = [v] * 33, .05
+    sm['selfdriveState'].personality = personality
+    sm['carControl'].orientationNED = [0., 0., 0.]
+    track.update(gap, 0., ahead - v, ahead)
+    for name, value in track.get_RadarState(.99).items():
+      setattr(sm['radarState'].leadOne, name, value)
+    planner.update(sm, now_ns=now, drive_id=1, experimental_speed_nudge=False)
+    pending.append(float(planner.output_a_target))
+    a += (pending.popleft() - a) * (1. - math.exp(-.05 / lag))
+    after = max(0., v + a * .05)
+    gap += (ahead - (v + after) / 2.) * .05
+    v, smallest = after, min(smallest, gap)
+    if gap <= 0. or v < .05 and ahead < .05:
+      break
+  return smallest
+
+
+@pytest.mark.parametrize('personality', ['relaxed', 'standard', 'aggressive'])
+@pytest.mark.parametrize(('speed', 'slower', 'distance'), [(25., 9., 70.), (30., 6., 70.), (33.5, 9., 110.)])
+def test_letting_off_first_still_stops_for_a_steady_car_that_then_brakes_hard(speed, slower, distance, personality):
+  """A slower car that holds its speed gives no warning. After 6 s it brakes at 3.5 m/s^2, the hardest openpilot may."""
+  def lead_speed(t):
+    since = max(t - 6., 0.)
+    return max(speed - slower - (2.5 * min(since, .7) ** 2 + 3.5 * max(since - .7, 0.)), 0.)
+  assert drive_up_to(lead_speed, distance, speed=speed, personality=personality, seconds=22.) > 1.
 
 
 def cut_in(sm, distance, closing, track_id):
@@ -247,3 +285,45 @@ def test_handoff_cancels_on_first_constrained_tick(case):
   assert planner.output_a_target <= planner.a_cruise + 1e-6
   if case == 'model':
     assert planner.output_a_target <= -.9 + 1e-6
+
+
+@pytest.mark.parametrize('demand', [0., .15, .3, .8])
+def test_traffic_coming_on_in_a_climb_adds_no_push(demand):
+  """Traffic ships with the help at 200 %. Turning it on during a climb doubled the help in one frame (1.0 to 1.9 m/s^2)."""
+  from openpilot.selfdrive.controls.plannerd import personality_boost_scale
+
+  shipped = {'relaxed': 1., 'standard': 1., 'aggressive': 1., 'traffic': 2.}
+  requests: dict[bool, list[float]] = {}
+  for limited in (True, False):
+    planner = LongitudinalPlanner(sonata(), init_v=24.)
+    requests[limited] = []
+    for i in range(120):
+      sm, now = road(i)
+      sm['selfdriveState'].personality = 'standard'
+      sm['carState'].vEgo, sm['carState'].vCruise = 24., 31. * 3.6
+      sm['modelV2'].velocity.x = [24.] * 33
+      sm['modelV2'].action.desiredAcceleration = demand
+      traffic = i >= 100
+      scale = personality_boost_scale(planner.CP, shipped, 'standard', traffic)
+      planner.personality_boost_scale = scale if limited else shipped['traffic' if traffic else 'standard']
+      planner.update(sm, now_ns=now, drive_id=1, experimental_speed_nudge=True, traffic_mode=traffic)
+      requests[limited].append(planner.output_a_target)
+  assert max(abs(b - a) for a, b in zip(requests[True][95:], requests[True][96:], strict=False)) < .05
+  assert requests[False][100] - requests[False][99] > .15
+  assert requests[True][:100] == requests[False][:100]
+
+
+def test_only_the_sonatas_traffic_help_is_limited():
+  from openpilot.selfdrive.controls.plannerd import personality_boost_scale
+
+  scales = {'relaxed': 2., 'standard': 1.5, 'aggressive': 0., 'traffic': 2.}
+  other = HyundaiInterface.get_non_essential_params(CAR.HYUNDAI_SONATA)
+  for cp in (sonata(), other):
+    for name in ('relaxed', 'standard', 'aggressive'):
+      for traffic in (False, None):
+        assert personality_boost_scale(cp, scales, name, traffic) == scales[name]
+  assert personality_boost_scale(other, scales, 'standard', True) == 2.
+  assert personality_boost_scale(sonata(), scales, 'standard', True) == 1.
+  for saved in (0., .5, 1.):  # a lower choice stays
+    assert personality_boost_scale(sonata(), {**scales, 'traffic': saved}, 'standard', True) == saved
+  assert personality_boost_scale(sonata(), {}, 'standard', True) == 1.

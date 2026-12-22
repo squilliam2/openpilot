@@ -64,6 +64,8 @@ class StopTune:
   approach_profile: tuple[tuple[float, ...], tuple[float, ...]] | None = None
   horizon_bias_m: float = 0.0
   ceiling_drop_mps2: float | None = None
+  # Brake to a stop sign from speed and distance alone, allowing for this much brake lag (s). None: also use the measured acceleration.
+  sign_brake_lag_s: float | None = None
 
 
 def _interp(x: float, xs: tuple[float, ...], ys: tuple[float, ...]) -> float:
@@ -100,6 +102,8 @@ def vehicle_tune(fingerprint: str) -> StopTune:
     return StopTune(handoff_m=4.5, distance_bias_m=6.0)
   if fingerprint == 'HYUNDAI_ELANTRA_2021':
     return StopTune(lead_veto_m=90.0, jerk_scale=0.8)
+  if fingerprint == 'HYUNDAI_SONATA_HYBRID':
+    return StopTune(sign_brake_lag_s=.1)
   if fingerprint == 'HYUNDAI_SANTA_FE_2022':
     return StopTune(reanchor_speed_tolerance=0.25, low_speed_hold_mps=2.5)
   return StopTune()
@@ -316,7 +320,7 @@ class EnhancedStop:
   def can_commit_next_frame(self) -> bool:
     return self.timer + SIGN_CONFIRM_STEP_S >= STOP_COMMIT_TIME_S
 
-  def _waypoint_stop(self, frame: StopFrame, now: int, dt: float) -> StopPlan | None:
+  def _waypoint_stop(self, frame: StopFrame, now: int, dt: float, brake_lag_s: float | None = None) -> StopPlan | None:
     self.waypoint_lead_yield = False
     speed = max(0., frame.speed_mps)
     was_holding = self.waypoint_holding
@@ -396,7 +400,12 @@ class EnhancedStop:
     delay = frame.actuator_delay_s
     if acceleration is None or delay is None:
       return StopPlan(model_ns=now)
-    target = distance_target(speed, acceleration, distance + STOP_RESERVE_M, delay + DT_MDL, existing_brake=True)
+    if brake_lag_s is None:
+      target = distance_target(speed, acceleration, distance + STOP_RESERVE_M, delay + DT_MDL, existing_brake=True)
+    else:
+      # Route 38 137:17: the measured acceleration trails the request, and feeding it back made the braking pulse.
+      # Constant braking needs only speed and distance.
+      target = -speed ** 2 / (2. * max(distance - brake_lag_s * speed, .1))
     # Ease off at walking pace so the stop does not arrive with a step in braking.
     if self.waypoint_stopping:
       target = min(target, -.65)
@@ -434,7 +443,7 @@ class EnhancedStop:
       self.reset()
       return StopPlan()
     if frame.model_sign_waypoint:
-      plan = self._waypoint_stop(frame, now, dt)
+      plan = self._waypoint_stop(frame, now, dt, tune.sign_brake_lag_s)
       if plan is not None:
         if self.waypoint_lead_yield:
           # The waypoint path answers this lead with no stop. The sign path still sees the frame, so it

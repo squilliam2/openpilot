@@ -149,7 +149,8 @@ class LeadApproach:
     return min(3.0, target)
 
   def step(self, key: LeadApproachKey | None, frame: ApproachFrame | None, base_follow: float,
-           blocked: bool = False) -> float | None:
+           blocked: bool = False, release: bool = False) -> float | None:
+    """release: ramp back to the base and stay there, because another owner needs the following time."""
     if (not _valid_key(key) or key is None or type(frame) is not ApproachFrame or blocked is not False or
         type(base_follow) not in (float, int) or not math.isfinite(base_follow) or not 0.5 <= base_follow <= 3.0 or
         type(frame.now_ns) is not int or type(frame.model_ns) is not int or
@@ -169,7 +170,7 @@ class LeadApproach:
     self.key = key
     self.previous = frame
     current = max(base_follow, self.effective if self.effective is not None else base_follow)
-    target = self._target(frame.lead, frame.speed, base_follow)
+    target = base_follow if release else self._target(frame.lead, frame.speed, base_follow)
     # For a sustained, confirmed rolling lead, open a little more room while
     # already slowing. Keep the usual following time as the lower bound.
     if previous is None or previous.rolling_track != frame.rolling_track:

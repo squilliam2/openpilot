@@ -1,50 +1,73 @@
-"""Sonata Hybrid: no more braking for a slower car far ahead than the approach needs.
+"""Sonata Hybrid: let off the throttle for a slower car ahead first, and brake only for what letting off leaves.
 
-Route 0000003d (Dec 21) had dozens of approaches to a slower car first seen 60-120 m ahead at 70-80 mph. On the
-unhurried ones the plan braked at two to three times the steady deceleration that brings the car to its following gap
-at the lead's speed: at 67:56 it asked for -0.93 m/s^2 for a car 109 m ahead and 15 mph slower, at 77:08 -1.15 for a
-car 101 m ahead and 15 mph slower, where about -0.4 would have done in both. Both ended with the driver on the gas.
-The deceleration profile (Eco by default, 0.6 m/s^2) does not apply while any slower car is ahead
-(slc_coast.braking_lead_relevant), so with a car in view only the plan decided.
+The plan (MPC) answers every slower or slowing car ahead with braking, often long before any is needed. On route
+0000003d (Dec 21) it asked for -0.93 m/s^2 for a car 109 m ahead and 15 mph slower, and of 48 real brakings behind a
+car on that drive and on route 00000038, letting off at the same moment would have kept 1.2 s of gap in 35. The owner
+drives the other way round: above 40 mph behind a car the foot comes off both pedals about 20 times in 10 minutes and
+only one in six of those ends on the brake, about 2 s later.
 
-This keeps the plan's braking no harder than MARGIN times that steady deceleration while the approach is unhurried:
-a radar-confirmed, moving car, not braking, at least MIN_TTC seconds and MIN_ROOM meters (beyond the following gap)
-away, on fresh data with no radar fault or model stop. Nearer, faster-closing or braking cars,
-and anything the plan does to stay back from a car already inside the gap, get the plan's own answer, and the result
-is bounded by the current floor and blend weight. Easing builds at APPLY_RATE. It can only grow once the nearest and
-limiting leads have a second of reliable radar history and no blinker or lane change is active. A brief ID flicker
-can retain existing easing within the new lead's allowance. A confirmed track returning within NEW_TRACK_NS keeps
-its age as long as the radar stream remained valid.
-The easing uses the active personality's (or profile's or Traffic Mode's) following time, as the plan does.
-Only the plan's (MPC) request is eased; the cruise, model and every later limit still apply, so the result is never
+So while the car ahead is a radar-confirmed, moving car and there is time, the plan may slow the car
+- gently from far away: no harder than MARGIN times the steady deceleration that ends at the following gap,
+- then by up to what this car does with both pedals released (coast_decel, measured on its own drives; no friction
+  brake and no brake lights),
+- and by more than that only as far as needed to stay outside a smaller gap (GAP_SHARE of the following time, taken as
+  at least MIN_FOLLOW_SECONDS, plus MIN_GAP_OFFSET).
+A car that is reached within MIN_TTC seconds, is already inside that smaller gap, nearly stands, or brakes hard gets
+the plan's own answer: HARD_BRAKING ends the easing at once and for HARD_BRAKING_NS, and the easing fades out as the
+steady braking needed to stop behind a car that keeps braking until it stands nears HARD_STOP. At all times it also needs
+the room to stop should the car ahead start braking at MAX_BRAKING, the hardest this car may: a car that holds its speed
+gives no warning. So at highway speed the easing ends well before the smaller gap is reached.
+
+The easing builds at APPLY_RATE, only once every car considered has a second of reliable radar history, and is given
+back at RELEASE_RATE, or at once when it is urgent or the plan asks for HARD_BRAKING. A radar dropout of up to FLICKER_NS
+or a car that leaves the lane lets it run down instead of dropping it in one frame; the same track returning within
+NEW_TRACK_NS keeps its age. It uses the active personality's (or profile's or Traffic Mode's) following time, as the plan
+does, and only ever eases the plan's request: the cruise, model and every later limit still apply, so the result is never
 above what any of them allow.
+
+What it costs: the gap may shrink further before the brakes come on, so a car that first slows gently and then brakes
+harder than openpilot may (3.5) is hit faster: at 5 m/s^2 from 55 mph on Relaxed at up to 11 mph instead of 0 to 6.
 """
 import math
+
+import numpy as np
 
 from openpilot.starpilot.conditional_mode.ui_action import fresh_service
 
 from opendbc.car.hyundai.values import CAR
 
-MARGIN = 1.3             # ease to this many times the steady deceleration that just reaches the gap
-MIN_SPEED = 15.          # m/s (34 mph): highway approaches only
-MIN_MOVING_SPEED = 4.5   # m/s: leave stationary and queue-speed traffic entirely to the planner
-MIN_CLOSING = .3         # m/s: slower than this is not an approach
-MIN_TTC = 6.             # s to reach the lead at the closing speed: no easing below this...
-TTC_BLEND = 2.           # ...full easing from MIN_TTC + TTC_BLEND
-MIN_ROOM = 10.           # m beyond the following gap: no easing below this...
-ROOM_BLEND = 10.         # ...full easing from MIN_ROOM + ROOM_BLEND
-MIN_LEAD_ACCEL = -.5     # m/s^2: a lead braking (aLeadK) harder than this starts to end the easing...
-LEAD_ACCEL_BLEND = .5    # ...which is gone by MIN_LEAD_ACCEL - LEAD_ACCEL_BLEND
-LEAD_ACCEL_SECONDS = 1.5  # s: a lead that is slowing is taken to lose aLeadK times this much more speed (the MPC's own
-                          # lead model lets the lead's acceleration fade with this time constant)
+MARGIN = 1.2                 # on the steady deceleration: room for reaction time and a car that slows a little more
+MIN_SPEED = 4.               # m/s; full effect SPEED_BLEND above it
+SPEED_BLEND = 2.
+MIN_MOVING_SPEED = 3.        # m/s of the car ahead; full effect MOVING_BLEND above it
+MOVING_BLEND = 3.
+MIN_TTC = 5.                 # s until the car ahead is reached; full effect TTC_BLEND above it
+TTC_BLEND = 2.
+GAP_SHARE = .65              # of the following time ...
+MIN_GAP_OFFSET = 4.          # m ... plus this: the gap the easing may use up
+MIN_FOLLOW_SECONDS = 1.      # s; a shorter following time (Traffic Mode, the lane-change gap) does not shrink that gap further
+ROOM_BLEND = 6.              # m outside that gap for full effect
+LEAD_ACCEL_SECONDS = 1.5     # a braking car counts at the speed it has after this long
+EASY_STOP = 1.5              # m/s^2 needed to stop behind a car that brakes to a stop: full effect up to here
+HARD_STOP = 2.2              # ... and none from here on
+MIN_LEAD_BRAKING = .3        # m/s^2; below this the car ahead is not taken to be stopping
+# The easing always needs the room to stop should the car ahead brake at MAX_BRAKING from now on and this one REACTION_SECONDS later.
+MAX_BRAKING = 3.5            # m/s^2, the hardest openpilot may brake
+REACTION_SECONDS = 1.
+SPARE_BLEND = 8.             # m to spare for full effect
+MIN_EASE = .2                # m/s^2 of slowing that is always allowed
+COAST_V = [4., 11., 15.6, 20.]       # m/s
+COAST_A = [.25, .42, .53, .6]        # m/s^2 with both pedals released on a flat road
+MIN_COAST, MAX_COAST = .35, .8
 MIN_MODEL_PROB = .5
-STOP_DISTANCE = 6.       # m, as the MPC's following distance
-HARD_BRAKING = -1.      # m/s^2: after any lead brakes this hard (aLeadK)...
-HARD_BRAKING_NS = 3_000_000_000  # ...nothing is eased for this long: the plan's answer to a car that slows hard (route
-                                 # 0000003d 57:14, a car ahead dropping from 45 to 30 mph) stays as it was
-APPLY_RATE = 1.5         # m/s^3: how quickly a qualified approach can gain easing
-NEW_TRACK_NS = 1_000_000_000  # the easing may shrink but not grow while the nearest car's track is younger than this
-URGENT_TTC = 4.          # s: at or under this, and after hard braking, the easing goes at once
+STOP_DISTANCE = 6.           # m, the plan's
+HARD_BRAKING = -2.           # m/s^2 of any car ahead, or asked for by the plan
+HARD_BRAKING_NS = 3_000_000_000
+APPLY_RATE = 1.5             # m/s^3
+RELEASE_RATE = 3.
+NEW_TRACK_NS = 1_000_000_000
+FLICKER_NS = 300_000_000
+URGENT_TTC = 4.
 MAX_AGE_NS = 250_000_000
 
 
@@ -57,48 +80,54 @@ def _unit(value: float) -> float:
   return max(0., min(1., value))
 
 
-def lead_easing(lead, v_ego: float, follow_seconds: float) -> tuple[float, float, bool] | None:
-  """(braking floor for this lead, how much of it may be used 0..1, urgent) or None when the lead does not matter.
+def coast_decel(v_ego: float, pitch: float) -> float:
+  """How fast the car slows with both pedals released, on this grade (pitch: rad, uphill positive)."""
+  flat = float(np.interp(v_ego, COAST_V, COAST_A))
+  return max(MIN_COAST, min(MAX_COAST, flat + 9.81 * math.sin(pitch)))
 
-  The floor is -MARGIN * closing^2 / (2 * room): a constant deceleration that stops the closing before the following
-  gap (follow_seconds * lead speed + STOP_DISTANCE) with MARGIN to spare. A lead that is slowing a little counts at the
-  speed it is heading for (LEAD_ACCEL_SECONDS). A lead that is not closing sets no floor (0) but still counts against
-  the easing if it is slowing or has little room. Vision-only, uncertain, stopped or queue-speed leads, and any lead already inside the
-  following gap, are urgent: the plan decides."""
-  if not lead.present:
-    return None
+
+def lead_easing(lead, v_ego: float, follow_seconds: float, coast: float):
+  """(hardest request this car ahead needs now, how far it may be used 0-1, reached within URGENT_TTC)."""
   values = (lead.dRel, lead.vLead, lead.vLeadK, lead.aLeadK, lead.modelProb)
   if not all(math.isfinite(x) for x in values):
     return -math.inf, 0., True
   lead_speed = max(min(lead.vLead, lead.vLeadK) + min(0., lead.aLeadK) * LEAD_ACCEL_SECONDS, 0.)
-  closing = v_ego - lead_speed
+  closing = max(v_ego - lead_speed, 0.)
   room = lead.dRel - (follow_seconds * lead_speed + STOP_DISTANCE)
-  if not lead.radar or not MIN_MODEL_PROB <= lead.modelProb <= 1. or room <= 0. or lead_speed < MIN_MOVING_SPEED:
+  room_min = lead.dRel - (GAP_SHARE * max(follow_seconds, MIN_FOLLOW_SECONDS) * lead_speed + MIN_GAP_OFFSET)
+  if not lead.radar or not MIN_MODEL_PROB <= lead.modelProb <= 1. or room_min <= 0. or lead_speed <= MIN_MOVING_SPEED:
     return -math.inf, 0., True
-  braking_weight = _unit((lead.aLeadK - (MIN_LEAD_ACCEL - LEAD_ACCEL_BLEND)) / LEAD_ACCEL_BLEND)
-  weight = min(_unit((room - MIN_ROOM) / ROOM_BLEND), braking_weight)
-  if closing < MIN_CLOSING:
-    # A close, speed-matched cut-in still limits relief for a second, more distant closing car.
-    return 0., weight, False
-  floor = -MARGIN * closing ** 2 / (2. * room)
-  ttc = lead.dRel / closing
-  weight = min(_unit((ttc - MIN_TTC) / TTC_BLEND), weight)
+  easy = MARGIN * closing ** 2 / (2. * room) if room > 0. else math.inf
+  need = MARGIN * closing ** 2 / (2. * room_min)
+  floor = -max(min(coast, easy), need, MIN_EASE)
+  ttc = lead.dRel / closing if closing > .1 else math.inf
+  braking = max(-lead.aLeadK, 0.)
+  # The steady deceleration that would stop this car behind the lead if it kept braking like this until it stands.
+  stop = v_ego ** 2 / (2. * max(lead.dRel + lead.vLead ** 2 / (2. * braking) - MIN_GAP_OFFSET, .1)) if braking > MIN_LEAD_BRAKING else 0.
+  spare = lead.dRel + (lead.vLead ** 2 - v_ego ** 2) / (2. * MAX_BRAKING) - v_ego * REACTION_SECONDS
+  weight = min(_unit((ttc - MIN_TTC) / TTC_BLEND), _unit(room_min / ROOM_BLEND), _unit((lead_speed - MIN_MOVING_SPEED) / MOVING_BLEND),
+               _unit((v_ego - MIN_SPEED) / SPEED_BLEND), _unit((HARD_STOP - stop) / (HARD_STOP - EASY_STOP)),
+               _unit(spare / SPARE_BLEND))
   return floor, weight, ttc <= URGENT_TTC
 
 
 class FarLeadApproach:
   def __init__(self):
     self.easing = 0.          # m/s^2 added to the plan's request last frame
+    self.output = 0.          # the request that gave
     self.last_ns = 0
     self.radar_ns = 0
+    self.valid_ns = 0
     self.hard_braking_ns: int | None = None  # when a lead last braked at HARD_BRAKING or harder
     self.drive_id = None
     self.tracks: dict[int, tuple[int, int]] = {}  # radar track id -> (first seen, last seen) as a lead
 
   def reset(self):
     self.easing = 0.
+    self.output = 0.
     self.last_ns = 0
     self.radar_ns = 0
+    self.valid_ns = 0
     self.hard_braking_ns = None
     self.tracks = {}
 
@@ -117,16 +146,17 @@ class FarLeadApproach:
     return True
 
   def limit(self, sm, a_mpc: float, *, v_ego: float, follow_seconds: float, now_ns: int, drive_id, blocked: bool) -> float:
-    """The plan's request, eased for an unhurried approach to a slower car far ahead."""
+    """The plan's request, eased while letting off, or less braking, still keeps the gap."""
     if drive_id != self.drive_id:
       self.drive_id = drive_id
       self.reset()
     dt = (now_ns - self.last_ns) * 1e-9 if 0 < now_ns - self.last_ns <= MAX_AGE_NS else 0.
     self.last_ns = now_ns
     target = 0.
-    grow = 0.
+    recent_hard_braking = False
+    grow = False
+    urgent = True
     try:
-      # Keep the hard-braking cooldown independent of radar confirmation and other planner constraints.
       radar = sm['radarState']
       leads = [lead for lead in (radar.leadOne, radar.leadTwo) if lead.present]
       if any(not math.isfinite(lead.aLeadK) or lead.aLeadK <= HARD_BRAKING for lead in leads):
@@ -137,7 +167,9 @@ class FarLeadApproach:
                    0. < lead.dRel < math.inf and 0. <= lead.vLead < math.inf and 0. <= lead.vLeadK < math.inf and
                    math.isfinite(lead.aLeadK)
                    for lead in leads))
-      if not valid:
+      if valid:
+        self.valid_ns = now_ns
+      elif not 0 <= now_ns - self.valid_ns <= FLICKER_NS:
         self.tracks.clear()
       new_sample = valid and self._observe(leads, sm.logMonoTime['radarState'])
       recent_hard_braking = self.hard_braking_ns is not None and 0 <= now_ns - self.hard_braking_ns < HARD_BRAKING_NS
@@ -145,23 +177,32 @@ class FarLeadApproach:
           all(fresh_service(sm, name, drive_id, now_ns, MAX_AGE_NS) for name in ('modelV2', 'carState')) and
           not sm['modelV2'].action.shouldStop and math.isfinite(a_mpc) and
           math.isfinite(v_ego) and v_ego >= MIN_SPEED and math.isfinite(follow_seconds) and follow_seconds > 0.):
-        limits = [(lead, lead_easing(lead, v_ego, follow_seconds)) for lead in leads]
+        orientation = sm['carControl'].orientationNED
+        pitch = float(orientation[1]) if len(orientation) == 3 and math.isfinite(orientation[1]) else 0.
+        limits = [(lead, lead_easing(lead, v_ego, follow_seconds, coast_decel(v_ego, pitch))) for lead in leads]
         floor = min(limit[0] for _, limit in limits)
         weight = min(limit[1] for _, limit in limits)
-        if a_mpc < floor < 0. and weight > 0. and not any(limit[2] for _, limit in limits):
-          nearest = min(lead.dRel for lead in leads)
-          # Neither radar slot has priority. Include ties and a farther car that sets a tighter limit.
-          controlling = {lead.radarTrackId for lead, (bound, blend, _) in limits
-                         if lead.dRel == nearest or bound == floor or (blend == weight and weight < 1.)}
+        urgent = any(limit[2] for _, limit in limits)
+        if weight > 0. and not urgent:
+          controlling = {lead.radarTrackId for lead in leads}
           settled = all(self.radar_ns - self.tracks[track][0] >= NEW_TRACK_NS for track in controlling)
-          signalling = (sm['carState'].leftBlinker or sm['carState'].rightBlinker or
-                        str(sm['modelV2'].meta.laneChangeState) != 'off')
-          if new_sample and settled and not signalling:
-            grow = APPLY_RATE * dt
-          target = weight * (floor - a_mpc)
+          grow = new_sample and settled
+          target = max(0., weight * (floor - a_mpc))
+      elif not blocked and not recent_hard_braking and (not leads if valid else 0 <= now_ns - self.valid_ns <= FLICKER_NS):
+        urgent = False
     except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
       self.tracks.clear()
       target = 0.
-    # The previous reduction cannot be carried into a zero or smaller allowance, even for a single frame.
-    self.easing = min(target, self.easing + grow)
-    return a_mpc + self.easing
+    if not math.isfinite(a_mpc):
+      self.easing = 0.
+      return a_mpc
+    if target >= self.easing:
+      self.easing = min(target, self.easing + (APPLY_RATE * dt if grow else 0.))
+    elif urgent or recent_hard_braking or a_mpc <= HARD_BRAKING:
+      self.easing = target
+    else:
+      # Only the way into harder braking is softened: what is left of the easing never lifts the request.
+      self.easing = max(target, min(self.easing - RELEASE_RATE * dt, self.output - a_mpc))
+    self.easing = max(0., min(self.easing, -a_mpc))
+    self.output = a_mpc + self.easing
+    return self.output

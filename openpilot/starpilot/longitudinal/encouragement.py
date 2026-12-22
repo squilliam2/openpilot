@@ -89,6 +89,10 @@ DEFAULT_TUNE = ConvergeTune()
 # more slowly. Leave the stock curve/recovery path and all braking ceilings alone.
 SONATA_HYBRID_TUNE = ConvergeTune(steady_gap=.4, settle=1.0, steady_taper=.9, rate=.32)
 SONATA_STEADY_RECOVERY_RATE = .28
+# Every other car needs each lead to be FAST_RECOVERY_MIN_GAP to FAST_RECOVERY_FULL_GAP faster than itself for the fast recovery.
+# Route 3d 68:33: 5 mph under the set speed behind a lead 64 m ahead and 4.6 mph faster, help then came 3 s later. This car gets
+# it behind any lead that pulls away, in full from this speed on (m/s), and not behind one that does not.
+SONATA_FULL_OPENING_SPEED = 1.
 # Sonata Hybrid (Encouragement._release): help that goes for a reason that is not urgent (the end of a steady road,
 # the fast-recovery extra, a far lead pulling away or closing in slowly) falls at most this fast (m/s^3) instead of in
 # one frame. In the same replays the route-38 code had 18 throttle cuts of more than 0.25 m/s^2 within 0.25 s (up to
@@ -409,7 +413,10 @@ class Encouragement:
           # Spare following distance permits gradual recovery. Reserve the faster ramp for leads pulling away.
           fast_gap = speed_gap
           for lead in leads:
-            fast_gap = min(fast_gap, min(lead.vLead, lead.vLeadK) - car.vEgo)
+            opening = min(lead.vLead, lead.vLeadK) - car.vEgo
+            if cp.carFingerprint == HYUNDAI_CAR.HYUNDAI_SONATA_HYBRID:
+              opening = FAST_RECOVERY_MIN_GAP + (FAST_RECOVERY_FULL_GAP - FAST_RECOVERY_MIN_GAP) * opening / SONATA_FULL_OPENING_SPEED
+            fast_gap = min(fast_gap, opening)
           recovery_road = (fast_gap > FAST_RECOVERY_MIN_GAP and
                            (steady_road or (model_accel >= 0. and abs(lateral_accel) < FAST_RECOVERY_MAX_LATERAL_ACCEL and
                                             steady_road_forecast(model, car.vEgo, FAST_RECOVERY_MAX_LATERAL_ACCEL))))
