@@ -7,7 +7,7 @@ No saved tune/PID/native writes; admission remains in the controls runtime.
 
 from typing import cast
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 from openpilot.starpilot.flm.adaptive_profile import ProfileOwner, ReplayValidation
 from openpilot.starpilot.flm.canonical_surface_adapter import (
@@ -383,14 +383,33 @@ def bounded_profile_on_limited_frame(parent):
   )
 
 
+def stays_when_limited(source):
+  """The Sonata's saved map is part of its law on every frame.
+
+  controlsd marks a frame as limited when the request is more than 1 % of full torque away from the motor command of about
+  two frames earlier. On the owner's drives that is 21 % of the frames (half of them in bends) while the motor was really
+  held back on 6 %. Dropping the map there switched it on and off up to 47 times a second, and the step of the map itself
+  raised the next mark. The PID freeze and the torque limits after the controller are unchanged.
+  """
+  return getattr(getattr(source, 'source', None), 'stays_when_limited', False) is True
+
+
+def inhibited(parent, source, limited, curvature_limited):
+  if not limited or stays_when_limited(source):
+    return False
+  return bool(curvature_limited) or not bounded_profile_on_limited_frame(parent)
+
+
 def apply_selected_stage(parent, frame):
   source = _selected_source(parent)
+  if frame.limited and stays_when_limited(source):
+    frame = replace(frame, limited=False, curvature_limited=False)
   if (
     source is None
     or not frame.valid()
     or not frame.active
     or frame.driver_override
-    or (frame.limited and (frame.curvature_limited or not bounded_profile_on_limited_frame(parent)))
+    or inhibited(parent, source, frame.limited, frame.curvature_limited)
     or (manual(parent) and source is not getattr(parent, 'manual_flm_effects', None))
   ):
     return frame.baseline_ff, frame.baseline_threshold
@@ -410,7 +429,7 @@ def apply_selected_friction(parent, cs, setpoint, baseline, *, active, limited, 
   if (
     source is None
     or not active
-    or (limited and (curvature_limited or not bounded_profile_on_limited_frame(parent)))
+    or inhibited(parent, source, limited, curvature_limited)
     or cs.steeringPressed
     or (manual(parent) and source is not getattr(parent, 'manual_flm_effects', None))
     or not finite(baseline)
@@ -430,7 +449,7 @@ def apply_selected_deadzone(parent, cs, vm, baseline_accel, requested_curvature,
   if (
     source is None
     or not active
-    or (limited and (curvature_limited or not bounded_profile_on_limited_frame(parent)))
+    or inhibited(parent, source, limited, curvature_limited)
     or cs.steeringPressed
     or (manual(parent) and source is not getattr(parent, 'manual_flm_effects', None))
   ):
@@ -452,7 +471,7 @@ def apply_selected_output(parent, cs, vm, params, requested_curvature, result, *
   if (
     source is None
     or not active
-    or (limited and (curvature_limited or not bounded_profile_on_limited_frame(parent)))
+    or inhibited(parent, source, limited, curvature_limited)
     or cs.steeringPressed
     or (manual(parent) and source is not getattr(parent, 'manual_flm_effects', None))
     or cs.vEgo < 0.1 * 0.44704
