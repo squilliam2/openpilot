@@ -156,6 +156,42 @@ def test_a_small_request_reaches_this_wheels_breakaway_force():
   assert 0.09 < np.max(np.abs(out)) < 0.3
 
 
+def test_bends_get_slightly_less_than_the_model_asks_for_and_straights_all_of_it():
+  """The driving models cut bends to the inside. The earlier tune delivered about 95 % there; full delivery went further in."""
+  v = 60 * MPH
+  assert all(shaping.bend_ease(a, v) == 1.0 for a in (0.0, 0.1, -0.2))
+  assert all(shaping.bend_ease(a, v) == pytest.approx(0.97) for a in (0.6, -1.0, 2.5))
+  assert all(shaping.bend_ease(a, 24 * MPH) == 1.0 for a in (0.5, -2.0))  # the low-speed tune is untouched
+  requests = np.linspace(-3.0, 3.0, 601)
+  passed = np.array([a * shaping.bend_ease(a, v) for a in requests])
+  slope = np.diff(passed) / np.diff(requests)
+  assert np.all(slope > 0.9) and np.all(slope < 1.0 + 1e-9)  # never flat, never reversed, never more than asked
+  np.testing.assert_allclose(passed, -passed[::-1], atol=1e-12)
+
+
+@pytest.mark.parametrize('request_, share', ((0.15, 1.0), (1.5, 0.97)))
+def test_the_eased_request_is_what_the_controller_follows(request_, share):
+  v = 60 * MPH
+  _, lac, _ = drive(np.full(300, request_), v)
+  policy = lac.starpilot_extension.policy
+  assert policy.previous_setpoint == pytest.approx(share * request_, rel=1e-3)
+
+
+def test_bend_share_fades_in_with_speed():
+  shares = [shaping.bend_ease(1.5, v) for v in np.linspace(5.0, 25.0, 401)]
+  assert shares == sorted(shares, reverse=True) and np.max(np.abs(np.diff(shares))) < 0.001
+  assert shaping.bend_ease(1.5, 14.0) == pytest.approx(0.985)
+
+
+def test_engaging_in_a_bend_starts_from_the_eased_request():
+  v, request = 60 * MPH, 1.5
+  _, lac, vm = drive(np.full(50, request), v, active=lambda i: False)
+  policy = lac.starpilot_extension.policy
+  for _ in range(3):
+    drive([request], v, state=(lac, vm))
+    assert policy.previous_setpoint == pytest.approx(0.97 * request, rel=1e-3)
+
+
 def test_output_stays_finite_and_within_the_torque_limit():
   rng = np.random.default_rng(1)
   for mph in (0.5, 5, 15, 30, 50, 80):

@@ -3201,6 +3201,10 @@ about 8 % (30-36 of 384 units) before it moves.
 - **Follow help, from 22 mph** (half at 38 mph, full from 60 mph). Friction compensation in the direction the request is
   moving. It is full once the request has moved 0.14-0.4 m/s^2 one way (by speed), and fades with a time constant of 2 s
   once the request stands still. Together with the normal friction term it never exceeds the car's friction allowance.
+- **In bends 3 % of the request is held back** (`SONATA_BEND_EASE`, from 0.2 to 0.6 m/s^2, with the same blend in speed). The
+  driving models cut bends to the inside, and the old tune delivered about 95 % of a bend's request on the recorded drives
+  (StarPilot's in November 98 %). See "Bends" below. `controlsState.desiredCurvature` stays the model's own request, so in
+  bends the measured curvature is a few percent below it on purpose.
 - **Why these values.** The first version kept the help until the request turned around, and the car sat 8-13 cm beside
   its line for 20 s and more after a bend. Its smoothing of 0.1 s cost lane-change overshoot; 0.05 s cost part of the gain
   in unwinds. Help below 22 mph brought the wheel closer to a self-sustaining shake at 22-34 mph. An integral of 0.15 let
@@ -3234,6 +3238,30 @@ about 8 % (30-36 of 384 units) before it moves.
   with the custom tune.
 - **After a bend** the car sits 3-7 cm further to the outside than with openpilot's law for about 6 s.
 - **Motor:** 29 % busier than with the custom tune, half as busy as with openpilot's.
+
+### Bends (added the same day, after the first push 812a40779e)
+
+The big-model check found two 48 mph bends (route 38 at 120:12, route 3d at 47:12) where the first pushed version put the
+car's body over the inner line. Real Scarab and Impala networks in the loop confirmed it. openpilot's law does nearly the
+same there, because the line is the driving model's: whoever follows it better cuts further in.
+
+| largest distance from the lane center, cm | recorded | old tune | openpilot | first push | 3 % held back | 6 % |
+| --- | --- | --- | --- | --- | --- | --- |
+| Route 38 120:12, Scarab / Impala | 74 | 58 / 62 | 98 / - | 102 / 113 | 89 / 91 | 75 / - |
+| Route 3d 47:12, Scarab / Impala | 81 | 65 / 43 | 118 / - | 115 / 97 | 107 / 84 | 94 / - |
+| 19 other bends drawn at random, Scarab, mean | 72 | 67 | 70 | 73 | 70 | - |
+| the same: seconds with the body over the inner line | 10.0 | 5.7 | 7.8 | 12.7 | 8.7 | - |
+
+- **Not cured:** Scarab with 3 % still crosses the inner line in both picked bends, by up to 19 cm (first push 32, openpilot
+  38). No version crossed the outer line in the random bends.
+- **Why not 6 %.** It was better in the two bends it was chosen on. In eight random ones it ran wide: 101 cm to the outside in a
+  1.9 m/s^2 right bend at 60 mph (first push 56, old tune 63), and the outermost point moved out 11 cm on average.
+- **The simulated old tune is too soft in bends.** It delivers 91 %, the real one delivered about 95 % and sat 11-13 cm further
+  in. Compare with the recordings, not only with the simulated old tune.
+- **Cost of the 3 %:** weave on 15 stretches +1 % (still 26 % below the old tune), lane-change overshoot about +1 cm, no change
+  on straights or in the bad-car cases (402 lasting swings against 407).
+- **Tried and dropped:** capping how fast the integral grows, and phasing the hold-back in over 1-4 s. Neither made a
+  difference.
 
 ### The same car on StarPilot's controller (rlogs of Nov 21-29)
 

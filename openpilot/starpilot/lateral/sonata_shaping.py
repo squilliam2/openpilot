@@ -53,6 +53,11 @@ SONATA_FOLLOW_SPEEDS = [3.0, 6.0, 10.0, 17.0, 27.0]
 SONATA_FOLLOW_TRAVEL = [0.03, 0.06, 0.14, 0.25, 0.4]
 SONATA_FOLLOW_SHARE = [0.0, 0.0, 0.0, 0.5, 1.0]  # none below 22 mph: there it brings the wheel closer to rocking
 SONATA_FOLLOW_FADE_S = 2.0  # it fades once the request stands still, or the car would sit beside its line after a curve
+# Share of the request held back in bends. On the recorded drives the earlier tune delivered about 95 % of a bend's request,
+# and the driving models, the big one most of all, cut bends to the inside. Following them in full put the car over the
+# inner line in two 48 mph bends in simulation. More than this makes it run wide in strong bends (SONATA.md, Dec 22).
+SONATA_BEND_EASE = 0.03
+SONATA_BEND_EASE_LAT = [0.2, 0.6]  # m/s^2 of requested lateral acceleration
 
 # Feedforward reduction in curves, faded out at low speed. Right curves keep more feed-forward (the car's
 # own Auto Learn found the same: +4.5 % right gain on the StarPilot controller).
@@ -278,6 +283,11 @@ def gains(v_ego: float) -> tuple[float, float, float]:
   v = max(float(v_ego), 0.0)
   return (float(np.interp(v, SONATA_GAIN_SPEEDS, SONATA_KP)), float(np.interp(v, SONATA_GAIN_SPEEDS, SONATA_KI)),
           float(np.interp(v, SONATA_GAIN_SPEEDS, SONATA_KD)))
+
+
+def bend_ease(lateral_accel, speed):
+  """Share of the request that is passed on (1 on straights and below the road speeds)."""
+  return 1.0 - SONATA_BEND_EASE * road_weight(speed) * float(np.interp(abs(lateral_accel), SONATA_BEND_EASE_LAT, [0.0, 1.0]))
 
 
 def road_weight(v_ego: float) -> float:

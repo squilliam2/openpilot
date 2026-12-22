@@ -119,12 +119,12 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     if not active or not self.request_initialized or v_ego < 1.0:
       self.request = requested
       self.request_initialized = active
-      return curvature
+      return curvature * shaping.bend_ease(requested, v_ego)
     tau = max(shaping.request_tau(v_ego, requested, self.last_jerk, requested - self.request),
               shaping.road_weight(v_ego) * shaping.SONATA_ROAD_REQUEST_TAU)
     alpha = 1.0 if tau <= 0.0 else self.dt / (tau + self.dt)
     self.request += alpha * (requested - self.request)
-    return self.request / (v_ego ** 2)
+    return self.request * shaping.bend_ease(self.request, v_ego) / (v_ego ** 2)
 
   def _yield_to_driver(self, command, cs):
     """Fade out torque that pushes against the driver while they press the wheel at low speed (sonata_shaping)."""
