@@ -3391,7 +3391,8 @@ before the update may ask for a review before they are used again. This could no
   - StarPilot tests without the Ford files 581 passed, 1 skipped.
   - On-device UI, selfdrived and pandad 567 passed, 6 failed (camera speed gates 2, mici projection 4); system 1,286 passed, 3
     failed (headunit 2, USB accessory 1, waiting-time limits). The same 9 fail without the merge.
-  - Not run to the end: the StarPilot car tests of the other brands (Ford included) and always-on lateral.
+  - Always-on lateral 15,145 passed; StarPilot car tests for Hyundai 136 passed.
+  - Not run to the end: the StarPilot car tests of the other brands, Ford included.
 - Prebuilt receipt and vendor layout checked on the commit.
 - **Not checked:** nothing ran on a comma. The new `_ribbon.so`, `libparams_c.so` and `libcommon.a` are StarPilot's own arm64
   builds and were not rebuilt here.
@@ -3653,6 +3654,6 @@ time the start of a movement. The numbers are the recomputed, more careful ones.
   samples, lane-change gap, encouragement, enhanced stop).
 - Known and left: when the driving model itself gives a turn up in one frame, the 0.5 s fade turns the car 3-5 degrees further
   than before.
-- Tests (x86, pytest), passed: longitudinal 2,561; FLM 4,364; steering, controls and conditional mode 2,123; car, controllers and selfdrived
-  1,532, with the 4 known LKAS-long-only failures, which the branch had before the merge too.
+- Tests (x86, pytest), passed: longitudinal 2,561; FLM 4,364; steering, controls and conditional mode 2,123; car,
+  controllers and selfdrived 1,532, with the 4 known LKAS-long-only failures, which the branch had before the merge too.
 - Scripts and raw results are kept outside the branch.
