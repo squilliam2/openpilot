@@ -42,7 +42,7 @@ StarPilot Auto Learn (FLM) hook. Calibrated from drives 16, 22, 25, 27, 28
 | Right turns below 12 m/s reach ~85 % of the request (left ~94 %) | Feedforward reduction faded out below ~14 m/s; right turn-in boost 0.02 -> 0.10; low-speed KI 0.35 -> 0.5 |
 | Steady curves above 12 m/s within 2 % | Original left/right asymmetry kept at speed |
 | On straights the request itself carries the 0.5-2 Hz jitter the wheel follows | Request low-pass available but off after the joint tune (smoothing lag worsened highway ping-pong); use 0 % Highway Smoothing |
-| 14 % output taper near center weakens centering | 4 % taper, light derivative damping (KD 0.02-0.04 at speed) |
+| 14 % output taper near center weakens centering | 4 % taper, light derivative damping (KD 0.02-0.04 at speed). Later tunes tapered more; above 38 mph all of it is gone since Dec 22 |
 | Model path sits 13-33 cm left of lane center (highway/city) | Not handled in the controller. Lane centering is only what the Galaxy Lane Centering toggle turns on (the always-on centering of Nov 30 was removed on Dec 1, see round 4) |
 | Manual tune values switched off learning | Auto tune has priority; manual values are where it starts (see below) |
 
@@ -1154,7 +1154,8 @@ Checked and not changed, with the reasons:
     inside the simulator's own error.
   - Lowering the friction threshold or removing the centre tapers helped route 29 but not the held-out routes.
   - The column has stick-slip friction near centre: breakaway about 0.08 of max torque, plus a +0.054 bias.
-  - So the wander comes from the model's path, not the controller, and no controller change is supported.
+  - So the wander comes from the model's path, not the controller, and no controller change is supported. **Wrong in part:
+    see Dec 22.** The request already contains the model's reaction to the car's late answer, so the two always look alike.
 - **Takeoff from a stop.** The wheel-speed accel spike of 2-2.7 m/s^2 just after the car starts is a sensor artefact.
   The wheel speeds read 0 until about 0.3 m/s, and the accelerometer shows a smooth 1.4-1.7 m/s^2 starting
   0.3-0.4 s earlier. What remains is the planner's own request (0.8-2.0 m/s^2 over 19 takeoffs) when a lead pulls away (Experimental
@@ -2130,6 +2131,8 @@ independently.
     are cut there (Galaxy's parked report reads them all).
 
 ### Highway steering: what the drives show, and why the tune stays
+
+**Replaced on Dec 22** (new road law). The simulator used here had a wheel that hardly sticks.
 
 **The drives.** These are 20 s windows with openpilot steering, nothing pressed and no curve. The table gives the
 lateral acceleration in m/s^2 RMS, split by frequency (medians):
@@ -3170,3 +3173,111 @@ Closed loop, no dash-speed match:
   - Auto Learn counts only the last eight recordings.
   - Wander trials are qualified in the speed band of the repeated motion.
   - None of them changes driving. They change which offroad suggestions are offered.
+
+## Dec 22: the weave and the stepped wheel were partly this controller; new road law
+
+**The owner was right.** The owner reported wander or ping-pong seven times from Dec 2 on. The answer here was "the model's
+path, not the controller" (Dec 5, 16, 18, 21). That was wrong in part. Those checks compared the car with the model's
+request, but the request already contains the model's reaction to the car's own late answer, so the two always look
+alike. The simulator behind the tune had a wheel that hardly stuck (1 % of full torque or none). The real one needs
+about 8 % (30-36 of 384 units) before it moves.
+
+### What was wrong
+
+- **Too soft near center.** At 60-80 mph the tune passed on 0.29-0.32 of the normal force for a small correction
+  (a 28.8 % center taper that acted twice on the feed-forward, and 8.8 % more on the output). So the wheel waited, then
+  jumped, and the car answered the model 0.12-0.18 s later than with openpilot's own controller.
+- **The wheel sticks more than others.** Friction while moving is 0.044-0.052 of full torque. The median of 2,158
+  one-minute recordings with the same steering firmware is 0.020. It is the same on every drive from Dec 13 to 20.
+- **Steps in curves.** In 328 recorded one-way wheel movements above 30 mph, hands off, the wheel stopped at least once in
+  77-80 % of the unwinds and 46-61 % of the turn-ins (small and big model). Other owners' cars stop in 51 % and 44 %.
+
+### What changed (`sonata_shaping.py`, `sonata_policy.py`)
+
+- **Above 38 mph the law is openpilot's standard torque law, firmer** (proportional gain 1.6 at 38 mph and 1.2 from
+  56 mph, openpilot 0.8 at 67 mph; integral 0.35, openpilot 0.15), blended in from 25 mph: full feed-forward, no center
+  tapers, the error taken from the delayed request, no derivative, friction threshold 0.2, request smoothing 0.075 s.
+  Below 25 mph those parts are as before.
+- **Follow help, from 22 mph** (half at 38 mph, full from 60 mph). Friction compensation in the direction the request is
+  moving. It is full once the request has moved 0.14-0.4 m/s^2 one way (by speed), and fades with a time constant of 2 s
+  once the request stands still. Together with the normal friction term it never exceeds the car's friction allowance.
+- **Why these values.** The first version kept the help until the request turned around, and the car sat 8-13 cm beside
+  its line for 20 s and more after a bend. Its smoothing of 0.1 s cost lane-change overshoot; 0.05 s cost part of the gain
+  in unwinds. Help below 22 mph brought the wheel closer to a self-sustaining shake at 22-34 mph. An integral of 0.15 let
+  slow pushes (road crown, wind) carry the car further: beyond 50 cm from the lane center 5.8 % of the time, 3.3 % with
+  0.35 (old tune 2.3 %), at the same weave. A 1 s fade gave 2 cm after bends and more swinging in bad-car cases: not used.
+
+### Results in simulation (not driven yet)
+
+| | custom before | openpilot standard | new | perfect wheel |
+| --- | --- | --- | --- | --- |
+| Real Scarab network on the owner's recorded roads, six 50 s stretches: weave | 8.0 cm | 6.5 cm | 6.2 cm | 5.6 cm |
+| the same: motor activity | 0.18 | 0.48 | 0.23 | - |
+| Fast bench on recorded highway, small model: weave | 8.0 cm | 6.9 cm | 6.5 cm | - |
+| the same: more than 30 cm from the lane center | 15.9 % | 17.3 % | 14.3 % | - |
+| Fast bench, big model, its measured / a softer reaction: weave | 6.3 / 7.1 cm | 5.6 / 6.5 cm | 5.6 / 6.4 cm | - |
+| 170 recorded turn-ins and unwinds: stops per turn-in / unwind | 1.21 / 2.14 | 1.09 / 2.03 | 1.14 / 1.78 | - |
+| 3,600 cases of an off-nominal car (friction, torque, delay): lasting swings | 744 | 496 | 407 | - |
+
+**Independent checks.** Four separate checks tried to disprove the version just before the last three settings (smoothing
+0.05 s, integral 0.15, help from 13 mph). The final settings were then run on the same benches (table above).
+
+- **15 fresh road stretches, real Scarab network:** weave 29 % below the custom tune (lower on all 15) and 10 % below
+  openpilot's (lower on 14). The simulated custom tune weaves about 26 % more than the recorded cars did, so expect 10-30 %
+  on the road. Largest offset worse on one stretch: a 1.5 m/s^2 left bend at 73 mph, 68 cm against 54.
+- **Big model:** a real Impala run over one stretch gave 21 % less weave than the custom tune, and as much as openpilot's.
+- **Curves and turns: the steps mostly remain.** Only the unwind gets better (about one stop in six less), and a second way of
+  counting shows no gain at all. A wheel that did not stick would still stop about once per turn-in, because the model's
+  request itself comes in steps.
+- **Stress:** nothing unsafe. A steering with about 30 % less friction than measured would start to rock at 22-34 mph, about
+  as early as with the custom tune and earlier than with openpilot's. Lane changes at 50-65 mph overshoot 4-6 cm more than
+  with the custom tune.
+- **After a bend** the car sits 3-7 cm further to the outside than with openpilot's law for about 6 s.
+- **Motor:** 29 % busier than with the custom tune, half as busy as with openpilot's.
+
+### The same car on StarPilot's controller (rlogs of Nov 21-29)
+
+Ten drives (14.3 h) on StarPilot's `testing` branch with StarPilot's own torque controller, stock cruise and the same
+wheel, against the Dec 14-20 drives with the Sonata controller of that time (small model, hands off, no curve):
+
+| above 56 mph | StarPilot, Nov | Sonata controller, Dec |
+| --- | --- | --- |
+| Share of a 0.15 Hz request that reaches the car, and its delay | 0.83, 0.65 s | 0.72, 0.77 s |
+| Wheel at rest | 27 % of the time | 28 % |
+| Unwinds with at least one stop, 30-95 mph | 60 % of 238 | 77 % of 79 |
+| Turn-ins with at least one stop | 42 % of 237 | 46 % of 93 |
+| Weave on the same road, in the middle lane, 50 s windows (95 % range) | 6.6 cm (6.0-7.2) | 7.5 cm (6.6-8.4) |
+
+- So the old tune really was slower and softer on the road than what the car had before, and it stopped more in unwinds. The
+  difference in weave is small and not certain. The sticking wheel was there before.
+- **The place in the lane is not the controller's doing.** On the same road the car sat 7 cm left in November and 16 cm left
+  in December, but in every drive the car did on average exactly what the model asked (steady gap at most 0.005 m/s^2), and
+  the Nov 26 drive sat as far left as December over all its middle-lane highway (13.5 cm both).
+- **Which car model to trust for the steps.** The recorded motor commands were fed to both car models. Model A pauses about as
+  often as the real wheel (1.1-1.7 against 1.0-1.6 per movement), also in the November drives it was never fitted to.
+  Model B stands still about twice as long as the real wheel. Friction 0.7-0.85 and torque 1.1 fit model A slightly better.
+- **Steering works with alpha long off.** Steering stayed on for 740 of those minutes with openpilot's gas and brake off,
+  and the factory FCA11 messages kept coming on bus 0.
+
+### What it cannot fix
+
+- **Most of the remaining weave is the driving model's.** A perfect wheel would still weave 5.6 cm in the same test.
+- **The place in the lane.** Above 69 mph the car sits 18-20 cm left on average (26-28 in the left lane, 2-12 with lanes
+  on both sides, 9 to the right in the right lane). The model aims there and no controller changes it. Only Lane Centering
+  does.
+- **The stiff wheel itself.** An easier wheel (0.6 of the friction) would gain about as much as this change. A workshop
+  check of the steering joint, column, gear and tire pressures is worth it.
+
+### Comparing on the road
+
+Settings > Driving > Driving Controls > Steering > Steering & Torque > the steering controller: "Stock Controller" is
+openpilot's own. One tap changes it, and it counts from the next time the car is switched on. The Sonata controller keeps its
+learned values meanwhile.
+
+### Learned steering values survive the update (`schema_cache.py`)
+
+StarPilot's 4e5b8f2aef removed one field from the saved car record. After an update from the Dec 20 build every learner
+then rejected its saved values: wheel offset -3.80 to 0 degrees, steering ratio 14.75 to 15.26, delay 0.338 to 0.30 s,
+torque factor 2.58 to 2.90. The one former layout is now accepted for the two records of the last car. The identification
+itself is still redone. `test_schema_cache.py` rebuilds that layout and checks its fingerprint, and fails if a later field
+ever takes the same place.

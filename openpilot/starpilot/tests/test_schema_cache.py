@@ -206,6 +206,44 @@ class TestSchemaCache(unittest.TestCase):
     with self.assertRaises(ValueError):
       cache.put_cache(self.params, "CarParamsCache", module.CarParams.new_message())
 
+  def former_car_params(self):
+    """CarParams as it was before 4e5b8f2aef removed its newest field, compiled from today's file plus that field."""
+    source = Path(__file__).resolve().parents[3] / "opendbc_repo/opendbc/car"
+    destination = self.root / "former"
+    destination.mkdir()
+    shutil.copytree(source / "include", destination / "include")
+    text, before = (source / "car.capnp").read_text(), "  fingerprintSource @49: FingerprintSource;\n"
+    self.assertEqual(text.count(before), 1)
+    (destination / "car.capnp").write_text(text.replace(before, "  hyundaiCameraRadarTracks @78 :UInt8;\n" + before))
+    parser = capnp.SchemaParser()
+    self.event_parsers.append(parser)  # keep the parser alive
+    return parser.load(str(destination / "car.capnp"), imports=[str(destination)]).CarParams
+
+  def test_car_record_saved_before_the_removed_radar_field_is_still_read(self):
+    """The update must not cost the car its learned wheel offset, ratio, delay and torque factor: all four learners
+    first check the saved record of the last car. A later field that takes @78 fails here, because the old record
+    would then be misread."""
+    former = self.former_car_params()
+    fingerprint = cache.schema_fingerprint(former.schema)
+    self.assertEqual(cache.FORMER_CAR_PARAMS, {fingerprint})
+    message = former.new_message(carFingerprint="HYUNDAI_SONATA_HYBRID", mass=1700.5, steerRatio=14.75, hyundaiCameraRadarTracks=2)
+    message.lateralTuning.init("torque").latAccelFactor = 2.58
+    payload = message.to_bytes()
+    for key in ("CarParamsPersistent", "CarParamsPrevRoute", "CarParamsCache"):
+      header = {**cache._header(cache.CONTRACTS[key], key, payload), "schema_sha256": fingerprint}
+      with self.subTest(key=key):
+        self.params.put(key, self.repack(header, payload), block=True)
+        if key == "CarParamsCache":  # identification itself is always redone
+          self.assertIsNone(cache.get_cache(self.params, key))
+          continue
+        with car.CarParams.from_bytes(cache.get_cache(self.params, key)) as restored:
+          self.assertEqual((restored.carFingerprint, restored.mass, restored.steerRatio), ("HYUNDAI_SONATA_HYBRID", 1700.5, 14.75))
+          self.assertAlmostEqual(restored.lateralTuning.torque.latAccelFactor, 2.58, places=5)
+        for change in ({"payload_sha256": "0" * 64}, {"producer_contract": "other"}, {"schema_sha256": "0" * 64},
+                       {"schema_sha256": [fingerprint]}, {"key": "CarParamsCache"}):
+          self.assertEqual(cache.inspect_cache(key, self.repack({**header, **change}, payload)).status, "incompatible")
+        self.assertEqual(cache.inspect_cache(key, self.repack(header, payload[:-8])).status, "incompatible")
+
   def test_compiled_fingerprints_stable_across_fresh_processes(self):
     code = 'import json; from openpilot.starpilot.schema_cache import prewarm_cache_contracts; print(json.dumps(prewarm_cache_contracts(), sort_keys=True))'
     root = Path(__file__).resolve().parents[3]

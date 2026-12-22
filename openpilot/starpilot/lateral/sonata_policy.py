@@ -65,6 +65,8 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     self.output_filter = None
     self.yield_level = 0.0  # 0..1: share of torque against a pressing driver that is being withheld
     self.yield_sign = 0.0   # direction of the driver's last push
+    self.follow = 0.0
+    self.follow_curvature = None
     self._apply_gains()
 
   def _predicted_correction(self, cs, reset):
@@ -92,13 +94,25 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
   # Shaping hooks (also used by replay helpers that call the HKG base methods).
   def feedforward(self, value, setpoint, jerk, speed):
     boost = self.released_time >= shaping.SONATA_TURN_DEMAND_PRESS_HOLD
-    return value * shaping.get_ff_scale(setpoint, jerk, speed, turn_boost=boost) * shaping.get_center_taper_scale(setpoint, speed)
+    scale = shaping.get_ff_scale(setpoint, jerk, speed, turn_boost=boost) * shaping.get_center_taper_scale(setpoint, speed)
+    return value * (scale + shaping.road_weight(speed) * (self.FACTOR_MULT - scale))
 
   def friction(self, setpoint, jerk, speed):
-    return shaping.get_friction_threshold(speed, setpoint), 1.0
+    threshold = shaping.get_friction_threshold(speed, setpoint)
+    return threshold + shaping.road_weight(speed) * (shaping.SONATA_ROAD_FRICTION_THRESHOLD - threshold), 1.0
 
   def output(self, value, setpoint, speed):
-    return value * shaping.get_center_taper_scale(setpoint, speed) * shaping.get_center_output_scale(setpoint, speed)
+    scale = shaping.get_center_taper_scale(setpoint, speed) * shaping.get_center_output_scale(setpoint, speed)
+    return value * (scale + shaping.road_weight(speed) * (1.0 - scale))
+
+  def _follow(self, curvature, speed):
+    """-1..1: which way, and how far, the request has been moving (see SONATA_FOLLOW_TRAVEL)."""
+    if self.follow_curvature is not None:
+      travel = float(np.interp(speed, shaping.SONATA_FOLLOW_SPEEDS, shaping.SONATA_FOLLOW_TRAVEL))
+      kept = self.follow * (1.0 - self.dt / shaping.SONATA_FOLLOW_FADE_S)
+      self.follow = float(np.clip(kept + (curvature - self.follow_curvature) * speed ** 2 / travel, -1.0, 1.0))
+    self.follow_curvature = curvature
+    return self.follow * float(np.interp(speed, shaping.SONATA_FOLLOW_SPEEDS, shaping.SONATA_FOLLOW_SHARE))
 
   def _smoothed_curvature(self, active, curvature, v_ego):
     requested = curvature * v_ego ** 2
@@ -106,7 +120,8 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
       self.request = requested
       self.request_initialized = active
       return curvature
-    tau = shaping.request_tau(v_ego, requested, self.last_jerk, requested - self.request)
+    tau = max(shaping.request_tau(v_ego, requested, self.last_jerk, requested - self.request),
+              shaping.road_weight(v_ego) * shaping.SONATA_ROAD_REQUEST_TAU)
     alpha = 1.0 if tau <= 0.0 else self.dt / (tau + self.dt)
     self.request += alpha * (requested - self.request)
     return self.request / (v_ego ** 2)
@@ -150,6 +165,8 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
       self.previous_setpoint = future
       self.previous_pressed = cs.steeringPressed
       self.last_jerk = 0.0
+      self.follow = 0.0
+      self.follow_curvature = None
       if parent.accord_center_friction:
         self.accord_feedforward.initialized = False
       pid_log.active = False
@@ -166,10 +183,12 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     if self.expected_filter is None:
       self.expected_filter = type(self.jerk_filter)(expected, 1 / (2 * np.pi * 1.2), self.dt)
       self.expected_filter.alpha = self.jerk_filter.alpha
+    delayed = expected
     smoothed_expected = self.expected_filter.update(expected)
     expected += shaping.expected_smoothing(cs.vEgo) * (smoothed_expected - expected)
     self.curvature_buffer.append(curvature)
-    raw_jerk = np.clip((future - expected) / max(delay, self.dt), -MAX_LAT_JERK_UP, MAX_LAT_JERK_UP)
+    road = shaping.road_weight(cs.vEgo)
+    raw_jerk = np.clip((future - expected - road * (delayed - expected)) / max(delay, self.dt), -MAX_LAT_JERK_UP, MAX_LAT_JERK_UP)
     jerk = np.clip(self.jerk_filter.update(raw_jerk), -MAX_LAT_JERK_UP, MAX_LAT_JERK_UP)
     self.last_jerk = float(jerk)
     setpoint = expected + jerk * (delay + shaping.expected_lead(cs.vEgo) + shaping.curve_lead(cs.vEgo, expected))
@@ -178,7 +197,7 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     previous_magnitude = abs(previous)
     # Project onto the outgoing turn so a left exit and its mirrored right exit release the same integral.
     remaining = max(setpoint * math.copysign(1.0, previous), 0.0)
-    unwind = (remaining - previous_magnitude) / self.dt < UNWIND_D_DES_THRESHOLD and remaining < UNWIND_LAT_ACCEL_NEAR_ZERO
+    unwind = road < 0.5 and (remaining - previous_magnitude) / self.dt < UNWIND_D_DES_THRESHOLD and remaining < UNWIND_LAT_ACCEL_NEAR_ZERO
     if unwind and parent.pid.i * previous > 0.0:
       released = abs(parent.pid.i) * (1.0 - remaining / previous_magnitude)
       parent.pid.i -= math.copysign(min(released, UNWIND_INTEGRAL_RELEASE_RATE * self.dt), parent.pid.i)
@@ -187,7 +206,8 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     self.previous_measurement = measurement
     lsf = (np.interp(cs.vEgo, LOW_SPEED_X, LOW_SPEED_Y) / max(cs.vEgo, MIN_SPEED)) ** 2 * shaping.SONATA_LOW_SPEED_FACTOR_SCALE
     kp = np.interp(cs.vEgo, parent.pid._k_p[0], parent.pid._k_p[1])
-    error = (setpoint - measurement) * (1 + lsf / max(kp, 1e-3))
+    goal = setpoint + road * (delayed - setpoint)
+    error = (goal - measurement) * (1 + lsf / max(kp, 1e-3))
     gravity_adjusted = self._accord_feedforward(future, setpoint, cs, curvature_limited) - roll
     ff = gravity_adjusted - parent.torque_params.latAccelOffset * fade
     ff = self.feedforward_context(ff, setpoint, jerk, measurement, cs.vEgo)
@@ -196,7 +216,10 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     friction_jerk = math.copysign(max(abs(jerk) - jerk_deadzone, 0.0), jerk)
     ff, threshold = auto_stages.apply_stages(parent, cs, setpoint, jerk, ff, threshold,
       active=active, limited=safety_limited or curvature_limited, curvature_limited=curvature_limited)
-    selected_friction = friction_scale * parent.friction(error + JERK_GAIN * friction_jerk, deadzone, threshold, cs, setpoint)
+    friction_lead = (1.0 - road) * JERK_GAIN * friction_jerk + road * shaping.SONATA_ROAD_JERK_GAIN * jerk
+    selected_friction = friction_scale * parent.friction(error + friction_lead, deadzone, threshold, cs, setpoint)
+    full_friction = abs(parent.torque_params.friction * parent.torque_params.latAccelFactor)
+    selected_friction = np.clip(selected_friction + self._follow(curvature, cs.vEgo) * full_friction, -full_friction, full_friction)
     ff += auto_stages.apply_selected_friction(parent, cs, setpoint, float(selected_friction),
       active=active, limited=safety_limited or curvature_limited, curvature_limited=curvature_limited)
     if cs.vEgo < self.low_speed_reset_threshold:

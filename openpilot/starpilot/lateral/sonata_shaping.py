@@ -33,10 +33,26 @@ SONATA_BASE_LAT_ACCEL_FACTOR_MULT = 1.07455
 # turns and road crown, on four plant variants; validated on ten more (+-30 % gain, +0.08 s delay, slow path
 # 0.6-1.8x and combinations). Low speed leans on feedback plus the response predictor rather than
 # feed-forward; derivative action turned out not to help at any speed.
-SONATA_GAIN_SPEEDS = [0.0, 3.0, 10.0, 20.0, 30.0]
-SONATA_KP = [2.1282307, 1.2707041352, 0.558550338, 1.2686093679705603, 1.0024694019799028]
-SONATA_KI = [0.21674016627243745, 0.5387907456, 0.30592276715000005, 0.3840889213816878, 0.55940024669375]
-SONATA_KD = [0.00375, 0.00292532292, 0.00495549702648, 0.050001364464128006, 0.016861945913647522]
+SONATA_GAIN_SPEEDS = [0.0, 3.0, 10.0, 17.0, 25.0]
+SONATA_KP = [2.1282307, 1.2707041352, 0.558550338, 1.72, 1.28946]
+SONATA_KI = [0.21674016627243745, 0.5387907456, 0.30592276715000005, 0.3760925, 0.3760925]
+SONATA_KD = [0.00375, 0.00292532292, 0.00495549702648, 0.0, 0.0]
+
+# Road law (Dec 22). At road speeds the controller is openpilot's standard torque law with a firmer proportional and
+# integral gain: full feed-forward, no center tapers, the error taken from the delayed request itself, friction help
+# from a smaller error. The integral (0.35, openpilot 0.15) holds the car on its line against road crown and wind; the
+# weave does not depend on it. Weight 0 below the first speed (the low-speed tune above), 1 from the second.
+SONATA_ROAD_SPEEDS = [11.0, 17.0]
+SONATA_ROAD_FRICTION_THRESHOLD = 0.2
+SONATA_ROAD_JERK_GAIN = 0.15
+SONATA_ROAD_REQUEST_TAU = 0.075
+# Help past the steering's friction in the direction the request is moving. This car's wheel sticks: it waits, then
+# jumps, so a steady turn-in or unwind became a staircase. The help is full once the request has moved this far
+# (m/s^2 of lateral acceleration, by speed) in one direction, so jitter around a constant request adds nothing lasting.
+SONATA_FOLLOW_SPEEDS = [3.0, 6.0, 10.0, 17.0, 27.0]
+SONATA_FOLLOW_TRAVEL = [0.03, 0.06, 0.14, 0.25, 0.4]
+SONATA_FOLLOW_SHARE = [0.0, 0.0, 0.0, 0.5, 1.0]  # none below 22 mph: there it brings the wheel closer to rocking
+SONATA_FOLLOW_FADE_S = 2.0  # it fades once the request stands still, or the car would sit beside its line after a curve
 
 # Feedforward reduction in curves, faded out at low speed. Right curves keep more feed-forward (the car's
 # own Auto Learn found the same: +4.5 % right gain on the StarPilot controller).
@@ -262,6 +278,10 @@ def gains(v_ego: float) -> tuple[float, float, float]:
   v = max(float(v_ego), 0.0)
   return (float(np.interp(v, SONATA_GAIN_SPEEDS, SONATA_KP)), float(np.interp(v, SONATA_GAIN_SPEEDS, SONATA_KI)),
           float(np.interp(v, SONATA_GAIN_SPEEDS, SONATA_KD)))
+
+
+def road_weight(v_ego: float) -> float:
+  return float(np.interp(v_ego, SONATA_ROAD_SPEEDS, [0.0, 1.0]))
 
 
 def ff_reduction(desired_lateral_accel: float, v_ego: float) -> float:

@@ -56,9 +56,9 @@ def test_request_smoothing_gates_when_enabled(monkeypatch):
 
 def test_gains_are_bounded_schedules():
   kp, ki, kd = zip(*(shaping.gains(v) for v in (0, 10, 20, 30, 40)), strict=True)
-  assert all(0.5 < k < 3.0 for k in kp) and all(0.2 < k < 0.8 for k in ki) and all(0.0 <= k < 0.06 for k in kd)
+  assert all(0.5 < k < 3.0 for k in kp) and all(0.15 < k < 0.8 for k in ki) and all(0.0 <= k < 0.06 for k in kd)
   assert kp[0] == max(kp)  # crawling leans on feedback (with the response predictor)
-  assert kd[0] < 0.01 and kd[1] < 0.01  # only light derivative action below ~22 mph, where the measured rate is noisiest
+  assert all(k < 0.01 for k in kd)  # only light derivative action, none on the road
 
 
 def test_turn_demand_boost_adds_torque_only_in_real_turns():
