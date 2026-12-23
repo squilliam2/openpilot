@@ -15,6 +15,7 @@ from openpilot.starpilot.flm.offroad_route import (
 )
 from openpilot.starpilot.flm.runtime_adapter_registry import car_params_digest
 from openpilot.starpilot.flm.offroad_surface import ROUTE_NAMES, current_revision
+from openpilot.starpilot.flm.sonata_law import recorded_law
 
 
 # Straights: the slow center-wander detector needs one piece of at least 10 s. Evenly spread 2 s windows are
@@ -532,6 +533,8 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
           try:
             control = read_control(event)
             state['context'] = (control.controller_mode, control.controller_revision, control.baseline_revision)
+            if control.controller_mode == 'sonata':
+              state.setdefault('sonata_laws', set()).add(recorded_law(control.controller_revision))
             if active and control.controller_mode == 'sonata':
               torque = event.starpilotLateralState.torqueTuning
               known_delay = delay_at(int(event.logMonoTime), delay, previous_delay if sonata else None)
@@ -1042,6 +1045,7 @@ def _assess_inputs(route, collected, previous, *, permitted, sources=None, route
         ]} if runs else {}),
         **analyze(tuple(values), {name: baselines.get(name, 0.0) for name in AMPLITUDE_NAMES}, permitted=permitted),
         'diagnostic_baselines': baselines,
+        **({'sonata_laws': sorted(state['sonata_laws'])} if 'sonata_laws' in state else {}),
         'qualification': 'recorded_tracking_only_not_controller_or_native_qualification',
         'automatic_application_allowed': False,
         'observed_sources': observed,

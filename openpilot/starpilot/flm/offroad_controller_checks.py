@@ -199,7 +199,8 @@ def check_candidate(cp, controls, values, *, score_start_ns=0, score_end_ns=2**6
       last_ns, last_sequence = frame.control_ns, frame.frame_sequence
       continue
     inputs = dict(evidence.replay_inputs)
-    inhibited = bool(inputs['safety_limited'])
+    # The Sonata's map acts on limited frames too: such a frame is compared like any other, not required to be unchanged.
+    inhibited = bool(inputs['safety_limited']) and first.controller_mode != 'sonata'
     if evidence.saturated or not inputs['active']:
       return {'qualified': False, 'reason': 'original_scored_frame_not_eligible', 'verified_frames': verified, 'failed_original_ns': frame.control_ns}
     deliveries = by_control.get(evidence.control_ns, ())

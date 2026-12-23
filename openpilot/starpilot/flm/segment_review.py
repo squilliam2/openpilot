@@ -117,6 +117,7 @@ def _review(worker, job):
   from openpilot.starpilot.flm.offroad_worker import (
     SETTINGS, ZERO, VehicleIdentityUnavailable, observed_profile_reports, recorded_recommendations, recorded_source_contract,
   )
+  from openpilot.starpilot.flm.sonata_law import other_law_drive
   from openpilot.starpilot.galaxy.drive_analysis import _recorded_model
   from openpilot.starpilot.galaxy.flm_training_results import FlmTrainingResults
   from openpilot.starpilot.saved_source import read_saved
@@ -164,6 +165,10 @@ def _review(worker, job):
 
   assessment = analyze_partial(worker.root, job['routeId'], prior, permitted=worker.permitted, selected_segment=job['segment'], on_segment=record_model)
   report = assessment.report()
+  if scope is not None:
+    report['current_scope'] = scope.document()
+    if other_law_drive(assessment, report['current_scope']):
+      raise ValueError('This segment was driven with another version of the Sonata steering. It cannot suggest changes to the present one.')
   if scope is not None and scope.controller_domain == 'torque':
     from openpilot.starpilot.flm.offroad_stable_bridge import StableRouteSelector
 

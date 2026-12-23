@@ -10,7 +10,7 @@ from dataclasses import dataclass
 import math
 from openpilot.starpilot.flm.selected_effects import (
   apply_selected_stage,
-  bounded_profile_on_limited_frame,
+  inhibited,
   apply_selected_friction as apply_selected_friction,
   apply_selected_deadzone as apply_selected_deadzone,
   apply_selected_output as apply_selected_output,
@@ -66,7 +66,7 @@ def apply_stages(parent, cs, setpoint, jerk, ff, threshold, *, active, limited, 
   if frame.limited:
     # Preserve the limiter flag and PID freeze. Only an admitted bounded full
     # profile may shape its request before the unchanged native actuator limit.
-    if curvature_limited or not bounded_profile_on_limited_frame(parent):
+    if inhibited(parent, getattr(parent, 'automatic_flm_effects', None), True, curvature_limited):
       return ff, threshold
     candidate_ff, candidate_threshold = apply_selected_stage(parent, frame)
     if observer is not None:

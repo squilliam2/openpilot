@@ -105,6 +105,8 @@ class RouteSurfaceEffects(CanonicalSurfaceEffects):
     locks, canonical_manual = revision_locks(revision)
     # Read by the canonical stage guard too (super().selected_stage).
     self.unbounded_sonata_ff = controller_mode == 'sonata' and not locks
+    # The Sonata keeps its map on frames the motor limiter marks (see selected_effects.inhibited).
+    self.stays_when_limited = controller_mode == 'sonata'
     values = route_values(accumulated, legacy_allowed=True)
     if type(coordinates) is not dict or any(name not in NAMES for name in coordinates):
       raise ValueError('Original canonical frame anchor required')

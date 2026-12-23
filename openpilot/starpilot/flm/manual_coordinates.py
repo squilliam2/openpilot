@@ -158,6 +158,7 @@ class ManualEffects:
     if effects is CanonicalSurfaceEffects and profile.context[1] == 'sonata':
       # A Sonata manual tune in the older canonical format: no composed FF cap either (see offroad_surface.py).
       self.source.unbounded_sonata_ff = True
+      self.source.stays_when_limited = True
     self.original_effect_anchor = self.source.original_effect_anchor
 
   def compatible(self, cp, ci, controller, params=None):
