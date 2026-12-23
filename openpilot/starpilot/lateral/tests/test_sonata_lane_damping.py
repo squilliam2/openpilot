@@ -163,6 +163,44 @@ def test_broken_car_data_gives_nothing():
   assert drive.step(picture(heading=0.01), curvature=math.nan, commanded=0.0, requested=0.0) == 0.0
 
 
+def exit_picture(leave):
+  """The right line leaves for an exit by `leave` rad, the left one goes on straight."""
+  model = picture()
+  model.laneLines[2].y = list(np.array(model.laneLines[2].y) + leave * np.array(X))
+  return model
+
+
+@pytest.mark.parametrize('leave', [0.03, 0.05, 0.1])
+def test_an_exit_does_not_bend_the_lane_direction(leave):
+  drive = Drive()
+  drive.settle(picture())
+  drive.settle(exit_picture(leave), frames=200)
+  assert max(abs(drive.step(picture())) for _ in range(300)) < 0.005
+
+
+@pytest.mark.parametrize('v_ego', [9.0, 12.0, 20.0, 30.0])
+def test_bend_entry_followed_exactly_gives_little(v_ego):
+  drive, bend = Drive(v_ego), 1.0 / v_ego ** 2
+  drive.settle(picture(), frames=600)
+  seen = [drive.step(picture(bend=min(i / 150.0, 1.0) * bend), curvature=min(i / 150.0, 1.0) * bend) for i in range(600)]
+  assert max(np.abs(seen)) < 0.08
+  assert abs(seen[-1]) < 0.02
+
+
+def test_one_bad_picture_in_a_bend_is_bridged():
+  drive, bend = Drive(20.0), 1.0 / 20.0 ** 2
+  before = drive.settle(picture(bend=bend, heading=0.01), curvature=bend, frames=600)
+  seen = [before] + [drive.step(picture(bend=bend, heading=0.01, prob=0.95 if i >= 5 else 0.1), curvature=bend) for i in range(100)]
+  assert max(np.abs(np.array(seen) - before)) < 0.12 * abs(before)
+
+
+def test_a_jumping_plan_moves_the_request_by_the_limit_at_most():
+  drive = Drive()
+  drive.settle(picture())
+  seen = [drive.step(picture(plan_rate=[(0.5 if (i // 5) % 2 else -0.5) * t for t in T])) for i in range(300)]
+  assert max(np.abs(seen)) <= damping.PLAN_LEAD_LIMIT + 1e-6 <= 0.1 + 2e-6
+
+
 def weave(damped, v_ego=30.0, answer_s=0.35, noise=0.012):
   """A driving model that acts like a spring and a damper, seen through a picture, with a steering that answers late."""
   rng = np.random.default_rng(3)

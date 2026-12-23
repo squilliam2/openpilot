@@ -28,13 +28,13 @@ from openpilot.common.realtime import DT_CTRL, DT_MDL
 # Both gains 0 = switched off: controlsd leaves the damping out and the request stays the model's, bit for bit.
 # Developed with LANE_DAMPING 0.3 and PLAN_LEAD_S 0.1.
 LANE_DAMPING = 0.0  # 1/s: m/s^2 of correction per m/s of sideways speed
-LANE_DAMPING_LIMIT = 0.3  # m/s^2
+LANE_DAMPING_LIMIT = 0.2  # m/s^2; 9.5 h of recorded driving asked for more in 0.02 % of the time
 STEERING_ANSWER_S = 0.25  # the sideways speed is predicted this far ahead
 LANE_DIRECTION_HZ = 0.15  # filter on the lane's direction and on how fast it turns (the bend)
 ORDERED_HZ = 0.2  # slower than this the measured heading counts, faster the ordered one (keeps wheel shake out)
 LANE_FIT_HALF_LENGTH = 15.0  # m of lane line on each side of the point the car reaches when the steering answers
 PLAN_LEAD_S = 0.0  # the model's plan is read this much later
-PLAN_LEAD_LIMIT = 0.2  # m/s^2
+PLAN_LEAD_LIMIT = 0.1  # m/s^2
 
 PICTURE_AGE_S = 0.06  # end of exposure to published model output
 ACTION_EXTRA_S = 0.075  # what modeld adds to the lateral delay for the time its request is made for
@@ -87,7 +87,7 @@ class SonataLaneDamping:
   def _past(self, values, seconds):
     return values[-1 - min(max(round(seconds / self.dt), 0), self.length - 1)]
 
-  def _new_picture(self, model, v_ego, delay, age):
+  def _new_picture(self, model, v_ego, delay, age, elapsed):
     """Lane direction, confidence and plan lead from one model output. Raises on missing or broken data."""
     x = np.asarray(model.laneLines[1].x, dtype=float)
     left, right = (np.asarray(model.laneLines[i].y, dtype=float) for i in (1, 2))
@@ -109,18 +109,20 @@ class SonataLaneDamping:
       raise ValueError("model output is not finite")
     if prob < LOST_LINE_PROB:
       raise ValueError("no lane")
-    self.lead = _clip(lead, PLAN_LEAD_LIMIT)
     self.confidence = _share(prob, LINE_PROB_RANGE) * (1.0 - _share(abs(widening), WIDENING_RANGE))
+    if self.confidence <= 0.0:
+      raise ValueError("lines not clear")  # an exit or a merge must not turn the lane's direction
+    self.lead = _clip(lead, PLAN_LEAD_LIMIT)
     # The lines' direction at the car, in the frame that does not turn with the car.
     seen = slope + self._past(self.headings, age) - (self.lane_turning * distance / v_ego if self.lane_updates else 0.0)
     if self.lane_updates == 0:
       self.lane_direction, self.lane_turning = seen, 0.0
     self.lane_updates += 1
     w = 2.0 * math.pi * LANE_DIRECTION_HZ * DT_MDL
-    self.lane_direction += self.lane_turning * DT_MDL
+    self.lane_direction += self.lane_turning * elapsed
     error = seen - self.lane_direction
-    self.lane_direction += max(1.0 - math.exp(-2.0 * w), 1.0 / self.lane_updates) * error
-    self.lane_turning += (1.0 - math.exp(-w)) ** 2 * error / DT_MDL
+    self.lane_direction += max((1.0 - math.exp(-2.0 * w)) * self.confidence, 1.0 / self.lane_updates) * error
+    self.lane_turning += (1.0 - math.exp(-w)) ** 2 * self.confidence * error / DT_MDL
 
   def update(self, model, model_ns, now_ns, *, v_ego, curvature, commanded, requested, delay, active, steady):
     """Correction to the requested curvature (1/m).
@@ -139,14 +141,16 @@ class SonataLaneDamping:
     fresh = -CLOCK_SLACK_S <= since <= MAX_MODEL_AGE_S
     age = PICTURE_AGE_S + min(max(since, -CLOCK_SLACK_S), MAX_MODEL_AGE_S)
     if fresh and model_ns != self.model_ns:
-      if self.model_ns and (model_ns - self.model_ns) * 1e-9 > MAX_MODEL_AGE_S:
+      elapsed = (model_ns - self.model_ns) * 1e-9
+      if not 0.0 < elapsed <= MAX_MODEL_AGE_S or (self.weight <= 0.0 and self.confidence <= 0.0):
         self.lane_updates = 0
+      elapsed = min(max(elapsed, 0.0), MAX_MODEL_AGE_S)
       self.model_ns = model_ns
       try:
-        self._new_picture(model, v_ego, delay, age)
+        self._new_picture(model, v_ego, delay, age, elapsed)
       except (AttributeError, IndexError, TypeError, ValueError, ZeroDivisionError):
-        self.confidence = 0.0  # fades out on the last good picture
-        self.lane_updates = 0
+        self.confidence = 0.0  # fades out along the last known lane, which goes on turning with the bend
+        self.lane_direction += self.lane_turning * elapsed
 
     # Heading once the steering has answered = everything ordered + the slow difference between measured and ordered.
     offset = self.heading - self._past(self.ordereds, STEERING_ANSWER_S)
