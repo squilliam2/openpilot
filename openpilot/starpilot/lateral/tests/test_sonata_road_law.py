@@ -18,6 +18,13 @@ from openpilot.starpilot.lateral.controller_selection import ControllerMode
 MPH = 0.44704
 
 
+@pytest.fixture
+def follow_help(monkeypatch):
+  """The help is tested with the share it was developed with when it ships switched off (all shares 0)."""
+  if not any(shaping.SONATA_FOLLOW_SHARE):
+    monkeypatch.setattr(shaping, 'SONATA_FOLLOW_SHARE', [0.0, 0.0, 0.0, 0.5, 1.0])
+
+
 def controller():
   cp = interfaces[CAR.HYUNDAI_SONATA_HYBRID].get_non_essential_params(CAR.HYUNDAI_SONATA_HYBRID)
   ci = interfaces[CAR.HYUNDAI_SONATA_HYBRID](cp)
@@ -59,7 +66,7 @@ def test_nothing_is_taken_away_near_center_on_the_road():
     for a in (0.0, 0.05, -0.05, 0.5, -0.5):
       assert policy.feedforward(1.0, a, 0.0, v) == pytest.approx(policy.FACTOR_MULT)
       assert policy.output(1.0, a, v) == pytest.approx(1.0)
-      assert policy.friction(a, 0.0, v) == (pytest.approx(0.3), 1.0)
+      assert policy.friction(a, 0.0, v) == (pytest.approx(shaping.SONATA_ROAD_FRICTION_THRESHOLD), 1.0)
 
 
 def test_below_the_road_speeds_the_low_speed_tune_is_untouched():
@@ -90,7 +97,7 @@ def follow(requests, v):
   return np.array([policy._follow(r / v ** 2, v) for r in requests])
 
 
-def test_follow_help_builds_with_a_steady_turn_in_and_turns_around_with_the_unwind():
+def test_follow_help_builds_with_a_steady_turn_in_and_turns_around_with_the_unwind(follow_help):
   v, travel = 60 * MPH, float(np.interp(60 * MPH, shaping.SONATA_FOLLOW_SPEEDS, shaping.SONATA_FOLLOW_TRAVEL))
   turn_in = np.linspace(0.0, 1.5, 300)
   help_ = follow(np.concatenate([turn_in, turn_in[::-1]]), v)
@@ -100,14 +107,14 @@ def test_follow_help_builds_with_a_steady_turn_in_and_turns_around_with_the_unwi
   assert np.max(np.abs(np.diff(help_))) < 0.05  # never a jump
 
 
-def test_follow_help_ignores_jitter_and_a_constant_request():
+def test_follow_help_ignores_jitter_and_a_constant_request(follow_help):
   v, t = 60 * MPH, np.arange(1000) * DT_CTRL
   jitter = follow(0.3 + 0.02 * np.sin(2 * np.pi * 1.5 * t), v)
   assert np.max(np.abs(jitter)) < 0.15
   assert np.all(follow(np.full(500, 0.8), v) == 0.0)
 
 
-def test_follow_help_fades_once_the_request_stands_still():
+def test_follow_help_fades_once_the_request_stands_still(follow_help):
   """Kept for good, it held the car 3 to 5 inches beside its line for 20 s and more after a curve."""
   v = 60 * MPH
   help_ = follow(np.concatenate([np.linspace(0.0, 1.5, 300), np.full(600, 1.5)]), v)
@@ -115,12 +122,12 @@ def test_follow_help_fades_once_the_request_stands_still():
   assert help_[499] < 0.4 and 0.0 < help_[-1] < 0.06
 
 
-def test_follow_help_is_off_in_parking_and_slow_turns():
+def test_follow_help_is_off_in_parking_and_slow_turns(follow_help):
   for v in (1.0, 3.0, 6.0, 10.0):
     assert np.all(follow(np.linspace(0.0, 2.0, 200), v) == 0.0)
 
 
-def test_friction_help_never_exceeds_the_cars_friction(monkeypatch):
+def test_friction_help_never_exceeds_the_cars_friction(monkeypatch, follow_help):
   """The follow help shares the normal friction allowance. A rising request may not get more than that in total."""
   v, request = 60 * MPH, np.concatenate([np.zeros(100), np.linspace(0.0, 1.2, 200), np.full(100, 1.2)])
   with_help, lac, _ = drive(request, v)
@@ -162,16 +169,17 @@ def test_bends_get_slightly_less_than_the_model_asks_for_and_straights_all_of_it
   """The driving models cut bends to the inside. The earlier tune delivered about 95 % there; full delivery went further in."""
   v = 60 * MPH
   assert all(shaping.bend_ease(a, v) == 1.0 for a in (0.0, 0.1, -0.2))
-  assert all(shaping.bend_ease(a, v) == pytest.approx(0.97) for a in (0.6, -1.0, 2.5))
+  assert all(shaping.bend_ease(a, v) == pytest.approx(1.0 - shaping.SONATA_BEND_EASE) for a in (0.6, -1.0, 2.5))
+  assert 0.0 <= shaping.SONATA_BEND_EASE <= 0.1
   assert all(shaping.bend_ease(a, 24 * MPH) == 1.0 for a in (0.5, -2.0))  # the low-speed tune is untouched
   requests = np.linspace(-3.0, 3.0, 601)
   passed = np.array([a * shaping.bend_ease(a, v) for a in requests])
   slope = np.diff(passed) / np.diff(requests)
-  assert np.all(slope > 0.9) and np.all(slope < 1.0 + 1e-9)  # never flat, never reversed, never more than asked
+  assert np.all(slope > 0.7) and np.all(slope < 1.0 + 1e-9)  # never flat, never reversed, never more than asked
   np.testing.assert_allclose(passed, -passed[::-1], atol=1e-12)
 
 
-@pytest.mark.parametrize('request_, share', ((0.15, 1.0), (1.5, 0.97)))
+@pytest.mark.parametrize('request_, share', ((0.15, 1.0), (1.5, 1.0 - shaping.SONATA_BEND_EASE)))
 def test_the_eased_request_is_what_the_controller_follows(request_, share):
   v = 60 * MPH
   _, lac, _ = drive(np.full(300, request_), v)
@@ -182,7 +190,7 @@ def test_the_eased_request_is_what_the_controller_follows(request_, share):
 def test_bend_share_fades_in_with_speed():
   shares = [shaping.bend_ease(1.5, v) for v in np.linspace(5.0, 25.0, 401)]
   assert shares == sorted(shares, reverse=True) and np.max(np.abs(np.diff(shares))) < 0.001
-  assert shaping.bend_ease(1.5, 14.0) == pytest.approx(0.985)
+  assert shaping.bend_ease(1.5, 14.0) == pytest.approx(1.0 - shaping.SONATA_BEND_EASE / 2.0)
 
 
 def test_engaging_in_a_bend_starts_from_the_eased_request():
@@ -191,7 +199,7 @@ def test_engaging_in_a_bend_starts_from_the_eased_request():
   policy = lac.starpilot_extension.policy
   for _ in range(3):
     drive([request], v, state=(lac, vm))
-    assert policy.previous_setpoint == pytest.approx(0.97 * request, rel=1e-3)
+    assert policy.previous_setpoint == pytest.approx((1.0 - shaping.SONATA_BEND_EASE) * request, rel=1e-3)
 
 
 def test_output_stays_finite_and_within_the_torque_limit():

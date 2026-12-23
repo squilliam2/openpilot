@@ -102,7 +102,8 @@ def test_the_correction_is_limited():
 
 
 @pytest.mark.parametrize('reason', [
-  {'steady': False}, {'changing': True}, {'requested': 2.5 / 30.0 ** 2}, {'model': picture(heading=0.01, prob=0.1)}, {'model': picture(heading=0.01, prob=0.35)},
+  {'steady': False}, {'changing': True}, {'requested': 2.5 / 30.0 ** 2}, {'model': picture(heading=0.01, prob=0.1)},
+  {'model': picture(heading=0.01, prob=0.35)},
   {'model': picture(heading=0.01, widening=0.05)}, {'model': None},
 ])
 def test_it_lets_go_smoothly(reason):
