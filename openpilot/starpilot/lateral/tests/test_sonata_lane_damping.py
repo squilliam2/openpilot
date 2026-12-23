@@ -28,6 +28,13 @@ START_NS = 1_000_000_000
 LIMIT = damping.LANE_DAMPING_LIMIT + damping.PLAN_LEAD_LIMIT
 
 
+@pytest.fixture(autouse=True)
+def gains(monkeypatch):
+  """A shipped gain of 0 means off. What the damping does is then tested with the gain it was developed with."""
+  monkeypatch.setattr(damping, 'LANE_DAMPING', damping.LANE_DAMPING or 0.3)
+  monkeypatch.setattr(damping, 'PLAN_LEAD_S', damping.PLAN_LEAD_S or 0.1)
+
+
 def picture(place=0.0, heading=0.0, bend=0.0, prob=0.95, widening=0.0, plan_rate=None):
   """Model output of a car `place` m right of the lane middle, turned `heading` rad to the right, lane curvature `bend`."""
   x = np.array(X)
@@ -222,6 +229,17 @@ def test_every_other_car_and_controller_never_runs_it(name, mode):
   with mock.patch.object(SonataLaneDamping, '__init__', side_effect=AssertionError), controls_for(name, mode) as controls:
     assert controls.lane_damping is None
     drive_controls(controls, 20)
+
+
+@pytest.mark.parametrize('lane_damping,plan_lead_s', [(0.0, 0.0), (0.3, 0.0), (0.0, 0.1)])
+def test_gains_of_zero_leave_it_out(monkeypatch, lane_damping, plan_lead_s):
+  monkeypatch.setattr(damping, 'LANE_DAMPING', lane_damping)
+  monkeypatch.setattr(damping, 'PLAN_LEAD_S', plan_lead_s)
+  with controls_for(HYUNDAI.HYUNDAI_SONATA_HYBRID, ControllerMode.SONATA) as controls:
+    assert (controls.lane_damping is not None) == (lane_damping != 0.0 or plan_lead_s != 0.0)
+    drive_controls(controls, 200, heading=0.01)
+    if controls.lane_damping is None:
+      assert controls.desired_curvature == pytest.approx(2e-4, rel=1e-6)
 
 
 def test_controlsd_adds_it_to_the_request_under_the_same_limits():

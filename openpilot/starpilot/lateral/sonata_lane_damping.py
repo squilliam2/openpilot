@@ -25,13 +25,15 @@ import numpy as np
 
 from openpilot.common.realtime import DT_CTRL, DT_MDL
 
-LANE_DAMPING = 0.3  # 1/s: m/s^2 of correction per m/s of sideways speed
+# Both gains 0 = switched off: controlsd leaves the damping out and the request stays the model's, bit for bit.
+# Developed with LANE_DAMPING 0.3 and PLAN_LEAD_S 0.1.
+LANE_DAMPING = 0.0  # 1/s: m/s^2 of correction per m/s of sideways speed
 LANE_DAMPING_LIMIT = 0.3  # m/s^2
 STEERING_ANSWER_S = 0.25  # the sideways speed is predicted this far ahead
 LANE_DIRECTION_HZ = 0.15  # filter on the lane's direction and on how fast it turns (the bend)
 ORDERED_HZ = 0.2  # slower than this the measured heading counts, faster the ordered one (keeps wheel shake out)
 LANE_FIT_HALF_LENGTH = 15.0  # m of lane line on each side of the point the car reaches when the steering answers
-PLAN_LEAD_S = 0.1
+PLAN_LEAD_S = 0.0  # the model's plan is read this much later
 PLAN_LEAD_LIMIT = 0.2  # m/s^2
 
 PICTURE_AGE_S = 0.06  # end of exposure to published model output
@@ -45,6 +47,10 @@ LINE_PROB_RANGE = (0.4, 0.7)  # 0 to 1
 LOST_LINE_PROB = 0.2
 REQUEST_RANGE = (1.2, 2.0)  # m/s^2, 1 to 0
 WIDENING_RANGE = (0.01, 0.03)  # difference in direction between the two lines, 1 to 0
+
+
+def switched_on():
+  return LANE_DAMPING != 0.0 or PLAN_LEAD_S != 0.0
 
 
 def _clip(value, limit):

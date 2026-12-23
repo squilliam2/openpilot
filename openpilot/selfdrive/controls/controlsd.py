@@ -42,7 +42,7 @@ from openpilot.starpilot.lateral.model_turn_assist import (
   limit_curvature_to_plan,
   update_twitch_guard,
 )
-from openpilot.starpilot.lateral.sonata_lane_damping import SonataLaneDamping
+from openpilot.starpilot.lateral.sonata_lane_damping import SonataLaneDamping, switched_on as lane_damping_on
 from openpilot.starpilot.lateral.sonata_turn_assist import SonataTurnAssist
 from openpilot.starpilot.lateral.turn_unlock import TurnUnlock
 from openpilot.starpilot.lateral.turn_initiation_preferences import TurnInitiationPreference
@@ -247,7 +247,7 @@ class Controls:
     self.highway_correction_gain = HighwayCorrectionGain()
     self.highway_smoothing_supported = lateral_supported(self.CP)
     self.sonata_controller = self.lateral_controller_selection.mode == ControllerMode.SONATA
-    self.lane_damping = SonataLaneDamping() if self.sonata_controller else None
+    self.lane_damping = SonataLaneDamping() if self.sonata_controller and lane_damping_on() else None
     self.live_steering_preferences = (
       LiveSteeringPreferences(self.params, self.CP) if self.highway_smoothing_supported and os.getenv("REPLAY") != "1" else None)
     preferences = self.live_steering_preferences
