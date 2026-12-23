@@ -42,6 +42,7 @@ from openpilot.starpilot.lateral.model_turn_assist import (
   limit_curvature_to_plan,
   update_twitch_guard,
 )
+from openpilot.starpilot.lateral.sonata_lane_damping import SonataLaneDamping
 from openpilot.starpilot.lateral.sonata_turn_assist import SonataTurnAssist
 from openpilot.starpilot.lateral.turn_unlock import TurnUnlock
 from openpilot.starpilot.lateral.turn_initiation_preferences import TurnInitiationPreference
@@ -246,6 +247,7 @@ class Controls:
     self.highway_correction_gain = HighwayCorrectionGain()
     self.highway_smoothing_supported = lateral_supported(self.CP)
     self.sonata_controller = self.lateral_controller_selection.mode == ControllerMode.SONATA
+    self.lane_damping = SonataLaneDamping() if self.sonata_controller else None
     self.live_steering_preferences = (
       LiveSteeringPreferences(self.params, self.CP) if self.highway_smoothing_supported and os.getenv("REPLAY") != "1" else None)
     preferences = self.live_steering_preferences
@@ -811,6 +813,15 @@ class Controls:
         predicted=predicted,
         steering_limited=self.steer_limited_by_safety,
         actuator_delay_s=lat_delay,
+      )
+    if getattr(self, 'lane_damping', None) is not None:
+      # Part of the request: it passes the same limits below, and desiredCurvature is logged with it (what the car is asked to follow).
+      # The clock is carState's, so a log is enough to compute it again.
+      new_desired_curvature += self.lane_damping.update(
+        model_v2, self.sm.logMonoTime['modelV2'], self.sm.logMonoTime['carState'], v_ego=v_ego, curvature=self.curvature,
+        commanded=self.desired_curvature, requested=new_desired_curvature, delay=lat_delay,
+        active=CC.latActive and not self.sm.valid['lateralManeuverPlan'],
+        steady=model_checks_ok and not (lane_change_active or CS.leftBlinker or CS.rightBlinker or CS.steeringPressed),
       )
     lane_base_curvature = new_desired_curvature
     self.lane_centering_applied = 0.0

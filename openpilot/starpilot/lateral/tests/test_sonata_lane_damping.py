@@ -1,0 +1,261 @@
+"""Sonata lane damping: takes the slow swing out, never pulls to a place in the lane, and lets go whenever it cannot be sure."""
+from contextlib import contextmanager
+import json
+import math
+import os
+from types import SimpleNamespace
+from unittest import mock
+
+import numpy as np
+import pytest
+
+from opendbc.car.car_helpers import interfaces
+from opendbc.car.honda.values import CAR as HONDA
+from opendbc.car.hyundai.values import CAR as HYUNDAI
+from openpilot.cereal import messaging
+from openpilot.common.params import Params
+from openpilot.common.prefix import OpenpilotPrefix
+from openpilot.selfdrive.controls.controlsd import Controls
+from openpilot.selfdrive.controls.lib.drive_helpers import MAX_LATERAL_ACCEL_NO_ROLL, MAX_LATERAL_JERK
+from openpilot.starpilot.lateral import sonata_lane_damping as damping
+from openpilot.starpilot.lateral.controller_selection import DOCUMENT_KEY, ControllerMode, replace_mode
+from openpilot.starpilot.lateral.sonata_lane_damping import SonataLaneDamping
+from openpilot.starpilot.lateral.tests.test_lane_runtime import feed
+
+X = [192.0 * (i / 32) ** 2 for i in range(33)]
+T = [10.0 * (i / 32) ** 2 for i in range(33)]
+START_NS = 1_000_000_000
+LIMIT = damping.LANE_DAMPING_LIMIT + damping.PLAN_LEAD_LIMIT
+
+
+def picture(place=0.0, heading=0.0, bend=0.0, prob=0.95, widening=0.0, plan_rate=None):
+  """Model output of a car `place` m right of the lane middle, turned `heading` rad to the right, lane curvature `bend`."""
+  x = np.array(X)
+  middle = -place - heading * x + bend * x ** 2 / 2.0
+  half = 1.8 + widening * x / 2.0
+  lines = [SimpleNamespace(x=X, y=list(middle + side)) for side in (-3 * half, -half, half, 3 * half)]
+  rate = [0.0] * 33 if plan_rate is None else plan_rate
+  return SimpleNamespace(laneLines=lines, laneLineProbs=[0.5, prob, prob, 0.5], orientationRate=SimpleNamespace(t=T, z=rate))
+
+
+class Drive:
+  def __init__(self, v_ego=30.0):
+    self.damper = SonataLaneDamping()
+    self.v_ego = v_ego
+    self.frame = 0
+    self.now = START_NS
+    self.model_ns = 0
+    self.model = None
+
+  def step(self, model=None, *, curvature=0.0, commanded=None, requested=None, active=True, steady=True, v_ego=None, model_age_ns=2_000_000):
+    """One 100 Hz frame; a new picture every fifth frame when model is given."""
+    if model is not None and self.frame % 5 == 0:
+      self.model, self.model_ns = model, self.now - model_age_ns
+    self.frame += 1
+    correction = self.damper.update(
+      self.model, self.model_ns, self.now, v_ego=self.v_ego if v_ego is None else v_ego, curvature=curvature,
+      commanded=curvature if commanded is None else commanded, requested=curvature if requested is None else requested,
+      delay=0.3, active=active, steady=steady)
+    self.now += 10_000_000
+    assert math.isfinite(correction) and abs(self.damper.correction) <= LIMIT + 1e-9
+    return correction * (self.v_ego if v_ego is None else v_ego) ** 2
+
+  def settle(self, model, frames=400, **kwargs):
+    for _ in range(frames):
+      out = self.step(model, **kwargs)
+    return out
+
+
+@pytest.mark.parametrize('side', [-1.0, 1.0])
+def test_sideways_speed_is_damped_and_the_place_is_not_corrected(side):
+  # 0.3 m/s toward one side is answered by a push to the other side.
+  assert Drive().settle(picture(heading=side * 0.01)) == pytest.approx(-side * damping.LANE_DAMPING * 0.3, rel=0.02)
+  # Driving straight beside the middle of the lane gives nothing.
+  assert Drive().settle(picture(place=side * 0.6)) == pytest.approx(0.0, abs=1e-6)
+
+
+def test_nothing_in_a_steady_bend_even_with_a_wrong_steering_angle():
+  drive, bend = Drive(), 0.8 / 30.0 ** 2
+  assert drive.settle(picture(bend=bend), curvature=bend, frames=1000) == pytest.approx(0.0, abs=0.01)
+  # The steering angle reads a little too much for ever: the lane lines take that out.
+  drive = Drive()
+  assert drive.settle(picture(), curvature=5e-5, commanded=0.0, frames=1500) == pytest.approx(0.0, abs=0.012)
+
+
+def test_plan_lead_adds_what_the_plan_asks_for_later():
+  drive = Drive()
+  rate = [0.01 * t for t in T]  # the plan turns 0.3 m/s^2 more every second at 30 m/s
+  assert drive.settle(picture(plan_rate=rate)) == pytest.approx(30.0 * 0.01 * damping.PLAN_LEAD_S, rel=0.1)
+  assert drive.settle(picture(plan_rate=[2.0 * t for t in T])) == pytest.approx(damping.PLAN_LEAD_LIMIT, rel=0.01)
+
+
+def test_the_correction_is_limited():
+  assert Drive().settle(picture(heading=0.2)) == pytest.approx(-damping.LANE_DAMPING_LIMIT, rel=0.01)
+
+
+@pytest.mark.parametrize('reason', [
+  {'steady': False}, {'requested': 2.5 / 30.0 ** 2}, {'model': picture(heading=0.01, prob=0.1)}, {'model': picture(heading=0.01, prob=0.35)},
+  {'model': picture(heading=0.01, widening=0.05)}, {'model': None},
+])
+def test_it_lets_go_smoothly(reason):
+  drive = Drive()
+  before = drive.settle(picture(heading=0.01))
+  assert abs(before) > 0.05
+  model = reason.get('model', picture(heading=0.01))
+  others = {k: v for k, v in reason.items() if k != 'model'}
+  seen = [before] + [drive.step(model, **others) for _ in range(100)]
+  assert seen[-1] == 0.0
+  assert max(abs(np.diff(seen))) < 0.01  # m/s^2 per 10 ms
+
+
+def test_steering_off_ends_it_at_once_and_it_comes_back_smoothly():
+  drive = Drive()
+  assert abs(drive.settle(picture(heading=0.01))) > 0.05
+  assert [drive.step(picture(heading=0.01), active=False) for _ in range(30)] == [0.0] * 30
+  back = [0.0] + [drive.step(picture(heading=0.01)) for _ in range(150)]
+  assert max(abs(np.diff(back))) < 0.01
+  assert back[-1] == pytest.approx(-damping.LANE_DAMPING * 0.3, rel=0.02)
+
+
+def test_a_picture_published_just_after_the_car_state_counts():
+  assert Drive().settle(picture(heading=0.01), model_age_ns=-8_000_000) == pytest.approx(-damping.LANE_DAMPING * 0.3, rel=0.02)
+  assert Drive().settle(picture(heading=0.01), model_age_ns=-1_000_000_000) == 0.0
+
+
+def test_low_speed_is_untouched_and_the_start_is_smooth():
+  assert Drive(v_ego=7.5).settle(picture(heading=0.05)) == 0.0
+  drive = Drive()
+  first = [drive.step(picture(heading=0.01)) for _ in range(150)]
+  assert max(abs(np.diff(first))) < 0.01
+  assert drive.step(v_ego=1.0) == 0.0
+  assert drive.damper.weight == 0.0
+
+
+def broken(**kwargs):
+  model = picture(heading=0.01)
+  for name, value in kwargs.items():
+    setattr(model, name, value)
+  return model
+
+
+@pytest.mark.parametrize('model', [
+  broken(laneLines=[]), broken(laneLineProbs=[]), broken(orientationRate=SimpleNamespace(t=[], z=[])), broken(laneLineProbs=[math.nan] * 4),
+  broken(laneLines=[SimpleNamespace(x=X, y=[math.nan] * 33)] * 4), broken(laneLines=[SimpleNamespace(x=[], y=[])] * 4), SimpleNamespace(),
+  messaging.new_message('modelV2').modelV2,
+])
+def test_broken_model_data_fades_out_and_recovers(model):
+  drive = Drive()
+  drive.settle(picture(heading=0.01))
+  assert drive.settle(model, frames=100) == 0.0
+  assert drive.settle(picture(heading=0.01)) == pytest.approx(-damping.LANE_DAMPING * 0.3, rel=0.02)
+
+
+def test_broken_car_data_gives_nothing():
+  drive = Drive()
+  drive.settle(picture(heading=0.01))
+  assert drive.step(picture(heading=0.01), curvature=math.nan, commanded=0.0, requested=0.0) == 0.0
+
+
+def weave(damped, v_ego=30.0, answer_s=0.35, noise=0.012):
+  """A driving model that acts like a spring and a damper, seen through a picture, with a steering that answers late."""
+  rng = np.random.default_rng(3)
+  drive = Drive(v_ego)
+  place = heading = curvature = request = disturbance = 0.0
+  commands, seen, places = [0.0] * 200, [(0.0, 0.0)] * 20, []
+  for frame in range(12000):
+    seen.append((place, heading))
+    model = None
+    if frame % 5 == 0:
+      disturbance += 0.05 / 1.5 * -disturbance + rng.normal(0.0, noise)
+      old_place, old_heading = seen[-7]
+      request = (-0.65 * old_place - 1.25 * v_ego * old_heading + disturbance) / v_ego ** 2
+      model = picture(old_place, old_heading + rng.normal(0.0, 0.0008))
+    correction = drive.step(model, curvature=curvature, commanded=commands[-1], requested=request) / v_ego ** 2
+    commands.append(request + (correction if damped else 0.0))
+    curvature += (commands[-1 - int(answer_s * 70)] - curvature) * 0.01 / (0.3 * answer_s)
+    heading += curvature * v_ego * 0.01
+    place += heading * v_ego * 0.01
+    places.append(place)
+  return float(np.std(places[1000:]))
+
+
+@pytest.mark.parametrize('v_ego,answer_s', [(16.0, 0.35), (30.0, 0.25), (30.0, 0.35), (30.0, 0.5), (38.0, 0.35)])
+def test_the_car_weaves_less(v_ego, answer_s):
+  assert weave(True, v_ego, answer_s) < 0.93 * weave(False, v_ego, answer_s)
+
+
+@contextmanager
+def controls_for(name, mode):
+  with OpenpilotPrefix(), mock.patch.dict(os.environ, {'SIMULATION': '1', 'REPLAY': '1',
+       'LANE_CENTERING_REPLAY_RUNTIME': '0', 'AOL_REPLAY_RUNTIME': '0'}), \
+       mock.patch('openpilot.selfdrive.controls.controlsd.messaging.PubMaster'):
+    params = Params()
+    cp = interfaces[name].get_non_essential_params(name)
+    params.put('CarParams', cp.to_bytes(), block=True)
+    params.put(DOCUMENT_KEY, json.loads(replace_mode(None, cp, mode)), block=True)
+    yield Controls()
+
+
+def drive_controls(controls, ticks, start=0, heading=0.0, **kwargs):
+  def straight_road():
+    model = messaging.new_message('modelV2').modelV2
+    seen = picture(heading=heading)
+    model.init('laneLines', 4)
+    for line, source in zip(model.laneLines, seen.laneLines, strict=True):
+      line.x, line.y = source.x, [float(y) for y in source.y]
+    model.laneLineProbs = seen.laneLineProbs
+    model.orientationRate.t, model.orientationRate.z = T, [0.0] * 33
+    return model
+
+  with mock.patch('openpilot.starpilot.lateral.tests.test_lane_runtime.model', side_effect=straight_road):
+    for tick in range(start, start + ticks):
+      feed(controls, 2_000_000_000 + tick * 10_000_000, tick, **kwargs)
+      controls.state_control()
+
+
+@pytest.mark.parametrize('name,mode', [
+  (HYUNDAI.HYUNDAI_SONATA_HYBRID, ControllerMode.STANDARD), (HYUNDAI.HYUNDAI_SONATA_HYBRID, ControllerMode.STARPILOT),
+  (HYUNDAI.HYUNDAI_SONATA, ControllerMode.STARPILOT), (HYUNDAI.HYUNDAI_IONIQ_6, ControllerMode.STARPILOT),
+  (HONDA.HONDA_ACCORD, ControllerMode.STANDARD),
+])
+def test_every_other_car_and_controller_never_runs_it(name, mode):
+  with mock.patch.object(SonataLaneDamping, '__init__', side_effect=AssertionError), controls_for(name, mode) as controls:
+    assert controls.lane_damping is None
+    drive_controls(controls, 20)
+
+
+def test_controlsd_adds_it_to_the_request_under_the_same_limits():
+  with controls_for(HYUNDAI.HYUNDAI_SONATA_HYBRID, ControllerMode.SONATA) as controls:
+    with mock.patch.object(SonataLaneDamping, 'update', return_value=1e-4) as update:
+      drive_controls(controls, 200)
+      assert controls.desired_curvature == pytest.approx(3e-4, rel=0.01)
+      asked = update.call_args.kwargs
+      assert (asked['active'], asked['steady'], asked['requested']) == (True, True, pytest.approx(2e-4))
+      # A correction out of all proportion still moves the request no faster than any request may move, and never past the largest one.
+      update.return_value = 1.0
+      before = controls.desired_curvature
+      drive_controls(controls, 1, start=200)
+      assert controls.desired_curvature - before == pytest.approx(MAX_LATERAL_JERK / 20.0 ** 2 * 0.01, rel=0.01)
+      drive_controls(controls, 300, start=201)
+      assert controls.desired_curvature <= MAX_LATERAL_ACCEL_NO_ROLL / 20.0 ** 2 + 1e-9
+      update.return_value = 0.0
+      drive_controls(controls, 1, start=501, override=True)
+      assert not update.call_args.kwargs['steady']
+      drive_controls(controls, 1, start=502, signal=True)
+      assert not update.call_args.kwargs['steady']
+      drive_controls(controls, 1, start=503, active=False, enabled=False)
+      assert not update.call_args.kwargs['active']
+
+
+def test_controlsd_damps_the_side_speed_from_the_real_messages():
+  with controls_for(HYUNDAI.HYUNDAI_SONATA_HYBRID, ControllerMode.SONATA) as controls:
+    # Rolling 0.2 m/s to the right in a straight lane at 20 m/s, with the blinker on: only the model's request counts.
+    drive_controls(controls, 500, heading=0.01, signal=True)
+    assert controls.desired_curvature == pytest.approx(2e-4, rel=0.01)
+    drive_controls(controls, 150, start=500, heading=0.01)
+    correction = controls.lane_damping.correction
+    assert -damping.LANE_DAMPING_LIMIT <= correction < -0.5 * damping.LANE_DAMPING * 0.2
+    assert controls.desired_curvature == pytest.approx(2e-4 + correction / 20.0 ** 2, abs=1e-7)
+    # Steering off: the request is the measured curvature again in the same cycle.
+    drive_controls(controls, 1, start=650, heading=0.01, active=False, enabled=False)
+    assert controls.lane_damping.correction == 0.0
