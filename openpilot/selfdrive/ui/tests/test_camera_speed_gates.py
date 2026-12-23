@@ -93,5 +93,4 @@ def test_connection_retries_advance_when_recorded_clock_is_frozen_or_rewound(mod
   assert connected[0] and view.client.connect.call_count == 2
   assert view.last_connection_attempt >= 10.2
   view._initialize_textures.assert_called_once()
-  expected_streams = {module.VisionStreamType(0)} if module is large_camera else [0]
-  assert view.available_streams == expected_streams and recorded[0] == after_failure
+  assert view.available_streams == {module.VisionStreamType(0)} and recorded[0] == after_failure
