@@ -180,6 +180,7 @@ class TestRegisteredDeviceVehicleIdentity(unittest.TestCase):
 
   def test_known_vin_saved_keys_and_every_trial_state_match_actual_published_source_without_retagging(self):
     from openpilot.starpilot.flm.identity_transition import known_vin_revision
+    from openpilot.starpilot.flm.sonata_law import named
     from openpilot.starpilot.flm.steering_compatibility import revision
 
     self.cp.carVin = 'KMHL341JBLU000001'
@@ -201,7 +202,8 @@ class TestRegisteredDeviceVehicleIdentity(unittest.TestCase):
     assert descriptor is not None
     self.assertEqual(known_vin_revision(reviewed_root, reviewed[0], reviewed[1], names, native), old_revision)
     self.assertIsNone(known_vin_revision(root, files[0], files[1], names, native))
-    self.assertEqual(descriptor.controller_revision, revision(root, files[0], files[1], names, native))
+    # On the Sonata's own controller the software revision is followed by the name of its steering law.
+    self.assertEqual(descriptor.controller_revision, named(revision(root, files[0], files[1], names, native), descriptor.controller_mode))
     self.assertNotEqual(descriptor.controller_revision, old_revision)
     scope = current_scope(self.cp, self.params)
     previous: dict[str, Any] = {}
