@@ -1665,7 +1665,8 @@ the route 23 drive (32 segments) and the full test suites. What Codex fixed hold
 - **Galaxy** (16435060dd): the preview's "ACC" label matches the onroad screen.
 
 Fixed here (Sonata only; other cars, right turns, Params keys, modeld.py and the 16 routes unchanged):
-- **Left turns after a stop with lateral control off.** This car drops lateral control below about 0.3 m/s, at every
+- **Left turns after a stop with lateral control off.** (Replaced on Dec 23: no queue rule, no 90-degree limit and no remembered
+  corners any more; the note of a stop is what is left, for both sides.) This car drops lateral control below about 0.3 m/s, at every
   stop (route 23: 7,196 stopped frames, none with it on), so Codex's stop rule never let a request go again: at a red
   light the turn was not started at the green, where StarPilot starts it. Now the stop is judged when lateral control
   returns (within 2 s of the last slow frame): the request goes again, unless the car was creeping in a queue (radar lead
@@ -2980,7 +2981,8 @@ analysed first without the owner's notes. The findings are compared with the own
 
 ### Changed
 
-- **Far cars (`starpilot/longitudinal/far_lead_approach.py`, Sonata Hybrid with radar and openpilot longitudinal).**
+- **Far cars (`starpilot/longitudinal/far_lead_approach.py`, Sonata Hybrid with radar and openpilot longitudinal).** (Removed on
+  Dec 23 with everything else in that file, see "Gas and brake, one version" at the end. The numbers below are of that time.)
   - The plan's braking for a slower car far ahead is limited to 1.3 times the steady deceleration that brings the car
     to its following gap at that car's speed.
   - It applies only while the approach is unhurried: a radar-confirmed car at least 6 s and 10 m (beyond the gap)
@@ -3067,6 +3069,8 @@ Codex's commits after d62d5db2 (to 84e930e6) were reviewed and replayed:
 
 ### Far cars: Codex's version eased only half, and a radar flicker undid it
 
+**Removed on Dec 23: nothing eases the plan's braking for a car ahead any more, see "Gas and brake, one version" at the end.**
+
 - **Codex's version (`far_lead_approach.py`):**
   - eased only halfway to the steady floor;
   - came in and went at half the rate;
@@ -3136,7 +3140,7 @@ Closed loop, no dash-speed match:
 ### Personalities and the distance button
 
 - **The plan follows the selected personality.** The MPC's following time comes from it: Aggressive 1.25 s, Standard
-  1.45, Relaxed 1.75, or a custom profile's own time. The far-car easing and Converge's 5-second rule read the same value
+  1.45, Relaxed 1.75, or a custom profile's own time. Converge's 5-second rule reads the same value
   (`mpc.params[0, 4]`).
 - **The distance button steps those three personalities**, as in openpilot and StarPilot (`selfdrived.py`,
   `(personality - 1) % 3`): Relaxed, Standard, Aggressive, Relaxed. The car's own cruise has four gaps, so with stock
@@ -3498,7 +3502,7 @@ at walking pace are unchanged. Red lights use other code and are not touched.
 - Stop point: at most 2 cm later in the five recorded stops. In 75 made-up approaches 0.17 m earlier on average; a late, hard stop
   (1.7 m/s^2 needed) can end 0.3 m later, 0.6 m with quicker brakes and a noisy stop point.
 
-### Hard braking for a radar echo below 9 mph: understood, not changed
+### Hard braking for a radar echo below 9 mph: understood, left alone on purpose
 
 Below 4 m/s openpilot takes the nearest radar return within 1 m of the path as a lead, whether or not the camera sees anything
 there. At route 3a 29:41 that was metal in the road the car ahead had just driven over: -2.5 m/s^2 for nothing. In 93.6 min of
@@ -3507,7 +3511,7 @@ slow driving 19 such echoes lay on the line the car ahead had just driven; the c
 - A limit of 2.0 m/s^2 for exactly these echoes takes the worst case from -2.51 to -1.95. If the thing were real and the driving
   model missed it, the car would hit it at up to 2 mph more (4.9 instead of 2.8, 6.4 instead of 5.0).
 - A stricter limit that never made a made-up hit clearly worse left the worst case as it was.
-- So it stays openpilot's own rule until the owner decides. The capped version is kept outside the branch.
+- **Decided by the owner on Dec 23: it stays openpilot's own rule.** The capped version is not in this branch.
 
 Also left alone: the last step at the end of the launch ramp (2 steps above 0.2 m/s^2 in 182 min; 16 tests pin today's behaviour),
 and a lead that appears during a stop (once in five drives, no effect in the closed loop).
@@ -3808,6 +3812,10 @@ None of this has been driven yet.
 Not driven yet. The owner: "I want to be able signal and then the model picks up if it needs to turn based on the road view
 and the speed I'm going", and on the switch: "I turned that off cause it was starting turns too early".
 
+- **The switch: turn it back on once this build is on the comma** (Galaxy > Lane Change > Automatic Turn Initiation; it is off now
+  and an update does not change it). Not before: older builds send the request with the blinker, which is why it was turned off. With
+  it off no turn starts by itself, a navigation route starts none either, and the model still steers a turn it sees on its own.
+  Turn Assist is a switch of its own (below 10 mph, steering only, no gas or brake); with this one off it waits until you start the turn.
 - **What was wrong.** Below 20 mph the turn request went to the model the moment the blinker was on, whatever the road looked
   like. Replayed over eleven drives it went out for 86 of 86 turns, half of them more than 3 s before the wheel moved, and for 18
   of 18 signals after which nobody turned.
@@ -3969,3 +3977,45 @@ Emergencies, contacts / sum of the impact speeds in mph:
   40-55 mph (the same cars, begun earlier) and at 65 mph and more (16 instead of 7 not needed in 53 min; StarPilot 15).
 - 561 ordinary stops on every personality: none harder than StarPilot by more than 0.2 m/s^2, gap when standing the same. Launches as before.
 - Climbs, lowest below the set speed, before -> now: 4 % 1.0 -> .5 mph, 6 % 1.3 -> .8, 8 % 1.5 -> 1.1; about .3 mph more over it after the top.
+
+## Dec 23: what this build does, put together (r8-next)
+
+Turns, gas/brake and StarPilot 0bacf377 in one branch. Nothing of it has been driven. Details in the three sections above.
+
+- **Turns.** Signal, and the model decides when to turn. Switch Automatic Turn Initiation on in Galaxy once this build runs on the comma, not
+  before. A navigation route starts a signalled turn too, as in StarPilot. No corner is remembered.
+- **Slower and stopping cars.** Light braking begins early; there is no coasting first any more. Off above 58 mph and below 9 mph.
+- **Climbs.** The set speed is held on an open road, without more boost.
+- **Creep.** The motor command no longer swings by itself below 10 mph (`SONATA_PREDICTOR_WEIGHT`).
+- **Radar echo below 9 mph.** openpilot's own rule stays (the owner's decision).
+- **Steering at speed.** As pushed on Dec 22; the lane damping is built in but switched off.
+
+### Turns, gas and brake together
+
+- **By the code.** Turn Assist only steers (below 10 mph) and has no part in gas or brake. A turn request waits while the plan or the model
+  stops, and while the plan ends slower than the car is going. The early braking lowers the request after that decision is made, so it cannot
+  start or stop a turn by itself. It can through the speed: from 20 to 31 mph a turn needs 0.5 m/s^2 of braking, which now comes a little
+  earlier behind a car. The forecast of 60 % is still needed.
+- **Replayed** (recorded speed, model and radar; the real TurnIntent, planner and controls with the switch on) over eight drives, r23, r26, r27,
+  r29, r3d, r42, r44 and r45: every turn request at the same moment with the gas/brake change and without it (79 requests), none while standing
+  or while a stop is asked for. Of 14 signalled stops with steering on, the request came after the stop in 7, as without the change. The steering commands of r23,
+  r26, r27 and r29 are the same bit for bit.
+- **Red light and a car ahead with the signal on:** 8 approaches with gas and brake on, all on older drives. Hardest request the same or up to
+  0.07 softer in 7, 0.25 harder in one (route 29 15:04, 26 mph, a car 32 m ahead). Once (route 29 7:43) a car ahead turned off just before this
+  car's turn began: 0.6 s of -0.27 m/s^2 where the plan already gave gas. Inside a turn there was no difference.
+
+### Checks of the joined version
+
+- **Same gas and brake as in the tests above:** 124 approaches and six drives (195,064 plans) bit for bit. All 236 recorded minutes of r42, r3d, r44
+  and r45 through the real planner and controls, one feeding the other: 280,696 plans and 1.4 million control cycles, no crash, no invalid
+  message, no gap above 71 ms, requests equal to the gas/brake version alone.
+- **Trap:** `process_replay` gives the messages this PC's time of receipt. Every freshness test in the planner then fails, and early braking,
+  the help on climbs and more never act. The replay must use the recorded clock.
+- **Steering:** Stock, StarPilot's and the Sonata controller send the same as before the gas/brake change (eight minutes, four with the saved map).
+- **Auto Tune sees the law the car runs:** inside the running controls its replay gave the exact command in every frame without a hand on the
+  wheel, 11 recorded minutes. One gap, StarPilot's too: its record does not say when Turn Assist holds a turn. It refuses such stretches.
+- **Tests** (x86): the same 216 fail as on StarPilot 0bacf377 alone, none is new. Hyundai 11,497 passed, steering 1,555, controls 868, gas/brake and
+  navigation 3,073, Toyota 7,629, other brands 12,484, always-on lateral 16,812, safety 8,683, panda 140, FLM 4,339, Galaxy 1,863, models 3,751,
+  UI 4,813.
+- **Not checked:** nothing ran on a comma. The `card` process does not start in the replay; its CAN output was compared on three minutes only
+  (the same). In the closed loop nobody has tried a signalled stop with gas and brake on.
