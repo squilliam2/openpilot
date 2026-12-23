@@ -204,6 +204,70 @@ class TestRouteFaultIsolation(unittest.TestCase):
         self.assertEqual(report.current['analysis_counts']['recorded_lateral_request_rows'], 100)
         self.assertIsNone(params.get(KEY))
 
+  def test_parked_controller_mismatch_settles_and_matching_configuration_wakes_review(self):
+    from dataclasses import replace
+
+    from openpilot.starpilot.schema_cache import put_cache
+
+    with tempfile.TemporaryDirectory() as directory:
+      root = Path(directory) / 'logs'
+      name, _, raw = recording(root, 18)
+      params, worker = self.setup_worker(directory, name)
+      events = log.Event.read_multiple_bytes(bz2.decompress(raw))
+      parked_cp = next(event.carParams.as_builder() for event in events if event.which() == 'carParams')
+      parked_cp.mass = 1730
+      put_cache(params, 'CarParamsPersistent', parked_cp, block=True)
+      worker.scope_for = lambda cp, _: replace(scope(), controller_revision='different-parked-controller') if cp.mass == 1730 else scope()
+      with patch.object(worker, 'checker', side_effect=AssertionError('An incompatible recording must not reach automatic fitting')):
+        result = worker.run_once()
+      self.assertEqual(result['reason'], 'review_controller_changed')
+      self.assertEqual(result['recommendations'], [])
+      self.assertFalse(result['configuration_changed'])
+      self.assertIsNone(params.get(KEY))
+      with patch.object(worker, 'assessor', side_effect=AssertionError('The rejected recording must not be read again')):
+        self.assertEqual(worker.run_once()['reason'], 'review_controller_changed')
+      self.assertFalse(worker.parked_analysis_due())
+
+      parked_cp = next(event.carParams.as_builder() for event in log.Event.read_multiple_bytes(bz2.decompress(raw)) if event.which() == 'carParams')
+      put_cache(params, 'CarParamsPersistent', parked_cp, block=True)
+      self.assertTrue(worker.parked_analysis_due())
+      result = worker.run_once()
+      self.assertNotEqual(result['reason'], 'review_controller_changed')
+      self.assertEqual(result['completed_route'], name)
+      self.assertIsNone(params.get(KEY))
+
+  def test_drives_of_another_parked_setup_are_each_read_once(self):
+    from dataclasses import replace
+
+    from openpilot.starpilot.flm.offroad_cache import MAX_CHECKPOINTS
+    from openpilot.starpilot.schema_cache import put_cache
+
+    with tempfile.TemporaryDirectory() as directory:
+      root = Path(directory) / 'logs'
+      rows = [recording(root, counter) for counter in range(18 - MAX_CHECKPOINTS - 1, 19)]
+      drives = {name for name, _, _ in rows[-MAX_CHECKPOINTS:]}
+      params, worker = self.setup_worker(directory, rows[-1][0])
+      parked_cp = next(event.carParams.as_builder() for event in log.Event.read_multiple_bytes(bz2.decompress(rows[-1][2])) if event.which() == 'carParams')
+      parked_cp.mass = 1730
+      put_cache(params, 'CarParamsPersistent', parked_cp, block=True)
+      worker.scope_for = lambda cp, _: replace(scope(), controller_revision='different-parked-controller') if cp.mass == 1730 else scope()
+      read, assessor = [], worker.assessor
+
+      def assess(*args, **kwargs):
+        result = assessor(*args, **kwargs)
+        read.append(result.receipt.route_id)
+        return result
+
+      worker.assessor = assess
+      for _ in range(len(drives) + 2):
+        self.assertEqual(worker.run_once()['reason'], 'review_controller_changed')
+        if not worker.parked_analysis_due():
+          break
+      self.assertCountEqual(read, drives)
+      self.assertEqual(set(worker.cache.reviewed_inputs()), drives)
+      self.assertFalse(worker.parked_analysis_due())
+      self.assertIsNone(params.get(KEY))
+
   def test_finished_parked_work_stops_reopening_assessments_and_wakes_on_changes(self):
     from openpilot.starpilot.flm.offroad_worker import IDLE_RESCAN_SECONDS
 

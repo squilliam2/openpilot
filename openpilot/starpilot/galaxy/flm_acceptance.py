@@ -5,7 +5,7 @@ import re
 from secrets import token_hex
 
 from openpilot.starpilot.flm.manual_coordinates import ManualCoordinates, context, selected_manual
-from openpilot.starpilot.flm.review_settings import review_settings, same_review_controller
+from openpilot.starpilot.flm.review_settings import review_configuration_issue, review_settings
 from openpilot.starpilot.flm.offroad_cache import AssessmentCache, directory_for_params
 from openpilot.starpilot.flm.offroad_store import KEY, MAX_BYTES, NAMESPACE, RouteScope
 from openpilot.starpilot.flm.offroad_runtime import current_scope
@@ -44,6 +44,8 @@ REVIEW_REFUSALS = {
   'unexpected_review_type': 'This drive review is unavailable for accepting findings. Refresh the findings.',
   'recording_mismatch': 'This finding’s recording no longer matches its drive review. Refresh the findings.',
   'vehicle_mismatch': 'This finding belongs to a different vehicle fingerprint. Review a drive from the current vehicle.',
+  'review_controller_changed': 'The current controller differs from the one used for this finding. Review a drive made with the current setup.',
+  'review_steering_settings_changed': 'The steering settings changed since this finding. Review the current findings.',
   'review_fingerprint_unavailable': 'This older finding is missing its recorded vehicle fingerprint. Review a newer drive.',
 }
 
@@ -85,7 +87,7 @@ def accept_finding(settings, reports, payload, *, authorized):
   with settings.lock:
     ctx = settings.context.sample()
     owner = settings._owner(ctx, live=True, session_valid=authorized)
-    if ctx.cp is None or not ctx.parked or ctx.editing_saved_vehicle or not owner.authority('torque') or not authorized():
+    if ctx.cp is None or not ctx.parked or ctx.editing_saved_vehicle or ctx.configuration_only or not owner.authority('torque') or not authorized():
       raise ValueError('Park with the current vehicle connected before accepting a finding.')
     cp = ctx.cp
     dependencies = {key: read_saved(settings.params, key, MAX_BYTES if key == KEY else MAX_DOCUMENT_BYTES)
@@ -114,14 +116,14 @@ def accept_finding(settings, reports, payload, *, authorized):
     from openpilot.starpilot.flm.learned_lifecycle import decode
 
     scope = current_scope(cp, settings.params)
-    origin_scope = document['assessment'].get('current_scope')
-    origin_settings = document['assessment'].get('review_settings_sha256')
-    settings_match = origin_settings is not None and origin_settings == review_settings(cp, settings.params)
-    if origin_scope is not None and not same_review_controller(RouteScope(**origin_scope).validate(), scope, same_fingerprint=settings_match):
-      raise ValueError('This finding belongs to a different controller setup. Review its current findings.')
-    if origin_settings is not None and not settings_match:
-      raise ValueError('The steering settings changed since this finding. Review the current findings.')
-    bound = (settings_match and origin_scope is not None and document['assessment'].get('vehicle') == str(cp.carFingerprint))
+    origin = document['assessment']
+    origin_scope = RouteScope(**origin['current_scope']).validate() if 'current_scope' in origin else None
+    origin_settings = origin.get('review_settings_sha256')
+    issue = review_configuration_issue(origin_scope, origin_settings, scope, review_settings(cp, settings.params))
+    if issue is not None:
+      raise ValueError(REVIEW_REFUSALS[issue])
+    # Without an issue the recorded settings, when there are any, are the present ones.
+    bound = (origin_settings is not None and origin_scope is not None and origin.get('vehicle') == str(cp.carFingerprint))
     if not bound and (snapshot.get('current') or {}).get('fresh') is not True:
       raise ValueError('Refresh the drive findings before accepting this change.')
     history = decode(dependencies[KEY][0]).get(NAMESPACE, {})
@@ -155,7 +157,7 @@ def accept_finding(settings, reports, payload, *, authorized):
     reviewed = found[2][1]
     trial = active if pending else None
     if active is None and bound and previous is not None and previous.acceptance_epoch:
-      trial = history.get(RouteScope(**origin_scope).key())
+      trial = history.get(origin_scope.key())
     reviewed_trial = (trial is not None and trial['state'] == 'ready_for_next_drive'
                       and trial['values'][parameter] == reviewed and trial['previous'][parameter] == values[parameter])
     if values[parameter] not in (reviewed, target) and not reviewed_trial:

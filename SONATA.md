@@ -3836,3 +3836,64 @@ and the speed I'm going", and on the switch: "I turned that off cause it was sta
 - **Expect** some turns to be the driver's: where the model forecasts nothing before the corner, the car goes straight on until the
   wheel is turned. Slow right turns are the weak spot. A lower bar (40 % below 15 mph) was tried in the closed loop, 105 turns:
   5 more started in time, but 8 more were cut too tight, so it stayed at 60 %.
+
+## Dec 23: StarPilot testing merged up to 0bacf377
+
+26 commits, from 6f4cc4df to 0bacf377 (GitHub StarPilotHQ, the same head on their GitLab). Most are for other cars: Honda,
+Subaru and Tesla always-on lateral, Volt, Golf, Stinger, Santa Fe Hybrid, Odyssey. Not driven yet.
+
+### What reaches the Sonata Hybrid
+
+- **A signalled turn starts when the model forecasts it** (fce7a8f8). Already in, with this car's additions (section above).
+- **The driver can tighten a signalled turn** (a6225786, `TorqueTurnAssist.driver_limit`): at 3.4 to 10 mph, while you press the
+  wheel further into the turn than openpilot wants and speed up, it pushes back less. The Sonata controller already gave way
+  below 20 mph, so little is left to do. Measured on the five newest drives (3.7 hours with steering on): it would have changed
+  26 of 1,331,345 commands. StarPilot's controller gets it too, Stock does not. With hands off nothing changes.
+- **Auto Tune** (8d29a595) gives no findings for a drive made with another steering setup than the parked car has now, and says
+  so. It also reads up to eight drives once more when the stored car setup changes. Measured over 12 drives from r29 to r45:
+  the setup changed three times, each time only in the list of firmware versions.
+- **Models** (9f9c6128 and four more): a model can have a version for each driving personality, with a new setting
+  (`ModelPersonalityInputs`, StarPilot's key). Models without it run as before, and modeld then reads no further messages.
+- **Torque settings** (bfbb84d7): a value equal to the car's default within rounding counts as the default.
+- The engine-stop steering fault (f4ca2cdf) acts only on the 2022 Stinger.
+
+### Conflicts
+
+- `flm/global_runtime.py`: Auto Tune's record of each frame keeps both new inputs, this car's reported motor torque and the
+  Golf's `ch3_active`. Without the first one the replay of a Sonata drive is not the command the car got: that is why
+  `test_sonata_recorded_predictor_replays_the_actual_command_and_center_trial` failed in a trial merge that took StarPilot's
+  side of the file. It passes with both and fails again as soon as the line is taken out.
+- `galaxy/flm_acceptance.py`: StarPilot's shared check decides whether a finding still fits the car and words the refusal. This
+  branch's rules for findings without stored settings and for a trial that is still running stay.
+- `navigation/intent.py`: one import line. The turn change after this merge makes it StarPilot's again.
+- Not reported by git: StarPilot's early end for a drive with another setup stored its result past this branch's list of
+  reviewed drives. It now goes the same way as every other result (new test).
+- `prebuilt.json` is computed new. `libcommon.a`, `libparams_c.so`, `loggerd` and `bootlog` are StarPilot's builds: this branch had
+  not changed them and has the same settings keys.
+- **Panda firmware: untouched.** The 26 commits change nothing in `panda/` or `opendbc/safety`. Both folders are the ones of the
+  Dec 22 rebuild (`DEV-1ff0cb74-Pf38f504f-DEBUG`), coffee-break filter included.
+
+### Checks
+
+- **Steering before and after the merge** (controlsd over recorded inputs, not a closed loop; eight minutes from routes 43, 42,
+  3d, 38, 32, 23 and Nov 27, 44,997 steering commands, and four of them again with the saved Auto Tune map): Stock and the Sonata
+  controller send the same commands bit for bit, StarPilot's controller other ones in 11 cycles. In three more minutes chosen
+  because the driver limit acts there, StarPilot's controller differs in 596 of 14,501 cycles (up to .90 of full torque) and the
+  Sonata controller in 32 (up to .25). In every one of these cycles the driver was pressing the wheel with the signal on. So
+  comparisons with Stock and StarPilot made with hands off stay valid.
+- **Tests** (x86, pytest). Every failure was run again on StarPilot 0bacf377 alone and on this branch before the merge: the same
+  216 fail on all three.
+  - Hyundai car and CAN 11,549 passed. Steering 1,555, controls 868, gas/brake and navigation 3,098 passed.
+  - Toyota 7,629 passed, this time all of them. Other brands 12,484 passed, 2 failed (StarPilot's own, known). Always-on lateral
+    16,872 passed.
+  - Safety 8,683 passed, 2 failed: only when run after other tests, alone they pass. pandad and paired panda 140 passed.
+  - FLM 4,339 passed, 42 failed: 40 because StarPilot changed modeld.py without renewing FLM's record of it, 2 need process
+    rights. Galaxy 1,863 passed, 1 failed; its node tests 129 passed, 2 failed (browser driver, 3D context).
+  - Models and StarPilot's general tests 3,751 passed. Car 634 passed, 4 failed (LKAS-long-only, known).
+  - Modes, speed limits, curve speed, selfdrived, params, logger, Bluetooth 2,691 passed, 74 failed, 4 files not loaded (mostly
+    OpenCV, which is not installed here). CI tools 566 passed, 89 failed, 1 file not loaded (as before).
+  - UI, one process per file: 4,811 passed, 6 failed, 5 files crash without a window, on StarPilot alone too. Two of the 6 were
+    this branch's: a test that still expected a plain list where the small screen gives a set since b1b71a43. Fixed.
+  - One always-on lateral run ended with an abort inside `params_destroy`. The same group again, here and on StarPilot alone, ran
+    through. The cause is not known.
+- **Not checked:** nothing ran on a comma, no Galaxy page or screen was looked at.

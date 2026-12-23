@@ -37,6 +37,8 @@ ButtonType = structs.CarState.ButtonEvent.Type
 PREV_BUTTON_SAMPLES = 8
 CLUSTER_SAMPLE_RATE = 20  # frames
 STANDSTILL_THRESHOLD = 12 * 0.03125
+ISG_ENGINE_STOPPED = 1  # LVR12 CF_Lvr_IsgState "activated"
+ISG_RESTART_GRACE_FRAMES = 20  # the MDPS clears ToiUnavail ~60 ms after the engine restarts
 IONIQ_6_BSM_MAX_AGE_NS = 200_000_000
 IONIQ_6_BSM_LEFT_MASK = 0x10
 IONIQ_6_BSM_RIGHT_MASK = 0x08
@@ -172,6 +174,7 @@ class CarState(CarStateBase):
     self.ioniq6_bsm_sources = (Ioniq6BlindspotSources()
                                if CP.carFingerprint == CAR.HYUNDAI_IONIQ_6 and CP.openpilotLongitudinalControl else None)
     self.ioniq6_bsm_now_ns = 0
+    self.isg_steer_grace_frames = 0
 
     # On some cars, CLU15->CF_Clu_VehicleSpeed can oscillate faster than the dash updates. Sample at 5 Hz
     self.cluster_speed = 0
@@ -375,6 +378,22 @@ class CarState(CarStateBase):
       gear = cp.vl["LVR12"]["CF_Lvr_Gear"]
 
     ret.gearShifter = self.parse_gear_shifter(self.shifter_values.get(gear))
+
+    # On the refresh Stinger ISG temporarily removes assist while the engine is stopped.
+    if self.CP.carFingerprint == CAR.KIA_STINGER_2022:
+      mdps = cp.vl["MDPS12"]
+      now = cp.last_nonempty_nanos
+      if (ret.standstill and not self.CP.steerAtStandstill and mdps["CF_Mdps_ToiUnavail"] and
+          not mdps["CF_Mdps_ToiFlt"] and not mdps["CF_Mdps_ToiActive"] and
+          max(1, now - 50_000_000) <= cp.ts_nanos.get("LVR12", {}).get("CF_Lvr_IsgState", 0) <= now):
+        if cp.vl["LVR12"]["CF_Lvr_IsgState"] == ISG_ENGINE_STOPPED:
+          self.isg_steer_grace_frames = ISG_RESTART_GRACE_FRAMES
+        elif self.isg_steer_grace_frames > 0:
+          self.isg_steer_grace_frames -= 1
+        if self.isg_steer_grace_frames > 0:
+          ret.steerFaultTemporary = False
+      else:
+        self.isg_steer_grace_frames = 0
 
     if not blended and (not self.CP.openpilotLongitudinalControl or camera_scc):
       if non_scc:
