@@ -3686,6 +3686,8 @@ during the tests. Most are for other cars: Jeep Cherokee, Volt and Bolt, EV6, EV
 - Not reported by git: both sides had added a description for Safe Mode, StarPilot's is kept. Long Auto Tune got its
   breadcrumb and the new page heading.
 - `drive_analysis.py`: this branch's clock repair and StarPilot's Jetlink model names are both kept.
+- Ford's `test_creep_compensation.py` is StarPilot's again. This branch had an edited copy that no longer fitted StarPilot's
+  Ford controller and failed before this merge too.
 - Not reported by git: Auto Tune's wheel review ends a model's identity when Jetlink takes over. StarPilot now logs that as
   `modeld.loaded_jetlink` instead of `modeld.identity-unavailable`, so the review knows the new name too.
 - **Panda firmware.** All 25 images and 17 bootstubs were rebuilt from the merged sources, the last time for 6f4cc4df's Rivian
@@ -3695,7 +3697,7 @@ during the tests. Most are for other cars: Jeep Cherokee, Volt and Bolt, EV6, EV
     with StarPilot's `hyundai_daw.h` and version give the same images (checked on 22).
   - The same messages went through StarPilot's safety code and this one: 2.0 million from three recorded minutes of this car,
     a quarter million of them steering, gas and brake commands, many with changed values, and 4.5 million random ones in all
-    car modes. No answer differs.
+    car modes. No answer differs. With coffee-break messages (0x53E) mixed in, only answers to those differ.
   - The comma flashes it at the next start.
 
 ### After the update
@@ -3723,9 +3725,26 @@ tied to it.
   - Always-on lateral 15,258 passed, pandad and paired panda 140 passed.
   - Car, selfdrived, speed limits and curve speed 2,246 passed. The 4 known LKAS-long-only tests fail, and 76 vision tests
     need OpenCV, which is not installed here.
-  - UI 4,316 passed. 9 need a real window. One lane-change menu test failed in the full run and passes when run alone.
-  - Models, Jetlink and StarPilot tests without the Ford files 1,152 passed. The tinygrad replay tests time out here in
-    every version.
+  - UI 4,316 passed. 9 need a real window. One lane-change menu test fails when it runs after
+    `test_runtime_navigation.py`: that test calls `install()` in `umbra/settings.py`, which replaces the menu's open function
+    for the whole process. The same happens on StarPilot 6f4cc4df.
+  - Models, Jetlink and StarPilot tests without the Ford files 1,152 passed. The tinygrad replay tests hang here
+    because tinygrad picks this PC's graphics card under WSL. With `DEV=CPU` all 36 pass in 2 s.
   - CI tool tests 618 passed, 89 failed and 1 not loaded, the same ones as before the merge. Most need the release build of
     the safety code.
-- **Not checked:** nothing ran on a comma.
+- **Tests of 6f4cc4df's merge.**
+  - Other brands' car tests: GM 1,282 passed. Tesla and Rivian 4,751 passed, 3 failed. Chrysler, Ford, Toyota, Subaru, Volvo,
+    VW, Mazda, Nissan and Leapmotor with the general car tests in opendbc 3,794 passed, 2 failed. StarPilot's own tests for
+    Subaru, Mazda, Nissan, Chrysler, VW, Volvo and Leapmotor 1,338 passed.
+  - StarPilot's own Toyota tests: 6,250 of 7,313 ran, none failed. The other 1,063 did not run, the time limit of 25 minutes
+    for each third ended two of the three runs. Hyundai, Honda and Subaru again 12,250 passed.
+  - Of those 5 failures, two are StarPilot's own and fail on 6f4cc4df as well (`test_fw_version_format`,
+    `test_pedal_schema_evolution.py`). One was the Ford test above. Two Tesla VIN tests failed once in the 40 minute run and
+    passed in every repeat, here and on 6f4cc4df; the cause is not known.
+  - Galaxy, favorites, screen snapshot, wheel review, coffee-break and Rivian safety 2,318 passed, 1 failed. Models and
+    Jetlink with `DEV=CPU` 639 passed. Galaxy's node tests 129 passed, 2 failed. The three failures are the ones from above.
+- **Galaxy opened on this PC** with 177 recorded settings of route 43, before and after the merge: 265 setting rows, every
+  value the same. 46 pages opened in a browser without a JavaScript error. About 20 settings are empty in the logs, and saving
+  through a page was not tried.
+- **Not checked:** nothing ran on a comma. The replay, the UI suite and the FLM suite ran on 39c908fb's merge, not again on
+  6f4cc4df's, which changes no Hyundai steering, gas or brake file.
