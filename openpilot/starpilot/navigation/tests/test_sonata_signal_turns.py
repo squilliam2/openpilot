@@ -139,11 +139,29 @@ def test_a_stop_without_the_standstill_flag_ends_too(tmp_path, right):
   assert drive.starts(40, 3) == 1
 
 
+def follow_route(monkeypatch, right):
+  route = NS(sessionId='s', startedMonoTime=1, source='mapbox', instruction=NS(distanceMeters=30., maneuverType='turn',
+             maneuverModifier='right' if right else 'left'))
+  def current(sm, now_ns):
+    route.frameMonoTime = route.locationMonoTime = now_ns
+    return route
+  monkeypatch.setattr('openpilot.starpilot.navigation.intent.current_instruction', current)
+
+
 @SIDES
 @pytest.mark.parametrize('signal', [True, False])
 def test_a_route_starts_the_signaled_turn_as_in_starpilot(tmp_path, right, signal, monkeypatch):
-  route = NS(sessionId='s', startedMonoTime=1, instruction=NS(distanceMeters=30., maneuverType='turn',
-             maneuverModifier='right' if right else 'left'))
-  monkeypatch.setattr('openpilot.starpilot.navigation.intent.current_instruction', lambda sm, now: route)
+  follow_route(monkeypatch, right)
   drive = Drive(tmp_path, right)
   assert drive.starts(60, 15, forecast=False, signal=signal) == int(signal)
+
+
+@SIDES
+@pytest.mark.parametrize('flag', [True, False])
+def test_a_route_turn_starts_again_after_a_stop_with_or_without_the_standstill_flag(tmp_path, right, flag, monkeypatch):
+  follow_route(monkeypatch, right)
+  drive = Drive(tmp_path, right)
+  assert drive.starts(10, 3, forecast=False, model_stop=True, brakePressed=True) == 0
+  assert drive.starts(40, 0 if flag else .6, forecast=False, model_stop=True, stop=flag, lateral=False) == 0
+  assert drive.starts(5, 1, forecast=False, model_stop=True) == 0  # still asked to stand
+  assert drive.starts(40, 3, forecast=False) == 1
