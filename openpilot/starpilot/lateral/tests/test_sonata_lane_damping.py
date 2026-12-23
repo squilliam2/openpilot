@@ -54,7 +54,8 @@ class Drive:
     self.model_ns = 0
     self.model = None
 
-  def step(self, model=None, *, curvature=0.0, commanded=None, requested=None, active=True, steady=True, v_ego=None, model_age_ns=2_000_000):
+  def step(self, model=None, *, curvature=0.0, commanded=None, requested=None, active=True, steady=True, changing=False, moving=False,
+           v_ego=None, model_age_ns=2_000_000):
     """One 100 Hz frame; a new picture every fifth frame when model is given."""
     if model is not None and self.frame % 5 == 0:
       self.model, self.model_ns = model, self.now - model_age_ns
@@ -62,7 +63,7 @@ class Drive:
     correction = self.damper.update(
       self.model, self.model_ns, self.now, v_ego=self.v_ego if v_ego is None else v_ego, curvature=curvature,
       commanded=curvature if commanded is None else commanded, requested=curvature if requested is None else requested,
-      delay=0.3, active=active, steady=steady)
+      delay=0.3, active=active, steady=steady, changing=changing, moving=moving)
     self.now += 10_000_000
     assert math.isfinite(correction) and abs(self.damper.correction) <= LIMIT + 1e-9
     return correction * (self.v_ego if v_ego is None else v_ego) ** 2
@@ -101,7 +102,7 @@ def test_the_correction_is_limited():
 
 
 @pytest.mark.parametrize('reason', [
-  {'steady': False}, {'requested': 2.5 / 30.0 ** 2}, {'model': picture(heading=0.01, prob=0.1)}, {'model': picture(heading=0.01, prob=0.35)},
+  {'steady': False}, {'changing': True}, {'requested': 2.5 / 30.0 ** 2}, {'model': picture(heading=0.01, prob=0.1)}, {'model': picture(heading=0.01, prob=0.35)},
   {'model': picture(heading=0.01, widening=0.05)}, {'model': None},
 ])
 def test_it_lets_go_smoothly(reason):
@@ -113,6 +114,48 @@ def test_it_lets_go_smoothly(reason):
   seen = [before] + [drive.step(model, **others) for _ in range(100)]
   assert seen[-1] == 0.0
   assert max(abs(np.diff(seen))) < 0.01  # m/s^2 per 10 ms
+
+
+def test_in_a_lane_change_it_waits_for_the_new_lane():
+  drive, rolling, out_of_sight = Drive(), picture(heading=0.01), picture(heading=0.01, prob=0.05)
+  drive.settle(rolling)
+  # Signal and start of the change: off as long as the old lane is in sight, and while no lane is.
+  assert drive.settle(rolling, frames=100, changing=True) == 0.0
+  assert drive.settle(rolling, frames=100, changing=True, moving=True) == 0.0
+  assert [drive.step(out_of_sight, changing=True, moving=True) for _ in range(200)] == [0.0] * 200
+  # Both lines of the new lane: back after a short look, smoothly, before the change is over.
+  back = [0.0] + [drive.step(rolling, changing=True, moving=True) for _ in range(200)]
+  assert back[int(damping.NEW_LANE_CLEAR_S * 100) - 5] == 0.0
+  assert max(abs(np.diff(back))) < 0.01
+  assert back[-1] == pytest.approx(-damping.LANE_DAMPING * 0.3, rel=0.02)
+  # It stays while only the signal is still on. A hand on the wheel ends it there too.
+  assert abs(drive.settle(rolling, frames=100, changing=True)) > 0.05
+  assert drive.settle(rolling, frames=100, changing=True, steady=False) == 0.0
+  # A second change with the same signal starts without it.
+  assert abs(drive.settle(rolling, frames=100, changing=True)) > 0.05
+  assert drive.settle(rolling, frames=100, changing=True, moving=True) == 0.0
+
+
+def test_a_signal_without_a_lane_change_keeps_it_off():
+  drive, rolling = Drive(), picture(heading=0.01)
+  drive.settle(rolling)
+  assert drive.settle(picture(heading=0.01, prob=0.05), frames=200, changing=True) == 0.0
+  assert drive.settle(rolling, frames=300, changing=True) == 0.0
+
+
+def test_a_change_given_up_before_the_old_lane_was_out_of_sight():
+  drive, rolling = Drive(), picture(heading=0.01)
+  assert drive.settle(rolling, frames=300, changing=True, moving=True) == 0.0
+  assert drive.settle(rolling, frames=200) == pytest.approx(-damping.LANE_DAMPING * 0.3, rel=0.02)
+
+
+@pytest.mark.parametrize('unclear', [{'prob': 0.3}, {'widening': 0.05}])
+def test_unclear_lines_of_the_old_lane_are_not_out_of_sight(unclear):
+  drive, rolling = Drive(), picture(heading=0.01)
+  drive.settle(rolling)
+  assert drive.settle(rolling, frames=100, changing=True, moving=True) == 0.0
+  assert drive.settle(picture(heading=0.01, **unclear), frames=100, changing=True, moving=True) == 0.0
+  assert drive.settle(rolling, frames=300, changing=True, moving=True) == 0.0
 
 
 def test_steering_off_ends_it_at_once_and_it_comes_back_smoothly():
@@ -298,7 +341,7 @@ def test_controlsd_adds_it_to_the_request_under_the_same_limits():
       drive_controls(controls, 1, start=501, override=True)
       assert not update.call_args.kwargs['steady']
       drive_controls(controls, 1, start=502, signal=True)
-      assert not update.call_args.kwargs['steady']
+      assert update.call_args.kwargs['changing']
       drive_controls(controls, 1, start=503, active=False, enabled=False)
       assert not update.call_args.kwargs['active']
 

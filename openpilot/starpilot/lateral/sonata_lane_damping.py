@@ -9,7 +9,10 @@ car swings slowly around its line. Two small corrections to the model's request 
    Only speed counts, never the place: the car is not pulled to the middle or to a line.
 2. Lead: the model's own plan slightly later than the moment the request is made for.
 
-Together at most LANE_DAMPING_LIMIT + PLAN_LEAD_LIMIT m/s^2. Off below 18 mph, in lane changes, with a blinker or a hand on
+In a lane change both are off until the old lane is out of sight and both lines of the new lane are clear; from there on the
+damping keeps the car from swinging past the middle of the new lane.
+
+Together at most LANE_DAMPING_LIMIT + PLAN_LEAD_LIMIT m/s^2. Off below 18 mph, with a blinker (but see above) or a hand on
 the wheel, in strong bends, when a lane line is unclear, when the lanes diverge and when the model's picture is old.
 Curvature and heading here are positive to the right, like the model's request.
 
@@ -45,6 +48,7 @@ FADE_OUT_S = 0.5
 SPEED_RANGE = (8.0, 12.0)  # m/s, 0 to 1
 LINE_PROB_RANGE = (0.4, 0.7)  # 0 to 1
 LOST_LINE_PROB = 0.2
+NEW_LANE_CLEAR_S = 0.3  # both lines of the new lane have to be clear this long
 REQUEST_RANGE = (1.2, 2.0)  # m/s^2, 1 to 0
 WIDENING_RANGE = (0.01, 0.03)  # difference in direction between the two lines, 1 to 0
 
@@ -81,6 +85,9 @@ class SonataLaneDamping:
     self.lane_updates = 0  # 0 = start again with the next good picture
     self.confidence = 0.0
     self.lead = 0.0
+    self.in_sight = 0  # pictures in a row with both lines of a lane, clear or not
+    self.moving = False
+    self.stage = 0  # of a lane change: 1 under way, 2 old lane out of sight, 3 both lines of the new lane clear
     self.weight = 0.0
     self.correction = 0.0  # m/s^2, for tests
 
@@ -89,6 +96,7 @@ class SonataLaneDamping:
 
   def _new_picture(self, model, v_ego, delay, age, elapsed):
     """Lane direction, confidence and plan lead from one model output. Raises on missing or broken data."""
+    in_sight, self.in_sight = self.in_sight + 1, 0
     x = np.asarray(model.laneLines[1].x, dtype=float)
     left, right = (np.asarray(model.laneLines[i].y, dtype=float) for i in (1, 2))
     plan_t, plan_rate = np.asarray(model.orientationRate.t, dtype=float), np.asarray(model.orientationRate.z, dtype=float)
@@ -109,6 +117,7 @@ class SonataLaneDamping:
       raise ValueError("model output is not finite")
     if prob < LOST_LINE_PROB:
       raise ValueError("no lane")
+    self.in_sight = in_sight
     self.confidence = _share(prob, LINE_PROB_RANGE) * (1.0 - _share(abs(widening), WIDENING_RANGE))
     if self.confidence <= 0.0:
       raise ValueError("lines not clear")  # an exit or a merge must not turn the lane's direction
@@ -124,11 +133,12 @@ class SonataLaneDamping:
     self.lane_direction += max((1.0 - math.exp(-2.0 * w)) * self.confidence, 1.0 / self.lane_updates) * error
     self.lane_turning += (1.0 - math.exp(-w)) ** 2 * self.confidence * error / DT_MDL
 
-  def update(self, model, model_ns, now_ns, *, v_ego, curvature, commanded, requested, delay, active, steady):
+  def update(self, model, model_ns, now_ns, *, v_ego, curvature, commanded, requested, delay, active, steady, changing=False, moving=False):
     """Correction to the requested curvature (1/m).
 
     curvature: from the steering angle. commanded: what the controller was told last frame. active: steering is on; without it
-    the answer is 0 at once. steady: no lane change, blinker or hand on the wheel; without it the correction fades out.
+    the answer is 0 at once. steady: no hand on the wheel; without it the correction fades out. changing: lane change or
+    blinker; the correction fades out until the new lane is clear. moving: the car is being steered into the next lane.
     """
     if not all(math.isfinite(x) for x in (v_ego, curvature, commanded, requested, delay)) or v_ego < 3.0:
       self.reset()
@@ -144,6 +154,8 @@ class SonataLaneDamping:
       elapsed = (model_ns - self.model_ns) * 1e-9
       if not 0.0 < elapsed <= MAX_MODEL_AGE_S or (self.weight <= 0.0 and self.confidence <= 0.0):
         self.lane_updates = 0
+      if elapsed > MAX_MODEL_AGE_S:
+        self.in_sight = 0
       elapsed = min(max(elapsed, 0.0), MAX_MODEL_AGE_S)
       self.model_ns = model_ns
       try:
@@ -157,8 +169,18 @@ class SonataLaneDamping:
     alpha = 1.0 - math.exp(-2.0 * math.pi * ORDERED_HZ * self.dt)
     self.offset = offset if self.offset is None else self.offset + alpha * (offset - self.offset)
 
+    if not changing:
+      self.stage = 0
+    elif moving and not self.moving:  # also a second change with the same signal
+      self.stage = 1
+    elif self.stage and self.in_sight == 0:
+      self.stage = 2
+    elif self.stage == 2 and self.in_sight * DT_MDL >= NEW_LANE_CLEAR_S and self.confidence > 0.5:
+      self.stage = 3
+    self.moving = moving
+
     target = 0.0
-    if steady and fresh:
+    if steady and fresh and (not changing or self.stage == 3):
       target = self.confidence * _share(v_ego, SPEED_RANGE) * (1.0 - _share(abs(requested) * v_ego ** 2, REQUEST_RANGE))
     self.weight += min(max(target - self.weight, -self.dt / FADE_OUT_S), self.dt / FADE_IN_S)
     if not active:

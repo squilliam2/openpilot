@@ -821,7 +821,8 @@ class Controls:
         model_v2, self.sm.logMonoTime['modelV2'], self.sm.logMonoTime['carState'], v_ego=v_ego, curvature=self.curvature,
         commanded=self.desired_curvature, requested=new_desired_curvature, delay=lat_delay,
         active=CC.latActive and not self.sm.valid['lateralManeuverPlan'],
-        steady=model_checks_ok and not (lane_change_active or CS.leftBlinker or CS.rightBlinker or CS.steeringPressed),
+        steady=model_checks_ok and not CS.steeringPressed, changing=lane_change_active or CS.leftBlinker or CS.rightBlinker,
+        moving=lane_change_state == LaneChangeState.laneChangeStarting,
       )
     lane_base_curvature = new_desired_curvature
     self.lane_centering_applied = 0.0
