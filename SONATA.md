@@ -4060,9 +4060,9 @@ damping comes in from 18 to 27 mph, the rest from 22 to 38 mph.
 | Bends: farthest to the outside of the lane middle, cm | 5.9 | 6.4 | 7.2 | 8.6 |
 | Lane changes: past the new place, cm | 51 | 49 | 47 | 43 |
 
-- **Against StarPilot, all runs** (Scarab twice, Impala once): weave -10.6 %, jerk -7.0 %, wheel speed -12.9 %, direction changes -3.4 %, no speed range from
+- **Against StarPilot, all runs** (Scarab twice, Impala once): weave -10.6 %, jerk -6.9 %, wheel speed -12.9 %, direction changes -3.2 %, no speed range from
   10 to 90 mph clearly worse, no run left the lane. One small loss: 2.8 cm farther to the outside in bends (1.1 to 4.6; the limit set before was 3).
-- **Against openpilot** (Scarab and Impala once): weave -3.4 %, jerk -6.0 %, direction changes -14.2 %, wheel speed -14.8 %. Not better in every place: 2.3 cm farther
+- **Against openpilot** (the same runs): weave -2.9 % (about a tie), jerk -6.1 %, direction changes -13.7 %, wheel speed -14.5 %. Not better in every place: 2.2 cm farther
   to the outside in bends, and in slow bends (10-25 mph, 4 stretches) about 8 cm farther to the inside.
 - **Other cars** (steering looser, tighter, with more play, more gain, more delay, slower, or a flickering angle sensor; other roads): no new shaking
   against StarPilot beyond the limit in any of the 11.
