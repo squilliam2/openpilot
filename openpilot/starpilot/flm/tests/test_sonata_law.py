@@ -84,6 +84,11 @@ def test_suggestions_come_from_the_present_law_only(mode, recorded, same):
   report = {'current_scope': scope.document()}
   for groups in ({'groups': (fitted,), 'diagnostic_groups': ()}, {'groups': (), 'diagnostic_groups': (tracked,)}):
     assert len(worker.recorded_recommendations(SimpleNamespace(**groups), ZERO, report)) == shown
+    drive = SimpleNamespace(**groups)
+    assert sonata_law.other_law_drive(drive, report['current_scope']) == (shown == 0)
+    # Windows kept from other drives do not change what this drive was steered with.
+    assert sonata_law.other_law_drive(SimpleNamespace(groups=(), diagnostic_groups=(), single_drive=drive), report['current_scope']) == (shown == 0)
+  assert not sonata_law.other_law_drive(SimpleNamespace(groups=(), diagnostic_groups=()), report['current_scope'])
   # A drive without any steering metadata names no law. Its findings are still shown as before.
   unknown = {key: value for key, value in tracked.items() if key != 'sonata_laws'}
   assert len(worker.recorded_recommendations(SimpleNamespace(groups=(), diagnostic_groups=(unknown,)), ZERO, report)) == 1

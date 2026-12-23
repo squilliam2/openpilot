@@ -45,3 +45,10 @@ def other_law(group, scope):
   metadata = group.get('original_metadata')
   laws = group.get('sonata_laws', ()) if metadata is None else (recorded_law(metadata.get('controller_revision')),)
   return any(law != recorded_law(scope.get('controller_revision')) for law in laws)
+
+
+def other_law_drive(assessment, scope):
+  """True when nothing in this drive or segment was steered by the present Sonata law."""
+  own = getattr(assessment, 'single_drive', None) or assessment
+  groups = (*own.groups, *own.diagnostic_groups)
+  return bool(groups) and all(other_law(group, scope) for group in groups)

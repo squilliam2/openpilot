@@ -33,7 +33,7 @@ from openpilot.starpilot.flm.offroad_route import (
 from openpilot.starpilot.flm.offroad_runtime import current_configuration as _current_configuration, VehicleIdentityUnavailable
 from openpilot.starpilot.flm.offroad_store import RouteScope, RouteStorage, KEY, MAX_BYTES, MAX_ROUTE_STEP, NAMESPACE, WANDER_MAX_OFFSET
 from openpilot.starpilot.flm.sonata_archive import INACTIVE, retire_oldest, route_count
-from openpilot.starpilot.flm.sonata_law import other_law, recorded_law
+from openpilot.starpilot.flm.sonata_law import other_law, other_law_drive, recorded_law
 from openpilot.starpilot.flm.offroad_surface import REVISION, revision_for_manual
 from openpilot.starpilot.flm.offroad_tracking import TrackingEstimate, compare_observed
 from openpilot.starpilot.saved_source import read_saved
@@ -2211,7 +2211,7 @@ class OffroadWorker:
         reason = 'recorded_steering_window_inputs_unavailable'
       elif proofs:
         reason = 'no_consistent_adjustment_in_completed_drive'
-      elif assessment.diagnostic_groups and all(other_law(g, scope.document()) for g in assessment.diagnostic_groups):
+      elif other_law_drive(assessment, scope.document()):
         reason = EARLIER_LAW
     result = {
       **{key: recorded[key] for key in ('partial_drive', 'partial_segments', 'omitted_segments', 'truncated_tail') if key in recorded},
