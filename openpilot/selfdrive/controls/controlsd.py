@@ -725,6 +725,8 @@ class Controls:
       lateral_active=CC.latActive, curvature=self.curvature)
     automatic_turn = self.turn_initiation_preferences.sample(lane_policy_now_ns,
       signaling=bool(CS.leftBlinker or CS.rightBlinker), maneuver_active=lane_change_active)
+    if isinstance(self.model_turn_assist, SonataTurnAssist):  # the signal alone turns nothing: wait for the model
+      automatic_turn = self.model_turn_assist.model_turns(CS, model_v2, direction, self.curvature) and automatic_turn
     resume_turn = self.turn_unlock.slow_turn or self.turn_unlock.measured_turn
     turn_wanted = self.turn_unlock.permits(unlocked=unlocked or resume_turn, automatic=automatic_turn,
       lateral_ready=CC.latActive and not CS.steeringPressed and self.sm.all_checks(['modelV2', 'longitudinalPlan']),

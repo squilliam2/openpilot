@@ -7,9 +7,8 @@ exactly as with the StarPilot controller; the Sonata controller only steers them
 2. The controller fought the driver in turns, asking for up to full torque against them. It now yields torque that
    pushes against a pressing driver below 20 mph (none from 30 mph).
 3. Turns: the Sonata-only start rules (model forecast or a driver-started turn, Dec 2-4; a driver-started left turn,
-   Dec 16) are gone; with Automatic Turn Initiation on, the signal starts the turn below 20 mph exactly as StarPilot
-   does on every other car. Only where the car has learned the corner of a left turn does that turn's pulse wait
-   until the corner is near (Dec 17, starpilot/navigation/turn_corners.py and its tests).
+   Dec 16; remembered corners, Dec 17) are gone. With Automatic Turn Initiation on, a signal starts nothing by itself: the
+   turn is passed to the model once the model forecasts it (StarPilot's rule, navigation/tests/test_sonata_signal_turns.py).
 4. A 0.16 s EPS dropout while the driver was turning the car chimed (StarPilot's Always On Lateral raises the alert on
    Hyundai even while the driver steers). The banner stays; the chime only sounds when the driver is not steering.
 """
@@ -28,15 +27,12 @@ from opendbc.car.vehicle_model import VehicleModel
 from openpilot.cereal import log
 from openpilot.cereal.messaging import FrequencyTracker
 from openpilot.cereal.services import SERVICE_LIST
-from openpilot.common.params import Params
 from openpilot.common.realtime import DT_CTRL
 from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
 from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
 from openpilot.starpilot.lateral import sonata_shaping as shaping
 from openpilot.starpilot.lateral.controller_selection import ControllerMode
 from openpilot.starpilot.lateral.lane_change_preferences import LaneChangePolicy
-from openpilot.starpilot.lateral.turn_initiation_preferences import KEY as TURN_KEY
-from openpilot.starpilot.navigation.intent import TurnIntent
 
 MPH = 0.44704
 
@@ -181,7 +177,6 @@ def test_a_steering_pressed_bit_without_torque_changes_nothing():
 # 3. Turns start as StarPilot starts them ------------------------------------------------------------------------
 
 REPO = Path(__file__).parents[3]
-SERVICES = ("carState", "carControl", "deviceState", "longitudinalPlan")
 
 
 def test_no_sonata_specific_turn_or_lane_change_start_is_left():
@@ -192,56 +187,6 @@ def test_no_sonata_specific_turn_or_lane_change_start_is_left():
     source = (REPO / path).read_text()
     for name in ("sonata_turn_start", "location_gated", "turn_override_ends", "require_verified_adjacent_lane", "near_field"):
       assert name not in source, (path, name)
-
-
-def _intent(tmp_path, cp):
-  params = Params(str(tmp_path))
-  params.put_bool(TURN_KEY, True, block=True)
-  return TurnIntent(params, cp)
-
-
-def _drive(intent, schedule):
-  """schedule: (seconds, mph, left, right, steering torque). Returns the desire on every model frame."""
-  now, out = 20_000_000_000, []
-  sm = SimpleNamespace()
-  for seconds, mph, left, right, torque in schedule:
-    for _ in range(round(seconds / .05)):
-      now += 50_000_000
-      cs = SimpleNamespace(canValid=True, canTimeout=False, gearShifter="drive", vEgo=mph * MPH, standstill=mph == 0,
-                           brakePressed=False, steerFaultTemporary=False, steerFaultPermanent=False,
-                           leftBlinker=left, rightBlinker=right, leftBlindspot=False, rightBlindspot=False,
-                           steeringPressed=abs(torque) >= 150, steeringTorque=torque, steeringAngleDeg=0.)
-      data = {"carState": cs, "carControl": SimpleNamespace(latActive=True, currentCurvature=-.01 if torque > 0 else 0.),
-                  "deviceState": SimpleNamespace(started=True, startedMonoTime=1),
-                  "longitudinalPlan": SimpleNamespace(shouldStop=False, modelMonoTime=now)}
-      sm = type("SM", (dict,), {})(data)
-      sm.valid = dict.fromkeys(SERVICES, True)
-      sm.alive = dict.fromkeys(SERVICES, True)
-      sm.logMonoTime = dict.fromkeys(SERVICES, now)
-      out.append(intent.select(sm, now, log.Desire.none, supported=True, model_stop=False))
-  return out
-
-
-DRIVES = {
-  "left turn at 12 mph": [(1, 15, False, False, 0), (3, 12, True, False, 0), (2, 10, True, False, 200)],
-  "right turn at 8 mph, driver helping": [(1, 10, False, False, 0), (2, 8, False, True, -200), (1, 8, False, False, 0)],
-  "signal at 25 mph": [(3, 25, True, False, 0)],
-  "signal flicker": [(.2, 10, True, False, 0), (.2, 10, False, False, 0), (.2, 10, False, True, 0)],
-}
-
-
-@pytest.mark.parametrize("drive", DRIVES)
-def test_sonata_turns_start_exactly_as_on_any_starpilot_car(tmp_path, drive):
-  sonata = interfaces[CAR.HYUNDAI_SONATA_HYBRID].get_non_essential_params(CAR.HYUNDAI_SONATA_HYBRID)
-  other = interfaces[TOYOTA.TOYOTA_COROLLA_TSS2].get_non_essential_params(TOYOTA.TOYOTA_COROLLA_TSS2)
-  assert _drive(_intent(tmp_path / "s", sonata), DRIVES[drive]) == _drive(_intent(tmp_path / "o", other), DRIVES[drive])
-
-
-def test_the_signal_starts_a_slow_turn_at_once(tmp_path):
-  sonata = interfaces[CAR.HYUNDAI_SONATA_HYBRID].get_non_essential_params(CAR.HYUNDAI_SONATA_HYBRID)
-  out = _drive(_intent(tmp_path, sonata), [(1, 12, False, False, 0), (2, 12, True, False, 0)])
-  assert set(out[:20]) == {log.Desire.none}
-  assert set(out[22:]) == {log.Desire.turnLeft}  # within 0.1 s of the signal, no wheel input needed
 
 
 def test_no_driver_start_rule_for_left_turns_is_left():

@@ -2,15 +2,18 @@
 import json
 import os
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from opendbc.car.car_helpers import interfaces
 from opendbc.car.hyundai.values import CAR
+from openpilot.cereal import log
 from openpilot.common.params import Params
 from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.starpilot.lateral.controller_selection import (
   ControllerMode, DOCUMENT_KEY, model_turn_assist_supported, policy_for, replace_mode, turn_assist_supported,
 )
+from openpilot.starpilot.lateral.sonata_turn_assist import SonataTurnAssist
 from openpilot.starpilot.lateral.tests.test_lane_runtime import ioniq_candidate
 
 
@@ -33,18 +36,59 @@ def test_ioniq6_keeps_it_and_the_non_hybrid_sonata_does_not_gain_it():
   assert not model_turn_assist_supported(other)
 
 
+def turn_forecast(left, probability):
+  row = [1. - probability] + [0.] * 7
+  row[int(log.Desire.turnLeft if left else log.Desire.turnRight)] = probability
+  return row * 4
+
+
+def forecast_feed(controls, timestamp, tick, probability, **kwargs):
+  """rolling_feed with the model's own turn forecast"""
+  from openpilot.starpilot.lateral.tests.test_turn_model_runtime import rolling_feed
+  captured = []
+  with patch.object(controls.sm, 'update_msgs', side_effect=lambda _time, events: captured.extend(events)):
+    rolling_feed(controls, timestamp, tick, **kwargs)
+  events = [event.as_builder() for event in captured]
+  for event in events:
+    if event.which() == 'modelV2':
+      event.modelV2.frameId = tick
+      event.modelV2.meta.desirePrediction = turn_forecast(kwargs['left'], probability)
+  controls.sm.update_msgs(timestamp / 1e9, [event.as_reader() for event in events])
+
+
+def test_turn_help_waits_for_the_models_own_forecast():
+  assist, frame = SonataTurnAssist(), iter(range(1000))
+  cs = SimpleNamespace(standstill=False)
+
+  def sample(direction, probability, *, curvature=0., standstill=False, same=False, left=None):
+    cs.standstill = standstill
+    model = SimpleNamespace(frameId=7000 if same else next(frame),
+                            meta=SimpleNamespace(desirePrediction=turn_forecast(direction < 0 if left is None else left, probability)))
+    return assist.model_turns(cs, model, direction, curvature)
+
+  for direction in (-1, 1):
+    assert not any(sample(direction, .5) for _ in range(50))
+    assert not any(sample(direction, .9, left=direction > 0) for _ in range(50))   # the other side
+    assert not any(sample(direction, .9, same=True) for _ in range(50))            # one model frame, many control cycles
+    assert [sample(direction, p) for p in (.5, .9, .9, .5, .9, .9, .9)] == [False] * 6 + [True]
+    assert sample(direction, 0.)                                                   # decided for this signal
+    assist.reset()                                                                 # lateral control drops at a stop ...
+    assert sample(direction, 0., curvature=.05 * direction, standstill=True)       # ... in the middle of the turn: it goes on
+    assert not sample(direction, .9, standstill=True)                              # on a straight wheel the model decides again
+    assert sample(0, 0.)                                                           # no signal: nothing to wait for
+
+
 class TestSonataTurnAssistRuntime(unittest.TestCase):
   def test_automatic_turn_assist_does_not_require_driver_input_on_either_side(self):
-    from openpilot.starpilot.lateral.tests.test_turn_model_runtime import rolling_feed
     for left in (True, False):
-      for automatic, brake in ((True, False), (False, False), (True, True)):
-        with self.subTest(left=left, automatic=automatic, brake=brake), OpenpilotPrefix(), \
+      for automatic, brake, forecast in ((True, False, .9), (False, False, .9), (True, True, .9), (True, False, .4)):
+        with self.subTest(left=left, automatic=automatic, brake=brake, forecast=forecast), OpenpilotPrefix(), \
              patch.dict(os.environ, {'SIMULATION': '1', 'REPLAY': '1', 'AOL_REPLAY_RUNTIME': '0'}):
           controls = self.construct(True, ControllerMode.SONATA, automatic)
           sign = -1 if left else 1
           holds = []
           for tick in range(66):
-            rolling_feed(controls, 1_000_000_000 + tick * 10_000_000, tick, signal=tick > 0, left=left, brake=brake)
+            forecast_feed(controls, 1_000_000_000 + tick * 10_000_000, tick, forecast, signal=tick > 0, left=left, brake=brake)
             command, _ = controls.state_control()
             self.assertFalse(controls.sm['carState'].steeringPressed)
             self.assertEqual(controls.sm['carState'].steeringTorque, 0.)
@@ -52,8 +96,9 @@ class TestSonataTurnAssistRuntime(unittest.TestCase):
             holds.append(sign * controls.model_turn_assist.turn_hold_curvature)
           self.assertFalse(controls.turn_unlock.driver_initiated)
           self.assertGreaterEqual(min(holds), 0.)
-          self.assertEqual(max(holds) > 0., automatic and not brake)
-          self.assertEqual(controls.LaC.turn_assist_maneuver, automatic and not brake)
+          helped = automatic and not brake and forecast > .6
+          self.assertEqual(max(holds) > 0., helped)
+          self.assertEqual(controls.LaC.turn_assist_maneuver, helped)
 
   def construct(self, turn_assist, mode, automatic_turns):
     from openpilot.selfdrive.controls.controlsd import Controls
@@ -103,8 +148,6 @@ def test_automatic_turn_initiation_follows_only_the_galaxy_toggle_through_reboot
 
 def test_no_automatic_turn_is_requested_while_the_toggle_is_off(tmp_path):
   # Every automatic turn request (signal turns and route turns in modeld) is gated by this toggle.
-  from types import SimpleNamespace
-  from openpilot.cereal import log
   from openpilot.starpilot.lateral.turn_initiation_preferences import KEY
   from openpilot.starpilot.navigation.intent import TurnIntent
   params = Params(str(tmp_path))

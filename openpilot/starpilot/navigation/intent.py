@@ -7,6 +7,7 @@ from openpilot.common.constants import CV
 
 from openpilot.starpilot.navigation.wire import navigation_state
 from openpilot.starpilot.navigation.slowdown import DEFAULT_SLOWDOWN_PERCENT, valid_slowdown_percent
+from openpilot.starpilot.lateral.model_turn_assist import CURVATURE_HOLD_CONFIRM_MIN, STOP_HOLD_MAX_SPEED
 from openpilot.starpilot.lateral.signal_turn import SignalTurnEvidence
 
 SERVICE = 'starpilotNavigation'
@@ -119,22 +120,16 @@ class TurnIntent:
     self.guidance = TurnInitiationPreference(params) if params is not None else None
     self.steering_capable = steering_capable(cp)
     self.signal_model = SignalTurnEvidence()
-    self.left_timing = None
-    if getattr(cp, 'carFingerprint', None) == 'HYUNDAI_SONATA_HYBRID':
-      # Sonata Hybrid: a signalled left turn's pulse waits for the corner where one is known (turn_corners.py)
-      from openpilot.starpilot.navigation.turn_corners import LeftTurnTiming, TurnCorners
-      self.left_timing = LeftTurnTiming(TurnCorners())
+    self.signal_hint = None
+    self.hint_active = False
     self.automatic_turn_enabled = False
     self.signal_stop_hold = False
     self.signal_stop_completed = False
     self.key = None
     self.stop_hold = False
+    self.sonata_hybrid = getattr(cp, 'carFingerprint', None) == 'HYUNDAI_SONATA_HYBRID'
 
   def select(self, sm, now_ns: int, current_desire, *, supported: bool, model_stop: bool, waiting_for_lane: bool = False):
-    if self.left_timing is not None and self.left_timing.observe(sm, now_ns):
-      # A canceled signal can end above the speed threshold, where signal_desire returns early.
-      # Its old stop hold must not suppress a different turn later on the drive.
-      self.signal_stop_hold = self.signal_stop_completed = False
     try:
       cs = sm['carState']
       signaling = bool(cs.leftBlinker or cs.rightBlinker)
@@ -144,16 +139,21 @@ class TurnIntent:
       preferred = False
     self.automatic_turn_enabled = bool(preferred and supported and self.steering_capable)
     departure, self.departure_sample = self.departure_sample, None
+    continuing, self.hint_active = self.hint_active, False
     if not self.automatic_turn_enabled:
       self.key = None
       self.stop_hold = self.signal_stop_hold = self.signal_stop_completed = False
       return current_desire
-    nav = current_instruction(sm, now_ns)
+    if self.sonata_hybrid and self.sonata_stop(sm):
+      return current_desire
+    # Sonata Hybrid: the route sets the speed only. The turn it announces waits for the model's own forecast, like any other.
+    nav = None if self.sonata_hybrid else current_instruction(sm, now_ns)
     key = (nav.sessionId, nav.startedMonoTime) if nav is not None else None
     if key != self.key:
       self.key, self.stop_hold = key, False
     if nav is None:
-      return self.signal_desire(sm, now_ns, current_desire, supported=supported, model_stop=model_stop, departure=departure)
+      return self.signal_desire(sm, now_ns, current_desire, supported=supported, model_stop=model_stop, departure=departure,
+                                continuing=continuing)
     cs = sm['carState']
     try:
       stamp, plan = sm.logMonoTime['longitudinalPlan'], sm['longitudinalPlan']
@@ -173,19 +173,19 @@ class TurnIntent:
     selected = turn_desire(sm, now_ns, current_desire, supported=supported)
     if selected != log.Desire.none:
       return selected
-    return self.signal_desire(sm, now_ns, current_desire, supported=supported, model_stop=model_stop, departure=departure)
+    return self.signal_desire(sm, now_ns, current_desire, supported=supported, model_stop=model_stop, departure=departure,
+                              continuing=continuing)
 
-  def signal_desire(self, sm, now_ns, current_desire, *, supported, model_stop, departure=None):
+  def signal_desire(self, sm, now_ns, current_desire, *, supported, model_stop, departure=None, continuing=False):
     if self.guidance is None:
       return current_desire
     try:
       cs, cc, device, plan = (sm[name] for name in ('carState', 'carControl', 'deviceState', 'longitudinalPlan'))
       signaling = bool(cs.leftBlinker or cs.rightBlinker)
       if (not supported or not self.steering_capable or not self.automatic_turn_enabled or
-          current_desire != log.Desire.none or
+          current_desire != log.Desire.none or not cc.latActive or
           not cs.canValid or cs.canTimeout or str(cs.gearShifter) != 'drive' or
-          not math.isfinite(cs.vEgo) or (cs.vEgo >= 20 * CV.MPH_TO_MS and
-            (cs.steeringPressed or not self.signal_model.current(sm, now_ns))) or
+          not math.isfinite(cs.vEgo) or (cs.vEgo >= 20 * CV.MPH_TO_MS and cs.steeringPressed) or
           not device.started):
         return current_desire
       for service, age in (('carState', 100_000_000), ('carControl', 100_000_000),
@@ -196,19 +196,6 @@ class TurnIntent:
           return current_desire
       if not device.startedMonoTime <= plan.modelMonoTime <= sm.logMonoTime['longitudinalPlan']:
         return current_desire
-      if not cc.latActive:
-        # The Sonata drops lateral authority below about 0.3 m/s (route 23: at every standstill). Clear an unserved
-        # stop hold at a verified standstill. Whether a cue sent before this stop may go again is decided when
-        # lateral authority returns (LeftTurnTiming.depart): a queue may stop and creep several times.
-        if (self.left_timing is not None and cs.leftBlinker and not cs.rightBlinker and 0. <= cs.vEgo <= 0.3 and
-            not cs.steerFaultTemporary and not cs.steerFaultPermanent):
-          if cs.standstill and cs.vEgo <= 0.1:
-            self.signal_stop_hold = False
-            self.signal_stop_completed = True
-          self.left_timing.slow(now_ns)
-        return current_desire
-      if self.left_timing is not None:
-        self.left_timing.depart(sm, now_ns)
       if self.model_y and self.signal_stop_hold and not self.signal_stop_completed and not cs.standstill:
         # A short pedal restart can cross zero without ESP asserting standstill.
         # Requalify only the model hint, never vehicle standstill or motion authority.
@@ -225,13 +212,13 @@ class TurnIntent:
               self.signal_stop_hold = False
             else:
               self.departure_sample = departure
+      if not signaling or cs.standstill:
+        self.signal_hint = None
       if not signaling:
         self.signal_stop_hold = self.signal_stop_completed = False
       elif cs.standstill:
         self.signal_stop_hold = False
         self.signal_stop_completed = True
-        if self.left_timing is not None:
-          self.left_timing.reset_signal()
       elif model_stop or plan.shouldStop:
         self.signal_stop_hold = True
       elif self.signal_stop_completed:
@@ -239,12 +226,42 @@ class TurnIntent:
         self.signal_stop_hold = self.signal_stop_completed = False
       if self.signal_stop_hold or cs.standstill or cs.vEgo <= 0.1 or cs.leftBlinker == cs.rightBlinker:
         return current_desire
-      if cs.leftBlinker and not cs.leftBlindspot:
-        if self.left_timing is not None and not self.left_timing.request(sm, now_ns):
-          return current_desire
-        return log.Desire.turnLeft
-      if cs.rightBlinker and not cs.rightBlindspot:
-        return log.Desire.turnRight
+      # A signal alone can make the model steer across a straight road. Check the
+      # independent forecast after processing stops, even below lane-change speed.
+      if not self.signal_model.current(sm, now_ns):
+        return current_desire
+      # The plan can already be slowing to a crawl before shouldStop asserts.
+      if not plan.speeds:
+        return current_desire
+      end_speed = plan.speeds[len(plan.speeds) - 1]
+      if not math.isfinite(end_speed) or end_speed < min(cs.vEgo, STOP_HOLD_MAX_SPEED):
+        return current_desire
+      blindspot = cs.leftBlindspot if cs.leftBlinker else cs.rightBlindspot
+      if blindspot:
+        return current_desire
+      # The model consumes rising edges. Don't pulse again if the same signal's forecast flickers.
+      key = (device.startedMonoTime, cs.leftBlinker)
+      if self.signal_hint == key and not continuing:
+        return current_desire
+      self.signal_hint = key
+      self.hint_active = True
+      return log.Desire.turnLeft if cs.leftBlinker else log.Desire.turnRight
     except (KeyError, AttributeError, TypeError, ValueError):
       pass
     return current_desire
+
+  def sonata_stop(self, sm):
+    """No turn while the driver brakes to a stop on a straight wheel, and a new decision after it.
+
+    The Sonata Hybrid drops lateral control at every stop. signal_desire waits for lateral control before it looks at
+    the stop, so without this the stop never ends for it and the turn after a red light or stop line gets no guidance.
+    """
+    cs = sm['carState']
+    if not (sm.valid['carState'] and cs.canValid) or cs.leftBlinker == cs.rightBlinker:
+      return False
+    if cs.standstill or cs.vEgo <= 0.3:  # lateral control is off from .3 m/s down, not every stop sets the flag
+      self.signal_stop_hold, self.signal_stop_completed = False, True
+      self.signal_hint = None
+      return False
+    turning = sm['carControl'].currentCurvature * (-1 if cs.leftBlinker else 1) > CURVATURE_HOLD_CONFIRM_MIN
+    return bool(cs.brakePressed and cs.vEgo < STOP_HOLD_MAX_SPEED and not turning)

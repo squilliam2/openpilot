@@ -208,8 +208,7 @@ class TestSonataTurnReleaseRuntime(unittest.TestCase):
         self.assertIs(type(self.construct(cp, mode).model_turn_assist), kind)
 
   def test_brake_tap_in_a_real_control_loop(self):
-    from openpilot.starpilot.lateral.tests.test_sonata_turn_assist import sonata_cp
-    from openpilot.starpilot.lateral.tests.test_turn_model_runtime import rolling_feed
+    from openpilot.starpilot.lateral.tests.test_sonata_turn_assist import forecast_feed, sonata_cp
     for left in (True, False):
       for reason in ('brake', 'model_stop', 'planner_stop'):
         with self.subTest(left=left, reason=reason), OpenpilotPrefix(), \
@@ -219,7 +218,7 @@ class TestSonataTurnReleaseRuntime(unittest.TestCase):
           requests = []
           for tick in range(150):
             tapped = 80 <= tick < 100
-            rolling_feed(controls, 1_000_000_000 + tick * 10_000_000, tick, signal=tick > 0, left=left, **{reason: tapped})
+            forecast_feed(controls, 1_000_000_000 + tick * 10_000_000, tick, .9, signal=tick > 0, left=left, **{reason: tapped})
             controls.state_control()
             requests.append((sign * controls.desired_curvature, sign * controls.curvature, sign * controls.model_turn_assist.turn_hold_curvature))
           before, during, after = requests[79], requests[95], requests[149]

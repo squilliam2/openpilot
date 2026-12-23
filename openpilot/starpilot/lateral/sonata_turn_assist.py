@@ -1,9 +1,11 @@
 """Sonata Hybrid: the shared model turn assist, without letting go of a turn in one control cycle."""
 import math
 
+from openpilot.cereal import log
 from openpilot.common.realtime import DT_CTRL
 from openpilot.starpilot.lateral.model_turn_assist import (
-  CURVATURE_HOLD_OPPOSITE_RELEASE, CURVATURE_HOLD_PLAN_SOURCE_SPEED, ModelTurnAssist, get_plan_spatial_curvature,
+  CURVATURE_HOLD_CONFIRM_MIN, CURVATURE_HOLD_OPPOSITE_RELEASE, CURVATURE_HOLD_PLAN_SOURCE_SPEED, ModelTurnAssist,
+  get_plan_spatial_curvature,
 )
 
 TURN_KEEP_TRAVEL = 3.0     # m, how far a braked turn keeps the wheel where it is
@@ -14,6 +16,8 @@ TURN_RESUME_RATE = 0.1     # 1/m per s, how fast an interrupted turn comes back
 TURN_FADE_TAU = 0.5        # s, how fast a turn that ends goes back to the model's own request
 TURN_FADE_DONE = 0.002     # 1/m
 TURN_DROP_STEP = 0.004     # 1/m in one cycle, at least this much to fade
+TURN_FORECAST = 0.6        # the model's own turn forecast, as for the turn command (signal_turn.py)
+TURN_FORECAST_FRAMES = 3   # model frames in a row
 
 
 class SonataTurnAssist(ModelTurnAssist):
@@ -22,6 +26,24 @@ class SonataTurnAssist(ModelTurnAssist):
   Pressing the wheel, a blind-spot warning, the opposite signal and a model that asks for the other way still end it at once.
   A planned path that is straight again ends it too, and so do hands that turn back a wheel left turned.
   """
+
+  def __init__(self):
+    super().__init__()
+    self.signal_side = 0        # kept through reset(): this car drops lateral control at every stop, also in a turn
+    self.forecast_frame = None
+    self.forecast_frames = 0
+
+  def model_turns(self, CS, model_v2, direction, curvature):
+    """Has the model itself forecast the signaled turn? Asked again for every signal and after a stop on a straight wheel."""
+    if direction != self.signal_side or (CS.standstill and curvature * direction < CURVATURE_HOLD_CONFIRM_MIN):
+      self.signal_side, self.forecast_frames = direction, 0
+    if direction and self.forecast_frames < TURN_FORECAST_FRAMES and model_v2.frameId != self.forecast_frame:
+      self.forecast_frame = model_v2.frameId
+      desire = log.Desire.turnRight if direction > 0 else log.Desire.turnLeft
+      forecast = tuple(model_v2.meta.desirePrediction)
+      turning = len(forecast) == 32 and min(forecast[int(desire):24:8]) >= TURN_FORECAST
+      self.forecast_frames = self.forecast_frames + 1 if turning else 0
+    return not direction or self.forecast_frames >= TURN_FORECAST_FRAMES
 
   def reset(self):
     super().reset()

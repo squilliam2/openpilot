@@ -1564,6 +1564,8 @@ The complaint: on dark roads the car slows late for speed humps or not at all.
 
 ## Dec 17: left turns start by themselves again; the request waits for the corner where one is known
 
+**Removed on Dec 23** together with the remembered corners and the queue rule of "Dec 17 (late)": see the section "Dec 23" at the end.
+
 Codex's push of Dec 16 (ada1cd22c4) made the Sonata wait for the driver to start steering before a signalled left turn
 was passed to the model, and blocked Turn Assist's low-speed lead for left turns. The owner: "Ati should start left turns
 by itself also. Find an alternative fix for the early turning". Both parts are removed; his other changes stay.
@@ -3798,3 +3800,39 @@ None of this has been driven yet.
   18 cases). On the recorded signals the 3-9 Hz part of the command falls from 12.7 to 1.1 units below 2 mph. Closed-loop replay
   at 1-7 mph: motor travel -62 %, place missed in 3 s -6 to -9 %. The price: the motor moves half to three quarters more at
   .5-1.2 Hz, because the swinging used to hold the wheel still. Not driven yet.
+
+## Dec 23: with Automatic Turn Initiation on, you signal and the model decides when to turn
+
+Not driven yet. The owner: "I want to be able signal and then the model picks up if it needs to turn based on the road view
+and the speed I'm going", and on the switch: "I turned that off cause it was starting turns too early".
+
+- **What was wrong.** Below 20 mph the turn request went to the model the moment the blinker was on, whatever the road looked
+  like. Replayed over eleven drives it went out for 86 of 86 turns, half of them more than 3 s before the wheel moved, and for 18
+  of 18 signals after which nobody turned.
+- **Now** `navigation/intent.py` and `lateral/signal_turn.py` are StarPilot's (fce7a8f833): the request goes out only while the
+  model itself forecasts this turn (60 % or more, three horizons, .1 s), once per signal, never while the plan slows to a crawl
+  or a car is in the blind spot. Below 20 mph the forecast decides alone; from 20 to 31 mph the car must also be braking (.5
+  m/s^2 or more) with no hand on the wheel; above 31 mph nothing is sent.
+- **Three Sonata additions** in intent.py. This car drops lateral control at every stop. StarPilot's code waits for lateral
+  control before it looks at the stop, so here the stop never ended for it and no turn after a red light or a stop line got a
+  request (0 of 4 on the drives with the switch off, now 3 of 4). A crawl below 0.7 mph counts as a stop too: the car does not
+  always set its standstill flag (route 42: the request was blocked for 11 s). Below 5.6 mph nothing starts while the driver's
+  foot is on the brake and the wheel is straight; once he turns the wheel himself, the brake holds nothing back. And a
+  navigation route starts no turn any more, it only sets the speed: on routes 23, 26 and 27 it had started 20 requests which the
+  model did not forecast.
+- **Turn Assist** (`sonata_turn_assist.py`, `model_turns`) waits for the same forecast. Before, a crawl under 2 mph with the
+  blinker on was enough: replayed, it asked for up to .046 1/m for 5.6 s on route 3d although no turn followed. It stays decided
+  through a stop in the middle of a turn and asks again after a stop on a straight wheel.
+- **Removed:** the remembered corners, the queue rule and the left-only stop code (`navigation/turn_corners.py`). They held back
+  a request that came too early; the forecast does that for both sides and for corners the car has never seen. The file
+  `turns/corners.json` is no longer read or written.
+- **The message "Turning Left/Right"** is unchanged: it follows the model's own state, which jumps to 1 on the model frame that
+  gets the request, so it now shows when the turn starts instead of when the blinker does.
+- **Replayed** with the switch on over 16 drives (r21-r45), 125 signalled turns with steering on, before -> now: request in time
+  (6.5 s before to .5 s after the wheel moved) 94 -> 70, first request 4 s or more too early 41 -> 7. Left turns signalled below
+  20 mph 31 -> 25 of 42, above 18 -> 18 of 20; right turns below 20 mph 23 -> 9 of 36, above 22 -> 18 of 27. Signals without a turn:
+  below 20 mph 23 -> 2 of 23, above 0 of 157 both times. On most of these drives the old request had already raised the
+  forecasts; with it taken out 61 of 113 turns are in time.
+- **Expect** some turns to be the driver's: where the model forecasts nothing before the corner, the car goes straight on until the
+  wheel is turned. Slow right turns are the weak spot. A lower bar (40 % below 15 mph) was tried in the closed loop, 105 turns:
+  5 more started in time, but 8 more were cut too tight, so it stayed at 60 %.
