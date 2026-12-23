@@ -7,6 +7,7 @@ deadzone) with the calibration in ``sonata_shaping``. All StarPilot Auto Learn
 automatic tuning keeps working with this controller.
 """
 
+from collections import deque
 import math
 
 import numpy as np
@@ -67,6 +68,7 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     self.yield_sign = 0.0   # direction of the driver's last push
     self.follow = 0.0
     self.follow_curvature = None
+    self.wheel = deque(maxlen=shaping.SONATA_WHEEL_DAMPING_FRAMES + 1)  # lateral acceleration the wheel angle stands for
     self._apply_gains()
 
   def _predicted_correction(self, cs, reset):
@@ -99,7 +101,8 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
 
   def friction(self, setpoint, jerk, speed):
     threshold = shaping.get_friction_threshold(speed, setpoint)
-    return threshold + shaping.road_weight(speed) * (shaping.SONATA_ROAD_FRICTION_THRESHOLD - threshold), 1.0
+    road = float(np.interp(speed, shaping.SONATA_ROAD_FRICTION_SPEEDS, shaping.SONATA_ROAD_FRICTION_THRESHOLD))
+    return threshold + shaping.road_weight(speed) * (road - threshold), 1.0
 
   def output(self, value, setpoint, speed):
     scale = shaping.get_center_taper_scale(setpoint, speed) * shaping.get_center_output_scale(setpoint, speed)
@@ -167,6 +170,7 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
       self.last_jerk = 0.0
       self.follow = 0.0
       self.follow_curvature = None
+      self.wheel.clear()
       if parent.accord_center_friction:
         self.accord_feedforward.initialized = False
       pid_log.active = False
@@ -222,6 +226,12 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     selected_friction = np.clip(selected_friction + self._follow(curvature, cs.vEgo) * full_friction, -full_friction, full_friction)
     ff += auto_stages.apply_selected_friction(parent, cs, setpoint, float(selected_friction),
       active=active, limited=safety_limited or curvature_limited, curvature_limited=curvature_limited)
+    # Against the wheel's own movement, so that it does not run past its place after breaking loose. Never against the driver.
+    if cs.steeringPressed:
+      self.wheel.clear()
+    self.wheel.append(actual)
+    if len(self.wheel) == self.wheel.maxlen:
+      ff -= shaping.wheel_damping((actual - self.wheel[0]) / (shaping.SONATA_WHEEL_DAMPING_FRAMES * self.dt), cs.vEgo)
     if cs.vEgo < self.low_speed_reset_threshold:
       parent.pid.reset()
     freeze = safety_limited or curvature_limited or cs.steeringPressed or cs.vEgo < self.low_speed_reset_threshold or unwind

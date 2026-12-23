@@ -3211,6 +3211,8 @@ about 8 % (30-36 of 384 units) before it moves.
 
 ### What changed (`sonata_shaping.py`, `sonata_policy.py`)
 
+Several of these values changed again on Dec 23: see "Dec 23: the steering law at speed" at the end.
+
 - **Above 38 mph the law is openpilot's standard torque law, firmer** (proportional gain 1.6 at 38 mph and 1.0 from
   56 mph, openpilot 0.8 at 67 mph; integral 0.35, openpilot 0.15), blended in from 25 mph: full feed-forward, no center
   tapers, the error taken from the delayed request, no derivative, friction threshold 0.3, request smoothing 0.05 s.
@@ -3757,7 +3759,7 @@ tied to it.
 - **Not checked:** nothing ran on a comma. The replay, the UI suite and the FLM suite ran on 39c908fb's merge, not again on
   6f4cc4df's, which changes no Hyundai steering, gas or brake file.
 
-## Dec 22 (late evening): the saved Auto Tune map stays on in bends, and the lane damping is built in but switched off
+## Dec 22 (late evening): the saved Auto Tune map stays on in bends
 
 None of this has been driven yet.
 
@@ -3782,14 +3784,9 @@ None of this has been driven yet.
   says why. Every change to one of these files, even a comment, gives a new name, so "drives with findings" starts at 0 again.
 - The accepted 26 values are not tied to the name and stay.
 
-### Lane damping (`lateral/sonata_lane_damping.py`, `controlsd.py`): built in, switched off
+### Lane damping (`lateral/sonata_lane_damping.py`, `controlsd.py`)
 
-- What it would do: add a small push against the car's sideways speed in its lane to the model's request, at most .3 m/s^2
-  together with a slightly later reading of the model's own plan. It never pulls to the middle of the lane or to a line.
-- `LANE_DAMPING` and `PLAN_LEAD_S` are 0. controlsd then does not build it and the request is the model's, bit for bit. It stays
-  off until simulation shows less weave than openpilot on roads that were not used for tuning, also at 65-90 mph.
-- Already in for later: unclear lines (an exit, a merge) do not count, and in a lane change it comes back as soon as both lines
-  of the new lane are clear.
+Built in on Dec 22, switched on with the law of Dec 23: see "Dec 23: the steering law at speed" at the end.
 
 ### Below 10 mph: the motor command no longer swings by itself (`sonata_shaping.py`, `SONATA_PREDICTOR_WEIGHT`)
 
@@ -3990,7 +3987,7 @@ Turns, gas/brake and StarPilot 0bacf377 in one branch. Nothing of it has been dr
 - **Climbs.** The set speed is held on an open road, without more boost.
 - **Creep.** The motor command no longer swings by itself below 10 mph (`SONATA_PREDICTOR_WEIGHT`).
 - **Radar echo below 9 mph.** openpilot's own rule stays (the owner's decision).
-- **Steering at speed.** As pushed on Dec 22; the lane damping is built in but switched off.
+- **Steering at speed.** The law of Dec 23, with the lane damping on: next section.
 
 ### Turns, gas and brake together
 
@@ -4021,3 +4018,43 @@ Turns, gas/brake and StarPilot 0bacf377 in one branch. Nothing of it has been dr
   UI 4,813.
 - **Not checked:** nothing ran on a comma. The `card` process does not start in the replay; its CAN output was compared on three minutes only
   (the same). In the closed loop nobody has tried a signalled stop with gas and brake on.
+
+## Dec 23: the steering law at speed (lane damping on)
+
+Not driven yet. The goal is the owner's: the same as StarPilot's controller or better in everything. Below 18 mph nothing changes; the lane
+damping comes in from 18 to 27 mph, the rest from 22 to 38 mph.
+
+- **Damping of the side speed** (`sonata_lane_damping.py`). The driving model holds the car in its lane like a spring and the steering answers
+  late, so the car swings slowly around its line. The law pushes against the sideways speed the car will have in 0.35 s (0.45 s from 50 to 65
+  mph, 0.2 s below 29 mph): 0.7 m/s^2 per m/s (0.4 below 29 mph), at most 0.2 m/s^2. From about 50 mph on, 40 % of the sideways speed the model
+  itself plans is left alone. The model's plan is also read 0.15 s later, for at most 0.1 m/s^2.
+- **No pull to the lines, no memory of place.** Only the sideways speed counts. A car that drives straight beside the middle of its lane gets
+  exactly nothing, and nothing about a place on the road is stored.
+- **It is off** with a hand on the wheel, with the blinker until both lines of the new lane are clear, when a line is unclear or the lines
+  diverge, in bends above 2 m/s^2 and when the model's picture is old.
+- **Wheel damping** (`SONATA_WHEEL_DAMPING`). This wheel sticks, breaks loose and runs past its place; the way back was most of its small
+  back-and-forth. A force against the wheel's own movement stops it sooner: at most 0.2 m/s^2, 25 of 384 motor units, less than the 30-36 this
+  wheel needs to break loose. None with a hand on the wheel. It uses the movement of the last 0.05 s: with a 2 Hz filter instead, a loose
+  steering kept swinging at 2 Hz in simulation.
+- **Later friction help up to 65 mph** (`SONATA_ROAD_FRICTION_THRESHOLD`): the full help comes at an error of 0.45 m/s^2 from 38 to 50 mph and 0.4 at
+  65 mph instead of 0.3, so small errors leave the wheel at rest: from 50 to 65 mph it turned back and forth more often than with
+  StarPilot's controller. From 74 mph on it is 0.3 as before.
+- **Also changed.** Proportional gain at 38 mph 1.3 instead of 1.6 (more let a loose steering swing by itself), the same as before from 56 mph.
+  Jerk gain 0.1 instead of 0.15, no smoothing of the request. The follow help is 40 % at 38 mph and 80 % from 60 mph (was 50 and 100 %), comes after
+  about half the movement and fades in 0.2 s instead of 2 s. The 3 % held back in bends begins at 0.6 m/s^2 and is complete at 1.2 (was 0.2 and
+  0.6), so the car does not run wide where a bend begins and ends.
+- **The price.** From 50 mph on the damping pushes a little into a bend that is building up: 0.11 of 1 m/s^2 when that takes 3 s, up to 0.19 in 1.5 s.
+- **In the log** `controlsState.desiredCurvature` is the model's request with the lane damping in it. Auto Tune sees a new steering law, so its count
+  of drives with findings starts again; the accepted values stay.
+
+RESULTS: see below
+
+| simulated, roads never used for tuning | StarPilot | openpilot (Stock) | law of Dec 22 | this law |
+| --- | --- | --- | --- | --- |
+| Weave, cm | | | | |
+| Wheel changes direction, per minute, 50-65 mph | | | | |
+| Car movement at 0.2-0.5 Hz | | | | |
+| Jerk | | | | |
+| Bends: farthest to the inside / outside, cm | | | | |
+| Lane changes: past the new lane, cm | | | | |
+| Keeps shaking with a loose steering, % of runs | | | | |

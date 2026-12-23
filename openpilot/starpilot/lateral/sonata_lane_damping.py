@@ -6,7 +6,8 @@ car swings slowly around its line. Two small corrections to the model's request 
 1. Damping: a push against the sideways speed the car will have in its lane once the steering has answered. The direction
    of the lane comes from the two lane lines, filtered in a frame that does not turn with the car, so the picture's noise
    is smoothed while the car's own movement is seen at once (from the steering angle and the curvature already ordered).
-   Only speed counts, never the place: the car is not pulled to the middle or to a line.
+   Only speed counts, never the place: the car is not pulled to the middle or to a line. Part of the speed the model
+   plans itself is left alone.
 2. Lead: the model's own plan slightly later than the moment the request is made for.
 
 In a lane change both are off until the old lane is out of sight and both lines of the new lane are clear; from there on the
@@ -29,15 +30,37 @@ import numpy as np
 from openpilot.common.realtime import DT_CTRL, DT_MDL
 
 # Both gains 0 = switched off: controlsd leaves the damping out and the request stays the model's, bit for bit.
-# Developed with LANE_DAMPING 0.3 and PLAN_LEAD_S 0.1.
-LANE_DAMPING = 0.0  # 1/s: m/s^2 of correction per m/s of sideways speed
+LANE_DAMPING = 0.7  # 1/s: m/s^2 of correction per m/s of sideways speed
 LANE_DAMPING_LIMIT = 0.2  # m/s^2; 9.5 h of recorded driving asked for more in 0.02 % of the time
-STEERING_ANSWER_S = 0.25  # the sideways speed is predicted this far ahead
-LANE_DIRECTION_HZ = 0.15  # filter on the lane's direction and on how fast it turns (the bend)
+STEERING_ANSWER_S = 0.35  # the sideways speed is predicted this far ahead
+STEERING_ANSWER_MID_S = 0.1  # this much further from 50 to 65 mph, where the wheel turned back and forth most
+STEERING_ANSWER_MID_SPEEDS = (20.0, 22.0, 29.0, 31.0)
+LANE_DIRECTION_HZ = 0.2  # filter on the lane's direction and on how fast it turns (the bend); slower pushes outwards on the way into bends
 ORDERED_HZ = 0.2  # slower than this the measured heading counts, faster the ordered one (keeps wheel shake out)
 LANE_FIT_HALF_LENGTH = 15.0  # m of lane line on each side of the point the car reaches when the steering answers
-PLAN_LEAD_S = 0.0  # the model's plan is read this much later
+PLAN_LEAD_S = 0.15  # the model's plan is read this much later
+# Below 13 m/s (29 mph) damping, look-ahead and lead are these, from 17 m/s (38 mph) on the ones above: more damping at low speed
+# pushed twice as hard on the way into slow bends and calmed nothing.
+SLOW_RANGE = (13.0, 17.0)
+SLOW_LANE_DAMPING = 0.4
+SLOW_STEERING_ANSWER_S = 0.2
+SLOW_PLAN_LEAD_S = 0.1
+# From here on the lane's direction comes from the place, the direction and the bend of the lines together: the direction alone,
+# smoothed enough to be quiet, follows a motorway's gentle bends too late. Below, the simple filter above is as good and quieter.
+TRACKING_RANGE = (22.0, 25.0)  # m/s, 0 to 1
+PLACE_NOISE = 0.0058  # m, one picture
+DIRECTION_NOISE = 0.0042  # rad
+TURNING_NOISE = 0.011  # rad/s
+PLACE_DRIFT = 0.0057  # m per square root of a second
+DIRECTION_DRIFT = 0.036  # rad
+TURNING_DRIFT = 0.0062  # rad/s
+BEND_LENGTH = 80.0  # m of lane line for the bend
+LINE_JUMP = 0.15  # m between two pictures: another line, not a movement
 PLAN_LEAD_LIMIT = 0.1  # m/s^2
+# This share of the sideways speed the model itself plans to have a moment later is not damped: a movement the model wants
+# needs no damping, and the wheel gets quieter. It only passes on the model's plan; the place in the lane is not looked at.
+PLANNED_SHARE = 0.4
+PLANNED_AHEAD_S = 0.8
 
 PICTURE_AGE_S = 0.06  # end of exposure to published model output
 ACTION_EXTRA_S = 0.075  # what modeld adds to the lateral delay for the time its request is made for
@@ -51,6 +74,17 @@ LOST_LINE_PROB = 0.2
 NEW_LANE_CLEAR_S = 0.3  # both lines of the new lane have to be clear this long
 REQUEST_RANGE = (1.2, 2.0)  # m/s^2, 1 to 0
 WIDENING_RANGE = (0.01, 0.03)  # difference in direction between the two lines, 1 to 0
+
+
+def at_speed(v_ego, slow, road):
+  """The low-speed value below SLOW_RANGE, the road value above it."""
+  return road - (road - slow) * (1.0 - _share(v_ego, SLOW_RANGE))
+
+
+def steering_answer(v_ego):
+  """How far ahead the sideways speed is predicted, by speed."""
+  road = STEERING_ANSWER_S + STEERING_ANSWER_MID_S * float(np.interp(v_ego, STEERING_ANSWER_MID_SPEEDS, (0.0, 1.0, 1.0, 0.0)))
+  return at_speed(v_ego, SLOW_STEERING_ANSWER_S, road)
 
 
 def switched_on():
@@ -83,6 +117,13 @@ class SonataLaneDamping:
     self.lane_direction = 0.0  # in the frame of heading
     self.lane_turning = 0.0  # rad/s
     self.lane_updates = 0  # 0 = start again with the next good picture
+    self.tracked = np.zeros(3)  # place (m, right), lane direction and lane turning from place, direction and bend together
+    self.tracked_cov = np.zeros((3, 3))
+    self.tracked_direction = 0.0  # goes on along the bend while a picture is missing
+    self.planned_speed = 0.0  # m/s to the right in the lane, from the model's plan
+    self.tracked_heading = 0.0  # heading at the last picture
+    self.near_lines = None
+    self.place_seen = 0.0  # m, sum of the changes
     self.confidence = 0.0
     self.lead = 0.0
     self.in_sight = 0  # pictures in a row with both lines of a lane, clear or not
@@ -100,7 +141,7 @@ class SonataLaneDamping:
     x = np.asarray(model.laneLines[1].x, dtype=float)
     left, right = (np.asarray(model.laneLines[i].y, dtype=float) for i in (1, 2))
     plan_t, plan_rate = np.asarray(model.orientationRate.t, dtype=float), np.asarray(model.orientationRate.z, dtype=float)
-    ahead = max(v_ego * (STEERING_ANSWER_S + age), 6.0)
+    ahead = max(v_ego * (steering_answer(v_ego) + age), 6.0)
     start = max(ahead - LANE_FIT_HALF_LENGTH, 0.0)
     near = (x >= start) & (x <= max(ahead + LANE_FIT_HALF_LENGTH, start + 20.0))
     if near.sum() < 3:
@@ -112,7 +153,7 @@ class SonataLaneDamping:
     widening = float(offsets @ (right - left)[near]) / square
     prob = float(min(model.laneLineProbs[1], model.laneLineProbs[2]))
     action_t = delay + ACTION_EXTRA_S
-    lead = v_ego * float(np.interp(action_t + PLAN_LEAD_S, plan_t, plan_rate) - np.interp(action_t, plan_t, plan_rate))
+    lead = v_ego * float(np.interp(action_t + at_speed(v_ego, SLOW_PLAN_LEAD_S, PLAN_LEAD_S), plan_t, plan_rate) - np.interp(action_t, plan_t, plan_rate))
     if not math.isfinite(slope + widening + prob + lead):
       raise ValueError("model output is not finite")
     if prob < LOST_LINE_PROB:
@@ -132,6 +173,56 @@ class SonataLaneDamping:
     error = seen - self.lane_direction
     self.lane_direction += max((1.0 - math.exp(-2.0 * w)) * self.confidence, 1.0 / self.lane_updates) * error
     self.lane_turning += (1.0 - math.exp(-w)) ** 2 * self.confidence * error / DT_MDL
+
+  def _track(self, model, v_ego, age, elapsed, start_again):
+    """Kalman filter on the lane at the car. Place only shows how the car moves: it is summed from its changes and has no zero."""
+    x = np.asarray(model.laneLines[1].x, dtype=float)
+    lines = np.array([line.y for line in model.laneLines], dtype=float)
+    seen = np.asarray(model.laneLineProbs, dtype=float) > 0.5
+    middle = (lines[1] + lines[2]) / 2.0
+    near, far = (x >= 3.0) & (x <= 30.0), x <= BEND_LENGTH
+    offsets = x[near] - x[near].mean()
+    square = float(offsets @ offsets)
+    distance = float(offsets @ x[near] ** 2) / (2.0 * square)
+    heading = self._past(self.headings, age)
+    direction = float(offsets @ middle[near]) / square + heading
+    turning = 2.0 * float(np.polyfit(x[far], middle[far], 2)[0]) * v_ego
+    planned = float(np.interp(PLANNED_AHEAD_S, np.asarray(model.orientation.t, dtype=float), np.asarray(model.orientation.z, dtype=float)))
+    if not math.isfinite(direction + turning + planned + float(lines[:, 0].sum())):
+      raise ValueError("model output is not finite")
+    moved, before = None, self.near_lines
+    self.near_lines = (lines[:, 0], seen)
+    if start_again or not self.tracked_cov.any():
+      self.tracked = np.array([0.0, direction, 0.0])
+      self.tracked_cov = np.diag([1e-2, 1e-4, 1e-4])
+      self.tracked_heading, self.place_seen = heading, 0.0
+      start_again = True
+    dt = max(elapsed, 0.01)
+    if not start_again:
+      if before is not None:
+        steps = before[0] - lines[:, 0]
+        good = seen & before[1] & (np.abs(steps) < LINE_JUMP)
+        if good.any():
+          moved = float(np.average(steps[good], weights=np.array([1.0, 3.0, 3.0, 1.0])[good]))
+      f = np.array([[1.0, -v_ego * dt, -v_ego * dt ** 2 / 2.0], [0.0, 1.0, dt], [0.0, 0.0, 1.0]])
+      g = np.array([-v_ego * dt ** 2 / 6.0, dt / 2.0, 1.0]) * dt
+      self.tracked = f @ self.tracked
+      self.tracked[0] += v_ego * dt * (heading + self.tracked_heading) / 2.0
+      self.tracked_cov = f @ self.tracked_cov @ f.T + np.outer(g, g) / dt * TURNING_DRIFT ** 2 + np.diag([PLACE_DRIFT ** 2, DIRECTION_DRIFT ** 2, 0.0]) * dt
+      if moved is not None:
+        self.place_seen += moved
+        self._correct(np.array([1.0, 0.0, 0.0]), self.place_seen, PLACE_NOISE)
+    self.tracked_heading = heading
+    self._correct(np.array([0.0, 1.0, distance / v_ego]), direction, DIRECTION_NOISE)
+    self._correct(np.array([0.0, 0.0, 1.0]), turning, TURNING_NOISE)
+    self.tracked_direction = float(self.tracked[1])
+    self.planned_speed = v_ego * (planned + heading - float(self.tracked[1]) - float(self.tracked[2]) * PLANNED_AHEAD_S)
+
+  def _correct(self, seen_as, value, noise):
+    spread = self.tracked_cov @ seen_as
+    gain = spread / (float(seen_as @ spread) + noise ** 2)
+    self.tracked = self.tracked + gain * (value - float(seen_as @ self.tracked))
+    self.tracked_cov = self.tracked_cov - np.outer(gain, spread)
 
   def update(self, model, model_ns, now_ns, *, v_ego, curvature, commanded, requested, delay, active, steady, changing=False, moving=False):
     """Correction to the requested curvature (1/m).
@@ -159,13 +250,18 @@ class SonataLaneDamping:
       elapsed = min(max(elapsed, 0.0), MAX_MODEL_AGE_S)
       self.model_ns = model_ns
       try:
+        start_again = self.lane_updates == 0
         self._new_picture(model, v_ego, delay, age, elapsed)
+        self._track(model, v_ego, age, elapsed, start_again)
       except (AttributeError, IndexError, TypeError, ValueError, ZeroDivisionError):
         self.confidence = 0.0  # fades out along the last known lane, which goes on turning with the bend
         self.lane_direction += self.lane_turning * elapsed
+        self.tracked_direction += self.tracked[2] * elapsed
+        self.near_lines = None
 
     # Heading once the steering has answered = everything ordered + the slow difference between measured and ordered.
-    offset = self.heading - self._past(self.ordereds, STEERING_ANSWER_S)
+    answer = steering_answer(v_ego)
+    offset = self.heading - self._past(self.ordereds, answer)
     alpha = 1.0 - math.exp(-2.0 * math.pi * ORDERED_HZ * self.dt)
     self.offset = offset if self.offset is None else self.offset + alpha * (offset - self.offset)
 
@@ -188,8 +284,10 @@ class SonataLaneDamping:
     if self.weight <= 0.0:
       self.correction = 0.0
       return 0.0
-    lane_then = self.lane_direction + self.lane_turning * (age + STEERING_ANSWER_S)
-    side_speed = v_ego * (self.ordered + self.offset - lane_then)
-    damping = _clip(-LANE_DAMPING * side_speed, LANE_DAMPING_LIMIT)
+    share = _share(v_ego, TRACKING_RANGE)
+    lane_then = ((1.0 - share) * (self.lane_direction + self.lane_turning * (age + answer)) +
+                 share * (self.tracked_direction + float(self.tracked[2]) * (age + answer)))
+    side_speed = v_ego * (self.ordered + self.offset - lane_then) - share * PLANNED_SHARE * self.planned_speed
+    damping = _clip(-at_speed(v_ego, SLOW_LANE_DAMPING, LANE_DAMPING) * side_speed, LANE_DAMPING_LIMIT)
     self.correction = self.weight * (damping + self.lead)
     return self.correction / v_ego ** 2

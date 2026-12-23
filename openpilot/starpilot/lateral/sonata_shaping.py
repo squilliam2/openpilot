@@ -34,33 +34,43 @@ SONATA_BASE_LAT_ACCEL_FACTOR_MULT = 1.07455
 # 0.6-1.8x and combinations). Low speed leans on feedback plus the response predictor rather than
 # feed-forward; derivative action turned out not to help at any speed.
 SONATA_GAIN_SPEEDS = [0.0, 3.0, 10.0, 17.0, 25.0]
-SONATA_KP = [2.1282307, 1.2707041352, 0.558550338, 1.72, 1.1]
+SONATA_KP = [2.1282307, 1.2707041352, 0.558550338, 1.4, 1.1]  # 1.72 at 38 mph let a loose wheel swing on by itself
 SONATA_KI = [0.21674016627243745, 0.5387907456, 0.30592276715000005, 0.3760925, 0.3760925]
 SONATA_KD = [0.00375, 0.00292532292, 0.00495549702648, 0.0, 0.0]
 
 # Road law (Dec 22). At road speeds the controller is openpilot's standard torque law: full feed-forward, no center tapers,
-# the error taken from the delayed request itself. The proportional gain is close to openpilot's up to 60 mph and firmer
-# above (1.3 times at 70 mph), the integral is firmer everywhere (0.35, openpilot 0.15): it holds the car on its line against
-# road crown and wind; the weave does not depend on it. Weight 0 below the first speed (the low-speed tune above), 1 from the second.
+# the error taken from the delayed request itself. The proportional gain is 0.7-0.9 times openpilot's up to 60 mph (more let a
+# loose steering swing on by itself) and firmer above (1.3 times at 70 mph). The integral is firmer everywhere (0.35, openpilot
+# 0.15): it holds the car on its line against road crown and wind; the weave does not depend on it.
+# Weight 0 below the first speed (the low-speed tune above), 1 from the second.
 SONATA_ROAD_SPEEDS = [11.0, 17.0]
-# Full friction help from this error on (m/s^2; StarPilot 0.3, openpilot 0.2). 0.2 with a gain of 1.29 from 56 mph up wove
-# about as much and left little reserve at 75-90 mph: a steering that sticks 40 % less than this one does today could keep
-# shaking (SONATA.md, Dec 22).
-SONATA_ROAD_FRICTION_THRESHOLD = 0.3
-SONATA_ROAD_JERK_GAIN = 0.15
-SONATA_ROAD_REQUEST_TAU = 0.05  # longer swings further past the new lane, shorter works the motor harder
+# Full friction help from this error on (m/s^2, at the speeds below; StarPilot 0.3, openpilot 0.2). 0.2 with a gain of 1.29 from
+# 56 mph up left little reserve at 75-90 mph: a steering that sticks 40 % less than this one does today could keep shaking
+# (SONATA.md, Dec 22). Up to 65 mph the full help comes later: small errors then leave the wheel at rest instead of sending it
+# back and forth, and a loose wheel starts to swing by itself first at 40 to 50 mph.
+SONATA_ROAD_FRICTION_THRESHOLD = [0.45, 0.4, 0.3]
+SONATA_ROAD_FRICTION_SPEEDS = [22.0, 29.0, 33.0]
+SONATA_ROAD_JERK_GAIN = 0.1
+SONATA_ROAD_REQUEST_TAU = 0.0  # longer swings further past the new lane and adds sway, shorter works the motor harder
 # Help past the steering's friction in the direction the request is moving. This car's wheel sticks: it waits, then
 # jumps, so a steady turn-in or unwind became a staircase. The help is full once the request has moved this far
 # (m/s^2 of lateral acceleration, by speed) in one direction, so jitter around a constant request adds nothing lasting.
 SONATA_FOLLOW_SPEEDS = [3.0, 6.0, 10.0, 17.0, 27.0]
-SONATA_FOLLOW_TRAVEL = [0.03, 0.06, 0.14, 0.25, 0.4]
-SONATA_FOLLOW_SHARE = [0.0, 0.0, 0.0, 0.5, 1.0]  # none below 22 mph: there it brings the wheel closer to rocking
-SONATA_FOLLOW_FADE_S = 2.0  # it fades once the request stands still, or the car would sit beside its line after a curve
+SONATA_FOLLOW_TRAVEL = [0.03, 0.06, 0.14, 0.1375, 0.22]
+SONATA_FOLLOW_SHARE = [0.0, 0.0, 0.0, 0.4, 0.8]  # none below 22 mph: there it brings the wheel closer to rocking
+SONATA_FOLLOW_FADE_S = 0.2  # it fades once the request stands still, or the car would sit beside its line after a curve
+# Force against the wheel's own speed at road speeds. This wheel sticks, breaks loose and runs past the place it was sent to; the
+# way back was most of its small back-and-forth. This stops it sooner. The speed is what the wheel moved in the last 0.05 s: a
+# slower filter answers too late, and a loose wheel then swings by itself at 2 Hz (SONATA.md, Dec 23).
+SONATA_WHEEL_DAMPING_SPEEDS = [17.0, 22.0, 29.0, 34.0]
+SONATA_WHEEL_DAMPING = [0.15, 0.2, 0.2, 0.15]  # m/s^2 of lateral acceleration per m/s^3; zeros = off
+SONATA_WHEEL_DAMPING_FRAMES = 5
+SONATA_WHEEL_DAMPING_LIMIT = 0.2  # m/s^2
 # Share of the request held back in bends. On the recorded drives the earlier tune delivered about 95 % of a bend's request,
 # and the driving models, the big one most of all, cut bends to the inside. Following them in full put the car over the
 # inner line in two 48 mph bends in simulation. More than this makes it run wide in strong bends (SONATA.md, Dec 22).
 SONATA_BEND_EASE = 0.03
-SONATA_BEND_EASE_LAT = [0.2, 0.6]  # m/s^2 of requested lateral acceleration
+SONATA_BEND_EASE_LAT = [0.6, 1.2]  # m/s^2 of requested lateral acceleration; from 0.2 on, the car ran wide where a bend begins and ends
 
 # Feedforward reduction in curves, faded out at low speed. Right curves keep more feed-forward (the car's
 # own Auto Learn found the same: +4.5 % right gain on the StarPilot controller).
@@ -295,6 +305,12 @@ def gains(v_ego: float) -> tuple[float, float, float]:
 def bend_ease(lateral_accel, speed):
   """Share of the request that is passed on (1 on straights and below the road speeds)."""
   return 1.0 - SONATA_BEND_EASE * road_weight(speed) * float(np.interp(abs(lateral_accel), SONATA_BEND_EASE_LAT, [0.0, 1.0]))
+
+
+def wheel_damping(lateral_jerk: float, v_ego: float) -> float:
+  """Lateral acceleration taken from the command while the wheel is moving."""
+  damping = float(np.interp(v_ego, SONATA_WHEEL_DAMPING_SPEEDS, SONATA_WHEEL_DAMPING)) * road_weight(v_ego) * lateral_jerk
+  return min(max(damping, -SONATA_WHEEL_DAMPING_LIMIT), SONATA_WHEEL_DAMPING_LIMIT)
 
 
 def road_weight(v_ego: float) -> float:
