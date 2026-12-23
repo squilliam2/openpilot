@@ -3748,3 +3748,37 @@ tied to it.
   through a page was not tried.
 - **Not checked:** nothing ran on a comma. The replay, the UI suite and the FLM suite ran on 39c908fb's merge, not again on
   6f4cc4df's, which changes no Hyundai steering, gas or brake file.
+
+## Dec 22 (late evening): the saved Auto Tune map stays on in bends, and the lane damping is built in but switched off
+
+None of this has been driven yet.
+
+### The saved map (`flm/selected_effects.py`, `inhibited`)
+
+- **What was wrong:** the controller dropped the saved map (26 values, 5-13 of 384 motor units in a bend) on every frame marked
+  "limited". controlsd sets that mark when the request is more than 1 % of full torque away from the motor command of about two
+  frames earlier. Measured on the three newest drives (182 min, hands off): 21 % of all frames were marked, 46-60 % in bends
+  above 38 mph, while the motor was really held back on 6 %. The map went on and off up to 47 times a second in bends, and its
+  own step raised the next mark. (The older note "at most 0.7 of 384 units, and there is no saved map now" was wrong for these
+  drives.) The rule is StarPilot's (Nov 5) and the same for every car.
+- **Now:** for the Sonata controller only, all values act on every frame. The driver's hand and steering off still drop the map.
+  The mark itself, the integral that stands still on it, and the torque limits are as before. Auto Tune's parked replay and its
+  trial check follow the same rule.
+- **Simulated** (Scarab, 55 stretches x 2, against the law before): motor travel -14 %, weave unchanged (+0.3 %, -1.0..+1.7),
+  jerk unchanged, bends 2.9 cm further inside (1.9..3.9). It removes the flicker; it is not a gain against weave.
+
+### Auto Tune knows which law drove (`flm/sonata_law.py`)
+
+- The controller revision in the log ends with a name for the Sonata's steering files (`lateral/sonata_*.py`). A drive made with
+  other steering files stays in the list with its windows, but gives no suggestion, no vote and no automatic trial, and Galaxy
+  says why. Every change to one of these files, even a comment, gives a new name, so "drives with findings" starts at 0 again.
+- The accepted 26 values are not tied to the name and stay.
+
+### Lane damping (`lateral/sonata_lane_damping.py`, `controlsd.py`): built in, switched off
+
+- What it would do: add a small push against the car's sideways speed in its lane to the model's request, at most .3 m/s^2
+  together with a slightly later reading of the model's own plan. It never pulls to the middle of the lane or to a line.
+- `LANE_DAMPING` and `PLAN_LEAD_S` are 0. controlsd then does not build it and the request is the model's, bit for bit. It stays
+  off until simulation shows less weave than openpilot on roads that were not used for tuning, also at 65-90 mph.
+- Already in for later: unclear lines (an exit, a merge) do not count, and in a lane change it comes back as soon as both lines
+  of the new lane are clear.
