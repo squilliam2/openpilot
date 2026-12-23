@@ -253,7 +253,7 @@ class SonataLaneDamping:
     self.headings.append(self.heading)
     self.ordereds.append(self.ordered)
     since = (now_ns - model_ns) * 1e-9
-    fresh = model_ns >= self.model_ns and -CLOCK_SLACK_S <= since <= MAX_MODEL_AGE_S
+    fresh = model is not None and model_ns >= self.model_ns and -CLOCK_SLACK_S <= since <= MAX_MODEL_AGE_S
     age = PICTURE_AGE_S + min(max(since, -CLOCK_SLACK_S), MAX_MODEL_AGE_S)
     lost_lane = False
     if not fresh:

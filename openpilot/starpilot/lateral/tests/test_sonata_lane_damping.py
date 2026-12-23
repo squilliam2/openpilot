@@ -441,3 +441,24 @@ def test_older_frame_breaks_the_run_of_clear_pictures_after_lane_loss():
   assert drive.damper.clear_pictures == 5
   drive.step(picture(), model_age_ns=60_000_000, **options)
   assert drive.damper.clear_pictures == 0
+
+
+def test_controlsd_rejects_a_well_formed_picture_when_model_service_checks_fail():
+  with controls_for(HYUNDAI.HYUNDAI_SONATA_HYBRID, ControllerMode.SONATA) as controls:
+    drive_controls(controls, 150)
+    lane = controls.lane_damping
+    assert lane.clear_pictures > 0
+    accepted = lane.model_ns
+
+    original = feed
+
+    def invalid_feed(*args, **kwargs):
+      original(*args, **kwargs)
+      controls.sm.valid['modelV2'] = False
+
+    with mock.patch(__name__ + '.feed', side_effect=invalid_feed):
+      drive_controls(controls, 10, start=150, heading=DRIFT)
+    assert lane.clear_pictures == 0
+    assert lane.model_ns == accepted
+    drive_controls(controls, 5, start=160)
+    assert lane.clear_pictures == 1

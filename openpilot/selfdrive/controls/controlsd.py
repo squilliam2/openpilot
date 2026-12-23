@@ -823,7 +823,8 @@ class Controls:
       # Part of the request: it passes the same limits below, and desiredCurvature is logged with it (what the car is asked to follow).
       # The clock is carState's, so a log is enough to compute it again.
       new_desired_curvature += self.lane_damping.update(
-        model_v2, self.sm.logMonoTime['modelV2'], self.sm.logMonoTime['carState'], v_ego=v_ego, curvature=self.curvature,
+        model_v2 if model_checks_ok else None, self.sm.logMonoTime['modelV2'], self.sm.logMonoTime['carState'],
+        v_ego=v_ego, curvature=self.curvature,
         commanded=self.desired_curvature, requested=new_desired_curvature, delay=lat_delay,
         active=CC.latActive and not self.sm.valid['lateralManeuverPlan'],
         steady=model_checks_ok and not CS.steeringPressed, changing=lane_change_active or CS.leftBlinker or CS.rightBlinker,
