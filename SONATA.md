@@ -3919,10 +3919,12 @@ hold the set speed uphill without more boost. And never worse than StarPilot whe
 
 - **Begins early and lightly for a car that stops or is much slower (`early_lead_braking.py`, new).** The steady deceleration that would do
   is asked for at once: behind a braking car v^2 / (2 (gap - 6 m + its own way to a stop)), behind a slower one
-  (difference of speed)^2 / (2 x room to the following gap). None below 0.3 m/s^2, all of it from 0.5, at most 1.5; builds at 0.7 m/s^3 from
+  (difference of speed)^2 / (2 x room to the following gap), but
+  the difference is closed in no less than 4 s. None below 0.3 m/s^2, all of it from 0.5, at most 1.5; builds at 0.7 m/s^3 from
   what the car does already, lets go at 1.5. Harder braking stays the plan's. Up to 49 mph, fading to none at 58, and none below 9 mph.
-  While this car is less than 3 mph faster than the one ahead it only lets go of the gas. It never raises the request, and it holds for 1 s
-  when the camera match drops out.
+  While this car is less than 3 mph faster than the one ahead it only lets go of the gas. It never raises the request. When the
+  camera match drops out it holds the braking it has, without building it up, for as long as a car had been seen before, at most
+  .7 s.
 - **Keeps the set speed on a climb (`_keep_speed` in `encouragement.py`, new).** While the model forecasts no slowdown for 10 s and the road is
   open, the request is at least 0.6 x the speed missing, never above 0.3 m/s^2 in all, the MPC or the cruise plan. Boost settings unchanged.
 - **A stop without a car ahead follows the plan** (`SonataStopEntry`, used by `longcontrol.py`). It still keeps the braking it began with,

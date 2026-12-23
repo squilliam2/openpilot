@@ -7,14 +7,16 @@ The owner wants the light, early brake a human would use.
 
 So the steady deceleration that would do it is worked out in every frame:
 - behind a car that brakes: to stop STOP_DISTANCE behind the place where it would stand if it went on like this,
-- behind any slower car: to reach its speed at the following distance.
+- behind any slower car: to reach its speed at the following distance, but in no less than MIN_MATCH_TIME. Close to that distance the
+  room for it goes to nothing and the need to infinity (route 3d 58:58: -1.46 for a car 6 mph slower that was speeding up again).
 From START to FULL of that need it fades in, builds at BUILD_RATE from what the car does already, and is never more than MAX_BRAKING:
 harder braking stays the plan's. While this car is hardly faster than the one ahead (LET_GO_CLOSING) it only lets go of the gas
 (coast_decel): in steady following most cars that slow a little do not stop.
 
 It only ever lowers the request. The camera match of a car ahead can drop out for a moment (51:29.6-51:30.6, the radar saw it all
-the time): the braking is then held for HOLD_NS. It fades out at highway speed, where a car that slows seldom stops, and at walking
-speed, where the plan makes the stop.
+the time): the braking already there is then held for as long as a car had been seen before, at most HOLD_NS. It does not build up
+meanwhile: a car that turned off, or an echo that comes for one frame now and then, must not put the brakes on. It fades out at
+highway speed, where a car that slows seldom stops, and at walking speed, where the plan makes the stop.
 """
 import math
 
@@ -30,8 +32,9 @@ WALKING_SPEED, SLOW_SPEED = 4., 8.      # m/s of this car: none below, everythin
 TOWN_SPEED, HIGHWAY_SPEED = 22., 26.    # m/s: everything below, none above
 BUILD_RATE = .7                         # m/s^3 at which it builds up from what the car does already ...
 RELEASE_RATE = 1.5                      # ... and lets go
-HOLD_NS = 1_000_000_000
+HOLD_NS = 700_000_000                   # the gaps of the camera match on route 45 at 51:29.6 and 51:29.9 were .20 and .65 s
 STOP_DISTANCE = 6.                      # m, the plan's
+MIN_MATCH_TIME = 4.                     # s it takes at least to come down to the speed of a slower car
 MIN_LEAD_BRAKING = .3                   # m/s^2; below this the car ahead is not taken to be stopping
 MIN_MODEL_PROB = .5
 MAX_AGE_NS = 250_000_000
@@ -64,7 +67,8 @@ def steady_need(lead, v_ego: float, follow_seconds: float) -> float:
     need = v_ego ** 2 / (2. * max(room + lead_speed ** 2 / (2. * -lead.aLeadK), .1))
   following = room - follow_seconds * lead_speed
   if v_ego > lead_speed and following > .1:  # closer up the plan brakes by itself
-    need = max(need, (v_ego - lead_speed) ** 2 / (2. * following))
+    closing = v_ego - lead_speed
+    need = max(need, closing / max(2. * following / closing, MIN_MATCH_TIME))
   return need
 
 
@@ -84,18 +88,19 @@ class EarlyLeadBraking:
   def reset(self, now_ns: int = 0):
     self.ceiling = math.inf          # m/s^2, the highest request it allows now; inf: it has no part in it
     self.braking = 0.                # m/s^2 asked for by the last cars ahead
-    self.lead_ns: int | None = None  # last time there was a radar-confirmed car ahead
+    self.seen_ns = 0                 # how long there was a radar-confirmed car ahead, less the gaps, at most HOLD_NS
     self.last_ns = now_ns
 
   def limit(self, sm, request: float, *, previous: float, v_ego: float, follow_seconds: float, now_ns: int, drive_id, blocked: bool) -> float:
     """The plan's request, or the early braking if that is lower. previous: what the car was asked for in the last frame."""
-    dt = (now_ns - self.last_ns) * 1e-9
+    elapsed = now_ns - self.last_ns
     if blocked or not all(math.isfinite(x) for x in (request, previous, v_ego, follow_seconds)):
       self.reset(now_ns)
       return request
-    if not 0. < dt <= MAX_AGE_NS * 1e-9:
+    if not 0 < elapsed <= MAX_AGE_NS:
       self.reset()
-      dt = 0.
+      elapsed = 0
+    dt = elapsed * 1e-9
     self.last_ns = now_ns
     leads = []
     if fresh_service(sm, 'radarState', drive_id, now_ns, MAX_AGE_NS):
@@ -106,13 +111,18 @@ class EarlyLeadBraking:
       pitch = float(orientation[1]) if len(orientation) == 3 and math.isfinite(orientation[1]) else 0.
       coast = coast_decel(v_ego, pitch)
       self.braking = max(early_braking(lead, v_ego, follow_seconds, coast) for lead in leads)
-      self.lead_ns = now_ns
-    elif self.lead_ns is None or now_ns - self.lead_ns > HOLD_NS:
+      self.seen_ns = min(self.seen_ns + elapsed, HOLD_NS)
+    elif self.seen_ns > 0:
+      self.seen_ns -= elapsed
+    else:
       self.braking = 0.
     wanted = -self.braking if self.braking > 0. else math.inf
+    if not leads:
+      wanted = max(wanted, self.ceiling)  # held, never harder for a car that is not there
     if wanted < self.ceiling:
-      # It goes on from what the car does already, on the gas or on the brake.
-      self.ceiling = max(wanted, min(self.ceiling, request, previous) - BUILD_RATE * dt)
+      # It goes on from what the car does already, on the gas or on the brake. Not from this frame's request: the plan's own braking for
+      # an echo of one frame would then only be let go at RELEASE_RATE.
+      self.ceiling = max(wanted, min(self.ceiling, previous) - BUILD_RATE * dt)
     else:
       self.ceiling = min(wanted, self.ceiling + RELEASE_RATE * dt)
       if wanted == math.inf and self.ceiling >= request:

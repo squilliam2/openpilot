@@ -98,6 +98,12 @@ def test_the_steady_need_ends_behind_the_car_ahead():
   assert steady_need(car_ahead(40., 17., 0.), 16., FOLLOW) == 0.
 
 
+@pytest.mark.parametrize('room', [.2, 1., 3., 6.])
+def test_the_need_stays_small_close_to_the_following_distance(room):
+  # Route 3d 58:58: 44 mph, the car ahead 6 mph slower and speeding up again. StarPilot's plan asked for -0.58 m/s^2, this for -1.46.
+  assert steady_need(car_ahead(STOP_DISTANCE + FOLLOW * 16.5 + room, 16.5, .1), 19.5, FOLLOW) <= .75
+
+
 def test_a_stopping_car_far_ahead_is_braked_for_lightly_and_evenly():
   need = steady_need(car_ahead(**STOPPING), SPEED, FOLLOW)
   assert 1.1 < need < 1.3
@@ -190,6 +196,28 @@ def test_a_short_dropout_of_the_camera_match_does_not_let_the_brakes_go():
   assert after[0] == pytest.approx(before + RELEASE_RATE * .05) and after[-1] == .8
 
 
+def test_it_does_not_build_up_for_a_car_that_is_gone():
+  # Route 43 21:07: the car ahead moved out while the braking was still building up; it went on to 1.4 m/s^2 with nothing ahead.
+  law = EarlyLeadBraking()
+  before = run(law, 0., [car_ahead(**STOPPING)], 12)[-1]
+  assert -.5 < before < -.3
+  out = run(law, 0., [], 40, start=12, previous=before)
+  assert min(out) == before and out[-1] == 0.
+  assert sum(a < 0. for a in out) * .05 < 1.1
+
+
+@pytest.mark.parametrize('plan', [.4, 0., -.9])
+@pytest.mark.parametrize('every', [4, 15, 19])
+def test_an_echo_of_one_frame_now_and_then_never_brakes(every, plan):
+  # `plan`: what the plan itself asks for in the frame of the echo; that is over with the echo.
+  law, free = EarlyLeadBraking(), max(plan, 0.)
+  previous = free
+  for tick in range(400):
+    echo = tick % every == 0
+    previous = step(law, plan if echo else free, [car_ahead(30., 0.)] if echo else [], tick, previous=previous)
+    assert previous == plan if echo and plan < 0. else previous > free - .05
+
+
 def test_it_lets_go_at_its_rate_when_the_car_ahead_drives_off():
   law = EarlyLeadBraking()
   before = run(law, .3, [car_ahead(**STOPPING)], 60)[-1]
@@ -268,6 +296,12 @@ def test_an_approach_to_a_stopping_car_begins_earlier_and_ends_softer(speed, dis
     return next(row[0] for row in rows if row[2] < -.4)
   assert begin(with_it) < begin(without) - .5
   assert min(row[3] for row in with_it) > min(row[3] for row in without) - .3 > 2.
+
+
+@pytest.mark.parametrize('room', [6., 12., 25.])
+def test_a_slower_car_seen_late_is_not_braked_for_harder_than_the_plan_does(room):
+  with_it, without = (approach(lambda t: SPEED - 4., STOP_DISTANCE + FOLLOW * (SPEED - 4.) + room, SPEED, early=early, seconds=12.) for early in (True, False))
+  assert min(row[2] for row in with_it) > min(row[2] for row in without) - .1
 
 
 def test_no_harder_braking_just_before_the_car_ahead_drives_off_again():
