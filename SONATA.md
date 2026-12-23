@@ -3813,13 +3813,15 @@ and the speed I'm going", and on the switch: "I turned that off cause it was sta
   model itself forecasts this turn (60 % or more, three horizons, .1 s), once per signal, never while the plan slows to a crawl
   or a car is in the blind spot. Below 20 mph the forecast decides alone; from 20 to 31 mph the car must also be braking (.5
   m/s^2 or more) with no hand on the wheel; above 31 mph nothing is sent.
-- **Three Sonata additions** in intent.py. This car drops lateral control at every stop. StarPilot's code waits for lateral
+- **One Sonata difference** in intent.py. This car drops lateral control at every stop. StarPilot's code waits for lateral
   control before it looks at the stop, so here the stop never ended for it and no turn after a red light or a stop line got a
   request (0 of 4 on the drives with the switch off, now 3 of 4). A crawl below 0.7 mph counts as a stop too: the car does not
-  always set its standstill flag (route 42: the request was blocked for 11 s). Below 5.6 mph nothing starts while the driver's
-  foot is on the brake and the wheel is straight; once he turns the wheel himself, the brake holds nothing back. And a
-  navigation route starts no turn any more, it only sets the speed: on routes 23, 26 and 27 it had started 20 requests which the
-  model did not forecast.
+  always set its standstill flag (route 42: the request was blocked for 11 s). A
+  navigation route starts the signaled turn as in StarPilot (the owner wants it that way), also when the model does not forecast
+  it: 20 of the 133 requests on these drives. Replayed, 125 turns: StarPilot's exact code 63 in time, 8 more than 4 s early, 24
+  without any request; with the stop note 75, 12 and 11.
+  A rule that held the start back below 5.6 mph while the driver's foot was on the brake was tried and taken out: 70 with and
+  without it, and the owner wants turns to work as in StarPilot.
 - **Turn Assist** (`sonata_turn_assist.py`, `model_turns`) waits for the same forecast. Before, a crawl under 2 mph with the
   blinker on was enough: replayed, it asked for up to .046 1/m for 5.6 s on route 3d although no turn followed. It stays decided
   through a stop in the middle of a turn and asks again after a stop on a straight wheel.

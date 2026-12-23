@@ -1,9 +1,8 @@
 """Sonata Hybrid with Automatic Turn Initiation on: the driver signals, the model decides when the turn starts.
 
 The owner: "I want to be able signal and then the model picks up if it needs to turn based on the road view and the speed
-I'm going." The rule is StarPilot's (fce7a8f833). The Sonata adds two things: this car drops lateral control at every
-stop, so the stop is taken note of without it, and at a crawl nothing starts while the driver's foot is on the brake and the
-wheel is straight. A navigation route starts no turn either.
+I'm going." The rule is StarPilot's (fce7a8f833). The Sonata differs in one thing: this car drops lateral control at every stop,
+so the stop is taken note of without it. A navigation route starts the signaled turn as in StarPilot.
 """
 from types import SimpleNamespace as NS
 
@@ -37,16 +36,15 @@ class Drive:
     self.turn = log.Desire.turnRight if right else log.Desire.turnLeft
 
   def frame(self, mph, *, forecast=True, accel=0., stop=False, signal=True, model_stop=False, desire=log.Desire.none, end=None,
-            lateral=None, curvature=0., **state):
-    """One model frame. As in this car, lateral control is off while it stands. curvature: the car's own, toward the signal."""
+            lateral=None, **state):
+    """One model frame. As in this car, lateral control is off while it stands."""
     self.now += 50_000_000
     speed = mph * CV.MPH_TO_MS
     car = NS(canValid=True, canTimeout=False, gearShifter='drive', vEgo=speed, aEgo=accel, standstill=stop, brakePressed=False,
              steeringPressed=False, steerFaultTemporary=False, steerFaultPermanent=False, leftBlindspot=False, rightBlindspot=False,
              leftBlinker=signal and not self.right, rightBlinker=signal and self.right)
     car.__dict__.update(state)
-    sm = SM(carState=car, carControl=NS(latActive=not stop if lateral is None else lateral,
-            currentCurvature=curvature if self.right else -curvature), deviceState=NS(started=True, startedMonoTime=1),
+    sm = SM(carState=car, carControl=NS(latActive=not stop if lateral is None else lateral), deviceState=NS(started=True, startedMonoTime=1),
             longitudinalPlan=NS(shouldStop=False, speeds=[speed if end is None else end], modelMonoTime=self.now))
     sm.valid = sm.alive = dict.fromkeys(SERVICES, True)
     sm.logMonoTime = dict.fromkeys(SERVICES, self.now)
@@ -105,13 +103,12 @@ def test_the_turn_after_a_stop_starts_when_the_model_forecasts_it(tmp_path, righ
 
 
 @SIDES
-def test_no_start_while_the_driver_brakes_to_a_stop(tmp_path, right):
+@pytest.mark.parametrize('mph', [4, 12])
+def test_the_drivers_foot_on_the_brake_holds_nothing_back(tmp_path, right, mph):
+  # As in StarPilot: only the model's forecast, a stop and the blind spot decide.
   drive = Drive(tmp_path, right)
-  assert drive.starts(20, 4, accel=-.8, brakePressed=True) == 0
-  assert drive.starts(20, 0, stop=True, brakePressed=True) == 0
-  assert drive.starts(20, 4) == 1
-  other = Drive(tmp_path / 'other', right)
-  assert other.starts(20, 12, accel=-.8, brakePressed=True) == 1  # braking into the corner
+  assert drive.starts(20, mph, accel=-.8, brakePressed=True, forecast=False) == 0
+  assert drive.starts(20, mph, accel=-.8, brakePressed=True) == 1
 
 
 @SIDES
@@ -143,18 +140,10 @@ def test_a_stop_without_the_standstill_flag_ends_too(tmp_path, right):
 
 
 @SIDES
-def test_the_brake_holds_nothing_back_once_the_driver_turns_the_wheel(tmp_path, right):
-  drive = Drive(tmp_path, right)
-  assert drive.starts(20, 4, brakePressed=True) == 0
-  assert drive.starts(20, 4, brakePressed=True, curvature=-.02) == 0  # turned the other way
-  assert drive.starts(20, 4, brakePressed=True, curvature=.02) == 1
-
-
-@SIDES
-def test_a_route_turn_waits_for_the_model_too(tmp_path, right, monkeypatch):
+@pytest.mark.parametrize('signal', [True, False])
+def test_a_route_starts_the_signaled_turn_as_in_starpilot(tmp_path, right, signal, monkeypatch):
   route = NS(sessionId='s', startedMonoTime=1, instruction=NS(distanceMeters=30., maneuverType='turn',
              maneuverModifier='right' if right else 'left'))
   monkeypatch.setattr('openpilot.starpilot.navigation.intent.current_instruction', lambda sm, now: route)
   drive = Drive(tmp_path, right)
-  assert drive.starts(60, 15, forecast=False) == 0
-  assert drive.starts(20, 15) == 1
+  assert drive.starts(60, 15, forecast=False, signal=signal) == int(signal)

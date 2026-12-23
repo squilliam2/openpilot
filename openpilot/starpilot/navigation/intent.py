@@ -7,7 +7,7 @@ from openpilot.common.constants import CV
 
 from openpilot.starpilot.navigation.wire import navigation_state
 from openpilot.starpilot.navigation.slowdown import DEFAULT_SLOWDOWN_PERCENT, valid_slowdown_percent
-from openpilot.starpilot.lateral.model_turn_assist import CURVATURE_HOLD_CONFIRM_MIN, STOP_HOLD_MAX_SPEED
+from openpilot.starpilot.lateral.model_turn_assist import STOP_HOLD_MAX_SPEED
 from openpilot.starpilot.lateral.signal_turn import SignalTurnEvidence
 
 SERVICE = 'starpilotNavigation'
@@ -144,10 +144,9 @@ class TurnIntent:
       self.key = None
       self.stop_hold = self.signal_stop_hold = self.signal_stop_completed = False
       return current_desire
-    if self.sonata_hybrid and self.sonata_stop(sm):
-      return current_desire
-    # Sonata Hybrid: the route sets the speed only. The turn it announces waits for the model's own forecast, like any other.
-    nav = None if self.sonata_hybrid else current_instruction(sm, now_ns)
+    if self.sonata_hybrid:
+      self.note_sonata_stop(sm)
+    nav = current_instruction(sm, now_ns)
     key = (nav.sessionId, nav.startedMonoTime) if nav is not None else None
     if key != self.key:
       self.key, self.stop_hold = key, False
@@ -250,18 +249,14 @@ class TurnIntent:
       pass
     return current_desire
 
-  def sonata_stop(self, sm):
-    """No turn while the driver brakes to a stop on a straight wheel, and a new decision after it.
+  def note_sonata_stop(self, sm):
+    """A new decision after every stop, as on cars that keep steering while they stand.
 
     The Sonata Hybrid drops lateral control at every stop. signal_desire waits for lateral control before it looks at
     the stop, so without this the stop never ends for it and the turn after a red light or stop line gets no guidance.
     """
     cs = sm['carState']
-    if not (sm.valid['carState'] and cs.canValid) or cs.leftBlinker == cs.rightBlinker:
-      return False
-    if cs.standstill or cs.vEgo <= 0.3:  # lateral control is off from .3 m/s down, not every stop sets the flag
+    if (sm.valid['carState'] and cs.canValid and cs.leftBlinker != cs.rightBlinker and
+        (cs.standstill or cs.vEgo <= 0.3)):  # lateral control is off from .3 m/s down, not every stop sets the flag
       self.signal_stop_hold, self.signal_stop_completed = False, True
       self.signal_hint = None
-      return False
-    turning = sm['carControl'].currentCurvature * (-1 if cs.leftBlinker else 1) > CURVATURE_HOLD_CONFIRM_MIN
-    return bool(cs.brakePressed and cs.vEgo < STOP_HOLD_MAX_SPEED and not turning)
