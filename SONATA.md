@@ -4047,14 +4047,22 @@ damping comes in from 18 to 27 mph, the rest from 22 to 38 mph.
 - **In the log** `controlsState.desiredCurvature` is the model's request with the lane damping in it. Auto Tune sees a new steering law, so its count
   of drives with findings starts again; the accepted values stay.
 
-RESULTS: see below
+**Results, simulated, not driven.** 111 stretches of recorded roads that no version was tuned on, small driving model (Scarab), one run each:
 
-| simulated, roads never used for tuning | StarPilot | openpilot (Stock) | law of Dec 22 | this law |
+| | StarPilot | openpilot (Stock) | law of Dec 22 | this law |
 | --- | --- | --- | --- | --- |
-| Weave, cm | | | | |
-| Wheel changes direction, per minute, 50-65 mph | | | | |
-| Car movement at 0.2-0.5 Hz | | | | |
-| Jerk | | | | |
-| Bends: farthest to the inside / outside, cm | | | | |
-| Lane changes: past the new lane, cm | | | | |
-| Keeps shaking with a loose steering, % of runs | | | | |
+| Weave, cm | 7.0 | 6.4 | 6.5 | 6.3 |
+| Wheel changes direction, per minute, 50-65 mph | 16.0 | 18.7 | 19.0 | 15.8 |
+| Car movement at 0.2-0.5 Hz, m/s^2 | 0.041 | 0.043 | 0.046 | 0.039 |
+| Jerk, m/s^3 | 0.263 | 0.267 | 0.261 | 0.248 |
+| Wheel speed at 0.5-3 Hz, deg/s | 0.96 | 1.02 | 0.98 | 0.88 |
+| Bends: farthest to the inside, cm | 48 | 48 | 43 | 46 |
+| Bends: farthest to the outside of the lane middle, cm | 5.9 | 6.4 | 7.2 | 8.6 |
+| Lane changes: past the new place, cm | 51 | 49 | 47 | 43 |
+
+- **Against StarPilot, all runs** (Scarab twice, Impala once): weave -10.6 %, jerk -7.0 %, wheel speed -12.9 %, direction changes -3.4 %, no speed range from
+  10 to 90 mph clearly worse, no run left the lane. One small loss: 2.8 cm farther to the outside in bends (1.1 to 4.6; the limit set before was 3).
+- **Against openpilot** (Scarab and Impala once): weave -3.4 %, jerk -6.0 %, direction changes -14.2 %, wheel speed -14.8 %. Not better in every place: 2.3 cm farther
+  to the outside in bends, and in slow bends (10-25 mph, 4 stretches) about 8 cm farther to the inside.
+- **Other cars** (steering looser, tighter, with more play, more gain, more delay, slower, or a flickering angle sensor; other roads): no new shaking
+  against StarPilot beyond the limit in any of the 11.
