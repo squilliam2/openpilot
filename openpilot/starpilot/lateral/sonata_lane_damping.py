@@ -126,7 +126,7 @@ class SonataLaneDamping:
     self.place_seen = 0.0  # m, sum of the changes
     self.confidence = 0.0
     self.lead = 0.0
-    self.in_sight = 0  # pictures in a row with both lines of a lane, clear or not
+    self.clear_pictures = 0  # consecutive valid, confident observations after a lane change
     self.moving = False
     self.stage = 0  # of a lane change: 1 under way, 2 old lane out of sight, 3 both lines of the new lane clear
     self.weight = 0.0
@@ -137,10 +137,23 @@ class SonataLaneDamping:
 
   def _new_picture(self, model, v_ego, delay, age, elapsed):
     """Lane direction, confidence and plan lead from one model output. Raises on missing or broken data."""
-    in_sight, self.in_sight = self.in_sight + 1, 0
     x = np.asarray(model.laneLines[1].x, dtype=float)
-    left, right = (np.asarray(model.laneLines[i].y, dtype=float) for i in (1, 2))
+    lines = np.array([line.y for line in model.laneLines], dtype=float)
     plan_t, plan_rate = np.asarray(model.orientationRate.t, dtype=float), np.asarray(model.orientationRate.z, dtype=float)
+    probs = np.asarray(model.laneLineProbs, dtype=float)
+    yaw_t, yaw = np.asarray(model.orientation.t, dtype=float), np.asarray(model.orientation.z, dtype=float)
+    # Reject the entire observation before it can change the plan lead or the lane-change state.
+    # min(a, NaN) can otherwise accept a missing right line.
+    if (probs.shape != (4,) or not np.all((probs >= 0.) & (probs <= 1.)) or
+        x.ndim != 1 or x.size < 3 or lines.shape != (4, x.size) or
+        not np.isfinite(x).all() or not np.all(np.diff(x) > 0.) or
+        not np.isfinite(lines).all()):
+      raise ValueError("invalid lane observation")
+    left, right = lines[1:3]
+    for times, values in ((plan_t, plan_rate), (yaw_t, yaw)):
+      if (times.ndim != 1 or times.size < 2 or values.shape != times.shape or
+          not np.isfinite(times).all() or not np.all(np.diff(times) > 0.) or not np.isfinite(values).all()):
+        raise ValueError("invalid model plan")
     ahead = max(v_ego * (steering_answer(v_ego) + age), 6.0)
     start = max(ahead - LANE_FIT_HALF_LENGTH, 0.0)
     near = (x >= start) & (x <= max(ahead + LANE_FIT_HALF_LENGTH, start + 20.0))
@@ -151,17 +164,17 @@ class SonataLaneDamping:
     distance = float(offsets @ x[near] ** 2) / (2.0 * square)  # where a bend has the direction of the fitted line
     slope = float(offsets @ (left + right)[near]) / (2.0 * square)
     widening = float(offsets @ (right - left)[near]) / square
-    prob = float(min(model.laneLineProbs[1], model.laneLineProbs[2]))
+    prob = float(min(probs[1], probs[2]))
     action_t = delay + ACTION_EXTRA_S
     lead = v_ego * float(np.interp(action_t + at_speed(v_ego, SLOW_PLAN_LEAD_S, PLAN_LEAD_S), plan_t, plan_rate) - np.interp(action_t, plan_t, plan_rate))
     if not math.isfinite(slope + widening + prob + lead):
       raise ValueError("model output is not finite")
     if prob < LOST_LINE_PROB:
-      raise ValueError("no lane")
-    self.in_sight = in_sight
+      return False  # a valid observation of the old lane disappearing
     self.confidence = _share(prob, LINE_PROB_RANGE) * (1.0 - _share(abs(widening), WIDENING_RANGE))
     if self.confidence <= 0.0:
       raise ValueError("lines not clear")  # an exit or a merge must not turn the lane's direction
+    self._track(x, lines, probs, yaw_t, yaw, v_ego, age, elapsed, self.lane_updates == 0)
     self.lead = _clip(lead, PLAN_LEAD_LIMIT)
     # The lines' direction at the car, in the frame that does not turn with the car.
     seen = slope + self._past(self.headings, age) - (self.lane_turning * distance / v_ego if self.lane_updates else 0.0)
@@ -173,21 +186,22 @@ class SonataLaneDamping:
     error = seen - self.lane_direction
     self.lane_direction += max((1.0 - math.exp(-2.0 * w)) * self.confidence, 1.0 / self.lane_updates) * error
     self.lane_turning += (1.0 - math.exp(-w)) ** 2 * self.confidence * error / DT_MDL
+    return True
 
-  def _track(self, model, v_ego, age, elapsed, start_again):
+  def _track(self, x, lines, probs, yaw_t, yaw, v_ego, age, elapsed, start_again):
     """Kalman filter on the lane at the car. Place only shows how the car moves: it is summed from its changes and has no zero."""
-    x = np.asarray(model.laneLines[1].x, dtype=float)
-    lines = np.array([line.y for line in model.laneLines], dtype=float)
-    seen = np.asarray(model.laneLineProbs, dtype=float) > 0.5
+    seen = probs > 0.5
     middle = (lines[1] + lines[2]) / 2.0
     near, far = (x >= 3.0) & (x <= 30.0), x <= BEND_LENGTH
+    if near.sum() < 3 or far.sum() < 3:
+      raise ValueError("insufficient lane data")
     offsets = x[near] - x[near].mean()
     square = float(offsets @ offsets)
     distance = float(offsets @ x[near] ** 2) / (2.0 * square)
     heading = self._past(self.headings, age)
     direction = float(offsets @ middle[near]) / square + heading
     turning = 2.0 * float(np.polyfit(x[far], middle[far], 2)[0]) * v_ego
-    planned = float(np.interp(PLANNED_AHEAD_S, np.asarray(model.orientation.t, dtype=float), np.asarray(model.orientation.z, dtype=float)))
+    planned = float(np.interp(PLANNED_AHEAD_S, yaw_t, yaw))
     if not math.isfinite(direction + turning + planned + float(lines[:, 0].sum())):
       raise ValueError("model output is not finite")
     moved, before = None, self.near_lines
@@ -239,21 +253,26 @@ class SonataLaneDamping:
     self.headings.append(self.heading)
     self.ordereds.append(self.ordered)
     since = (now_ns - model_ns) * 1e-9
-    fresh = -CLOCK_SLACK_S <= since <= MAX_MODEL_AGE_S
+    fresh = model_ns >= self.model_ns and -CLOCK_SLACK_S <= since <= MAX_MODEL_AGE_S
     age = PICTURE_AGE_S + min(max(since, -CLOCK_SLACK_S), MAX_MODEL_AGE_S)
-    if fresh and model_ns != self.model_ns:
+    lost_lane = False
+    if not fresh:
+      self.clear_pictures = 0
+    if fresh and model_ns > self.model_ns:
       elapsed = (model_ns - self.model_ns) * 1e-9
       if not 0.0 < elapsed <= MAX_MODEL_AGE_S or (self.weight <= 0.0 and self.confidence <= 0.0):
         self.lane_updates = 0
-      if elapsed > MAX_MODEL_AGE_S:
-        self.in_sight = 0
+      if elapsed > 1.5 * DT_MDL:
+        self.clear_pictures = 0
       elapsed = min(max(elapsed, 0.0), MAX_MODEL_AGE_S)
       self.model_ns = model_ns
       try:
-        start_again = self.lane_updates == 0
-        self._new_picture(model, v_ego, delay, age, elapsed)
-        self._track(model, v_ego, age, elapsed, start_again)
-      except (AttributeError, IndexError, TypeError, ValueError, ZeroDivisionError):
+        observed = self._new_picture(model, v_ego, delay, age, elapsed)
+        lost_lane = not observed
+      except (AttributeError, IndexError, TypeError, ValueError, ZeroDivisionError, OverflowError, FloatingPointError, np.linalg.LinAlgError):
+        observed = False
+      self.clear_pictures = self.clear_pictures + 1 if observed and self.confidence > 0.5 else 0
+      if not observed:
         self.confidence = 0.0  # fades out along the last known lane, which goes on turning with the bend
         self.lane_direction += self.lane_turning * elapsed
         self.tracked_direction += self.tracked[2] * elapsed
@@ -269,9 +288,9 @@ class SonataLaneDamping:
       self.stage = 0
     elif moving and not self.moving:  # also a second change with the same signal
       self.stage = 1
-    elif self.stage and self.in_sight == 0:
+    elif self.stage and lost_lane:
       self.stage = 2
-    elif self.stage == 2 and self.in_sight * DT_MDL >= NEW_LANE_CLEAR_S and self.confidence > 0.5:
+    elif self.stage == 2 and self.clear_pictures * DT_MDL >= NEW_LANE_CLEAR_S:
       self.stage = 3
     self.moving = moving
 

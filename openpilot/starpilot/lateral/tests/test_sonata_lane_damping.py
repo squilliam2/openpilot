@@ -382,3 +382,62 @@ def test_controlsd_damps_the_side_speed_from_the_real_messages():
     # Steering off: the request is the measured curvature again in the same cycle.
     drive_controls(controls, 1, start=650, heading=DRIFT, active=False, enabled=False)
     assert controls.lane_damping.correction == 0.0
+
+
+def test_nan_on_second_line_never_arms_damping():
+  drive = Drive()
+  model = picture(heading=DRIFT)
+  model.laneLineProbs[2] = math.nan
+  assert drive.settle(model) == 0.0
+
+
+def test_malformed_picture_cannot_prove_the_old_lane_disappeared():
+  drive = Drive()
+  drive.settle(picture(heading=DRIFT), frames=150, changing=True, moving=True)
+  drive.settle(broken(laneLines=[]), frames=10, changing=True, moving=True)
+  assert drive.settle(picture(heading=DRIFT), frames=150, changing=True, moving=True) == 0.0
+
+
+@pytest.mark.parametrize('unclear', [{'prob': 0.3}, {'widening': 0.05}])
+def test_only_consecutive_clear_pictures_count_toward_the_new_lane(unclear):
+  drive = Drive()
+  drive.settle(picture(heading=DRIFT), frames=100, changing=True, moving=True)
+  drive.settle(picture(heading=DRIFT, prob=0.05), frames=50, changing=True, moving=True)
+  drive.settle(picture(heading=DRIFT, **unclear), frames=100, changing=True, moving=True)
+  assert drive.step(picture(heading=DRIFT), changing=True, moving=True) == 0.0
+
+
+def test_duplicate_horizontal_samples_cannot_crash_damping():
+  drive = Drive()
+  model = picture(heading=DRIFT)
+  for line in model.laneLines:
+    line.x = [5.0] * 33
+  assert drive.settle(model, frames=30) == 0.0
+
+
+def test_a_broken_plan_cannot_create_new_steering_during_fade():
+  drive = Drive()
+  drive.settle(picture())
+  bad = picture(plan_rate=[math.sin(t) for t in T])
+  bad.orientation.z = [math.nan] * len(T)
+  assert drive.step(bad) == 0.0
+
+
+def test_corrupt_lane_geometry_is_not_proof_of_a_lane_crossing():
+  drive = Drive()
+  drive.settle(picture(heading=DRIFT), frames=150, changing=True, moving=True)
+  corrupt = picture(prob=0.05)
+  corrupt.laneLines[0].y[0] = math.nan
+  drive.settle(corrupt, frames=10, changing=True, moving=True)
+  assert drive.settle(picture(heading=DRIFT), frames=150, changing=True, moving=True) == 0.0
+
+
+def test_older_frame_breaks_the_run_of_clear_pictures_after_lane_loss():
+  drive = Drive()
+  options = dict(changing=True, moving=True)
+  drive.settle(picture(), frames=100, **options)
+  drive.settle(picture(prob=0.05), frames=20, **options)
+  drive.settle(picture(heading=DRIFT), frames=25, **options)
+  assert drive.damper.clear_pictures == 5
+  drive.step(picture(), model_age_ns=60_000_000, **options)
+  assert drive.damper.clear_pictures == 0

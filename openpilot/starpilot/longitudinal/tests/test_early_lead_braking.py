@@ -352,3 +352,23 @@ def cut_in_on_the_approach(personality, seconds, *, early, places=None):
 def test_another_car_that_cuts_in_is_never_hit_faster(personality, seconds):
   plain, places = cut_in_on_the_approach(personality, seconds, early=False)
   assert cut_in_on_the_approach(personality, seconds, early=True, places=places)[0] <= plain + .05
+
+
+def test_steady_cruising_does_not_extend_a_one_frame_braking_echo():
+  law = EarlyLeadBraking()
+  previous = run(law, 0., [car_ahead(85., SPEED)], 40)[-1]
+  echo = step(law, 0., [car_ahead(30., 0.)], 40, previous=previous)
+  assert echo < 0.
+  assert step(law, 0., [], 41, previous=echo) == echo
+  assert step(law, 0., [], 42, previous=echo) == 0.
+
+
+def test_unmatched_time_cannot_overdraw_the_hold_or_hide_new_lead_evidence():
+  law = EarlyLeadBraking()
+  step(law, 0., [], 0)
+  previous = step(law, 0., [car_ahead(**STOPPING)], 1)
+  after = step(law, 0., [], 3, previous=previous)
+  assert after == 0.
+  assert law.seen_ns == 0
+  next_brake = step(law, 0., [car_ahead(**STOPPING)], 4, previous=after)
+  assert step(law, 0., [], 5, previous=next_brake) == next_brake

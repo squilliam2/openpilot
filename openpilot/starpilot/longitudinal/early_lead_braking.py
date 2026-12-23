@@ -14,7 +14,7 @@ harder braking stays the plan's. While this car is hardly faster than the one ah
 (coast_decel): in steady following most cars that slow a little do not stop.
 
 It only ever lowers the request. The camera match of a car ahead can drop out for a moment (51:29.6-51:30.6, the radar saw it all
-the time): the braking already there is then held for as long as a car had been seen before, at most HOLD_NS. It does not build up
+the time): the braking already there is then held for as long as the car had called for braking, at most HOLD_NS. It does not build up
 meanwhile: a car that turned off, or an echo that comes for one frame now and then, must not put the brakes on. It fades out at
 highway speed, where a car that slows seldom stops, and at walking speed, where the plan makes the stop.
 """
@@ -88,7 +88,7 @@ class EarlyLeadBraking:
   def reset(self, now_ns: int = 0):
     self.ceiling = math.inf          # m/s^2, the highest request it allows now; inf: it has no part in it
     self.braking = 0.                # m/s^2 asked for by the last cars ahead
-    self.seen_ns = 0                 # how long there was a radar-confirmed car ahead, less the gaps, at most HOLD_NS
+    self.seen_ns = 0                 # time with a confirmed need to slow down, less the gaps, at most HOLD_NS
     self.last_ns = now_ns
 
   def limit(self, sm, request: float, *, previous: float, v_ego: float, follow_seconds: float, now_ns: int, drive_id, blocked: bool) -> float:
@@ -111,10 +111,12 @@ class EarlyLeadBraking:
       pitch = float(orientation[1]) if len(orientation) == 3 and math.isfinite(orientation[1]) else 0.
       coast = coast_decel(v_ego, pitch)
       self.braking = max(early_braking(lead, v_ego, follow_seconds, coast) for lead in leads)
-      self.seen_ns = min(self.seen_ns + elapsed, HOLD_NS)
-    elif self.seen_ns > 0:
+      # Steady following cannot supply a full dropout hold to a later one-frame echo.
+      self.seen_ns = min(self.seen_ns + elapsed, HOLD_NS) if self.braking > 0. else 0
+    elif 0 < elapsed <= self.seen_ns:
       self.seen_ns -= elapsed
     else:
+      self.seen_ns = 0
       self.braking = 0.
     wanted = -self.braking if self.braking > 0. else math.inf
     if not leads:
