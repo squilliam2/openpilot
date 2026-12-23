@@ -79,7 +79,7 @@ class TransportPauseFeedback(HondaTransportPause, FordTransportPause):
     self.cold_main_wait_ns = 0
     self.cold_main_source_ns = 0
     self.cold_main_sparse_waiting = False
-    self.ev9_stopped_native = None
+    self.combined_stopped_native = None
     self.pe_stopped_native = None
     self.pe_stopped_brake_ns = 0
     self.ccnc_main_off_source_ns = 0
@@ -1024,7 +1024,7 @@ class TransportPauseFeedback(HondaTransportPause, FordTransportPause):
         self.mazda_restriction_ns = 0
         self.mazda_brake = (0, 0)
         self.hkg_eps_join_until_ns = 0
-        self.ev9_stopped_native = None
+        self.combined_stopped_native = None
         self.pe_stopped_native = None
         self.pe_stopped_brake_ns = 0
         self.ccnc_main_off_source_ns = 0
