@@ -135,16 +135,16 @@ class NetworkManagerCli:
     return signal, nearby
 
   def saved(self) -> list[dict]:
-    """Saved Wi-Fi networks the comma joins as a client, best auto-join priority first."""
+    """Saved Wi-Fi networks the comma joins as a client, best auto-join priority first, the last used first on a tie as NetworkManager does."""
     rows: dict[str, dict] = {}
-    for line in self.call('-t', '-f', 'UUID,TYPE,AUTOCONNECT,AUTOCONNECT-PRIORITY,ACTIVE,NAME', 'connection', 'show').splitlines():
-      fields = split_terse(line, 6)
-      if len(fields) != 6:
+    for line in self.call('-t', '-f', 'UUID,TYPE,AUTOCONNECT,AUTOCONNECT-PRIORITY,ACTIVE,NAME,TIMESTAMP', 'connection', 'show').splitlines():
+      fields = split_terse(line, 7)
+      if len(fields) < 6:
         continue
-      uuid, kind, autoconnect, priority, active, name = fields
+      uuid, kind, autoconnect, priority, active, name = fields[:6]
       if kind == '802-11-wireless' and UUID.fullmatch(uuid) and name not in OWN_PROFILES:
         rows[uuid] = {'uuid': uuid, 'autoJoin': autoconnect == 'yes', 'priority': int(priority) if priority.lstrip('-').isdigit() else 0,
-                      'connected': active == 'yes'}
+                      'connected': active == 'yes', 'used': int(fields[6]) if len(fields) == 7 and fields[6].isdigit() else 0}
     if not rows:
       try:
         self.scan(rescan=False)
@@ -172,7 +172,7 @@ class NetworkManagerCli:
       pass
     for row in rows.values():
       row['signal'] = signal.get(row['name'])
-    return sorted(rows.values(), key=lambda row: (-row['priority'], row['name'].lower()))[:MAX_NETWORKS]
+    return sorted(rows.values(), key=lambda row: (-row['priority'], -row['used'], row['name'].lower()))[:MAX_NETWORKS]
 
   def modify(self, uuid: str, *settings: str) -> None:
     self.call('connection', 'modify', uuid, *settings)

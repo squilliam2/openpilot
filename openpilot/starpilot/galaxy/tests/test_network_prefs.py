@@ -323,3 +323,19 @@ def test_join_leaves_the_hotspot_up_when_the_pause_is_off(tmp_path, monkeypatch)
                          hotspot_iface=iface, sleep=lambda _s: None)
   made.apply({'action': 'connect', 'uuid': PHONE}, lambda: True)
   assert events == [] and ['--wait', '15', 'connection', 'up', 'uuid', PHONE, 'ifname', 'wlan0'] in calls
+
+
+def test_networks_nobody_ever_ordered_are_ranked_by_last_use_not_by_name(tmp_path):
+  # Before the first ranking all priorities are 0. By name, a phone's hotspot would outrank the home Wi-Fi in use, and home_wifi would then move
+  # the parked comma over to it.
+  listing = '\n'.join([f'{PHONE}:802-11-wireless:yes:0:no:openpilot connection AndroidAP:1700000000',
+                       f'{HOME}:802-11-wireless:yes:0:yes:openpilot connection Home:1700009000', ''])
+  calls = []
+  plain = fake_run(calls)
+
+  def run(argv, **kwargs):
+    result = plain(argv, **kwargs)
+    return SimpleNamespace(returncode=0, stdout=listing if result.stdout == LISTING else result.stdout.replace('Phone\\: 5G', 'AndroidAP'), stderr='')
+  assert network_prefs.apply_preference(tmp_path, NetworkManagerCli(run)) == 2
+  assert changes(calls) == [['connection', 'modify', HOME, 'connection.autoconnect-priority', '2'],
+                            ['connection', 'modify', PHONE, 'connection.autoconnect-priority', '1']]
