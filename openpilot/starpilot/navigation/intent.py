@@ -336,8 +336,9 @@ class TurnIntent:
     the stop, so without this the stop never ends for it and the turn after a red light or stop line gets no guidance.
     """
     cs = sm['carState']
-    if (sm.valid['carState'] and cs.canValid and cs.leftBlinker != cs.rightBlinker and
-        (cs.standstill or cs.vEgo <= 0.3)):  # lateral control is off from .3 m/s down, not every stop sets the flag
-      self.signal_stop_hold, self.signal_stop_completed = False, True
-      self.stop_hold, self.stop_completed = False, True  # the same for a turn a navigation route starts
+    # Lateral control is off from .3 m/s down, and not every stop sets the flag.
+    if sm.valid['carState'] and cs.canValid and (cs.standstill or cs.vEgo <= 0.3):
+      # What StarPilot does at every standstill: for the signaled turn, and for a route's turn also when the signal comes later.
+      self.signal_stop_hold, self.signal_stop_completed = False, bool(cs.leftBlinker or cs.rightBlinker)
+      self.stop_hold, self.stop_completed = False, True
       self.signal_hint = None

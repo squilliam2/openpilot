@@ -165,3 +165,24 @@ def test_a_route_turn_starts_again_after_a_stop_with_or_without_the_standstill_f
   assert drive.starts(40, 0 if flag else .6, forecast=False, model_stop=True, stop=flag, lateral=False) == 0
   assert drive.starts(5, 1, forecast=False, model_stop=True) == 0  # still asked to stand
   assert drive.starts(40, 3, forecast=False) == 1
+
+
+@SIDES
+@pytest.mark.parametrize('flag', [True, False])
+def test_a_route_turn_starts_when_the_signal_comes_only_after_the_stop(tmp_path, right, flag, monkeypatch):
+  follow_route(monkeypatch, right)
+  drive = Drive(tmp_path, right)
+  assert drive.starts(20, 6, forecast=False, model_stop=True, signal=False) == 0
+  assert drive.starts(40, 0 if flag else .2, forecast=False, model_stop=True, signal=False, stop=flag, lateral=False) == 0
+  assert drive.starts(5, 1, forecast=False, model_stop=True) == 0  # the stop request lags the start
+  assert drive.starts(40, 3, forecast=False) == 1
+
+
+@SIDES
+def test_a_stop_with_the_hazard_lights_on_ends_too(tmp_path, right):
+  drive = Drive(tmp_path, right)
+  both = {'leftBlinker': True, 'rightBlinker': True}
+  assert drive.starts(20, 6, forecast=False, model_stop=True) == 0
+  assert drive.starts(40, 0, forecast=False, model_stop=True, stop=True, **both) == 0
+  assert drive.starts(5, 1, model_stop=True) == 0
+  assert drive.starts(40, 3) == 1
