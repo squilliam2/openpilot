@@ -5,7 +5,7 @@ def test_rolling_pedal_handoff_does_not_seed_the_launch_limiter_with_an_off_requ
   stop, launch = SonataSoftStop(), SonataLaunch()
 
   def command(target, state):
-    value = stop.update(target, 6., False, state, True, measured_accel=.2, pitch=-.02)
+    value = stop.update(target, 6., False, state, True, pitch=-.02)
     return launch.update(value, 6., True, state, .2, -.02)
 
   assert command(.51, LongCtrlState.off) == 0.

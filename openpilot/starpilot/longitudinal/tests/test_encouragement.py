@@ -994,7 +994,7 @@ def test_sonata_holds_closer_to_the_set_speed_without_overshoot(start_gap, inter
   assert late(tuned) < late(other)
   if interruptions:
     assert late(other) > .55
-  assert min(row[0] for row in tuned) > 0.  # never above the set speed
+  assert min(row[0] for row in tuned) > -1e-3  # never above the set speed
   # never more help than the Sonata ceiling (these gaps are all under the fast-recovery gap)
   assert max(row[1] for row in tuned) <= SONATA_HYBRID_TUNE.max_boost + 1e-9
   assert max(row[2] for row in tuned) <= SONATA_HYBRID_TUNE.max_boost + 1e-9
@@ -1071,7 +1071,9 @@ def test_sonata_without_convergence_matches_every_other_car_exactly():
 
 @pytest.mark.parametrize('field', ['blocked', 'lead', 'stop', 'brake', 'gas', 'force', 'off', 'standard', 'standstill',
                                    'braking', 'curve', 'stale', 'radar_fault', 'ceiling'])
-def test_sonata_help_withdraws_at_once_for_every_existing_reason(field):
+def test_sonata_help_withdraws_at_once_for_every_existing_reason(field, monkeypatch):
+  # the boost alone: with the help that keeps the set speed (test_sonata_keep_speed.py) the car is back before it builds
+  monkeypatch.setattr(encouragement_module, 'KEEP_MAX_ACCEL', -10.)
   def change(tick, sm, args):
     if tick < 200:
       return

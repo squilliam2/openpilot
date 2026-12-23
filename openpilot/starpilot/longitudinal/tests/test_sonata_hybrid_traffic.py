@@ -1,6 +1,5 @@
 import math
 from collections import deque
-from dataclasses import replace
 
 import pytest
 
@@ -59,7 +58,7 @@ def drive_up_to(lead_speed, distance, *, speed, personality, seconds, dead_time=
 
 @pytest.mark.parametrize('personality', ['relaxed', 'standard', 'aggressive'])
 @pytest.mark.parametrize(('speed', 'slower', 'distance'), [(25., 9., 70.), (30., 6., 70.), (33.5, 9., 110.)])
-def test_letting_off_first_still_stops_for_a_steady_car_that_then_brakes_hard(speed, slower, distance, personality):
+def test_stops_for_a_steady_car_that_then_brakes_hard(speed, slower, distance, personality):
   """A slower car that holds its speed gives no warning. After 6 s it brakes at 3.5 m/s^2, the hardest openpilot may."""
   def lead_speed(t):
     since = max(t - 6., 0.)
@@ -144,49 +143,18 @@ def approach():
   return sm, cp, messages
 
 
-@pytest.mark.parametrize('case', ['steady', 'new_track', 'gas_car', 'vision_only', 'radar_only', 'no_decel', 'high_speed',
-                                  'low_speed', 'blink', 'cut_in', 'high_closing', 'radar_error', 'standstill', 'pedal'])
-def test_rolling_buffer_is_confined_to_a_confirmed_gentle_approach(case):
+def test_buffer_behind_a_rolling_lead_is_the_same_on_every_car():
   sm, cp, raw = approach()
-  car, radar = raw['carState'], raw['radarState']
-  if case == 'gas_car':
-    cp.carFingerprint = CAR.HYUNDAI_SONATA
-  elif case == 'vision_only':
-    radar.leadOne.radar = False
-  elif case == 'radar_only':
-    radar.leadOne.modelProb = 0.
-  elif case == 'no_decel':
-    car.aEgo = 0.
-  elif case == 'high_speed':
-    car.vEgo = 6.
-  elif case == 'low_speed':
-    car.vEgo = 4.
-  elif case == 'blink':
-    car.leftBlinker = True
-  elif case == 'cut_in':
-    radar.leadOne.dRel = 9.
-  elif case == 'high_closing':
-    radar.leadOne.vLead = 1.5
-  elif case == 'radar_error':
-    radar.radarErrors.to_dict = lambda: {'canError': True}
-  elif case == 'standstill':
-    car.standstill = True
-  elif case == 'pedal':
-    car.gasPressed = True
   policy, standard = LeadApproach(), LeadApproach()
+  other = type(cp)()
+  other.__dict__.update(cp.__dict__)
+  other.carFingerprint = CAR.HYUNDAI_SONATA
   for i in range(23):
-    if case == 'new_track':
-      radar.leadOne.radarTrackId = i // 7
     now = NOW + i * 50_000_000
     sm.logMonoTime = dict.fromkeys(sm.logMonoTime, now - 2_000_000)
-    current = project(sm, cp, now, KEY)
-    follow = policy.step(KEY, current, 1.45)
-    usual = standard.step(KEY, replace(current, rolling_track=-1) if current is not None else None, 1.45)
-    if case == 'steady' and i >= 10:
-      assert usual is not None and follow is not None and usual < follow <= usual + .250001
-    else:
-      assert usual == follow
-  assert policy.step(None, None, 1.45) is None
+    follow = policy.step(KEY, project(sm, cp, now, KEY), 1.45)
+    assert follow == standard.step(KEY, project(sm, other, now, KEY), 1.45)
+    assert follow is not None
 
 
 @pytest.mark.parametrize("lead", [False, True])
@@ -207,8 +175,8 @@ def test_sonata_pedal_release_rechecks_limits_and_restarts_timing(monkeypatch, l
     planner.update(sm, now_ns=now, drive_id=1, experimental_speed_nudge=True)
     if car.gasPressed:
       assert planner.sonata_limiter is None
+      assert planner.early_lead_braking.ceiling == math.inf
     if i >= 45:
-      assert planner.far_lead_approach.easing == 0.
       assert planner.output_a_target <= planner.a_cruise + 1e-6
       if lead:
         assert planner.output_a_target <= -.8 + 1e-6
@@ -217,7 +185,7 @@ def test_sonata_pedal_release_rechecks_limits_and_restarts_timing(monkeypatch, l
   records = [r for r in reports if isinstance(r, dict) and r.get('event') == 'sonataSpeedLimitSource']
   assert len(records) == 3
   assert records[-1]['source_s'] == 0.
-  assert records[-1]['ease'] == 0.
+  assert records[-1]['early'] == 9.  # no part in it yet
 
 
 def override_frame(i, *, gas, speed=20., target=20.25):

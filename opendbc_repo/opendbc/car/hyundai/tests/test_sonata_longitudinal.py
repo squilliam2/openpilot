@@ -9,7 +9,7 @@ from opendbc.car.hyundai.sonata_longitudinal import (CRAWL_SPEED, ENTRY_HOLD_SPE
                                                      LAUNCH_STALL_MIN_ACCEL, LAUNCH_STALL_SECONDS, LAUNCH_STEEP_PITCH, LAUNCH_STEP, SonataLaunch,
                                                      ROLLING_HOLD_MIN,
                                                      STOP_REQUEST_CRAWL_FRAMES, STOP_REQUEST_DELAY_FRAMES,
-                                                     SonataSoftStop, LongCtrlState)
+                                                     SonataSoftStop, SonataStopEntry, LongCtrlState)
 from opendbc.car.hyundai.values import CAR, DBC
 
 # Route 00000020 at 1215.5 s, 10 Hz: (vEgo, planner stopping request, standstill). The request reached
@@ -81,71 +81,25 @@ def test_lighter_controller_request_immediately_bounds_the_stop_ramp():
   assert policy.update(0., .4, False, LongCtrlState.stopping, True) == 0.
 
 
-@pytest.mark.parametrize('speed,entry,measured,old_peak', [
-  (1.101, -.782, -.67, -.892),  # route 23, segment 10
-  (1.003, -.756, -.75, -.845),  # segment 13
-  (1.002, -.813, -.84, -.854),  # segment 24
+@pytest.mark.parametrize('speed, entry, peak', [
+  (1.101, -.782, -.892),  # route 23, segment 10
+  (1.003, -.756, -.845),  # segment 13
+  (1.002, -.813, -.854),  # segment 24
 ])
-def test_established_stop_does_not_reapply_brake_at_pid_handoff(speed, entry, measured, old_peak):
-  baseline, policy = SonataSoftStop(), SonataSoftStop()
-  for p in (baseline, policy):
-    p.update(entry, speed, False, LongCtrlState.pid, True, measured_accel=measured)
-  old, new = [], []
+def test_the_stopping_ramp_adds_little_braking_before_the_hold_table_takes_over(speed, entry, peak):
+  policy = SonataSoftStop()
+  policy.update(entry, speed, False, LongCtrlState.pid, True)
+  out = []
   for i in range(1, 351):
-    v = max(0., speed + measured * .01 * (i - 1))
-    args = max(-2., entry - .01 * i), v, v < .09, LongCtrlState.stopping, True
-    old.append(baseline.update(*args))
-    new.append(policy.update(*args, measured_accel=measured))
-  assert min(old[:40]) == pytest.approx(old_peak, abs=.012)
-  assert min(new[:40]) == pytest.approx(entry)
-  assert max(np.subtract(new, old)) <= .12 + 1e-9
-  assert new[40:] == old[40:]
-  assert new[-1] == -2.
-
-
-@pytest.mark.parametrize('measured,demand', [(None, -.9), (-.2, -.9), (float('nan'), -.9), (-.7, -1.6), (-.7, -3.)])
-def test_handoff_cancels_immediately_on_invalid_feedback_or_new_demand(measured, demand):
-  original, policy = SonataSoftStop(), SonataSoftStop()
-  for p in (original, policy):
-    p.update(-.8, 1.1, False, LongCtrlState.pid, True, measured_accel=-.7)
-  for i in range(1, 10):
-    args = -.8 - .01*i, 1.08, False, LongCtrlState.stopping, True
-    assert policy.update(*args, measured_accel=-.7) > original.update(*args)
-  args = demand, 1.05, False, LongCtrlState.stopping, True
-  assert policy.update(*args, measured_accel=measured) == original.update(*args)
-  assert policy.handoff is None
-
-
-def test_handoff_cannot_persist_if_speed_stalls():
-  policy = SonataSoftStop()
-  policy.update(-.78, 1.1, False, LongCtrlState.pid, True, measured_accel=-.68)
-  out = [policy.update(-.78 - .01*i, 1.1, False, LongCtrlState.stopping, True, measured_accel=-.68) for i in range(1, 44)]
-  assert out[-1] == pytest.approx(-.9375)
-  assert max(abs(np.diff(out))) <= .01001
-
-
-@pytest.mark.parametrize('prior,step', [(None, .01), (-.1, .01), (-.7, .02), (-.7, 0.), (-.7, .005)])
-def test_requires_continuous_feedback_and_normal_ramp(prior, step):
-  policy = SonataSoftStop()
-  policy.update(-.8, 1.1, False, LongCtrlState.pid, True, measured_accel=prior)
-  assert policy.update(-.8 - step, 1.1, False, LongCtrlState.stopping, True, measured_accel=-.7) == -.8 - step
-  assert policy.handoff is None
-
-
-def test_handoff_fades_near_weak_feedback_and_cannot_rearm_during_stop():
-  p = SonataSoftStop()
-  p.update(-.78, 1.1, False, LongCtrlState.pid, True, measured_accel=-.7)
-  for i in range(1, 11):
-    p.update(-.78 - .01*i, 1.05, False, LongCtrlState.stopping, True, measured_accel=-.7)
-  partial = p.update(-.89, 1.04, False, LongCtrlState.stopping, True, measured_accel=-.6)
-  assert partial == pytest.approx(-.83)
-  assert p.update(-.90, 1.035, False, LongCtrlState.stopping, True, measured_accel=-.54) == p.output
-  assert p.update(-.91, 1.03, False, LongCtrlState.stopping, True, measured_accel=-.7) == p.output
-  assert p.handoff is None
+    v = max(0., speed - .0075 * (i - 1))
+    out.append(policy.update(max(-2., entry - .01 * i), v, v < .09, LongCtrlState.stopping, True))
+  assert min(out[:40]) == pytest.approx(peak, abs=.03)
+  assert min(out[:40]) > entry - .12
+  assert out[-1] == -2.
 
 
 @pytest.mark.parametrize('warning', ['none', 'fcw', 'invalid', 'override', 'pedal', 'aeb', 'timeout', 'gas'])
-def test_handoff_on_classic_scc_preserves_stop_request_and_warning_paths(warning):
+def test_start_of_a_stop_on_classic_scc_is_the_same_with_and_without_warnings(warning):
   cp = params()
   ci = CarInterface(cp)
   ci.update([])
@@ -171,10 +125,8 @@ def test_handoff_on_classic_scc_preserves_stop_request_and_warning_paths(warning
       parser.update((1_000_000_000 + i * 10_000_000, messages))
       # Still rolling at about 1 m/s: the factory stop waits for standstill unless the driver overrides.
       assert parser.vl["SCC12"]["StopReq"] == int(i >= 2 and warning == 'override')
-      if warning == 'none':
-        assert parser.vl["SCC12"]["aReqValue"] == pytest.approx(-.782, abs=.01)
-      elif i == 10:
-        assert applied.accel < -.86
+      if i == 10:
+        assert applied.accel == pytest.approx(-.782 - .09, abs=.012)
 
 
 @pytest.mark.parametrize('speed', [.4, -.4])
@@ -381,14 +333,18 @@ def test_classic_can_passes_the_road_pitch_to_the_hold(pitch):
   assert parser.vl["SCC12"]["StopReq"] == int(pitch != 0.0)
 
 
-def stop_from(speed0, entry, lead_visible, frames=400):
-  """PID braking at `entry` down to speed0, then LongControl's stopping ramp toward -2.0 at 1 m/s^3."""
-  policy = SonataSoftStop()
-  policy.update(entry, speed0 + 0.05, False, LongCtrlState.pid, True, lead_visible=lead_visible)
-  ramp, speed, out = entry, speed0, []
-  for _ in range(frames):
+def stop_from(speed0, entry, has_lead, plan=0.0, frames=400):
+  """PID braking at `entry` down to speed0, then the stop: LongControl's ramp toward -2.0 at 1 m/s^3 under SonataStopEntry, and SonataSoftStop.
+  plan: the planner's request in every frame of the stop, or a function of the frame."""
+  hold, policy = SonataStopEntry(), SonataSoftStop()
+  policy.update(entry, speed0 + 0.05, False, LongCtrlState.pid, True)
+  hold.begin(entry, speed0, False)
+  previous, ramp, speed, out = entry, min(entry, 0.0), speed0, []
+  for i in range(frames):
     ramp = max(-2.0, ramp - 0.01)
-    sent = policy.update(ramp, speed, False, LongCtrlState.stopping, True, lead_visible=lead_visible)
+    own = previous - 0.01 if previous > -2.0 else previous
+    previous = hold.update(min(own, -0.01), plan(i) if callable(plan) else plan, False, has_lead)
+    sent = policy.update(previous, speed, False, LongCtrlState.stopping, True)
     out.append((speed, ramp, sent))
     speed = max(0.05, speed + sent * 0.01)
   return out
@@ -402,46 +358,71 @@ def test_route_26_stop_without_a_lead_keeps_its_entry_braking():
   assert min(ramp for *_, ramp, _ in out) <= -1.9  # LongControl's ramp would have deepened the stop
 
 
-@pytest.mark.parametrize('lead_visible', [True, None])
-def test_a_lead_or_unknown_lead_state_keeps_the_full_stopping_ramp(lead_visible):
-  out = stop_from(3.05, -0.85, lead_visible)
+def distance(out):
+  return sum(speed * 0.01 for speed, _, _ in out if speed > 0.1)
+
+
+@pytest.mark.parametrize('plan', [-1.5, -2.0, -3.0])
+def test_a_plan_that_asks_for_more_during_the_stop_gets_it_at_once(plan):
+  # From 8.7 mph the hold needed 8.9 m whatever the plan asked for, LongControl's own ramp 5.0 m.
+  out = stop_from(3.89, -0.85, False, lambda i: -0.85 if i < 30 else plan)
+  assert out[29][2] == -0.85
+  assert out[30][2] == plan
+  assert distance(stop_from(3.89, -0.85, False, -0.85)) > 8.5
+  assert distance(out) < {-1.5: 7.0, -2.0: 6.0, -3.0: 4.0}[plan]
+
+
+@pytest.mark.parametrize('has_lead', [True, None])
+def test_a_lead_or_unknown_lead_state_keeps_the_full_stopping_ramp(has_lead):
+  out = stop_from(3.05, -0.85, has_lead)
   # Above the hold table the full ramp passes through untouched.
-  assert all(sent == ramp for speed, ramp, sent in out if speed > 3.0)
+  assert all(sent == pytest.approx(ramp) for speed, ramp, sent in out if speed > 3.0)
   assert min(sent for _, _, sent in out) < -1.0
 
 
 def test_a_lead_appearing_during_the_stop_restores_the_ramp_at_once():
-  policy = SonataSoftStop()
-  policy.update(-0.85, 3.5, False, LongCtrlState.pid, True, lead_visible=False)
-  assert policy.update(-0.86, 3.4, False, LongCtrlState.stopping, True, lead_visible=False) == -0.85
-  assert policy.update(-1.4, 3.35, False, LongCtrlState.stopping, True, lead_visible=False) == -0.85
-  assert policy.update(-1.41, 3.3, False, LongCtrlState.stopping, True, lead_visible=True) == -1.41
-  assert policy.update(-1.42, 3.25, False, LongCtrlState.stopping, True, lead_visible=False) == -1.42
+  hold = SonataStopEntry()
+  hold.begin(-0.85, 3.4, False)
+  for _ in range(55):
+    assert hold.update(-0.86, -0.85, False, False) == -0.85
+  assert hold.update(-0.86, -0.85, False, True) == pytest.approx(-1.41)
+  # ... for the rest of the stop: LongControl's ramp goes on from there.
+  assert hold.update(-1.42, -0.85, False, False) == -1.42
+
+
+@pytest.mark.parametrize('plan', [float('nan'), -float('inf')])
+def test_a_plan_that_is_not_a_number_ends_the_hold(plan):
+  hold = SonataStopEntry()
+  hold.begin(-0.85, 3.4, False)
+  assert hold.update(-0.86, plan, False, False) == pytest.approx(-0.86)
+  assert hold.hold is None
 
 
 @pytest.mark.parametrize('entry', [-0.3, 0.2])
 def test_entry_hold_never_brakes_less_than_the_minimum(entry):
-  policy = SonataSoftStop()
-  policy.update(entry, 3.5, False, LongCtrlState.pid, True, lead_visible=False)
-  assert policy.update(-2.0, 3.4, False, LongCtrlState.stopping, True, lead_visible=False) == ENTRY_MIN_BRAKE
+  hold = SonataStopEntry()
+  hold.begin(entry, 3.4, False)
+  assert hold.update(min(entry, 0.0) - 0.01, 0.5, False, False) == ENTRY_MIN_BRAKE
 
 
-def test_slow_stop_entries_are_unchanged_by_the_entry_hold():
-  policy, ref = SonataSoftStop(), SonataSoftStop()
-  for p in (policy, ref):
-    p.update(-0.8, ENTRY_HOLD_SPEED - 0.1, False, LongCtrlState.pid, True)
-  ramp, speed = -0.8, ENTRY_HOLD_SPEED - 0.1
+@pytest.mark.parametrize('previous, speed, standstill', [(-0.8, ENTRY_HOLD_SPEED - 0.1, False), (-0.8, 3.4, True), (None, 3.4, False)])
+def test_slow_stop_entries_and_other_starts_are_unchanged_by_the_entry_hold(previous, speed, standstill):
+  hold = SonataStopEntry()
+  hold.begin(-1.1, 3.4, False)  # an earlier stop leaves nothing behind
+  hold.begin(previous, speed, standstill)
+  accel = -0.8
   for _ in range(200):
-    ramp = max(-2.0, ramp - 0.01)
-    assert policy.update(ramp, speed, False, LongCtrlState.stopping, True, lead_visible=False) == \
-      ref.update(ramp, speed, False, LongCtrlState.stopping, True)
-    speed = max(0.05, speed - 0.008)
+    accel = max(-2.0, accel - 0.01)
+    assert hold.update(accel, -0.3, standstill, False) == accel
 
 
-def test_firm_braking_is_never_held_back_by_the_entry_hold():
-  policy = SonataSoftStop()
-  policy.update(-0.85, 3.5, False, LongCtrlState.pid, True, lead_visible=False)
-  assert policy.update(-3.0, 3.4, False, LongCtrlState.stopping, True, lead_visible=False) == -3.0
+def test_standing_still_ends_the_hold_and_the_ramp_goes_on():
+  hold = SonataStopEntry()
+  hold.begin(-0.85, 3.4, False)
+  for _ in range(21):
+    assert hold.update(-0.86, -0.3, False, False) == -0.85
+  assert hold.update(-0.86, -0.3, True, False) == pytest.approx(-1.07)
+  assert hold.update(-1.08, -0.3, True, False) == -1.08
 
 
 def test_rising_request_crosses_the_lash_band_slowly_while_moving():

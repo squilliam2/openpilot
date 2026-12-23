@@ -22,7 +22,8 @@ Route 00000026 showed two more sources of uneven braking:
   LongControl then ramps toward stopAccel without regard to the planner, and the car
   braked at -1.7 m/s^2 against the -0.85 it had been asked for, stopping well short of
   the line. With no lead ahead, a stop that begins above ENTRY_HOLD_SPEED therefore
-  keeps the braking it began with until the hold table is gentler than that.
+  keeps the braking it began with until the hold table is gentler than that
+  (SonataStopEntry, used by LongControl). A plan that asks for more gets it at once.
   With a lead ahead the ramp is untouched.
 - Each time the request crossed from braking into drive (12-22 mph), the hybrid
   driveline shoved: measured acceleration left the request by 1.0-1.7 m/s^2 for a
@@ -64,12 +65,7 @@ pulling away, so on a climb steeper than LAUNCH_STEEP_PITCH the car is treated a
 Faster Lead Takeoff asks the planner for more below 5-10 m/s; on this car that request is bounded by the same
 ceiling.
 
-From LAUNCH_SPEED[-1] up there is no ceiling, so when the lash ramp (or a limited launch) lets go, the rest of the
-request goes out in one SCC12 send. With no lead, valid CAN, no pedal, no AEB/FCW and no FCW alert, in PID, a step of
-more than one 3 m/s^3 send (PID_SEND_RISE) and less than 0.3 m/s^2 sends part of its excess one SCC12 send later
-(the lower value is held for two controller ticks); larger steps pass. A request that rises again on the second
-tick is sent at once. Replayed on routes 00000032 and 00000038 (76 min long-active) this acted 6 times: 5 times one
-send was lowered by 0.01-0.05 m/s^2, once the request rose on the second tick and nothing sent changed.
+From LAUNCH_SPEED[-1] up there is no ceiling and no rise limit.
 """
 
 import math
@@ -84,11 +80,6 @@ from opendbc.car.structs import CarControl
 LongCtrlState = CarControl.Actuators.LongControlState
 
 HOLD_RESTORE_STEP = 1.0 * DT_CTRL
-# Limit the PID-to-stopping transition to the brief crossover observed on
-# routes 20-23. These bounds apply only to the additional smoothing.
-HANDOFF_TICKS = round(.40 / DT_CTRL)
-HANDOFF_FADE_TICKS = round(.20 / DT_CTRL)
-MAX_HANDOFF_DELTA = .12  # m/s² relative to the ordinary rolling table
 # StopReq after a rolling soft stop: once standstill has lasted this long.
 STOP_REQUEST_DELAY_FRAMES = round(0.3 / DT_CTRL)
 # Fallback if the car crawls without reaching standstill: StopReq after this long below CRAWL_SPEED.
@@ -122,8 +113,6 @@ LAUNCH_STEEP_PITCH = 0.15  # rad, about a 15 % climb
 # A positive request below LAUNCH_SPEED[-1] rises at most this fast, from LAUNCH_STEP (available at once).
 LAUNCH_RISE = 1.2  # m/s^3
 LAUNCH_STEP = 0.35
-# Classic SCC14 advertises 3 m/s³ in PID. SCC12 sends every second controller tick.
-PID_SEND_RISE = 3.0 * 2 * DT_CTRL
 
 
 def eligible(cp):
@@ -131,19 +120,15 @@ def eligible(cp):
 
 
 class SonataLaunch:
-  """Limit launch and the first positive step out of a rolling ramp. Never changes a request at or below zero."""
+  """Limit launch. Never changes a request at or below zero."""
 
   def __init__(self):
     self.output = 0.0
     self.stalled = 0.0
     self.stall_extra = 0.0
-    self._limited = False
-    self._release_target = 0.0
 
   def update(self, accel: float, speed: float, active: bool, state, measured: float = 0.0,
-             pitch: float | None = None, *, lash_limited: bool = False, clear: bool = False) -> float:
-    limited, self._limited = self._limited, False
-    release, self._release_target = self._release_target, 0.0
+             pitch: float | None = None) -> float:
     if (not active or state not in (LongCtrlState.pid, LongCtrlState.starting) or not math.isfinite(accel) or
         not math.isfinite(speed) or accel <= 0.0):
       # Passing through keeps the last value, so the rise limit continues from it; zero or braking clears it.
@@ -152,20 +137,6 @@ class SonataLaunch:
       return accel
     if speed >= LAUNCH_SPEED[-1]:
       self.stalled = self.stall_extra = 0.0
-      if clear and state == LongCtrlState.pid:
-        # A brake-to-drive or launch ramp can release its whole backlog
-        # in one send. Split only the excess above a normal PID step,
-        # tapering back to zero correction for a full lash-band rise.
-        # A second tick covers the other SCC12 phase. A new higher request
-        # cancels it and any reduction takes priority immediately.
-        rise = accel - self.output
-        if lash_limited:
-          self._limited = True
-        elif accel <= release:
-          accel = min(accel, self.output)
-        elif limited and PID_SEND_RISE < rise < LASH_HIGH:
-          self._release_target = accel
-          accel -= .5 * min(rise - PID_SEND_RISE, LASH_HIGH - rise)
       self.output = accel
       return accel
     table = float(np.interp(max(speed, 0.0), LAUNCH_SPEED, LAUNCH_ACCEL))
@@ -184,19 +155,43 @@ class SonataLaunch:
     # The initial allowance is one-shot. Reapplying it after the lash ramp creates a second surge.
     initial = self.output if self.output > 0.0 else LAUNCH_STEP
     self.output = min(accel, ceiling, initial + LAUNCH_RISE * DT_CTRL)
-    self._limited = clear and state == LongCtrlState.pid and (lash_limited or self.output < accel)
     return self.output
+
+
+class SonataStopEntry:
+  """LongControl's request while it stops without a lead: the braking the stop began with, or the plan's if that is harder.
+
+  LongControl's own ramp does not look at the plan. It goes on underneath and takes over once a lead is seen or the car stands.
+  """
+
+  def __init__(self, stop_accel: float = -2.0):
+    self.stop_accel = stop_accel
+    self.hold: float | None = None
+    self.ramp = 0.0
+
+  def begin(self, previous: float | None, speed: float, standstill: bool):
+    """The first frame of a stop. previous: the last request while driving, None if the stop does not follow on driving."""
+    self.hold = None
+    if previous is not None and speed > ENTRY_HOLD_SPEED and not standstill:
+      self.hold = min(previous, ENTRY_MIN_BRAKE)
+      self.ramp = min(previous, 0.0)
+
+  def update(self, accel: float, plan: float, standstill: bool, has_lead: bool | None) -> float:
+    if self.hold is None:
+      return accel
+    if self.ramp > self.stop_accel:
+      self.ramp -= HOLD_RESTORE_STEP
+    if has_lead is not False or standstill or not math.isfinite(plan):
+      self.hold = None
+      return min(accel, self.ramp)
+    return min(self.hold, plan)
 
 
 class SonataSoftStop:
   def __init__(self, stop_accel: float = -2.0):
     self.stop_accel = stop_accel
     self.output = 0.0
-    self.pid_entry = None
-    self.handoff = None
-    self.last_request = 0.0
     self.grade = False
-    self.pid_last = None
     self._reset()
 
   def _reset(self):
@@ -209,13 +204,10 @@ class SonataSoftStop:
     self.crawl_reference = None
     self.no_progress_frames = 0
     self.hold_requested = False
-    self.entry_floor = None
 
   def update(self, accel: float, speed: float, standstill: bool, state, active: bool, *,
-             measured_accel: float | None = None, pitch: float | None = None, lead_visible: bool | None = None) -> float:
+             pitch: float | None = None) -> float:
     self.grade = pitch is not None and math.isfinite(pitch) and abs(pitch) >= GRADE_HOLD_PITCH
-    previous, self.last_request = self.last_request, accel
-    slowing = measured_accel is not None and -1.2 <= measured_accel <= -0.55
     if not active or state != LongCtrlState.stopping:
       moving = active and state == LongCtrlState.pid and not standstill
       if moving and speed >= LASH_MIN_SPEED and accel > self.output and self.output < LASH_HIGH:
@@ -224,33 +216,11 @@ class SonataSoftStop:
       # the next positive target. Do not transmit it or seed the ramp with it.
       if active and state == LongCtrlState.off and not standstill and speed > .1 and accel > 0.0:
         accel = 0.0
-      self.pid_entry = accel if moving and slowing else None
-      self.pid_last = accel if moving else None
-      self.handoff = None
       self.output = accel
       self._reset()
       return accel
-    if not self.engaged and self.pid_last is not None and speed > ENTRY_HOLD_SPEED:
-      self.entry_floor = min(self.pid_last, ENTRY_MIN_BRAKE)
-    self.pid_last = None
     self.engaged = True
-    # Any lead ahead restores the full stopping ramp for the rest of this stop.
-    if lead_visible is not False:
-      self.entry_floor = None
     self.rolled = self.rolled or not (self.stopped or standstill)
-    # Route 23: the synthetic 1 m/s³ hold ramp briefly deepened an already
-    # established stop before the rolling table took over. Bridge only that
-    # crossover. A new demand, loss of deceleration or interrupted PID cancels it.
-    if self.pid_entry is not None:
-      if -1.0 <= self.pid_entry <= -0.65 and 0.8 <= speed <= 1.12:
-        self.handoff = (self.pid_entry, 0)
-      self.pid_entry = None
-    if self.handoff is not None:
-      _, ticks = self.handoff
-      # Only a normal 100 Hz stop ramp qualifies, allowing for float32 rounding.
-      normal_ramp = abs(previous - accel - HOLD_RESTORE_STEP) < 1e-5
-      if standstill or not 0.7 <= speed <= 1.12 or ticks >= HANDOFF_TICKS or not slowing or not normal_ramp:
-        self.handoff = None
     self.stopped = self.stopped or standstill
     self.stopped_frames = self.stopped_frames + 1 if self.stopped else 0
     # Route 29/6 crossed the crawl boundary again before standstill. Do not
@@ -275,28 +245,14 @@ class SonataSoftStop:
       # Stopped: return to the planner's hold gently and never weaker than where it is.
       self.output = max(accel, min(self.output, 0.0) - HOLD_RESTORE_STEP)
       return self.output
-    floor = self.entry_floor if self.entry_floor is not None else -math.inf
     if speed > HOLD_SPEED[-1]:
-      self.output = max(accel, floor)
+      self.output = accel
       return self.output
-    target = min(0.0, max(accel, min(float(np.interp(speed, HOLD_SPEED, HOLD_ACCEL)), ROLLING_HOLD_MIN), floor))
+    target = min(0.0, max(accel, min(float(np.interp(speed, HOLD_SPEED, HOLD_ACCEL)), ROLLING_HOLD_MIN)))
     # Only smooth the extra release introduced by this policy. Never retain
     # more braking than a new, lighter controller request.
     release_step = float(np.interp(speed, RELAX_SPEED, RELAX_STEP))
     self.output = max(min(accel, 0.0), min(self.output + release_step, target))
-    if self.handoff is not None and measured_accel is not None:
-      entry, ticks = self.handoff
-      # Do not add a second release ramp. Once the existing taper reaches
-      # the incoming request, it owns the remainder of this stop.
-      if self.output >= entry:
-        self.handoff = None
-      else:
-        self.handoff = (entry, ticks + 1)
-        # Blend back over the last 0.2 s or as feedback approaches the
-        # qualification boundaries. Never ease beyond the incoming request.
-        time_weight = (HANDOFF_TICKS - ticks) / HANDOFF_FADE_TICKS
-        feedback_weight = min(-.55 - measured_accel, measured_accel + 1.2) / .10
-        return min(entry, self.output + MAX_HANDOFF_DELTA * min(1., time_weight, feedback_weight))
     return self.output
 
   def stop_request(self, stopping: bool) -> bool:

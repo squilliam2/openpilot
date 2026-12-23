@@ -5,6 +5,7 @@ from typing import NamedTuple
 
 from opendbc.car.gm.values import NO_ACC_BOLT_CAR, is_bolt_pedal_profile
 from opendbc.car.hyundai.values import CAR as HYUNDAI_CAR
+from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.starpilot.curve_speed.preferences import GENTLE_KEY
 from openpilot.starpilot.saved_source import read_saved
 
@@ -122,6 +123,20 @@ HOLD_MIN_ROOM = 15.           # m beyond the following gap (follow_seconds * spe
 HOLD_MIN_TTC = 15.            # s: a lead closing in may not be reached sooner than this
 HOLD_MIN_LEAD_ACCEL = -.25    # m/s^2: nor be braking
 
+# Sonata Hybrid: keep the set speed on a climb (Encouragement._keep_speed). Route 00000045, 51:07-51:28, Experimental Mode, set
+# 49 mph, the car ahead 74 m away and pulling away: the road turned from about -2 to +4 %, the car lost 1.4 mph (the dash read
+# 47) and stayed more than 1 mph under for 4 s. The model asked for -0.02 to -0.12 m/s^2 all the way up while its own 10 s
+# forecast kept the speed, and the help above only starts 0.9 mph under, 1 s later, and starts over after every flicker of its
+# inputs. While the model forecasts no slowdown, nothing it shows is a reason to drive slower than set, so the request is then
+# at least the usual speed law, KEEP_GAIN times the gap to the set speed: from the first bit of speed lost, gone at the set speed.
+# It only ever takes the model's request toward what Experimental Mode off would ask: never above the MPC or cruise plan, nor
+# above KEEP_MAX_ACCEL in all, which is half of MAX_BOOST. The boost settings and their ceilings are as they were.
+KEEP_GAIN = .6                # 1/s (the cruise law itself uses 1.0)
+KEEP_MAX_ACCEL = .3           # m/s^2, the model's own request included
+KEEP_RISE_RATE = .32          # m/s^3, as fast as the help above builds; let go at HELP_RELEASE_RATE
+KEEP_FULL_MODEL_ACCEL = -.1   # in full down to this request of the model, fading to nothing at MIN_CLEAR_ROAD_COAST_ACCEL
+KEEP_MAX_SPEED_DROP = .4      # m/s: the model's whole forecast (10 s) may not fall further than this below its first speed
+
 
 def converge_tune(cp, converge):
   if converge and getattr(cp, 'carFingerprint', None) == HYUNDAI_CAR.HYUNDAI_SONATA_HYBRID:
@@ -205,6 +220,16 @@ def steady_road_forecast(model, speed, lateral_limit=MAX_STEADY_LATERAL_ACCEL, *
               abs(yaw_rates[i]) * speed < lateral_limit for i in range(STEADY_FORECAST_SAMPLES)))
 
 
+def forecast_keeps_speed(model, speed):
+  """The model's whole 10 s forecast neither slows down nor bends: no stop, curve, turn or slower car it is slowing for."""
+  velocities, yaw_rates = model.velocity.x, model.orientationRate.z
+  if len(velocities) < ModelConstants.IDX_N or len(yaw_rates) < ModelConstants.IDX_N:
+    return False
+  floor = velocities[0] - KEEP_MAX_SPEED_DROP
+  return (math.isfinite(floor) and all(math.isfinite(v) and v >= floor for v in velocities) and
+          all(abs(yaw) * speed < MAX_STEADY_LATERAL_ACCEL for yaw in yaw_rates))
+
+
 class Encouragement:
   def __init__(self):
     self.clear_seconds = 0.
@@ -224,6 +249,11 @@ class Encouragement:
     # Sonata Hybrid: how long the model has held the car well under the set speed behind a far lead (HOLD_SECONDS)
     self.held_seconds = 0.
     self.holding = False
+    # Sonata Hybrid (_keep_speed): whether nothing asks to slow down, whether the road ahead is also open, what is added and sent
+    self.unhindered = False
+    self.open_road = False
+    self.keep_extra = 0.
+    self.kept = -math.inf
 
   def update(self, sm, cp, *, converge=False, **inputs):
     tune = converge_tune(cp, converge)
@@ -235,6 +265,7 @@ class Encouragement:
       self.stock = None
       self._steady_extra = None
       self._released = None
+      self.keep_extra = 0.
       return accel
     # A car with its own tune: the tune is for steady roads only. Everywhere else the answer is the stock
     # calculation, kept running on the same inputs, so help that built up sooner on a straight is not carried
@@ -243,6 +274,7 @@ class Encouragement:
       self.stock = Encouragement()
     stock_accel, _, _ = self.stock._update(sm, cp, stock_tune(tune), converge=converge, **inputs)
     ceiling = min(inputs['mpc_accel'], inputs['cruise_accel'])
+    kept = self._keep_speed(sm, inputs['model_accel'], inputs['target_speed'], ceiling, inputs['dt'], inputs.get('scale', 1.))
     if not steady_road or not (inputs.get('uncapped', False) or inputs.get('slc_limited', False)):
       sent = self._release(accel if steady_road else stock_accel, inputs['model_accel'], inputs['now_ns'], ceiling, release)
       # What was sent, against what the steady road would have asked: a steady frame after a curve, a turn or a
@@ -251,14 +283,34 @@ class Encouragement:
       self._steady_extra = ((inputs['now_ns'], inputs['target_speed'], effective_target, accel, sent,
                              sent >= ceiling)
                             if math.isfinite(accel) and math.isfinite(sent) else None)
-      return sent
+      return max(sent, kept)
     limited = self._limit_steady_extra(accel, inputs['model_accel'], inputs['target_speed'], effective_target,
                                        inputs['now_ns'], self.build_rate * inputs['dt'], ceiling)
     sent = self._release(limited, inputs['model_accel'], inputs['now_ns'], ceiling, release)
     if sent != limited and self._steady_extra is not None:
       # the next steady frame climbs from what was actually sent
       self._steady_extra = self._steady_extra[:4] + (sent, self._steady_extra[5])
-    return sent
+    return max(sent, kept)
+
+  def _keep_speed(self, sm, model: float, target: float, ceiling: float, dt: float, scale: float) -> float:
+    """Sonata Hybrid: the model's request, raised to KEEP_GAIN times the gap to the set speed on an open road (KEEP_GAIN).
+    Beside the help above, not on top of it: the larger of the two is sent. When anything asks to slow down it is gone in that
+    frame, like the help; when only the road ahead stops being open it goes at HELP_RELEASE_RATE."""
+    if not self.unhindered or not math.isfinite(ceiling):
+      self.keep_extra, self.kept = 0., -math.inf
+      return model
+    room = max(0., min(ceiling, KEEP_MAX_ACCEL * min(1., scale)) - model)  # a Boost Strength under every car's 50 % scales it too
+    wanted = 0.
+    if not self.open_road:
+      room = min(room, max(0., self.kept - model))  # letting go never raises the request, not even with the model's own
+    else:
+      wanted = min(room, max(0., KEEP_GAIN * (target - sm['carState'].vEgo) - model))
+      wanted *= min(1., (model - MIN_CLEAR_ROAD_COAST_ACCEL) / (KEEP_FULL_MODEL_ACCEL - MIN_CLEAR_ROAD_COAST_ACCEL))
+    # A plan or cruise ceiling that clips it takes it back for good: it climbs again from what was sent.
+    fall = HELP_RELEASE_RATE * dt if HELP_RELEASE_RATE > 0. else math.inf
+    self.keep_extra = min(room, max(self.keep_extra - fall, min(self.keep_extra + KEEP_RISE_RATE * dt, wanted)))
+    self.kept = model + self.keep_extra
+    return self.kept
 
   def _track_hold(self, sm, *, converge, now_ns, drive_id, dt, target_speed, model_accel, mpc_accel, cruise_accel,
                   lateral_accel, blocked, follow_seconds=None, uncapped=False, slc_limited=False, **_) -> bool:
@@ -343,6 +395,7 @@ class Encouragement:
     steady_road = False
     recovery_road = False
     grade_scale = 1.
+    self.unhindered = self.open_road = False
     try:
       car = sm['carState']
       model = sm['modelV2']
@@ -369,7 +422,7 @@ class Encouragement:
       unimpeded = not leads or (allow_lead_recovery and recovery_speed > car.vEgo + .2)
       if unimpeded:
         target_speed = recovery_speed
-      ready = (not blocked and fresh and cp.openpilotLongitudinalControl and
+      valid = (not blocked and fresh and cp.openpilotLongitudinalControl and
                not cp.passive and not cp.dashcamOnly and not cp.notCar and
                sm['selfdriveState'].experimentalMode and sm['selfdriveState'].enabled and
                sm['carControl'].longActive and car.canValid and not car.canTimeout and
@@ -377,8 +430,19 @@ class Encouragement:
                not sm['controlsState'].forceDecel and not model.action.shouldStop and
                not any(radar.radarErrors.to_dict().values()) and
                all(math.isfinite(x) for x in (dt, target_speed, model_accel, mpc_accel, cruise_accel, lateral_accel, car.vEgo, car.aEgo)) and
-               0 < dt <= .1 and car.vEgo >= 4.5 and target_speed - car.vEgo > .2 and
+               0 < dt <= .1 and car.vEgo >= 4.5 and
                abs(lateral_accel) < (CONVERGENCE_MAX_LATERAL_ACCEL if converge else .5))
+      ready = valid and target_speed - car.vEgo > .2
+      if (valid and tune is SONATA_HYBRID_TUNE and recovery_allowed and drive_id == self.drive_id and
+          model_ns > self.last_model_ns):
+        # _keep_speed: every car ahead is far off or pulling away, measured at the set speed (not at the car's)
+        free = not leads or (abs(lateral_accel) < MAX_STEADY_LATERAL_ACCEL and
+                             all(distant_lead(lead, requested_speed, follow_seconds) or
+                                 opening_lead(lead, requested_speed, follow_seconds) for lead in leads))
+        self.unhindered = (model_accel > MIN_CLEAR_ROAD_COAST_ACCEL and
+                           (free or all(receding_lead(lead, car.vEgo) for lead in leads)))
+        self.open_road = (self.unhindered and free and abs(lateral_accel) < MAX_STEADY_LATERAL_ACCEL and
+                          forecast_keeps_speed(model, car.vEgo))
       clear_ahead = ready and (unimpeded or (converge and all((allow_lead_recovery and distant_lead(lead, target_speed, follow_seconds)) or
                                                               opening_lead(lead, target_speed, follow_seconds) for lead in leads)))
       eligible = clear_ahead and min(mpc_accel, cruise_accel) > max(0., model_accel)

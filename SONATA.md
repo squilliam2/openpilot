@@ -2367,7 +2367,7 @@ commit, bf9552cc, came after it and conflicted only in the built panda firmware.
 Codex pushed four more commits while the above was being checked. They were checked the same way, against routes 32
 and 38, and merged on top.
 
-- **Acceleration after the lash ramp (a40f00bd): kept. It is safe, but it almost never acts.** At 15 m/s or more,
+- **Acceleration after the lash ramp (a40f00bd): kept. It is safe, but it almost never acts.** (Removed on Dec 23.) At 15 m/s or more,
   on a clear road in PID, a request that jumps 0.06-0.30 m/s^2 right after the soft-stop lash ramp (or a limited
   launch) lets go now sends part of the step one SCC12 send later. Replaying routes 32 and 38 through the car code
   (740,527 frames; 99.2-99.3 % of sends match the car's own exactly):
@@ -2627,7 +2627,7 @@ but with smoother inputs like i had requested".
     still ends it at once, as before.
   - 70b9b0e7's post-pass recovery is removed: it never acted on routes 32, 38 or 3a (a replay without it is
     frame-identical) and it had a one-frame step. Its rolling lead buffer is kept (on 3a it changes about 70 frames
-    by 0.013 m/s^2 at most, slightly gentler).
+    by 0.013 m/s^2 at most, slightly gentler; removed on Dec 23).
 - **Measured** (closed loop with 0.1 s dead time and a 0.3 s lag, the logged model, radar and owner inputs):
 
   | | Dec 19 code | Now | Route-38 code |
@@ -2719,7 +2719,7 @@ the next lane ... i'd rather be driving like route 38 than the stuff we did over
   - help that goes for a reason that is not urgent is let go at 0.5 m/s^3 instead of in one frame (earlier today);
   - Codex's ramps (no jump after a set-speed tap or when a lead pulls away);
   - the Dec 18 curve change, which slows less for gentle curves;
-  - Codex's rolling lead buffer (it changes about 70 frames on 3a, by 0.013 m/s^2 at most).
+  - Codex's rolling lead buffer (it changes about 70 frames on 3a, by 0.013 m/s^2 at most; removed on Dec 23).
 
 ### Measured
 
@@ -3405,6 +3405,8 @@ mph and every kind of road, and compare the steering with other owners' cars. No
 
 ### Coast first behind slower cars (`starpilot/longitudinal/far_lead_approach.py`)
 
+**Removed again on Dec 23, see "Gas and brake, one version" at the end.**
+
 The owner's wish: let go of the gas for a slower car ahead and keep the brakes for when that is not enough. The Dec 21 version
 only acted on far cars that closed slowly. It is replaced by one rule at every distance.
 
@@ -3899,3 +3901,71 @@ Subaru and Tesla always-on lateral, Volt, Golf, Stinger, Santa Fe Hybrid, Odysse
   - One always-on lateral run ended with an abort inside `params_destroy`. The same group again, here and on StarPilot alone, ran
     through. The cause is not known.
 - **Not checked:** nothing ran on a comma, no Galaxy page or screen was looked at.
+
+## Dec 23: gas and brake, one version (early light braking, no more coasting first, the set speed on a climb)
+
+The owner, after route 45: rather coast and brake slightly up to the stopped car than coast most of it and then brake hard close to it;
+hold the set speed uphill without more boost. And never worse than StarPilot when a car suddenly appears. Simulated only, not driven yet.
+
+### What it does now (Sonata Hybrid with radar and alpha longitudinal)
+
+- **Begins early and lightly for a car that stops or is much slower (`early_lead_braking.py`, new).** The steady deceleration that would do
+  is asked for at once: behind a braking car v^2 / (2 (gap - 6 m + its own way to a stop)), behind a slower one
+  (difference of speed)^2 / (2 x room to the following gap). None below 0.3 m/s^2, all of it from 0.5, at most 1.5; builds at 0.7 m/s^3 from
+  what the car does already, lets go at 1.5. Harder braking stays the plan's. Up to 49 mph, fading to none at 58, and none below 9 mph.
+  While this car is less than 3 mph faster than the one ahead it only lets go of the gas. It never raises the request, and it holds for 1 s
+  when the camera match drops out.
+- **Keeps the set speed on a climb (`_keep_speed` in `encouragement.py`, new).** While the model forecasts no slowdown for 10 s and the road is
+  open, the request is at least 0.6 x the speed missing, never above 0.3 m/s^2 in all, the MPC or the cruise plan. Boost settings unchanged.
+- **A stop without a car ahead follows the plan** (`SonataStopEntry`, used by `longcontrol.py`). It still keeps the braking it began with,
+  but a plan that asks for more now gets it. Before, the hold sat in the car controller, which does not see the plan.
+
+### What is gone
+
+- **Coasting first behind slower cars (`far_lead_approach.py`).** It saved taps, but the speed it keeps is speed at the contact when a car
+  suddenly appears. Measured brakes (0.1 s dead, 3.5 m/s^3) and measured radar, 1500 made-up cases in which a car leaves the lane and shows
+  a slower or standing one, hit faster than with StarPilot (by more than 0.5 mph) / new contacts:
+
+  | with coasting first as on Dec 22 | best version: only from 56 mph, up to 11 mph slower cars, with "pay-back" braking | without |
+  | --- | --- | --- |
+  | 104 (up to 22 mph) / 18 | 62 (up to 9 mph) / 6 | 14 (up to 3 mph) / 2 |
+
+  The "pay-back" (brake for a hard-braking car without waiting for the plan) made up for more than that when the car ahead itself brakes
+  hard, but it only paid for the coasting. Kept ready at all times it would avoid about a third of the made-up contacts, but on the recorded
+  drives (545 min above 10 mph) it would have asked for 1.8-3.5 m/s^2 ten times at 10-18 mph for standing things the owner just drove past.
+- Three parts that never did anything that could be felt (191 recorded minutes, 64 stops): the split of the first step after the lash ramp,
+  the bridge between the plan's stop and the hold, and the rolling lead buffer in `lead_approach.py`.
+
+### Simulated against StarPilot and the version before
+
+124 recorded approaches (difference to StarPilot, 95 % interval, only those past 1 m/s^2):
+
+| | before | now |
+| --- | --- | --- |
+| hardest, 39 with gas and brake on | .06 harder (.02 to .12) | .06 softer (.01 to .13) |
+| hardest, 74 driven by the owner | .02 harder (-.02 to .05) | .09 softer (.05 to .13) |
+| -0.6 m/s^2 begins, driven by the owner | 5 m later (1 to 10) | 3.5 m earlier (1 to 6) |
+| -0.6 m/s^2 begins, gas and brake on | 6 m later (1 to 12) | the same (-.6 to +2.4 m) |
+| route 45 51:28, the red light | -1.81, StarPilot too | -1.26 at best: how the driving model reacts decides |
+| route 45 52:31 | -1.65, StarPilot -1.34 | -1.30 |
+
+Emergencies, contacts / sum of the impact speeds in mph:
+
+| made-up cases | number | StarPilot | before | now |
+| --- | --- | --- | --- | --- |
+| slower car that then brakes | 576 | 20 / 154 | 31 / 257 | 20 / 142 |
+| normal following, brakes at 2-6 m/s^2 | 768 | 297 / 7151 | 305 / 7352 | 287 / 6961 |
+| slower car, 20-90 mph, brakes at 2-6 m/s^2 | 12240 | 3233 / 74370 | 3475 / 80055 | 3188 / 73718 |
+| the same, noise on the radar | 3000 | 780 / 18292 | 838 / 19504 | 772 / 18150 |
+| the same, radar match lost | 2000 | 554 / 12295 | 595 / 13116 | 549 / 12225 |
+| another car cuts in on the approach | 1968 | 690 / 7146 | 735 / 7666 | 673 / 6995 |
+| cuts in close | 1248 | 736 / 9121 | 737 / 9121 | 728 / 9047 |
+| random mix, brakes as measured | 2400 | 696 / 15805 | 723 / 16452 | 687 / 15467 |
+
+- In the first seven rows no contact is new and two end faster, by 1 mph at most. In the random mix 19 end faster (up to 5.8 mph, 3 new), 99
+  slower. They come from driving nearer the set speed when the car appears, half of them from the help on climbs, not from a later reaction.
+- **Price: more light brakings than before, about as many as StarPilot.** Newest three drives (75 min), per 10 min, StarPilot / before / now:
+  brakings 5.3 / 3.7 / 5.5, not needed 3.9 / 2.5 / 4.5. Routes 38 and 32 (111 min): 2.1 / 2.0 / 2.0 and 1.1 / .8 / 1.1. Most of the extra ones are at
+  40-55 mph (the same cars, begun earlier) and at 65 mph and more (16 instead of 7 not needed in 53 min; StarPilot 15).
+- 561 ordinary stops on every personality: none harder than StarPilot by more than 0.2 m/s^2, gap when standing the same. Launches as before.
+- Climbs, lowest below the set speed, before -> now: 4 % 1.0 -> .5 mph, 6 % 1.3 -> .8, 8 % 1.5 -> 1.1; about .3 mph more over it after the top.

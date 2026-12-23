@@ -20,7 +20,7 @@ from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.personality_accel_boost import PersonalityAccelBoost
 from openpilot.starpilot.longitudinal.encouragement import BOOST_RATE, Encouragement
-from openpilot.starpilot.longitudinal.far_lead_approach import FarLeadApproach, eligible as far_lead_eligible
+from openpilot.starpilot.longitudinal.early_lead_braking import EarlyLeadBraking, eligible as early_lead_eligible
 from openpilot.starpilot.longitudinal.lead_transition import LeadTransition, eligible as lead_transition_eligible
 from openpilot.starpilot.longitudinal.traffic_coast import TrafficCoast, supported as traffic_coast_supported
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
@@ -53,7 +53,7 @@ from openpilot.starpilot.longitudinal.lead_takeoff import LeadTakeoff, project a
 from openpilot.starpilot.longitudinal.hkg_vision_stop import owner_for as vision_stop_owner
 from openpilot.starpilot.car.ford.stopped_lead import owner_for as ford_stop_owner
 from openpilot.starpilot.car.volkswagen.stopped_lead import owner_for as vw_stop_owner
-from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import MPC_SOURCES, STOP_DISTANCE
+from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import STOP_DISTANCE
 from openpilot.starpilot.longitudinal.lead_approach import LeadApproach, LeadApproachKey, project as project_approach
 from openpilot.starpilot.lateral.lane_change_preferences import LaneChangePolicy
 from openpilot.starpilot.car.tesla import dash_speed as tesla_dash_speed
@@ -196,7 +196,7 @@ class LongitudinalPlanner:
     self.excess_personality_boost = 0.0
     self.encouragement = Encouragement()
     self.lead_transition = LeadTransition() if lead_transition_eligible(CP) else None
-    self.far_lead_approach = FarLeadApproach() if far_lead_eligible(CP) else None
+    self.early_lead_braking = EarlyLeadBraking() if early_lead_eligible(CP) else None
     self.plan_drive_id = 0
     self.throttle_gate = ModelThrottleGate()
     self.ioniq6_throttle_gate_enabled = ioniq6_long_eligible(CP)
@@ -495,15 +495,12 @@ class LongitudinalPlanner:
     output_should_stop_mpc = forecast_should_stop(
       self.CP, self.v_desired_trajectory, CONTROL_N_T_IDX, action_t,
       fallback=should_stop(v_ego, output_a_target_mpc, self.stop_speed))
-    if self.far_lead_approach is not None:
-      # Sonata Hybrid: let off the throttle for a slower car ahead first, and brake only for what that leaves.
-      output_a_target_mpc = self.far_lead_approach.limit(
-        sm, output_a_target_mpc, v_ego=v_ego, follow_seconds=float(self.mpc.params[0, 4]), now_ns=sample_now_ns,
-        drive_id=drive_id,
-        blocked=bool(reset_state or not profile_eligible or self.fcw or output_should_stop_mpc or
-                     self.mpc.solution_status != 0 or self.mpc.source not in MPC_SOURCES or
-                     sm['controlsState'].forceDecel or self.force_stop_plan.forcing or self.force_stop_plan.should_stop or
-                     sm['carState'].gasPressed or sm['carState'].brakePressed or sm['carState'].standstill))
+    if self.early_lead_braking is not None:
+      # Sonata Hybrid: up to highway speed begin early and lightly for a car ahead that is stopping or much slower.
+      output_a_target_mpc = self.early_lead_braking.limit(
+        sm, output_a_target_mpc, previous=a_prev, v_ego=v_ego, follow_seconds=float(self.mpc.params[0, 4]), now_ns=sample_now_ns,
+        drive_id=drive_id, blocked=bool(reset_state or not profile_eligible or sm['carState'].gasPressed or sm['carState'].brakePressed or
+                                        sm['carState'].standstill))
     output_a_target_e2e = sm['modelV2'].action.desiredAcceleration
     output_should_stop_e2e = sm['modelV2'].action.shouldStop
     if (self.force_stop_plan.resume_override and not self.force_stop_plan.forcing and
@@ -716,7 +713,7 @@ class LongitudinalPlanner:
       personality_model = output_a_target_e2e + min(scale, 1.0) * bonus + self.excess_personality_boost
       encouraged_model = max(personality_model, encouraged_model)
     manual_model = self.accel_boost.update(sm, output_a_target_e2e, output_a_target_mpc, self.a_cruise)
-    if self.far_lead_approach is not None:
+    if self.early_lead_braking is not None:
       # AccelBoost remembers gas overrides until disengagement. A previous press must not
       # offset a later braking request. Fade in the saved preference only on positive demand.
       manual_model = output_a_target_e2e + (manual_model - output_a_target_e2e) * min(1., max(0., output_a_target_e2e / .5))
@@ -743,7 +740,7 @@ class LongitudinalPlanner:
     # release. Limit just that clear-road candidate to estimated coast. Preserve the
     # unmodified cruise state so any new constraint immediately has its full effect.
     cruise_candidate = self.a_cruise
-    if self.far_lead_approach is not None:
+    if self.early_lead_braking is not None:
       overriding = cs.gasPressed and long_control_off and not sm['carControl'].longActive
       resuming = (self.sonata_override_ns is not None and 0 < sample_now_ns - self.sonata_override_ns <= 500_000_000
                   and 0 < sample_now_ns - self.last_sonata_sample_ns <= 150_000_000
@@ -860,7 +857,7 @@ class LongitudinalPlanner:
 
     self.v_desired_filter.x = self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev) / 2.0
 
-    if self.far_lead_approach is not None:
+    if self.early_lead_braking is not None:
       # Diagnose held speed and braking after pedal release without changing any planner input.
       # Measure the continuous winning source, independently of the Converge hold timer.
       source = None if reset_state or cs.gasPressed or cs.brakePressed else int(self.mpc.source)
@@ -875,7 +872,8 @@ class LongitudinalPlanner:
                        "model_hold_s": float(self.encouragement.held_seconds),
                        "gap_mps": float(v_cruise - v_ego), "cruise": float(self.a_cruise),
                        "mpc": float(output_a_target_mpc), "model": float(output_a_target_e2e) if e2e_active else None,
-                       "request": float(self.output_a_target), "ease": float(self.far_lead_approach.easing)})
+                       "request": float(self.output_a_target),
+                       "early": min(float(self.early_lead_braking.ceiling), 9.)})
         self.next_sonata_log_ns = sample_now_ns + 1_000_000_000
 
   def publish(self, sm, pm):

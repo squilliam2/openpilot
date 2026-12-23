@@ -1,0 +1,120 @@
+"""Sonata Hybrid: begin early and lightly for a car ahead that is stopping, stands or is much slower.
+
+The plan (MPC) keeps speed until its following distance for a stopping car is reached, and that distance is made for about 1.8 to
+2 m/s^2. On route 45 at 51:28 (48 mph, the car ahead 110 m away and braking to 3 mph for a red light) a steady 1.2 m/s^2 would have
+done; the car held its speed, began at 97 m and was at its hardest, -1.8, at 24 mph and 45 m, after the light had turned green.
+The owner wants the light, early brake a human would use.
+
+So the steady deceleration that would do it is worked out in every frame:
+- behind a car that brakes: to stop STOP_DISTANCE behind the place where it would stand if it went on like this,
+- behind any slower car: to reach its speed at the following distance.
+From START to FULL of that need it fades in, builds at BUILD_RATE from what the car does already, and is never more than MAX_BRAKING:
+harder braking stays the plan's. While this car is hardly faster than the one ahead (LET_GO_CLOSING) it only lets go of the gas
+(coast_decel): in steady following most cars that slow a little do not stop.
+
+It only ever lowers the request. The camera match of a car ahead can drop out for a moment (51:29.6-51:30.6, the radar saw it all
+the time): the braking is then held for HOLD_NS. It fades out at highway speed, where a car that slows seldom stops, and at walking
+speed, where the plan makes the stop.
+"""
+import math
+
+import numpy as np
+
+from opendbc.car.hyundai.values import CAR
+from openpilot.starpilot.conditional_mode.ui_action import fresh_service
+
+START, FULL = .3, .5                    # m/s^2 of steady need: none below, all of it above
+MAX_BRAKING = 1.5                       # m/s^2
+LET_GO_CLOSING, BRAKE_CLOSING = 1.5, 3. # m/s faster than the car ahead: only coasting below, everything above
+WALKING_SPEED, SLOW_SPEED = 4., 8.      # m/s of this car: none below, everything above
+TOWN_SPEED, HIGHWAY_SPEED = 22., 26.    # m/s: everything below, none above
+BUILD_RATE = .7                         # m/s^3 at which it builds up from what the car does already ...
+RELEASE_RATE = 1.5                      # ... and lets go
+HOLD_NS = 1_000_000_000
+STOP_DISTANCE = 6.                      # m, the plan's
+MIN_LEAD_BRAKING = .3                   # m/s^2; below this the car ahead is not taken to be stopping
+MIN_MODEL_PROB = .5
+MAX_AGE_NS = 250_000_000
+COAST_V = [4., 11., 15.6, 20.]          # m/s
+COAST_A = [.25, .42, .53, .6]           # m/s^2 with both pedals released on a flat road, measured on this car
+MIN_COAST, MAX_COAST = .35, .8
+
+
+def eligible(cp) -> bool:
+  return (getattr(cp, 'carFingerprint', None) == CAR.HYUNDAI_SONATA_HYBRID and bool(cp.openpilotLongitudinalControl) and
+          not getattr(cp, 'radarUnavailable', True))
+
+
+def _fade(value: float, none: float, full: float) -> float:
+  return max(0., min(1., (value - none) / (full - none)))
+
+
+def coast_decel(v_ego: float, pitch: float) -> float:
+  """How fast the car slows with both pedals released, on this grade (pitch: rad, uphill positive)."""
+  flat = float(np.interp(v_ego, COAST_V, COAST_A))
+  return max(MIN_COAST, min(MAX_COAST, flat + 9.81 * math.sin(pitch)))
+
+
+def steady_need(lead, v_ego: float, follow_seconds: float) -> float:
+  """The constant deceleration (m/s^2) that ends behind this car ahead, at its speed."""
+  lead_speed = max(lead.vLead, 0.)  # a standing car is measured a little below zero
+  room = lead.dRel - STOP_DISTANCE
+  need = 0.
+  if -lead.aLeadK > MIN_LEAD_BRAKING:
+    need = v_ego ** 2 / (2. * max(room + lead_speed ** 2 / (2. * -lead.aLeadK), .1))
+  following = room - follow_seconds * lead_speed
+  if v_ego > lead_speed and following > .1:  # closer up the plan brakes by itself
+    need = max(need, (v_ego - lead_speed) ** 2 / (2. * following))
+  return need
+
+
+def early_braking(lead, v_ego: float, follow_seconds: float, coast: float) -> float:
+  if not all(math.isfinite(x) for x in (lead.dRel, lead.vLead, lead.aLeadK)):
+    return 0.
+  need = steady_need(lead, v_ego, follow_seconds)
+  speed = min(_fade(v_ego, WALKING_SPEED, SLOW_SPEED), _fade(v_ego, HIGHWAY_SPEED, TOWN_SPEED))
+  allowed = coast + _fade(v_ego - max(lead.vLead, 0.), LET_GO_CLOSING, BRAKE_CLOSING) * (MAX_BRAKING - coast)
+  return min(need * _fade(need, START, FULL) * speed, allowed)
+
+
+class EarlyLeadBraking:
+  def __init__(self):
+    self.reset()
+
+  def reset(self, now_ns: int = 0):
+    self.ceiling = math.inf          # m/s^2, the highest request it allows now; inf: it has no part in it
+    self.braking = 0.                # m/s^2 asked for by the last cars ahead
+    self.lead_ns: int | None = None  # last time there was a radar-confirmed car ahead
+    self.last_ns = now_ns
+
+  def limit(self, sm, request: float, *, previous: float, v_ego: float, follow_seconds: float, now_ns: int, drive_id, blocked: bool) -> float:
+    """The plan's request, or the early braking if that is lower. previous: what the car was asked for in the last frame."""
+    dt = (now_ns - self.last_ns) * 1e-9
+    if blocked or not all(math.isfinite(x) for x in (request, previous, v_ego, follow_seconds)):
+      self.reset(now_ns)
+      return request
+    if not 0. < dt <= MAX_AGE_NS * 1e-9:
+      self.reset()
+      dt = 0.
+    self.last_ns = now_ns
+    leads = []
+    if fresh_service(sm, 'radarState', drive_id, now_ns, MAX_AGE_NS):
+      radar = sm['radarState']
+      leads = [lead for lead in (radar.leadOne, radar.leadTwo) if lead.present and lead.radar and lead.modelProb >= MIN_MODEL_PROB]
+    if leads:
+      orientation = sm['carControl'].orientationNED
+      pitch = float(orientation[1]) if len(orientation) == 3 and math.isfinite(orientation[1]) else 0.
+      coast = coast_decel(v_ego, pitch)
+      self.braking = max(early_braking(lead, v_ego, follow_seconds, coast) for lead in leads)
+      self.lead_ns = now_ns
+    elif self.lead_ns is None or now_ns - self.lead_ns > HOLD_NS:
+      self.braking = 0.
+    wanted = -self.braking if self.braking > 0. else math.inf
+    if wanted < self.ceiling:
+      # It goes on from what the car does already, on the gas or on the brake.
+      self.ceiling = max(wanted, min(self.ceiling, request, previous) - BUILD_RATE * dt)
+    else:
+      self.ceiling = min(wanted, self.ceiling + RELEASE_RATE * dt)
+      if wanted == math.inf and self.ceiling >= request:
+        self.ceiling = math.inf
+    return min(request, self.ceiling)

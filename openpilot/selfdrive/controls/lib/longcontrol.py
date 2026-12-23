@@ -1,4 +1,5 @@
 import math
+from opendbc.car.hyundai.sonata_longitudinal import SonataStopEntry, eligible as sonata_long_eligible
 from opendbc.car.structs import car
 from openpilot.common.realtime import DT_CTRL
 from openpilot.starpilot.longitudinal.lead_takeoff_preferences import MAX_ACCEL as TAKEOFF_ACCEL_MAX
@@ -57,6 +58,7 @@ class LongControl:
     self.last_output_accel = 0.0
     self.takeoff_start = TakeoffStart() if takeoff_eligible(CP) else None
     self.takeoff_starting = False
+    self.stop_entry = SonataStopEntry(self.stop_accel) if sonata_long_eligible(CP) else None
 
   def reset(self, *, reset_start: bool = True):
     self.pid.reset()
@@ -117,6 +119,10 @@ class LongControl:
       if (context.force_stop_braking and self.extension is not None and self.extension.force_stop_distance_braking and
           should_stop and not CS.standstill and CS.vEgo > .3 and math.isfinite(a_target)):
         output_accel = min(a_target, 0.0)
+      if self.stop_entry is not None:
+        if previous_state != LongCtrlState.stopping:
+          self.stop_entry.begin(self.last_output_accel if previous_state == LongCtrlState.pid else None, CS.vEgo, CS.standstill)
+        output_accel = self.stop_entry.update(output_accel, a_target, CS.standstill, context.has_lead)
       self.reset(reset_start=False)
 
     elif self.long_control_state == LongCtrlState.starting and self.extension is not None and self.extension.starting:

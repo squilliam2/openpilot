@@ -1,4 +1,6 @@
 """Regression coverage for releasing a tapered Sonata extra boost."""
+import math
+
 import pytest
 
 import numpy as np
@@ -14,6 +16,12 @@ SCALE = SONATA_HYBRID_TUNE.max_boost / MAX_BOOST
 # when far under the target (lead_release below is 5 m/s under, past FAST_RECOVERY_FULL_GAP).
 STEP = SONATA_HYBRID_TUNE.rate * .05
 LEAD_STEP = (SONATA_HYBRID_TUNE.rate + encouragement_module.SONATA_STEADY_RECOVERY_RATE) * .05
+
+
+@pytest.fixture(autouse=True)
+def boost_alone(monkeypatch):
+  """These are about the stored boost. The help that keeps the set speed (test_sonata_keep_speed.py) would hide it."""
+  monkeypatch.setattr(encouragement_module, 'KEEP_MAX_ACCEL', -math.inf)
 
 
 def run_step(*, model=.10, change=.44704, drop=None, alternating=False, coast=False, ticks=132, **overrides):
