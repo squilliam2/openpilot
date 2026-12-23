@@ -3782,3 +3782,19 @@ None of this has been driven yet.
   off until simulation shows less weave than openpilot on roads that were not used for tuning, also at 65-90 mph.
 - Already in for later: unclear lines (an exit, a merge) do not count, and in a lane change it comes back as soon as both lines
   of the new lane are clear.
+
+### Below 10 mph: the motor command no longer swings by itself (`sonata_shaping.py`, `SONATA_PREDICTOR_WEIGHT`)
+
+- **Measured** on the newest drives, hands off, 0-4 mph: the command ran up and down at 4.7 Hz (4.3-5.1) and was at its rate limit
+  for 47-62 % of the time (StarPilot's controller 0-13 %). The law computed alone on the recorded signals does the same, so it is
+  the law, not the road: the response predictor feeds the reported torque back into the command, 2 to 3 frames late and without
+  the car in between, and the large gain at walking speed makes that loop unstable. In bends tighter than about 80 m it reaches
+  up to about 6 mph.
+- **Change:** predictor weight at 1 m/s (2 mph) .48 -> 0 and at 4.5 m/s (10 mph) .52 -> .25; the straight-road share at 4.5 m/s
+  .199 -> .41, so on straights at 10 mph weight x share stays what it was. In bends at 10 mph the correction is half as strong.
+  From 16 mph up nothing changes.
+- A first version (only .48 -> .1) was not enough: with the wheel held it still swung in bends at 2 to 6 mph.
+- **Simulated:** with the wheel held the command settles at every speed from 1 to 10 mph, straight and in a bend (new test,
+  18 cases). On the recorded signals the 3-9 Hz part of the command falls from 12.7 to 1.1 units below 2 mph. Closed-loop replay
+  at 1-7 mph: motor travel -62 %, place missed in 3 s -6 to -9 %. The price: the motor moves half to three quarters more at
+  .5-1.2 Hz, because the swinging used to hold the wheel still. Not driven yet.

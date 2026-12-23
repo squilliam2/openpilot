@@ -36,7 +36,7 @@ def test_predictor_matches_the_identified_steady_gain():
 def test_predictor_is_strongest_at_low_speed_and_off_on_the_highway():
   weights = [shaping.predictor_weight(v) for v in np.linspace(0.0, 40.0, 81)]
   assert all(0.0 <= w <= 1.5 for w in weights)
-  assert shaping.predictor_weight(4.5) == max(weights) and shaping.predictor_weight(1.0) > 0.4
+  assert shaping.predictor_weight(4.5) == max(weights) and shaping.predictor_weight(1.0) <= 0.05
   assert shaping.predictor_weight(30.0) == shaping.predictor_weight(40.0) <= 0.02  # negligible on the highway
 
 
@@ -67,6 +67,32 @@ def drive(speed, frames=300, pressed_at=None, weight=None, monkeypatch=None, pre
     outputs.append(output)
     logs.append(log)
   return lac, outputs, logs
+
+
+@pytest.mark.parametrize('curvature', [0.0, 0.025])
+@pytest.mark.parametrize('mph', [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 10.0])
+def test_command_settles_when_the_wheel_is_held(mph, curvature):
+  """The reported torque feeds straight back into the command through the predictor, a few frames late and without the
+  car in between. Below 5 mph the error gain is so high that this loop used to oscillate by itself at 4-6 Hz."""
+  up, down, late = 3.0 / 384.0, 7.0 / 384.0, 3  # car torque rate limits per frame; frames until the output is reported
+  speed = mph * 0.44704
+  lac, vm = controller()
+  params = SimpleNamespace(angleOffsetDeg=0.0, roll=0.0)
+  held = math.degrees(vm.get_steer_from_curvature(-curvature, speed, 0.0))
+  applied = [0.0] * (late + 1)
+  for frame in range(900):
+    cs = structs.CarState.new_message()
+    cs.vEgo = speed
+    cs.steeringAngleDeg = held
+    lac.reported_steering_torque = applied[-late]
+    push = 0.01 if 100 < frame < 160 else 0.0
+    output = lac.update(True, cs, vm, params, False, curvature + push, False, 0.3)[0]
+    last = applied[-1]
+    low = last - (down if last > 0.0 else up)
+    high = last + (up if last >= 0.0 else down)
+    applied.append(float(np.clip(output, low, high)))
+  tail = np.array(applied[-300:])
+  assert np.ptp(tail) < 0.02  # it used to swing by about 0.12
 
 
 def test_off_on_the_highway_is_essentially_the_controller_without_it(monkeypatch):

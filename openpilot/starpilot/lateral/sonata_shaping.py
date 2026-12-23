@@ -165,10 +165,14 @@ SONATA_REQUEST_DEVIATION = [0.03, 0.08]
 # the car's response to steering torque arrives through a slow (~1 s) path after a ~0.12 s dead time, so the
 # feedback kept pushing for response that was already on its way, then overshot: slow wander and wobble.
 # The feedback now sees the measured lateral accel plus what the identified plant says is still coming from
-# torque already sent. Strongest below 10 mph; round 5 also uses a light weight around 27-45 mph. Weights
+# torque already sent. Strongest around 10 mph; round 5 also uses a light weight around 27-45 mph. Weights
 # come from the round-5 optimization (see above); weight 0 disables it.
+# Round 7: the reported torque runs straight back into the command through this correction, 2-3 frames late and without
+# the car in between, and at low speed the error gain is very high. With 0.48 at 1 m/s and 0.52 at 4.5 m/s that loop
+# oscillated by itself at 4-6 Hz, below 5 mph on every road and up to 8 mph in bends, and held the wheel back. Weights
+# at 1 and 4.5 m/s stay at half the limit or less; the straight-road scale at 4.5 m/s keeps weight * scale as it was.
 SONATA_PREDICTOR_SPEEDS = [1.0, 4.5, 7.0, 12.0, 20.0, 30.0]
-SONATA_PREDICTOR_WEIGHT = [0.47950434, 0.5168233999999999, 0.041694624, 0.000563776410229344, 0.0, 0.0]
+SONATA_PREDICTOR_WEIGHT = [0.0, 0.25, 0.041694624, 0.000563776410229344, 0.0, 0.0]
 # Identified torque -> lateral-accel plant (frequency-response fit, 23 logged segments, Nov 30):
 # [fast-path gain, fast-path tau (s), slow-path gain, slow-path tau (s), dead time (s)], below 21 m/s and from 31 m/s.
 SONATA_PLANT_MID = [0.42787197715050634, 6.635198443483153e-07, 3.540521284160145, 1.064050434358237, 0.12074471096458399]
@@ -188,7 +192,7 @@ def predictor_weight(v_ego: float) -> float:
 # straight (curvature under about SONATA_PREDICTOR_STRAIGHT_CURV, i.e. a radius over ~80 m) it is scaled by
 # SONATA_PREDICTOR_STRAIGHT_SCALE (per SONATA_PREDICTOR_SPEEDS knot; 1 = the same as in turns), blending back to
 # full strength in curves and turns.
-SONATA_PREDICTOR_STRAIGHT_SCALE = [0.5433117000000001, 0.198912, 0.34882623666696966, 1.0, 1.0, 1.0]
+SONATA_PREDICTOR_STRAIGHT_SCALE = [0.5433117000000001, 0.41, 0.34882623666696966, 1.0, 1.0, 1.0]
 SONATA_PREDICTOR_STRAIGHT_CURV = 0.0100371
 SONATA_PREDICTOR_STRAIGHT_CURV_WIDTH = 0.003
 
