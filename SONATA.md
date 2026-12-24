@@ -4114,4 +4114,6 @@ Drive of Dec 23 (route 46), the big model lost five times. Steering stayed switc
 - **Fewer losses.** Three of the five were one short stall of a healthy laptop: five late answers in a row were enough to drop it. Now ten. The answers
   used meanwhile are at most 0.2 s old; with no answer at all for 0.2 s the link counts as lost, as before.
 - The driver still gets the notice that the big model is gone, 0.2 s later than before.
-- Tests: 32 new. The other two losses were the laptop itself stopping; that cannot be fixed on the comma.
+- Two rare holes closed (`joining.py`): a loss on the very first frame the big model drives no longer wipes the small model (it drove until then, so
+  it goes on at once), and engaging during the hand-back is no longer taken for a failed big model, which would have ended the engagement.
+- Tests: 33 new. The other two losses were the laptop itself stopping; that cannot be fixed on the comma.

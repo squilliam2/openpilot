@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from jetlink.openpilot import joining, model_state
+from jetlink.openpilot import joining, model_state, status
 from jetlink.transport.base import LinkError
 from openpilot.cereal import log
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
@@ -118,14 +118,32 @@ def test_a_late_answer_is_read_further_along_its_plan(driving):
 
 
 def test_a_model_that_never_answered_is_not_published(driving):
-  state, _ = driving(DrivingBig(curve(2.), lost_at=1))
+  state, resets = driving(DrivingBig(curve(2.), lost_at=1))
   assert driving.frame(state)[:2] == ("small", False) and state._bridge is None
+  assert resets == []  # the small model drove until now: wiped, its next four answers would be empty
+
+
+def test_engaging_during_the_hand_back_is_no_big_model_failure(driving, clock, monkeypatch):
+  # selfdrived takes a change of model for a failed built-in one unless the record says that a laptop drives
+  big = DrivingBig(curve(2.), lost_at=12)
+  big.spec.sha256 = "ab" * 32
+  state, _ = driving(big)
+  for k in range(11):
+    big.answer_age = max(0, k - 1)
+    driving.frame(state)
+  monkeypatch.setattr(status, "time", SimpleNamespace(monotonic=lambda: clock["t"]))
+  monkeypatch.setattr(status.gadget, "owner_alive", lambda record: True)
+  for _ in range(joining.BRIDGE_FRAMES):
+    assert driving.frame(state)[1]
+    record = state._runtime(1, {}, {}, False)
+    monkeypatch.setattr(status.gadget, "read_record", lambda path, record=record: record)
+    assert status.runtime().active
 
 
 def test_without_the_forks_reading_the_small_model_drives_at_once(driving):
-  state, _ = driving(DrivingBig(curve(2.), lost_at=2), ahead=None)
+  state, resets = driving(DrivingBig(curve(2.), lost_at=2), ahead=None)
   assert driving.frame(state)[0] == "big"
-  assert driving.frame(state)[:2] == ("small", False)
+  assert driving.frame(state)[:2] == ("small", False) and resets == [0]
 
 
 def test_no_swap_starts_inside_a_bridge(driving):

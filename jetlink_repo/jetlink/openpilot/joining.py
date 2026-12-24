@@ -458,6 +458,9 @@ class JoiningModelState:
     and the large model's last answer is published once more."""
     self._bridge -= 1
     self._small_frames += 1
+    # the large model's answer still drives, and the record says so: an
+    # engagement in these frames must not take the change for a failure
+    self._output_at = self._frame_at
     self._small.run(bufs, transforms, inputs, after_enqueue)
     return self._answer
 
@@ -729,6 +732,7 @@ class JoiningModelState:
     with self._lock:
       self._retired = (big, why)
     self._back_off()
+    unanswered = self._ahead is not None and self._answer is None
     if self._answer is not None:
       # modelV2.big, and with it the driver's notice, changes at _end_bridge
       self._bridge = BRIDGE_FRAMES
@@ -736,7 +740,9 @@ class JoiningModelState:
       self._active = self._small
     self._handed_over()
     self._loading = True
-    if self._reset_small is not None:
+    # lost before its first own frame: the small model drove until the frame
+    # before this one, so its history is whole and there is nothing to bridge
+    if self._reset_small is not None and not unanswered:
       self._reset_small()
 
   def _handed_over(self) -> None:
