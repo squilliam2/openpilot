@@ -4086,3 +4086,13 @@ Codex (77bb1528, 12e01631) after d77b185a. Both are kept, the brake hold with on
   a need no longer wipes it. Made-up cases of that kind (240), contacts / summed mph: StarPilot 28 / 242, d77b185a 12 / 42, Codex 17 / 62, now 13 / 43.
   On 91 recorded approaches it makes no difference. The 27,956 emergencies of the sections above: Codex's version and this one touch as often as d77b185a in every
   set, and less often than StarPilot in total (5 of the 3,900 random ones are new against StarPilot, 21 gone). Cars that leave the lane (1,056): 82, StarPilot 182.
+
+## Dec 24: a radar message that comes late no longer makes the early braking forget the car
+
+- **What was wrong** (`early_lead_braking.py`, found in the check of Codex's 73a5e619, not fixed there). When the newest radar message was more than 1.5 planner
+  steps old and the hold was used up, the law took the car ahead as gone: how long it had been watched went back to zero. If that car then braked
+  and dropped out of the camera match, its braking was let go after a few frames instead of up to 0.7 s.
+- **Now** only a new radar message without the car takes away what is known about it. A late message keeps the time and the count of confirmations as
+  they are, adds nothing to them, and the hold is still spent in real time, so the brakes are not kept longer. After 0.25 s without a message there is
+  no radar any more and everything is forgotten, as before.
+- Seven new tests (ten cases). The old code fails five of the cases.

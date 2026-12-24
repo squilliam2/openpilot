@@ -16,7 +16,8 @@ harder braking stays the plan's. While this car is hardly faster than the one ah
 It only ever lowers the request. The camera match of a car ahead can drop out for a moment (51:29.6-51:30.6, the radar saw it all
 the time): the braking already there is then held for as long as a car had been seen before, at most HOLD_NS, once it had called for
 braking on three separate radar updates. Shorter calls earn at most one model interval per observation.
-A confirmed observation may still be in use on the next planner tick. Only a new radar message adds evidence.
+A confirmed observation may still be in use on the next planner tick. Only a new radar message adds evidence, and only a new radar
+message without the car takes any away: a late one says nothing about the car, it only spends the hold.
 During a dropout the request can hold or ease. It fades out at highway speed and at walking speed.
 """
 import math
@@ -119,6 +120,7 @@ class EarlyLeadBraking:
     # A one-cycle scheduling mismatch is common. Only an established observation may continue the ramp
     # for that cycle. Even then a repeated packet never earns another confirmation or renews the hold.
     cached = self.can_reuse and stamp is not None and stamp == self.last_radar_ns and now_ns - stamp <= 1.5 * FRAME_NS
+    late = stamp is not None and not updated  # no new reading yet: what is known about the car stays as it is
     self.can_reuse = False
     if updated or cached:
       self.last_radar_ns = stamp
@@ -132,9 +134,13 @@ class EarlyLeadBraking:
         self.hold_ns = max(0, self.hold_ns - elapsed)
     elif 0 < elapsed <= self.hold_ns:
       self.hold_ns -= elapsed
-      self.seen_ns -= elapsed
-      if self.need_frames < PROVEN_FRAMES:
-        self.need_frames = self.hold_ns // FRAME_NS
+      if not late:
+        self.seen_ns -= elapsed
+        if self.need_frames < PROVEN_FRAMES:
+          self.need_frames = self.hold_ns // FRAME_NS
+    elif late:
+      self.hold_ns = 0
+      self.braking = 0.
     else:
       self.seen_ns = self.need_frames = self.hold_ns = 0
       self.braking = 0.

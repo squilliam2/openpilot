@@ -483,3 +483,98 @@ def test_only_one_cached_cycle_before_the_confirmed_hold_starts():
     value = law.limit(sm, 0., previous=ramp, v_ego=SPEED, follow_seconds=FOLLOW, now_ns=now + tick * DT_NS, drive_id=1, blocked=False)
     assert value == ramp
   assert step(law, 0., [], 44 + HOLD_NS // DT_NS, previous=ramp) > ramp
+
+
+def late_step(law, sample, tick, previous, *, request=0.):
+  """A planner step that still has the radar message `sample`: no new reading arrived."""
+  return law.limit(sample, request, previous=previous, v_ego=SPEED, follow_seconds=FOLLOW, now_ns=1_000_000_000 + tick * DT_NS, drive_id=1, blocked=False)
+
+
+def held_after_dropout(law, previous, start, *, request=.5, ticks=30):
+  """For how many steps the braking stays when new radar messages come without a car."""
+  braking, kept = previous, 0
+  for tick in range(start, start + ticks):
+    previous = step(law, request, [], tick, previous=previous)
+    kept += previous <= braking + 1e-9
+  return kept
+
+
+@pytest.mark.parametrize('late', [0, 1, 2, 3])
+def test_a_late_radar_message_does_not_forget_how_long_the_car_was_watched(late):
+  # 2 s behind a car that needs nothing, then the next reading comes up to three steps late. The car brakes on the next three readings
+  # and drops out: the braking has to stay as long as without the late reading.
+  law, ahead = EarlyLeadBraking(), car_ahead(85., SPEED)
+  previous = run(law, .5, [ahead], 40)[-1]
+  sample = radar(ahead, now=1_000_000_000 + 39 * DT_NS)
+  for tick in range(40, 40 + late):
+    previous = late_step(law, sample, tick, previous, request=.5)
+  assert law.seen_ns == HOLD_NS
+  previous = run(law, .5, [car_ahead(**STOPPING)], 3, start=40 + late, previous=previous)[-1]
+  assert abs(held_after_dropout(law, previous, 43 + late) - HOLD_NS // DT_NS) <= 1
+
+
+def test_a_new_radar_message_without_the_car_still_forgets_it():
+  law = EarlyLeadBraking()
+  run(law, .5, [car_ahead(85., SPEED)], 40)
+  step(law, .5, [], 40)
+  assert law.seen_ns == law.need_frames == law.hold_ns == 0 and law.last_tracks == ()
+
+
+def test_the_hold_is_spent_while_no_radar_message_comes():
+  # Late readings keep the memory of the car, never the brakes: these are let go after the hold even if nothing new arrives.
+  law = EarlyLeadBraking()
+  run(law, 0., [car_ahead(85., SPEED)], 38)
+  previous = run(law, 0., [car_ahead(**STOPPING)], 2, start=38)[-1]
+  assert law.need_frames == 2
+  sample = radar(car_ahead(**STOPPING), now=1_000_000_000 + 39 * DT_NS)
+  braking = late_step(law, sample, 40, previous)              # one step may go on with the same message
+  assert late_step(law, sample, 41, braking) == braking       # what is left of the hold
+  assert late_step(law, sample, 42, braking) > braking
+  assert law.hold_ns == 0 and law.braking == 0. and law.need_frames == 2
+
+
+def test_late_radar_messages_never_count_as_confirmations():
+  law = EarlyLeadBraking()
+  run(law, 0., [car_ahead(85., SPEED)], 40)
+  previous = step(law, 0., [car_ahead(**STOPPING)], 40)
+  sample = radar(car_ahead(**STOPPING), now=1_000_000_000 + 40 * DT_NS)
+  for tick in (41, 42, 43, 44):
+    previous = late_step(law, sample, tick, previous)
+    assert law.need_frames == 1
+  assert previous == 0.  # one confirmation holds for one step
+
+
+def test_a_late_radar_message_between_confirmations_does_not_start_the_count_again():
+  law = EarlyLeadBraking()
+  run(law, .5, [car_ahead(85., SPEED)], 40)
+  previous = .5
+  for start in (40, 43, 46):
+    previous = step(law, .5, [car_ahead(**STOPPING)], start, previous=previous)
+    sample = radar(car_ahead(**STOPPING), now=1_000_000_000 + start * DT_NS)
+    for tick in (start + 1, start + 2):
+      previous = late_step(law, sample, tick, previous, request=.5)
+  assert law.need_frames == 3
+
+
+def test_a_silent_radar_is_forgotten():
+  # Past MAX_AGE_NS there is no radar any more, not a late message.
+  law = EarlyLeadBraking()
+  previous = run(law, 0., [car_ahead(**STOPPING)], 40)[-1]
+  sample = radar(car_ahead(**STOPPING), now=1_000_000_000 + 39 * DT_NS)
+  for tick in range(40, 40 + HOLD_NS // DT_NS + 20):  # the hold, then letting go
+    previous = late_step(law, sample, tick, previous)
+  assert previous == 0. and law.seen_ns == law.need_frames == law.hold_ns == 0
+
+
+def test_echoes_with_late_radar_messages_between_them_do_not_brake():
+  # An echo, two late steps, a reading without a car: the braking never lasts longer than the echo's own share of the hold.
+  law, previous, out = EarlyLeadBraking(), .4, []
+  run(law, .4, [car_ahead(85., SPEED)], 40, previous=.4)
+  for start in range(40, 240, 4):
+    previous = step(law, .4, [car_ahead(30., 0.)], start, previous=previous)
+    sample = radar(car_ahead(30., 0.), now=1_000_000_000 + start * DT_NS)
+    for tick in (start + 1, start + 2):
+      previous = late_step(law, sample, tick, previous, request=.4)
+    previous = step(law, .4, [], start + 3, previous=previous)
+    out.append(previous)
+  assert min(out) > .4 - .05
