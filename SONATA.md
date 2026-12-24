@@ -4109,8 +4109,9 @@ Drive of Dec 23 (route 46), the big model lost five times. Steering stayed switc
   recorded minutes a request 0.2-0.5 s old was off by 0.06-0.13 m/s^2 in bends above 1 m/s^2, the empty one by 1.2-2.2. The fifth answer of the
   small model matched the big one's bend at once (1.69 against 1.70). A late answer that is published again is moved along the plan the same way.
 - **Stops** (`conditional_mode/handover.py`). For 1.5 s after the change the length of the big model's path counts, less the distance driven. The replay
-  of 210:24 shows 19 frames with a ceiling of 40-46 mph before and none now. A stop the big model had seen stays in place.
+  of 210:24 shows 19 frames with a ceiling of 40-46 mph before and none now. A red light still counts at once: there the small model's own path also
+  ends slow (26 % of the speed at 332:21, 73 % or more in all five losses), and then the shorter of the two paths is used.
 - **Fewer losses.** Three of the five were one short stall of a healthy laptop: five late answers in a row were enough to drop it. Now ten. The answers
   used meanwhile are at most 0.2 s old; with no answer at all for 0.2 s the link counts as lost, as before.
 - The driver still gets the notice that the big model is gone, 0.2 s later than before.
-- Tests: 27 new. The other two losses were the laptop itself stopping; that cannot be fixed on the comma.
+- Tests: 32 new. The other two losses were the laptop itself stopping; that cannot be fixed on the comma.
