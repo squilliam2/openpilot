@@ -372,3 +372,27 @@ def test_unmatched_time_cannot_overdraw_the_hold_or_hide_new_lead_evidence():
   assert law.seen_ns == 0
   next_brake = step(law, 0., [car_ahead(**STOPPING)], 4, previous=after)
   assert step(law, 0., [], 5, previous=next_brake) == next_brake
+
+
+@pytest.mark.parametrize('frames, held', [(1, 1), (2, 2), (3, 13), (8, 13)])
+def test_a_car_that_only_began_to_brake_keeps_the_hold_through_a_dropout(frames, held):
+  law = EarlyLeadBraking()
+  previous = run(law, .5, [car_ahead(85., SPEED)], 40)[-1]
+  for tick in range(40, 40 + frames):
+    previous = step(law, .5, [car_ahead(**STOPPING)], tick, previous=previous)
+  braking, kept = previous, 0
+  for tick in range(40 + frames, 70 + frames):
+    previous = step(law, .5, [], tick, previous=previous)
+    kept += previous <= braking + 1e-9
+  assert abs(kept - held) <= 1
+
+
+def test_one_frame_without_a_need_does_not_wipe_the_hold():
+  law = EarlyLeadBraking()
+  previous = run(law, 0., [car_ahead(**STOPPING)], 20)[-1]
+  previous = step(law, 0., [car_ahead(85., SPEED)], 20, previous=previous)
+  braking = step(law, 0., [car_ahead(**STOPPING)], 21, previous=previous)
+  previous = braking
+  for tick in range(22, 32):
+    previous = step(law, 0., [], tick, previous=previous)
+  assert previous <= braking

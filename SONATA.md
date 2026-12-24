@@ -3921,7 +3921,7 @@ hold the set speed uphill without more boost. And never worse than StarPilot whe
   what the car does already, lets go at 1.5. Harder braking stays the plan's. Up to 49 mph, fading to none at 58, and none below 9 mph.
   While this car is less than 3 mph faster than the one ahead it only lets go of the gas. It never raises the request. When the
   camera match drops out it holds the braking it has, without building it up, for as long as a car had been seen before, at most
-  .7 s.
+  .7 s, once that car had called for braking for three frames. A shorter call is held no longer than it lasted.
 - **Keeps the set speed on a climb (`_keep_speed` in `encouragement.py`, new).** While the model forecasts no slowdown for 10 s and the road is
   open, the request is at least 0.6 x the speed missing, never above 0.3 m/s^2 in all, the MPC or the cruise plan. Boost settings unchanged.
 - **A stop without a car ahead follows the plan** (`SonataStopEntry`, used by `longcontrol.py`). It still keeps the braking it began with,
@@ -4058,7 +4058,7 @@ damping comes in from 18 to 27 mph, the rest from 22 to 38 mph.
 | Wheel speed at 0.5-3 Hz, deg/s | 0.96 | 1.02 | 0.98 | 0.88 |
 | Bends: farthest to the inside, cm | 48 | 48 | 43 | 46 |
 | Bends: farthest to the outside of the lane middle, cm | 5.9 | 6.4 | 7.2 | 8.6 |
-| Lane changes: past the new place, cm | 51 | 49 | 47 | 43 |
+| Lane changes: past the new place, cm (this law's 43 with a test bench error, see below) | 51 | 49 | 47 | 43 |
 
 - **Against StarPilot, all runs** (Scarab twice, Impala once): weave -10.6 %, jerk -6.9 %, wheel speed -12.9 %, direction changes -3.2 %, no speed range from
   10 to 90 mph clearly worse, no run left the lane. One small loss: 2.8 cm farther to the outside in bends (1.1 to 4.6; the limit set before was 3).
@@ -4066,3 +4066,20 @@ damping comes in from 18 to 27 mph, the rest from 22 to 38 mph.
   to the outside in bends, and in slow bends (10-25 mph, 4 stretches) about 8 cm farther to the inside.
 - **Other cars** (steering looser, tighter, with more play, more gain, more delay, slower, or a flickering angle sensor; other roads): no new shaking
   against StarPilot beyond the limit in any of the 11.
+
+## Dec 23, evening: Codex's two fixes, checked
+
+Codex (77bb1528, 12e01631) after d77b185a. Both are kept, the brake hold with one change.
+
+- **Lane damping takes whole pictures only.** A picture with a missing number, a wrong shape or a failed model service is left out before it can
+  change anything. After a lane change both new lines must be clear for 0.3 s in a row; before, they only had to be in sight that long and clear at the end.
+  Recorded, 405 minutes of r42-r45, r3d, r38: outside lane changes the same bit for bit, except at the start of a replay (.003 m/s^2) and in the fade-out after a
+  lane change (.05, .4 s). No normal picture is refused. 128 lane changes: the damping comes back .04 s later (median), more than .3 s later in 5, and not
+  before the blinker is off in 4 more. Simulated, 11 lane changes twice: 41.1 cm past the new place, before 41.0, StarPilot 52.2.
+- **Error in the test bench.** The simulation told the damping "a lane change is on" but never "the car is moving over", so it stayed off until the blinker
+  was off. That is where the 43 cm in the table above comes from. With it corrected: 41. The other rows are not lane changes and do not change.
+- **The brake hold counts the need, not the car.** Codex: steady following no longer earns the .7 s for a later echo of one frame. But the hold was then short too
+  when the car ahead had only just begun to brake as the camera match dropped. Now three frames of need are enough for the full hold, and one frame without
+  a need no longer wipes it. Made-up cases of that kind (240), contacts / summed mph: StarPilot 28 / 242, d77b185a 12 / 42, Codex 17 / 62, now 13 / 43.
+  On 91 recorded approaches it makes no difference. The 27,956 emergencies of the sections above: Codex's version and this one touch as often as d77b185a in every
+  set, and less often than StarPilot in total (5 of the 3,900 random ones are new against StarPilot, 21 gone). Cars that leave the lane (1,056): 82, StarPilot 182.

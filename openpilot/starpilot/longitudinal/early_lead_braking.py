@@ -14,8 +14,9 @@ harder braking stays the plan's. While this car is hardly faster than the one ah
 (coast_decel): in steady following most cars that slow a little do not stop.
 
 It only ever lowers the request. The camera match of a car ahead can drop out for a moment (51:29.6-51:30.6, the radar saw it all
-the time): the braking already there is then held for as long as the car had called for braking, at most HOLD_NS. It does not build up
-meanwhile: a car that turned off, or an echo that comes for one frame now and then, must not put the brakes on. It fades out at
+the time): the braking already there is then held for as long as a car had been seen before, at most HOLD_NS, once it had called for
+braking for three frames; a shorter call is held no longer than it lasted. It does not build up meanwhile: a car that turned off, or
+an echo that comes for one frame now and then, must not put the brakes on. It fades out at
 highway speed, where a car that slows seldom stops, and at walking speed, where the plan makes the stop.
 """
 import math
@@ -33,6 +34,7 @@ TOWN_SPEED, HIGHWAY_SPEED = 22., 26.    # m/s: everything below, none above
 BUILD_RATE = .7                         # m/s^3 at which it builds up from what the car does already ...
 RELEASE_RATE = 1.5                      # ... and lets go
 HOLD_NS = 700_000_000                   # the gaps of the camera match on route 45 at 51:29.6 and 51:29.9 were .20 and .65 s
+PROVEN_NS = 140_000_000                 # a need this long (three frames) is no echo: held for as long as the car had been seen
 STOP_DISTANCE = 6.                      # m, the plan's
 MIN_MATCH_TIME = 4.                     # s it takes at least to come down to the speed of a slower car
 MIN_LEAD_BRAKING = .3                   # m/s^2; below this the car ahead is not taken to be stopping
@@ -88,7 +90,8 @@ class EarlyLeadBraking:
   def reset(self, now_ns: int = 0):
     self.ceiling = math.inf          # m/s^2, the highest request it allows now; inf: it has no part in it
     self.braking = 0.                # m/s^2 asked for by the last cars ahead
-    self.seen_ns = 0                 # time with a confirmed need to slow down, less the gaps, at most HOLD_NS
+    self.seen_ns = 0                 # how long there was a radar-confirmed car ahead, less the gaps, at most HOLD_NS
+    self.need_ns = 0                 # how long it called for braking, at most PROVEN_NS
     self.last_ns = now_ns
 
   def limit(self, sm, request: float, *, previous: float, v_ego: float, follow_seconds: float, now_ns: int, drive_id, blocked: bool) -> float:
@@ -111,12 +114,14 @@ class EarlyLeadBraking:
       pitch = float(orientation[1]) if len(orientation) == 3 and math.isfinite(orientation[1]) else 0.
       coast = coast_decel(v_ego, pitch)
       self.braking = max(early_braking(lead, v_ego, follow_seconds, coast) for lead in leads)
-      # Steady following cannot supply a full dropout hold to a later one-frame echo.
-      self.seen_ns = min(self.seen_ns + elapsed, HOLD_NS) if self.braking > 0. else 0
-    elif 0 < elapsed <= self.seen_ns:
+      self.seen_ns = min(self.seen_ns + elapsed, HOLD_NS)
+      self.need_ns = min(self.need_ns + elapsed, PROVEN_NS) if self.braking > 0. else max(self.need_ns - elapsed, 0)
+    elif 0 < elapsed <= (self.seen_ns if self.need_ns >= PROVEN_NS else min(self.seen_ns, self.need_ns)):
       self.seen_ns -= elapsed
+      if self.need_ns < PROVEN_NS:  # steady following cannot supply a full dropout hold to a later one-frame echo
+        self.need_ns -= elapsed
     else:
-      self.seen_ns = 0
+      self.seen_ns = self.need_ns = 0
       self.braking = 0.
     wanted = -self.braking if self.braking > 0. else math.inf
     if not leads:
