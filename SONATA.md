@@ -3921,7 +3921,10 @@ hold the set speed uphill without more boost. And never worse than StarPilot whe
   what the car does already, lets go at 1.5. Harder braking stays the plan's. Up to 49 mph, fading to none at 58, and none below 9 mph.
   While this car is less than 3 mph faster than the one ahead it only lets go of the gas. It never raises the request. When the
   camera match drops out it holds the braking it has, without building it up, for as long as a car had been seen before, at most
-  .7 s, once that car had called for braking for three frames. A shorter call is held no longer than it lasted.
+  .7 s after three distinct radar updates call for braking. Shorter calls earn up to 50 ms per observation.
+  A one-cycle scheduling overlap can keep an established request active for one more planner tick while the packet is at most
+  75 ms old. This can delay the start of the 700 ms hold by one tick. Reusing the packet cannot add another confirmation.
+  A new drive clears the previous hold. A stronger braking request from the planner always takes priority at this step.
 - **Keeps the set speed on a climb (`_keep_speed` in `encouragement.py`, new).** While the model forecasts no slowdown for 10 s and the road is
   open, the request is at least 0.6 x the speed missing, never above 0.3 m/s^2 in all, the MPC or the cruise plan. Boost settings unchanged.
 - **A stop without a car ahead follows the plan** (`SonataStopEntry`, used by `longcontrol.py`). It still keeps the braking it began with,

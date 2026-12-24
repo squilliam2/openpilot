@@ -15,15 +15,16 @@ harder braking stays the plan's. While this car is hardly faster than the one ah
 
 It only ever lowers the request. The camera match of a car ahead can drop out for a moment (51:29.6-51:30.6, the radar saw it all
 the time): the braking already there is then held for as long as a car had been seen before, at most HOLD_NS, once it had called for
-braking for three frames; a shorter call is held no longer than it lasted. It does not build up meanwhile: a car that turned off, or
-an echo that comes for one frame now and then, must not put the brakes on. It fades out at
-highway speed, where a car that slows seldom stops, and at walking speed, where the plan makes the stop.
+braking on three separate radar updates. Shorter calls earn at most one model interval per observation.
+A confirmed observation may still be in use on the next planner tick. Only a new radar message adds evidence.
+During a dropout the request can hold or ease. It fades out at highway speed and at walking speed.
 """
 import math
 
 import numpy as np
 
 from opendbc.car.hyundai.values import CAR
+from openpilot.common.realtime import DT_MDL
 from openpilot.starpilot.conditional_mode.ui_action import fresh_service
 
 START, FULL = .3, .5                    # m/s^2 of steady need: none below, all of it above
@@ -34,7 +35,8 @@ TOWN_SPEED, HIGHWAY_SPEED = 22., 26.    # m/s: everything below, none above
 BUILD_RATE = .7                         # m/s^3 at which it builds up from what the car does already ...
 RELEASE_RATE = 1.5                      # ... and lets go
 HOLD_NS = 700_000_000                   # the gaps of the camera match on route 45 at 51:29.6 and 51:29.9 were .20 and .65 s
-PROVEN_NS = 140_000_000                 # a need this long (three frames) is no echo: held for as long as the car had been seen
+FRAME_NS = round(DT_MDL * 1e9)
+PROVEN_FRAMES = 3                       # count distinct radar updates, independent of planner timing
 STOP_DISTANCE = 6.                      # m, the plan's
 MIN_MATCH_TIME = 4.                     # s it takes at least to come down to the speed of a slower car
 MIN_LEAD_BRAKING = .3                   # m/s^2; below this the car ahead is not taken to be stopping
@@ -87,42 +89,56 @@ class EarlyLeadBraking:
   def __init__(self):
     self.reset()
 
-  def reset(self, now_ns: int = 0):
+  def reset(self, now_ns: int = 0, drive_id: int | None = None):
     self.ceiling = math.inf          # m/s^2, the highest request it allows now; inf: it has no part in it
     self.braking = 0.                # m/s^2 asked for by the last cars ahead
     self.seen_ns = 0                 # how long there was a radar-confirmed car ahead, less the gaps, at most HOLD_NS
-    self.need_ns = 0                 # how long it called for braking, at most PROVEN_NS
+    self.need_frames = 0             # distinct braking observations, one removed per matched update without a need
+    self.hold_ns = 0                 # remaining dropout time, always spent in real nanoseconds
+    self.can_reuse = False
+    self.last_tracks: tuple[int, ...] = ()
+    self.drive_id = drive_id
+    self.last_radar_ns = now_ns
     self.last_ns = now_ns
 
   def limit(self, sm, request: float, *, previous: float, v_ego: float, follow_seconds: float, now_ns: int, drive_id, blocked: bool) -> float:
     """The plan's request, or the early braking if that is lower. previous: what the car was asked for in the last frame."""
     elapsed = now_ns - self.last_ns
     if blocked or not all(math.isfinite(x) for x in (request, previous, v_ego, follow_seconds)):
-      self.reset(now_ns)
+      self.reset(now_ns, drive_id)
       return request
-    if not 0 < elapsed <= MAX_AGE_NS:
-      self.reset()
+    if self.drive_id != drive_id or not 0 < elapsed <= MAX_AGE_NS:
+      self.reset(drive_id=drive_id)
       elapsed = 0
     dt = elapsed * 1e-9
     self.last_ns = now_ns
     leads = []
-    if fresh_service(sm, 'radarState', drive_id, now_ns, MAX_AGE_NS):
+    # The planner and radard both wake on modelV2. A recent radar packet may already have been consumed.
+    stamp = sm.logMonoTime['radarState'] if fresh_service(sm, 'radarState', drive_id, now_ns, MAX_AGE_NS) else None
+    updated = stamp is not None and stamp > self.last_radar_ns
+    # A one-cycle scheduling mismatch is common. Only an established observation may continue the ramp
+    # for that cycle. Even then a repeated packet never earns another confirmation or renews the hold.
+    cached = self.can_reuse and stamp is not None and stamp == self.last_radar_ns and now_ns - stamp <= 1.5 * FRAME_NS
+    self.can_reuse = False
+    if updated or cached:
+      self.last_radar_ns = stamp
       radar = sm['radarState']
       leads = [lead for lead in (radar.leadOne, radar.leadTwo) if lead.present and lead.radar and lead.modelProb >= MIN_MODEL_PROB]
     if leads:
-      orientation = sm['carControl'].orientationNED
-      pitch = float(orientation[1]) if len(orientation) == 3 and math.isfinite(orientation[1]) else 0.
-      coast = coast_decel(v_ego, pitch)
-      self.braking = max(early_braking(lead, v_ego, follow_seconds, coast) for lead in leads)
       self.seen_ns = min(self.seen_ns + elapsed, HOLD_NS)
-      self.need_ns = min(self.need_ns + elapsed, PROVEN_NS) if self.braking > 0. else max(self.need_ns - elapsed, 0)
-    elif 0 < elapsed <= (self.seen_ns if self.need_ns >= PROVEN_NS else min(self.seen_ns, self.need_ns)):
+      if updated or self.braking > 0.:
+        self._brake_for_leads(leads, sm['carControl'].orientationNED, v_ego, follow_seconds, updated)
+      if cached and self.need_frames < PROVEN_FRAMES:
+        self.hold_ns = max(0, self.hold_ns - elapsed)
+    elif 0 < elapsed <= self.hold_ns:
+      self.hold_ns -= elapsed
       self.seen_ns -= elapsed
-      if self.need_ns < PROVEN_NS:  # steady following cannot supply a full dropout hold to a later one-frame echo
-        self.need_ns -= elapsed
+      if self.need_frames < PROVEN_FRAMES:
+        self.need_frames = self.hold_ns // FRAME_NS
     else:
-      self.seen_ns = self.need_ns = 0
+      self.seen_ns = self.need_frames = self.hold_ns = 0
       self.braking = 0.
+      self.last_tracks = ()
     wanted = -self.braking if self.braking > 0. else math.inf
     if not leads:
       wanted = max(wanted, self.ceiling)  # held, never harder for a car that is not there
@@ -135,3 +151,19 @@ class EarlyLeadBraking:
       if wanted == math.inf and self.ceiling >= request:
         self.ceiling = math.inf
     return min(request, self.ceiling)
+
+  def _brake_for_leads(self, leads, orientation, v_ego, follow_seconds, updated):
+    pitch = float(orientation[1]) if len(orientation) == 3 and math.isfinite(orientation[1]) else 0.
+    coast = coast_decel(v_ego, pitch)
+    needs = [early_braking(lead, v_ego, follow_seconds, coast) for lead in leads]
+    self.braking = max(needs)
+    if not updated:
+      return
+
+    self.need_frames = min(self.need_frames + 1, PROVEN_FRAMES) if self.braking > 0. else max(self.need_frames - 1, 0)
+    self.hold_ns = self.seen_ns if self.need_frames == PROVEN_FRAMES else min(self.seen_ns, self.need_frames * FRAME_NS)
+    tracks = tuple(getattr(lead, 'radarTrackId', -1) for lead in leads)
+    track = tracks[needs.index(self.braking)]
+    # An isolated new track cannot keep building brake force. Reusing a coasting packet cannot start braking.
+    self.can_reuse = self.braking == 0. or self.need_frames >= 2 or (track >= 0 and track in self.last_tracks)
+    self.last_tracks = tracks

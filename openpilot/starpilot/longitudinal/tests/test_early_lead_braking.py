@@ -396,3 +396,90 @@ def test_one_frame_without_a_need_does_not_wipe_the_hold():
   for tick in range(22, 32):
     previous = step(law, 0., [], tick, previous=previous)
   assert previous <= braking
+
+
+@pytest.mark.parametrize("older", [False, True])
+def test_one_cached_or_reordered_radar_packet_cannot_build_or_extend_braking(older):
+  law = EarlyLeadBraking()
+  run(law, 0., [car_ahead(85., SPEED)], 40)
+  now = 1_000_000_000 + 40 * DT_NS
+  first = step(law, 0., [car_ahead(**STOPPING)], 40)
+  sample = radar(car_ahead(**STOPPING), now=now - (DT_NS if older else 0))
+  previous = first
+  for tick in (1, 2):
+    previous = law.limit(sample, 0., previous=previous, v_ego=SPEED, follow_seconds=FOLLOW,
+                         now_ns=now + tick * DT_NS, drive_id=1, blocked=False)
+    assert previous == (first if tick == 1 else 0.)
+
+
+def test_one_delayed_radar_update_does_not_count_as_three_confirmations():
+  law = EarlyLeadBraking()
+  run(law, 0., [car_ahead(85., SPEED)], 40)
+  before = step(law, 0., [car_ahead(**STOPPING)], 43)
+  assert before < 0.
+  assert step(law, 0., [], 44, previous=before) == before
+  assert step(law, 0., [], 45, previous=before) > before
+
+
+def test_three_fresh_braking_frames_keep_the_hold_despite_clock_jitter():
+  law = EarlyLeadBraking()
+  previous = run(law, 0., [car_ahead(85., SPEED)], 40)[-1]
+  now = 1_000_000_000 + 39 * DT_NS
+  for ms in (45, 46, 47):
+    now += ms * 1_000_000
+    previous = step(law, 0., [car_ahead(**STOPPING)], 0, previous=previous, now=now)
+  eased = step(law, 0., [car_ahead(85., SPEED)], 0, previous=previous, now=now + 52_000_000)
+  assert eased > previous
+  braking = step(law, 0., [car_ahead(**STOPPING)], 0, previous=eased, now=now + 100_000_000)
+  for tick in range(1, 15):
+    assert step(law, 0., [], 0, previous=braking, now=now + 100_000_000 + tick * DT_NS) == braking
+
+
+def test_braking_credit_does_not_cross_a_drive_boundary():
+  law = EarlyLeadBraking()
+  previous = run(law, 0., [car_ahead(**STOPPING)], 40)[-1]
+  now = 1_000_000_000 + 40 * DT_NS
+  assert law.limit(radar(now=now), .5, previous=previous, v_ego=SPEED, follow_seconds=FOLLOW,
+                   now_ns=now, drive_id=now - 1, blocked=False) == .5
+
+
+@pytest.mark.parametrize('track, continues', [(7, True), (9, False), (-1, False)])
+def test_only_a_previously_tracked_lead_can_keep_ramping_on_its_first_reused_braking_packet(track, continues):
+  law = EarlyLeadBraking()
+  ahead = car_ahead(85., SPEED)
+  ahead.radarTrackId = 7
+  run(law, 0., [ahead], 40)
+  braking = car_ahead(**STOPPING)
+  braking.radarTrackId = track
+  first = step(law, 0., [braking], 40)
+  now = 1_000_000_000 + 40 * DT_NS
+  sm = radar(braking, now=now)
+  again = law.limit(sm, 0., previous=first, v_ego=SPEED, follow_seconds=FOLLOW, now_ns=now + DT_NS, drive_id=1, blocked=False)
+  assert again == pytest.approx(first - BUILD_RATE * .05 if continues else first)
+  assert law.limit(sm, 0., previous=again, v_ego=SPEED, follow_seconds=FOLLOW, now_ns=now + 2 * DT_NS, drive_id=1, blocked=False) > again
+
+
+def test_reusing_the_second_braking_packet_is_not_a_third_confirmation():
+  law = EarlyLeadBraking()
+  run(law, 0., [car_ahead(85., SPEED)], 40)
+  before = run(law, 0., [car_ahead(**STOPPING)], 2, start=40)[-1]
+  now = 1_000_000_000 + 41 * DT_NS
+  sm = radar(car_ahead(**STOPPING), now=now)
+  ramp = law.limit(sm, 0., previous=before, v_ego=SPEED, follow_seconds=FOLLOW, now_ns=now + DT_NS, drive_id=1, blocked=False)
+  assert ramp < before
+  assert step(law, 0., [], 43, previous=ramp) == ramp
+  assert step(law, 0., [], 44, previous=ramp) > ramp
+
+
+def test_only_one_cached_cycle_before_the_confirmed_hold_starts():
+  law = EarlyLeadBraking()
+  run(law, 0., [car_ahead(85., SPEED)], 40)
+  previous = run(law, 0., [car_ahead(**STOPPING)], 3, start=40)[-1]
+  now = 1_000_000_000 + 42 * DT_NS
+  sm = radar(car_ahead(**STOPPING), now=now)
+  ramp = law.limit(sm, 0., previous=previous, v_ego=SPEED, follow_seconds=FOLLOW, now_ns=now + DT_NS, drive_id=1, blocked=False)
+  assert ramp == pytest.approx(previous - .05 * BUILD_RATE)
+  for tick in range(2, 2 + HOLD_NS // DT_NS):
+    value = law.limit(sm, 0., previous=ramp, v_ego=SPEED, follow_seconds=FOLLOW, now_ns=now + tick * DT_NS, drive_id=1, blocked=False)
+    assert value == ramp
+  assert step(law, 0., [], 44 + HOLD_NS // DT_NS, previous=ramp) > ramp
