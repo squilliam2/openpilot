@@ -18,6 +18,7 @@ from openpilot.selfdrive.controls.lib.desire_helper import LANE_CHANGE_SPEED_MIN
 from openpilot.starpilot.conditional_mode.chill_scene import ChillLead, ChillSceneDetector, ChillSceneFrame, ChillSceneObservation
 from openpilot.starpilot.conditional_mode.curve import CurveDetector, frozen_raw_curve
 from openpilot.starpilot.lead_tracking import LeadDetector, LeadObservation
+from openpilot.starpilot.conditional_mode.handover import SettledHorizon
 from openpilot.starpilot.conditional_mode.policy import Authority, LeadEvidence, SceneEvidence
 from openpilot.starpilot.conditional_mode.preferences import CEMOptions
 from openpilot.starpilot.conditional_mode.signal_lane import MonoSource, SignalLaneFrame, SignalLaneTracker
@@ -320,6 +321,7 @@ class SceneProjector:
     self.slower_lead_detector = SlowerLeadDetector()
     self.chill_detector = ChillSceneDetector()
     self.signal_lane_tracker = SignalLaneTracker()
+    self.settled_horizon = SettledHorizon()
     self.last_model_stamp_ns: int | None = None
     self.last_stop_stamp_s: float | None = None
     self.last_slower_stamp_s: float | None = None
@@ -336,6 +338,7 @@ class SceneProjector:
     self.slower_lead_detector.reset()
     self.chill_detector.reset()
     self.signal_lane_tracker.reset()
+    self.settled_horizon.reset()
     self.last_model_stamp_ns = None
     self.last_stop_stamp_s = None
     self.last_slower_stamp_s = None
@@ -471,7 +474,7 @@ class SceneProjector:
       eof = _field(model, 'timestampEof')
       if type(eof) is int and 0 < eof <= now_boot_ns and now_boot_ns - eof <= MODEL_EOF_MAX_AGE_NS:
         model_transport_current = True
-        horizon = _horizon(model)
+        horizon = self.settled_horizon.step(model, _horizon(model), speed, eof / 1e9)
         stop_horizon = horizon
         model_should_stop = _boolean(_field(_field(model, 'action'), 'shouldStop'))
         if (horizon is None and self.stop_detector.committed and model_should_stop is False and speed is not None and

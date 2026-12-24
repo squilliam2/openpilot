@@ -6,6 +6,7 @@ import math
 from opendbc.car.gm.values import CAR as GM, is_bolt_euv_longitudinal, is_bolt_pedal_profile
 from openpilot.starpilot.conditional_mode.curve import frozen_raw_curve
 from openpilot.starpilot.conditional_mode.preferences import CEMOptions, decode_preferences, PreferenceError
+from openpilot.starpilot.conditional_mode.handover import SettledHorizon
 from openpilot.starpilot.conditional_mode.projection import _horizon
 from openpilot.starpilot.conditional_mode.stop import (
   FROZEN_RAW_STOP_DISTANCE_M, STOP_MODEL_RELEASE_MARGIN_M, StopFrame as LightFrame, StopLead, StopLightDetector,
@@ -95,6 +96,7 @@ class EnhancedStopRuntime:
     self.vision_stop = StopConfirmation()
     self.vision_ranged_ns = 0
     self.light = StopLightDetector()
+    self.settled_horizon = SettledHorizon()
     self.lead = LeadDetector()
     self.plan = StopPlan()
     self.drive_id = 0
@@ -120,6 +122,7 @@ class EnhancedStopRuntime:
     self.resume.reset()
     self.policy.reset()
     self.light.reset()
+    self.settled_horizon.reset()
     self.lead.reset()
     self.plan = StopPlan()
     self.departure_since = None
@@ -202,7 +205,7 @@ class EnhancedStopRuntime:
         self.reset()
         return self.plan
       stamp = int(sm.logMonoTime['modelV2'])
-      horizon = _horizon(model)
+      horizon = self.settled_horizon.step(model, _horizon(model), float(car.vEgo), stamp / 1e9)
       curvature = road_curvature(model, car.vEgo)
       raw_curve = frozen_raw_curve(model, car.vEgo, sm['controlsState'].curvature, car.leftBlinker, car.rightBlinker)
       lead = sm['radarState'].leadOne

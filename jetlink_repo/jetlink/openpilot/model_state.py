@@ -52,8 +52,12 @@ HOLD_FRAME = 0.046
 # More in a row than the client's deadline (link.INFERENCE_TIMEOUT, 0.2 s)
 # lets a quiet host run to, so a run of holds is always a host that answers,
 # late; one that has stopped answering fails the link first
-# (JetlinkClient.infer_begin), as a lost link
-HOLDS_IN_A_ROW = 5
+# (JetlinkClient.infer_begin), as a lost link.
+# StarPilot: 10, was 5. A healthy laptop at 31 ms a frame wins back 19 ms a
+# frame, so one stall of 90 ms made five late answers in a row and cost the
+# large model for minutes. The answers published meanwhile are 1 to 4 frames
+# old, never older: past 0.2 s without any the link is lost
+HOLDS_IN_A_ROW = 10
 HOLDS_ALLOWED = 20
 HOLD_WINDOW = 10.0
 # The first frames after a swap, which the fork holds engagement off for (a
@@ -418,6 +422,13 @@ class JetlinkModelState:
   def _hold_left(frame) -> float:
     """What is left of the hold for `frame`, from its warp's start."""
     return HOLD_FRAME - (time.perf_counter() - frame.t0)
+
+  @property
+  def answer_age(self) -> int:
+    """StarPilot: how many frames older than the last frame its published
+    answer is: 0, or for a held frame however far the host is behind."""
+    answered = getattr(self.client, 'last_reply_frame', None)
+    return max(self._frame_id - answered, 0) if self.held and answered is not None else 0
 
   def forget_holds(self) -> None:
     """StarPilot: a model that warmed up beside the small one (the shadow) and

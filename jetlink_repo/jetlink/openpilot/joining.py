@@ -163,6 +163,13 @@ RECONNECTING[DISAGREED] = ('waiting for the models to agree', 'disagreed')
 STRAINED = 'the comma was short of time while the large model warmed up'
 RECONNECTING[STRAINED] = ('comma busy, waiting to switch', 'strained')
 SHADOW_ENDS = (DISAGREED, STRAINED)
+# StarPilot's bridge: the small model takes over from an empty history, and its
+# first answers from one have no lanes, no car ahead and a straight path (the
+# fifth sees the road again). On a ramp that took the steering away for 0.2 s.
+# While it fills its history over these frames the large model's last answer is
+# published, its action read as much further along its plan as it is old
+BRIDGE_FRAMES = 4
+FRAME_S = 0.05  # modeld's frame
 
 
 class JoiningModelState:
@@ -175,7 +182,7 @@ class JoiningModelState:
   """
 
   def __init__(self, small, connect, build, prepare=None, reset_small=None, *, progress, log, in_control=None,
-               name=None, agree=None, strained=None):
+               name=None, agree=None, strained=None, ahead=None):
     self._small = small
     # StarPilot: agree(small_outputs, large_outputs, inputs) -> bool, the fork's
     # test that the two plans match; with it a link ready while something is in
@@ -185,6 +192,10 @@ class JoiningModelState:
     # of one; without it only modeld's dropped frames are watched
     self._agree = agree
     self._strained = strained
+    # ahead(action, outputs, age_s, lat_action_t, v_ego) -> action, the fork's
+    # reading of an answer that is age_s old. With it a hand-back is bridged
+    # (BRIDGE_FRAMES); without it the small model is published from its first frame
+    self._ahead = ahead
     self._shadow = None
     self._shadow_frames = 0
     self._shadow_agreed = 0
@@ -195,6 +206,13 @@ class JoiningModelState:
     self._strains = 0
     # set on the frame a shadow earns the switch: the next frame is the large model's
     self._promote_why: str | None = None
+    # StarPilot's bridge: the large model's last answer, when the frame it
+    # answers and the frame now running started, and the frames still to publish
+    # it in place of the small model's (None outside a bridge)
+    self._answer: dict | None = None
+    self._answer_at = 0.0
+    self._frame_at = 0.0
+    self._bridge: int | None = None
     self._active = small
     self._connect = connect
     self._build = build
@@ -334,7 +352,7 @@ class JoiningModelState:
   @property
   def client(self):
     # read by the status publisher on every send, so the telemetry follows the link
-    return getattr(self._active, 'client', None)
+    return None if self._bridge is not None else getattr(self._active, 'client', None)
 
   @property
   def lat_delay(self):
@@ -390,20 +408,41 @@ class JoiningModelState:
     # a small model without one of SMALL_READS has none, whichever drives
     return getattr(self._small if name in SMALL_READS else self._active, name)
 
+  @property
+  def get_action_from_model(self):
+    """The driving model's action function. While its answer is an older frame's
+    (held, or bridged) the fork reads it as much further along the plan."""
+    action = self._active.get_action_from_model
+    age = self._frame_at - self._answer_at
+    if self._ahead is None or self._active is self._small or self._answer is None or age <= 0:
+      return action
+
+    def aged(outputs, prev_action, lat_action_t, long_action_t, v_ego):
+      now = action(outputs, prev_action, lat_action_t, long_action_t, v_ego)
+      return self._ahead(now, outputs, age, lat_action_t, v_ego)
+    return aged
+
   # -- the frame path ---------------------------------------------------------
 
   def run(self, bufs, transforms, inputs, after_enqueue=None):
+    self._frame_at = time.monotonic()
     if self._ask_in_control is not None:
       self.in_control = self._ask_in_control()
     if self._lagging:
       # the last frame was the large model's last, published as it came
       self._lagging = False
       self._demote(BEHIND)
+    elif self._bridge is not None:
+      pass   # handed back already
     elif self._active is not self._small and self._frame_drop_ratio > DROP_LIMIT:
       # modeld is behind the large model; this frame is the small model's
       self._log.warning("jetlink: modeld dropped %.2f %% of camera frames behind the large model, "
                         "the small model drives from this one", self._frame_drop_ratio * 100)
       self._demote(BEHIND)
+    if self._bridge:
+      return self._run_bridge(bufs, transforms, inputs, after_enqueue)
+    if self._bridge is not None:
+      self._end_bridge()
     self._maybe_swap(inputs)
     if self._shadow is not None:
       return self._run_shadow(bufs, transforms, inputs, after_enqueue)
@@ -411,6 +450,22 @@ class JoiningModelState:
       self._small_frames += 1
       return self._small.run(bufs, transforms, inputs, after_enqueue)
     return self._run_big(bufs, transforms, inputs, after_enqueue)
+
+  # -- StarPilot's bridge -----------------------------------------------------
+
+  def _run_bridge(self, bufs, transforms, inputs, after_enqueue):
+    """One frame of a hand-back: the small model runs, to fill its history,
+    and the large model's last answer is published once more."""
+    self._bridge -= 1
+    self._small_frames += 1
+    self._small.run(bufs, transforms, inputs, after_enqueue)
+    return self._answer
+
+  def _end_bridge(self) -> None:
+    """The small model has seen enough of the road and drives from this frame."""
+    self._bridge = self._answer = None
+    self._active = self._small
+    self._handed_over()
 
   # -- StarPilot's shadow -----------------------------------------------------
 
@@ -566,7 +621,10 @@ class JoiningModelState:
       # re-run the frame rather than propagate: modeld's fallback is permanent,
       # this one is retryable. after_enqueue is dropped, the large model may
       # already have called it
-      result = self._small.run(bufs, transforms, inputs, None)
+      if self._bridge:
+        result = self._run_bridge(bufs, transforms, inputs, None)
+      else:
+        result = self._small.run(bufs, transforms, inputs, None)
       # all of it is one modeld frame, 42 to 107 ms measured with the small
       # model warm. The dropped camera frames are forgiven
       # (modeld sees the model change), but the log should say which part it was
@@ -577,6 +635,9 @@ class JoiningModelState:
       return result
     if not getattr(big, 'held', False):
       self._output_at = time.monotonic()
+    if self._ahead is not None:
+      self._answer = result
+      self._answer_at = self._frame_at - FRAME_S * getattr(big, 'answer_age', 0)
     if self._loading:
       # a connected engine can still fail its first inference; only announce
       # readiness after a frame the caller can publish
@@ -668,7 +729,11 @@ class JoiningModelState:
     with self._lock:
       self._retired = (big, why)
     self._back_off()
-    self._active = self._small
+    if self._answer is not None:
+      # modelV2.big, and with it the driver's notice, changes at _end_bridge
+      self._bridge = BRIDGE_FRAMES
+    else:
+      self._active = self._small
     self._handed_over()
     self._loading = True
     if self._reset_small is not None:
@@ -944,6 +1009,8 @@ class JoiningModelState:
 
   def _runtime(self, pid: int, names: dict, kinds: dict, stopping: bool) -> dict:
     big = self._big
+    if big is None and self._bridge is not None:
+      big = self._active   # let go of, its last answer still driving
     state = self.big_model_state
     swapped_at = self._joined_at   # after the state: a swap sets it before _active
     if state == 'running' and self._output_at < swapped_at:
@@ -1096,4 +1163,5 @@ def join(parts, cam_w: int, cam_h: int, small, *, pending_usb: bool = False) -> 
   return JoiningModelState(small, connect, build, prepare, reset_small=lambda: ready['reset_small'](),
                            progress=parts.progress, log=parts.log, in_control=op.in_control,
                            name=parts.models.name_for, agree=engaged_swap() if engaged_swap is not None else None,
-                           strained=shadow_strain() if shadow_strain is not None else None)
+                           strained=shadow_strain() if shadow_strain is not None else None,
+                           ahead=getattr(op, 'answer_ahead', None))

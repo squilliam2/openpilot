@@ -130,6 +130,12 @@ def _adapter_class():
         return None
       return jetlink_shadow.PlanAgreement(self, check_actions=fingerprint == "HYUNDAI_SONATA_HYBRID")
 
+    def answer_ahead(self, *late_answer):
+      """The steering request of an answer some frames old (jetlink_bridge): held, or published while the small model
+      fills its history after a lost link."""
+      from openpilot.starpilot.models.jetlink_bridge import answer_ahead
+      return answer_ahead(*late_answer)
+
     def shadow_strain(self):
       """Why the comma is short of time for that warm-up right now (the driver monitoring model below its rate), asked
       before it starts and on every frame of it; None when warm-ups are off."""

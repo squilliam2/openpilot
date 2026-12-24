@@ -4096,3 +4096,21 @@ Codex (77bb1528, 12e01631) after d77b185a. Both are kept, the brake hold with on
   they are, adds nothing to them, and the hold is still spent in real time, so the brakes are not kept longer. After 0.25 s without a message there is
   no radar any more and everything is forgotten, as before.
 - Seven new tests (ten cases). The old code fails five of the cases.
+
+## Dec 24: losing the laptop no longer interrupts the steering
+
+Drive of Dec 23 (route 46), the big model lost five times. Steering stayed switched on each time, but its input was empty.
+
+- **What was wrong.** At a loss the small model took over with its memory wiped. Its first four answers (0.2 s) had no lanes, no car ahead and a
+  straight path. On an exit ramp at 24 mph the request went from 1.7 to 0 m/s^2, the wheel let go of the bend and the driver had to grab it (323:46.8).
+  Its path was also too short for about 1.2 s, which stop detection took for a stop: -1.4 m/s^2 at 70 mph on an empty road (210:25).
+- **Bridge** (`jetlink/openpilot/joining.py`, `models/jetlink_bridge.py`). For those four frames the big model's last answer keeps driving while the
+  small model looks at the road. The steering request moves along the big model's own plan, so a bend goes on building up or opening. On 12
+  recorded minutes a request 0.2-0.5 s old was off by 0.06-0.13 m/s^2 in bends above 1 m/s^2, the empty one by 1.2-2.2. The fifth answer of the
+  small model matched the big one's bend at once (1.69 against 1.70). A late answer that is published again is moved along the plan the same way.
+- **Stops** (`conditional_mode/handover.py`). For 1.5 s after the change the length of the big model's path counts, less the distance driven. The replay
+  of 210:24 shows 19 frames with a ceiling of 40-46 mph before and none now. A stop the big model had seen stays in place.
+- **Fewer losses.** Three of the five were one short stall of a healthy laptop: five late answers in a row were enough to drop it. Now ten. The answers
+  used meanwhile are at most 0.2 s old; with no answer at all for 0.2 s the link counts as lost, as before.
+- The driver still gets the notice that the big model is gone, 0.2 s later than before.
+- Tests: 27 new. The other two losses were the laptop itself stopping; that cannot be fixed on the comma.
