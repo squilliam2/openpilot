@@ -21,6 +21,7 @@ from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.personality_accel_boost import PersonalityAccelBoost
 from openpilot.starpilot.longitudinal.encouragement import BOOST_RATE, Encouragement
 from openpilot.starpilot.longitudinal.sonata_approach import SonataApproach
+from openpilot.starpilot.sonata_diagnostics import approach_snapshot, write_approach
 from openpilot.starpilot.longitudinal.early_lead_braking import EarlyLeadBraking, eligible as early_lead_eligible
 from openpilot.starpilot.longitudinal.lead_transition import LeadTransition, eligible as lead_transition_eligible
 from openpilot.starpilot.longitudinal.traffic_coast import TrafficCoast, supported as traffic_coast_supported
@@ -200,6 +201,7 @@ class LongitudinalPlanner:
     self.sonata_approach = SonataApproach() if self.early_lead_braking is not None else None
     self.plan_drive_id = 0
     self.sonata_radar_input = (0, 0)
+    self.sonata_diagnostic = None
     self.throttle_gate = ModelThrottleGate()
     self.ioniq6_throttle_gate_enabled = ioniq6_long_eligible(CP)
     self.bolt_regen_preview = CP.carFingerprint in NO_ACC_BOLT_CAR and is_bolt_pedal_profile(CP)
@@ -274,6 +276,8 @@ class LongitudinalPlanner:
       accel_ceiling = min(accel_ceiling, self.max_accel_override)
     sample_now_ns = self.clock_ns() if now_ns is None else now_ns
     if self.sonata_approach is not None:
+      self.sonata_diagnostic = None
+      aligned_before = self.sonata_approach.aligned_radar
       # A new radar result can arrive after the planner takes its snapshot.
       # Capture the selected input clock here, before solving, for rlog joins.
       stamps = getattr(sm, 'logMonoTime', {})
@@ -863,12 +867,15 @@ class LongitudinalPlanner:
       # Cruise can be preloaded while CEM holds the brakes. Ramp from the published target when it releases.
       output_a_target = min(output_a_target, max(0., a_prev) + float(J_CRUISE_VALS[0]) * self.dt)
     if self.sonata_approach is not None:
+      before_approach = float(output_a_target)
+      aligned = self.sonata_approach.aligned_radar != aligned_before
+      preview = float(np.interp(.5, T_IDXS_MPC, self.mpc.a_solution)) if solver_source == LongitudinalPlanSource.lead0 else None
       output_a_target = self.sonata_approach.limit(
-        sm, float(output_a_target), float(a_prev), sample_now_ns, drive_id,
-        preview_accel=float(np.interp(.5, T_IDXS_MPC, self.mpc.a_solution)) if solver_source == LongitudinalPlanSource.lead0 else None,
+        sm, before_approach, float(a_prev), sample_now_ns, drive_id, preview_accel=preview,
         active=bool(profile_eligible and not reset_state and v_cruise_initialized and not force_decel and
                     sm['controlsState'].longControlState == LongCtrlState.pid and self.mpc.solution_status == 0 and
                     not self.output_should_stop and not self.force_stop_plan.forcing and not self.force_stop_plan.should_stop))
+      self.sonata_diagnostic = approach_snapshot(sm, sample_now_ns, a_prev, before_approach, output_a_target, aligned, preview)
     self.output_a_target = clip_float64(output_a_target, ACCEL_MIN, 0. if downhill_error is not None else accel_ceiling)
 
     self.extra_boost_mps2 = 0.
@@ -940,5 +947,7 @@ class LongitudinalPlanner:
     pm.send('longitudinalPlan', plan_send)
     hold.departureAlertKind, hold.departureAlertMonoTime = self.departure_notifications.sample(sm, self.CP, self)
     hold.extraBoostMps2 = float(self.extra_boost_mps2)
+    if self.sonata_approach is not None and self.sonata_diagnostic is not None:
+      write_approach(hold, self.sonata_approach, self.sonata_diagnostic)
     pm.send('starpilotLongitudinalPlan', companion)
 

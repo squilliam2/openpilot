@@ -294,6 +294,68 @@ struct StarPilotLongitudinalPlan @0xda96579883444c35 {
   departureAlertKind @7 :UInt8; # 0: none, 1: green-light advisory, 2: lead departing
   departureAlertMonoTime @8 :UInt64; # Original advisory model-source timestamp, ns
   extraBoostMps2 @9 :Float32;
+  sonataApproach @10 :SonataApproach;
+
+  # Optional replay evidence only. The enclosing message identifies the plan and model.
+  # All clocks are monotonic ns. Zero is unavailable. Acceleration is in m/s^2.
+  struct SonataApproach {
+    version @0 :UInt16;  # Written last. Ignore absent or incomplete records.
+    sampleMonoTime @1 :UInt64;
+    radarStateMonoTime @2 :UInt64;
+    radarTracksMonoTime @3 :UInt64;  # Planner's raw input, distinct from the fused radar source.
+    carStateMonoTime @4 :UInt64;
+    carControlMonoTime @5 :UInt64;
+    controlsStateMonoTime @6 :UInt64;
+    selfdriveStateMonoTime @7 :UInt64;
+    previousTarget @8 :Float32;
+    inputTarget @9 :Float32;
+    outputTarget @10 :Float32;  # Before the final planner clamp. See longitudinalPlan.aTarget.
+    fusedStage @11 :FusedStage;
+    primarySinceMonoTime @12 :UInt64;
+    primarySamples @13 :UInt8;
+    primaryFirstMonoTime @14 :UInt64;
+    referenceAligned @15 :Bool;
+    rawStage @16 :RawStage;
+    rawTrackId @17 :Int32 = -1;
+    rawSamples @18 :UInt32;
+    cameraVotes @19 :UInt32;
+    rawSinceMonoTime @20 :UInt64;
+    lastCameraVoteMonoTime @21 :UInt64;
+    rawConfirmed @22 :Bool;
+    fusedConfirmed @23 :Bool;
+    rawReinforced @24 :Bool;
+    previewAvailable @25 :Bool;
+    previewAccel @26 :Float32;  # Solver sample 0.5 s ahead, only when available.
+
+    enum FusedStage {
+      inactive @0;
+      ineligible @1;
+      repeated @2;
+      acquisition @3;
+      outsideWindow @4;
+      leadRejected @5;
+      outsidePath @6;
+      discontinuity @7;
+      accumulating @8;
+      rangeConflict @9;
+      lowDemand @10;
+      onsetBlocked @11;
+      planStronger @12;
+      limited @13;
+      invalidInput @14;
+    }
+
+    enum RawStage {
+      inactive @0;
+      unavailable @1;
+      invalid @2;
+      noCandidate @3;
+      cameraRejected @4;
+      repeated @5;
+      tracking @6;
+      confirmed @7;
+    }
+  }
 }
 
 struct SlcState @0xa1680744031fdb2d {
@@ -920,6 +982,40 @@ struct StarPilotLateralState @0xc2243c65e0340384 {
   feedbackConsumption @11 :FeedbackConsumption;
   trackingApplication @12 :LiveTrackingApplication;
   torqueTuning @13 :TorqueTuning;
+  sonataSteering @14 :SonataSteering;
+
+  # Diagnostic only. Use the source timestamps to join the actual data consumed.
+  struct SonataSteering {
+    version @0 :UInt16;
+    carControlMonoTime @1 :UInt64;
+    controlsStateMonoTime @2 :UInt64;
+    carStateMonoTime @3 :UInt64;
+    modelMonoTime @4 :UInt64;
+    carOutputMonoTime @5 :UInt64;
+    vehicleParametersMonoTime @6 :UInt64;
+    lateralDelayMonoTime @7 :UInt64;
+    outputCurrent @8 :Bool;
+    curvatureLimited @9 :Bool;
+    safetyLimited @10 :Bool;
+    active @11 :Bool;
+    delay @12 :Float32;  # s, including smoothing
+    beforeDamping @13 :Float32;  # 1/m
+    laneWeight @14 :Float32;
+    laneConfidence @15 :Float32;
+    outwardSpeed @16 :Float32;  # m/s, positive right, only with nonzero weight
+    damping @17 :Float32;  # weighted m/s^2
+    planLead @18 :Float32;  # weighted m/s^2 after the near-line guard
+    laneModelMonoTime @19 :UInt64;
+    termsAvailable @20 :Bool;  # The following terms require an active policy update.
+    predictorUsed @21 :Bool;
+    predictedCorrection @22 :Float32;  # m/s^2, change to the measured acceleration
+    delayedRequest @23 :Float32;  # m/s^2 before expected smoothing
+    policyRequest @24 :Float32;  # m/s^2 after request shaping
+    friction @25 :Float32;  # signed feedforward contributions in m/s^2
+    wheelDamping @26 :Float32;
+    reversalDamping @27 :Float32;
+    integratorFrozen @28 :Bool;
+  }
 
   struct TorqueTuning {
     version @0 :UInt16;

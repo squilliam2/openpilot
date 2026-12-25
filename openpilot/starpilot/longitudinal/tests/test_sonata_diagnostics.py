@@ -1,0 +1,135 @@
+"""Sonata Hybrid diagnostics are optional observations, never driving inputs."""
+from types import SimpleNamespace as NS
+
+import numpy as np
+import pytest
+
+from openpilot.cereal import messaging
+from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
+from openpilot.starpilot.flm.controller_replay import capture_snapshot
+from openpilot.starpilot.lateral.tests.test_sonata_lane_damping import Drive, picture
+from openpilot.starpilot.lateral.tests.test_sonata_road_law import controller, drive
+from openpilot.starpilot.longitudinal.sonata_approach import SonataApproach
+from openpilot.starpilot.longitudinal.tests.test_sonata_approach import sample, step
+from openpilot.starpilot.longitudinal.tests.test_sonata_hybrid_traffic import sonata
+from openpilot.starpilot.longitudinal.tests.test_sonata_radar_clock import publish
+from openpilot.starpilot.sonata_diagnostics import approach_snapshot, write_approach, write_steering
+
+
+def observe(owner, sm, now, target, result):
+  message = messaging.new_message('starpilotLongitudinalPlan')
+  hold = message.starpilotLongitudinalPlan
+  hold.sourcePlanMonoTime, hold.modelMonoTime = now + 1, sm.logMonoTime['modelV2']
+  write_approach(hold, owner, approach_snapshot(sm, now, -.1, target, result, False, None))
+  return messaging.log_from_bytes(message.to_bytes()).starpilotLongitudinalPlan.sonataApproach
+
+
+def test_plan_records_inputs_at_solve_and_keeps_existing_clocks():
+  planner = LongitudinalPlanner(sonata(), init_v=30.)
+  sm, now = sample(0)
+  planner.update(sm, now_ns=now, drive_id=1)
+  stamps = sm.logMonoTime.copy()
+  for name in ('carState', 'radarTracks', 'radarState'):
+    sm.logMonoTime[name] = now + 1
+  plan, other = publish(planner, sm, now + 2)
+  h = other.starpilotLongitudinalPlan
+  a = h.sonataApproach
+  assert a.version == h.version == 1
+  assert a.sampleMonoTime == now and h.sourcePlanMonoTime == plan.logMonoTime
+  assert a.radarStateMonoTime == plan.longitudinalPlan.deprecated.radarStateMonoTime == stamps['radarState']
+  assert a.radarTracksMonoTime == stamps['radarTracks'] and a.carStateMonoTime == stamps['carState']
+  assert h.modelMonoTime == stamps['modelV2']
+
+
+@pytest.mark.parametrize('condition', ['other_model', 'future_sample', 'no_radar'])
+def test_do_not_attribute_wrong_cycle_or_unsupported_planner(condition):
+  cp = sonata()
+  cp.radarUnavailable = condition == 'no_radar'
+  planner = LongitudinalPlanner(cp, init_v=30.)
+  sm, now = sample(0)
+  planner.update(sm, now_ns=now, drive_id=1)
+  if condition == 'other_model':
+    sm.logMonoTime['modelV2'] += 1
+  _, companion = publish(planner, sm, now - 1 if condition == 'future_sample' else now + 1)
+  assert not companion.starpilotLongitudinalPlan._has('sonataApproach')
+
+
+@pytest.mark.parametrize('lateral', [-3.4, 0., 3.4])
+def test_closer_return_is_distinct_from_fused_braking(lateral):
+  owner = SonataApproach()
+  for i in range(20):
+    sm, now = sample(i, y=lateral)
+    result = step(owner, sm, now)
+    a = observe(owner, sm, now, -.1, result)
+    assert a.version == 1 and not a.fusedConfirmed and not a.previewAvailable
+    assert a.inputTarget == pytest.approx(-.1) and a.outputTarget == pytest.approx(result)
+    assert a.rawReinforced == (result < -.1)
+  if lateral:
+    assert not a.rawConfirmed and not a.rawReinforced and a.rawTrackId == -1
+  else:
+    assert a.rawConfirmed and a.rawReinforced and a.rawTrackId == 13
+    assert a.rawSamples >= 8 and a.cameraVotes >= 4 and a.rawStage == 'confirmed'
+    assert a.rawSinceMonoTime < a.lastCameraVoteMonoTime <= a.radarTracksMonoTime
+    assert not observe(owner, sm, now, -.1, step(owner, sm, now, active=False)).rawConfirmed
+
+
+@pytest.mark.parametrize('lateral', [-3.4, 0., 3.4])
+def test_fused_confirmation_and_rejection(lateral):
+  owner = SonataApproach()
+  for i in range(22):
+    sm, now = sample(i, y=lateral, braking=i >= 16)
+    result = step(owner, sm, now)
+  a = observe(owner, sm, now, -.1, result)
+  assert a.version == 1 and not a.rawReinforced
+  if lateral:
+    assert a.fusedStage == 'outsidePath' and not a.fusedConfirmed and a.primarySamples == 0
+  else:
+    assert a.fusedStage == 'limited' and a.fusedConfirmed and result < -.1
+    assert a.primarySamples >= 4 and a.primarySinceMonoTime <= a.primaryFirstMonoTime < a.radarStateMonoTime
+
+
+def test_replay_observer_does_not_change_torque_or_checkpoint():
+  lac, vm = controller()
+  other, vm2 = controller()
+  lac.sonata_terms = None
+  requests = .16 * np.sin(np.arange(240) * .22)
+  a, _, _ = drive(requests, 28., state=(lac, vm))
+  b, _, _ = drive(requests, 28., state=(other, vm2))
+  assert np.array_equal(a, b)
+  assert capture_snapshot(lac, vm) == capture_snapshot(other, vm2)
+  assert lac.sonata_terms is not None
+  lane = Drive()
+  lane.settle(picture(heading=.002, plan_rate=np.linspace(0., .015, 33)))
+  stamps = {'carState': 12, 'modelV2': 9, 'carOutput': 10, 'vehicleParameters': 8, 'lateralDelay': 7}
+  ctx = NS(LaC=lac, lane_damping=lane.damper, sm=NS(logMonoTime=stamps), sonata_inputs=(.001, .25, True, False, True))
+  event = messaging.new_message('starpilotLateralState')
+  write_steering(event.starpilotLateralState, ctx, 14, 15, True)
+  r = messaging.log_from_bytes(event.to_bytes()).starpilotLateralState.sonataSteering
+  assert r.version == 1 and r.termsAvailable and r.predictorUsed
+  assert r.active and r.safetyLimited and not r.curvatureLimited
+  assert r.controlsStateMonoTime == 14 and r.carControlMonoTime == 15
+  assert r.outputCurrent and r.carOutputMonoTime == 10 and r.carStateMonoTime == 12
+  assert r.laneWeight > 0 and r.planLead != 0.
+  assert r.damping + r.planLead == pytest.approx(lane.damper.correction, abs=1e-7)
+  assert r.predictedCorrection == pytest.approx(lac.sonata_terms[1] - lac.sonata_terms[2])
+  assert r.friction + r.wheelDamping + r.reversalDamping == pytest.approx(lac.sonata_terms[8] - lac.sonata_terms[5], abs=1e-7)
+  lane.step(active=False)
+  stamps['carOutput'] = 16
+  ctx.sonata_inputs = (.001, .25, False, False, False)
+  event = messaging.new_message('starpilotLateralState')
+  write_steering(event.starpilotLateralState, ctx, 14, 15, False)
+  r = event.starpilotLateralState.sonataSteering
+  assert r.version == 1 and not r.termsAvailable and not r.outputCurrent and not r.carOutputMonoTime
+  assert r.damping == r.planLead == r.outwardSpeed == 0.
+
+
+def test_optional_failure_keeps_companion_and_uncommitted_version():
+  sm, now = sample(0)
+  h = messaging.new_message('starpilotLongitudinalPlan').starpilotLongitudinalPlan
+  h.modelMonoTime, h.sourcePlanMonoTime, h.version, h.forceStopHolding = sm.logMonoTime['modelV2'], now + 1, 1, True
+  write_approach(h, object(), approach_snapshot(sm, now, 1., 2., 3., False, .5))
+  assert h.forceStopHolding and h.version == 1 and not h.sonataApproach.version
+  s = messaging.new_message('starpilotLateralState').starpilotLateralState
+  s.active = True
+  write_steering(s, NS(sonata_inputs=(0., .2, False, False, False), sm=sm), now, now + 1, True)
+  assert s.active and not s.sonataSteering.version

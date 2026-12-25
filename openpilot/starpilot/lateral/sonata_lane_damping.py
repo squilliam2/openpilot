@@ -139,6 +139,7 @@ class SonataLaneDamping:
     self.stage = 0  # of a lane change: 1 under way, 2 old lane out of sight, 3 both lines of the new lane clear
     self.weight = 0.0
     self.correction = 0.0  # m/s^2, for tests
+    self.outward_speed = self.weighted_damping = 0.0
 
   def _past(self, values, seconds):
     return values[-1 - min(max(round(seconds / self.dt), 0), self.length - 1)]
@@ -333,6 +334,8 @@ class SonataLaneDamping:
     side_speed = outward - share * PLANNED_SHARE * self.planned_speed
     damping = _clip(-at_speed(v_ego, SLOW_LANE_DAMPING, LANE_DAMPING) * side_speed, LANE_DAMPING_LIMIT)
     self.correction = self.weight * (damping + self.lead)
+    self.outward_speed = outward
+    self.weighted_damping = self.weight * damping
     # Withdraw only the extra plan lead reinforcing an observed outward drift.
     # Keep the model request, ordinary side-speed damping and inward lead intact.
     if steady and fresh and not changing and self.confidence > 0.0 and abs(outward) > OUTWARD_SPEED_RANGE[0]:

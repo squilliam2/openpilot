@@ -50,6 +50,9 @@ class SonataApproach:
     self.aligned_radar = 0
     self.reconcile = False
     self.primary = None
+    # Diagnostic stages describe the committed pass only. Preview works on a copy.
+    self.fused_stage = self.raw_stage = 'inactive'
+    self.fused_confirmed = self.raw_confirmed = False
     self.entered = 0
     self.responding = False
 
@@ -70,20 +73,32 @@ class SonataApproach:
       self.entered = stamp if self.primary is not None and key > 0 else 0
       self.primary = key
     if not self.entered or stamp - self.entered > 1_000_000_000:
+      if not preview:
+        self.fused_stage = 'outsideWindow' if self.entered else 'acquisition'
       h.clear()
       return False
     if not (lead.present and lead.radar and lead.radarTrackId > 0 and .8 <= lead.modelProb <= 1. and
             20. <= speed <= 40. and 20. < lead.dRel < 100. and -15. <= lead.vRel <= -2.5 and
             4. < lead.vLead <= speed - 2. and abs(lead.vLead - speed - lead.vRel) < 1.5 and
-            abs(lead.vLeadK - lead.vLead) <= 1.5 and
-            in_path(sm['modelV2'], lead)):
+            abs(lead.vLeadK - lead.vLead) <= 1.5):
+      if not preview:
+        self.fused_stage = 'leadRejected'
       h.clear()
       return False
+    if not in_path(sm['modelV2'], lead):
+      if not preview:
+        self.fused_stage = 'outsidePath'
+      h.clear()
+      return False
+    if not preview:
+      self.fused_stage = 'accumulating'
     if h:
       t, k, d, v, y, closing = h[-1]
       dt = (stamp - t) * 1e-9
       if (lead.radarTrackId != k or not .015 <= dt <= .105 or abs(lead.yRel - y) > .45 or
           lead.dRel >= d or abs(lead.dRel - d - closing * dt) > .5 or not 1.25 * dt <= v - lead.vLead <= 10. * dt):
+        if not preview:
+          self.fused_stage = 'discontinuity'
         h.clear()
     h.append((stamp, lead.radarTrackId, lead.dRel, lead.vLead, lead.yRel, lead.vRel))
     span = (stamp - h[0][0]) * 1e-9
@@ -96,6 +111,8 @@ class SonataApproach:
     closing = min(-entry[5] for entry in h)
     progress = h[0][2] - lead.dRel
     if closing * span - progress > .5 and progress + .1 < closing * (span - .1):
+      if not preview:
+        self.fused_stage = 'rangeConflict'
       h.clear()
       return False
     fall = (h[0][3] - lead.vLead) / span
@@ -104,13 +121,17 @@ class SonataApproach:
     room = lead.dRel - STOP_DISTANCE + lead.vLead ** 2 / (2. * min(5., fall))
     required_decel = speed ** 2 / (2. * room)
     # Require both measured slowing and stopping demand above normal comfort.
+    if not preview:
+      self.fused_stage = 'lowDemand'
     return fall >= COMFORT_BRAKE and required_decel >= COMFORT_BRAKE
 
   def _closer_return(self, sm, now, speed, model_ns):
+    self.raw_stage = 'unavailable'
     if not fresh_service(sm, 'radarTracks', self.drive, now, MAX_AGE):
       self.track.reset()
       return False
     stamp = sm.logMonoTime['radarTracks']
+    self.raw_stage = 'invalid'
     raw, radar = sm['radarTracks'], sm['radarState']
     if any(raw.errors.to_dict().values()) or abs(stamp - model_ns) > 100_000_000:
       self.track.reset()
@@ -123,14 +144,19 @@ class SonataApproach:
           return False
         covered = min(covered, lead.dRel)
     point, support = candidate(sm['modelV2'], raw, speed, covered)
+    self.raw_stage = 'noCandidate' if point is None else ('tracking' if support else 'cameraRejected')
     if point is not None and not self.track.check_camera(sm['modelV2']):
+      self.raw_stage = 'cameraRejected'
       support = False
     if stamp == self.track.stamp:
+      self.raw_stage = 'repeated'
       # A previously read radar packet cannot increase the evidence count.
       if point is None or point != self.track.last:
         self.track.reset()
       return False
     seen = self.track.observe(stamp, point, support and model_ns > self.model, now=now)
+    if seen is not None:
+      self.raw_stage = 'confirmed'
     return seen is not None and seen.distance < -10. * seen.relative
 
   def _fresh(self, sm, now, drive):
@@ -180,17 +206,21 @@ class SonataApproach:
       self.drive, self.last = drive, now
       if not (active and math.isfinite(target) and math.isfinite(previous) and self._fresh(sm, now, drive)):
         self.reset()
+        self.fused_stage = 'ineligible' if active else 'inactive'
         return target
       car, model = sm['carState'], sm['modelV2']
       radar_ns, model_ns = sm.logMonoTime['radarState'], sm.logMonoTime['modelV2']
+      self.fused_stage = 'repeated'
       hard = radar_ns > self.radar and self._braking_lead(sm, car.vEgo, radar_ns)
       near = self._closer_return(sm, now, car.vEgo, model_ns)
+      self.fused_confirmed, self.raw_confirmed = hard, near
       self.radar, self.model = radar_ns, model_ns
       if hard:
         # Leave an already rapid onset entirely to the native plan. A
         # small one-tick difference can be undone by feedback before the
         # next 50 Hz SCC update. Never start late on an established lead.
         if not self.responding and (radar_ns - self.entered > 250_000_000 or previous - target >= 2.5 * dt):
+          self.fused_stage = 'onsetBlocked'
           return target
         ceiling = max(-MAX_BRAKING, previous - HARD_APPROACH_RATE * dt)
         # Qualify once at onset. Do not disturb a plan already braking or
@@ -199,6 +229,7 @@ class SonataApproach:
         if not self.responding:
           self.reconcile = preview_accel is not None and math.isfinite(preview_accel) and preview_accel >= 2. * HARD_APPROACH_RATE * .05
         self.responding = target > ceiling
+        self.fused_stage = 'limited' if self.responding else 'planStronger'
         return min(target, ceiling)
       self.responding = False
       # Only reinforce a slowdown already requested by the model AND
@@ -208,4 +239,5 @@ class SonataApproach:
         return min(target, max(-COAST_LIMIT, previous - BUILD_RATE * dt))
     except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError):
       self.reset()
+      self.fused_stage = 'invalidInput'
     return target

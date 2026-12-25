@@ -284,8 +284,10 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
       relief = 0.85 * road * min(center / 0.18, 1.0) * quiet * overlap
       selected_friction -= math.copysign(relief, follow)
     selected_friction = np.clip(selected_friction + follow * full_friction, -full_friction, full_friction)
+    before_friction = ff
     ff += auto_stages.apply_selected_friction(parent, cs, setpoint, float(selected_friction),
       active=active, limited=safety_limited or curvature_limited, curvature_limited=curvature_limited)
+    before_wheel = ff
     # Against the wheel's own movement, so that it does not run past its place after breaking loose. Never against the driver.
     if cs.steeringPressed:
       self.wheel.clear()
@@ -297,6 +299,7 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
       moved = math.radians(cs.steeringAngleDeg - self.wheel[0])
       wheel_delta = -vm.calc_curvature(moved, cs.vEgo, 0.0) * cs.vEgo**2
       ff -= shaping.wheel_damping(wheel_delta / (shaping.SONATA_WHEEL_DAMPING_FRAMES * self.dt), cs.vEgo)
+    before_reversal = ff
     ff -= self.reversals.correction(curvature, cs.vEgo, ff + kp * error, cs.steeringPressed)
     if cs.vEgo < self.low_speed_reset_threshold:
       parent.pid.reset()
@@ -319,4 +322,9 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     pid_log.output = float(-output)
     pid_log.actualLateralAccel, pid_log.desiredLateralAccel, pid_log.desiredLateralJerk = map(float, (actual, setpoint, jerk))
     pid_log.saturated = bool(parent._check_saturation(parent.steer_max - abs(output) < 1e-3, cs, safety_limited, curvature_limited))
+    # Keep diagnostic values outside the policy (its fields are Auto Tune checkpoint state).
+    # Use the actual intermediate values. Never run a stateful correction twice for logging.
+    if hasattr(parent, 'sonata_terms'):
+      parent.sonata_terms = (self.predictor_receiving_torque, measurement, actual, delayed, future,
+                             before_friction, before_wheel, before_reversal, ff, freeze)
     return -float(output), 0.0, pid_log

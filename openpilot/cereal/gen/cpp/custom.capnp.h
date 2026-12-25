@@ -80,6 +80,38 @@ CAPNP_DECLARE_SCHEMA(911f05bba9c1fc1f);
 CAPNP_DECLARE_SCHEMA(918d19aa5875c92d);
 CAPNP_DECLARE_SCHEMA(de92e382e2400293);
 CAPNP_DECLARE_SCHEMA(da96579883444c35);
+CAPNP_DECLARE_SCHEMA(f490974c10256bde);
+CAPNP_DECLARE_SCHEMA(cf00c89f91da436b);
+enum class FusedStage_cf00c89f91da436b: uint16_t {
+  INACTIVE,
+  INELIGIBLE,
+  REPEATED,
+  ACQUISITION,
+  OUTSIDE_WINDOW,
+  LEAD_REJECTED,
+  OUTSIDE_PATH,
+  DISCONTINUITY,
+  ACCUMULATING,
+  RANGE_CONFLICT,
+  LOW_DEMAND,
+  ONSET_BLOCKED,
+  PLAN_STRONGER,
+  LIMITED,
+  INVALID_INPUT,
+};
+CAPNP_DECLARE_ENUM(FusedStage, cf00c89f91da436b);
+CAPNP_DECLARE_SCHEMA(817aa0e6828833c6);
+enum class RawStage_817aa0e6828833c6: uint16_t {
+  INACTIVE,
+  UNAVAILABLE,
+  INVALID,
+  NO_CANDIDATE,
+  CAMERA_REJECTED,
+  REPEATED,
+  TRACKING,
+  CONFIRMED,
+};
+CAPNP_DECLARE_ENUM(RawStage, 817aa0e6828833c6);
 CAPNP_DECLARE_SCHEMA(a1680744031fdb2d);
 CAPNP_DECLARE_SCHEMA(a7940385bedd1d4c);
 CAPNP_DECLARE_SCHEMA(f58695a93b568caf);
@@ -263,6 +295,7 @@ enum class Status_f187d96cea4f09df: uint16_t {
 };
 CAPNP_DECLARE_ENUM(Status, f187d96cea4f09df);
 CAPNP_DECLARE_SCHEMA(c2243c65e0340384);
+CAPNP_DECLARE_SCHEMA(a266763e8862976f);
 CAPNP_DECLARE_SCHEMA(a92d1325b855c382);
 CAPNP_DECLARE_SCHEMA(88f71f4263677d19);
 CAPNP_DECLARE_SCHEMA(c5693d5da66b60b6);
@@ -734,9 +767,29 @@ struct StarPilotLongitudinalPlan {
   class Reader;
   class Builder;
   class Pipeline;
+  struct SonataApproach;
 
   struct _capnpPrivate {
-    CAPNP_DECLARE_STRUCT_HEADER(da96579883444c35, 6, 0)
+    CAPNP_DECLARE_STRUCT_HEADER(da96579883444c35, 6, 1)
+    #if !CAPNP_LITE
+    static constexpr ::capnp::_::RawBrandedSchema const* brand() { return &schema->defaultBrand; }
+    #endif  // !CAPNP_LITE
+  };
+};
+
+struct StarPilotLongitudinalPlan::SonataApproach {
+  SonataApproach() = delete;
+
+  class Reader;
+  class Builder;
+  class Pipeline;
+  typedef ::capnp::schemas::FusedStage_cf00c89f91da436b FusedStage;
+
+  typedef ::capnp::schemas::RawStage_817aa0e6828833c6 RawStage;
+
+
+  struct _capnpPrivate {
+    CAPNP_DECLARE_STRUCT_HEADER(f490974c10256bde, 16, 0)
     #if !CAPNP_LITE
     static constexpr ::capnp::_::RawBrandedSchema const* brand() { return &schema->defaultBrand; }
     #endif  // !CAPNP_LITE
@@ -1269,12 +1322,28 @@ struct StarPilotLateralState {
   class Reader;
   class Builder;
   class Pipeline;
+  struct SonataSteering;
   struct TorqueTuning;
   struct LaneCentering;
   struct FeedbackConsumption;
 
   struct _capnpPrivate {
-    CAPNP_DECLARE_STRUCT_HEADER(c2243c65e0340384, 4, 6)
+    CAPNP_DECLARE_STRUCT_HEADER(c2243c65e0340384, 4, 7)
+    #if !CAPNP_LITE
+    static constexpr ::capnp::_::RawBrandedSchema const* brand() { return &schema->defaultBrand; }
+    #endif  // !CAPNP_LITE
+  };
+};
+
+struct StarPilotLateralState::SonataSteering {
+  SonataSteering() = delete;
+
+  class Reader;
+  class Builder;
+  class Pipeline;
+
+  struct _capnpPrivate {
+    CAPNP_DECLARE_STRUCT_HEADER(a266763e8862976f, 15, 0)
     #if !CAPNP_LITE
     static constexpr ::capnp::_::RawBrandedSchema const* brand() { return &schema->defaultBrand; }
     #endif  // !CAPNP_LITE
@@ -4433,6 +4502,9 @@ public:
 
   inline float getExtraBoostMps2() const;
 
+  inline bool hasSonataApproach() const;
+  inline  ::cereal::StarPilotLongitudinalPlan::SonataApproach::Reader getSonataApproach() const;
+
 private:
   ::capnp::_::StructReader _reader;
   template <typename, ::capnp::Kind>
@@ -4491,6 +4563,13 @@ public:
   inline float getExtraBoostMps2();
   inline void setExtraBoostMps2(float value);
 
+  inline bool hasSonataApproach();
+  inline  ::cereal::StarPilotLongitudinalPlan::SonataApproach::Builder getSonataApproach();
+  inline void setSonataApproach( ::cereal::StarPilotLongitudinalPlan::SonataApproach::Reader value);
+  inline  ::cereal::StarPilotLongitudinalPlan::SonataApproach::Builder initSonataApproach();
+  inline void adoptSonataApproach(::capnp::Orphan< ::cereal::StarPilotLongitudinalPlan::SonataApproach>&& value);
+  inline ::capnp::Orphan< ::cereal::StarPilotLongitudinalPlan::SonataApproach> disownSonataApproach();
+
 private:
   ::capnp::_::StructBuilder _builder;
   template <typename, ::capnp::Kind>
@@ -4504,6 +4583,213 @@ private:
 class StarPilotLongitudinalPlan::Pipeline {
 public:
   typedef StarPilotLongitudinalPlan Pipelines;
+
+  inline Pipeline(decltype(nullptr)): _typeless(nullptr) {}
+  inline explicit Pipeline(::capnp::AnyPointer::Pipeline&& typeless)
+      : _typeless(kj::mv(typeless)) {}
+
+  inline  ::cereal::StarPilotLongitudinalPlan::SonataApproach::Pipeline getSonataApproach();
+private:
+  ::capnp::AnyPointer::Pipeline _typeless;
+  friend class ::capnp::PipelineHook;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::ToDynamic_;
+};
+#endif  // !CAPNP_LITE
+
+class StarPilotLongitudinalPlan::SonataApproach::Reader {
+public:
+  typedef SonataApproach Reads;
+
+  Reader() = default;
+  inline explicit Reader(::capnp::_::StructReader base): _reader(base) {}
+
+  inline ::capnp::MessageSize totalSize() const {
+    return _reader.totalSize().asPublic();
+  }
+
+#if !CAPNP_LITE
+  inline ::kj::StringTree toString() const {
+    return ::capnp::_::structString(_reader, *_capnpPrivate::brand());
+  }
+#endif  // !CAPNP_LITE
+
+  inline  ::uint16_t getVersion() const;
+
+  inline  ::uint64_t getSampleMonoTime() const;
+
+  inline  ::uint64_t getRadarStateMonoTime() const;
+
+  inline  ::uint64_t getRadarTracksMonoTime() const;
+
+  inline  ::uint64_t getCarStateMonoTime() const;
+
+  inline  ::uint64_t getCarControlMonoTime() const;
+
+  inline  ::uint64_t getControlsStateMonoTime() const;
+
+  inline  ::uint64_t getSelfdriveStateMonoTime() const;
+
+  inline float getPreviousTarget() const;
+
+  inline float getInputTarget() const;
+
+  inline float getOutputTarget() const;
+
+  inline  ::cereal::StarPilotLongitudinalPlan::SonataApproach::FusedStage getFusedStage() const;
+
+  inline  ::uint64_t getPrimarySinceMonoTime() const;
+
+  inline  ::uint8_t getPrimarySamples() const;
+
+  inline  ::uint64_t getPrimaryFirstMonoTime() const;
+
+  inline bool getReferenceAligned() const;
+
+  inline  ::cereal::StarPilotLongitudinalPlan::SonataApproach::RawStage getRawStage() const;
+
+  inline  ::int32_t getRawTrackId() const;
+
+  inline  ::uint32_t getRawSamples() const;
+
+  inline  ::uint32_t getCameraVotes() const;
+
+  inline  ::uint64_t getRawSinceMonoTime() const;
+
+  inline  ::uint64_t getLastCameraVoteMonoTime() const;
+
+  inline bool getRawConfirmed() const;
+
+  inline bool getFusedConfirmed() const;
+
+  inline bool getRawReinforced() const;
+
+  inline bool getPreviewAvailable() const;
+
+  inline float getPreviewAccel() const;
+
+private:
+  ::capnp::_::StructReader _reader;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::ToDynamic_;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::_::PointerHelpers;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::List;
+  friend class ::capnp::MessageBuilder;
+  friend class ::capnp::Orphanage;
+};
+
+class StarPilotLongitudinalPlan::SonataApproach::Builder {
+public:
+  typedef SonataApproach Builds;
+
+  Builder() = delete;  // Deleted to discourage incorrect usage.
+                       // You can explicitly initialize to nullptr instead.
+  inline Builder(decltype(nullptr)) {}
+  inline explicit Builder(::capnp::_::StructBuilder base): _builder(base) {}
+  inline operator Reader() const { return Reader(_builder.asReader()); }
+  inline Reader asReader() const { return *this; }
+
+  inline ::capnp::MessageSize totalSize() const { return asReader().totalSize(); }
+#if !CAPNP_LITE
+  inline ::kj::StringTree toString() const { return asReader().toString(); }
+#endif  // !CAPNP_LITE
+
+  inline  ::uint16_t getVersion();
+  inline void setVersion( ::uint16_t value);
+
+  inline  ::uint64_t getSampleMonoTime();
+  inline void setSampleMonoTime( ::uint64_t value);
+
+  inline  ::uint64_t getRadarStateMonoTime();
+  inline void setRadarStateMonoTime( ::uint64_t value);
+
+  inline  ::uint64_t getRadarTracksMonoTime();
+  inline void setRadarTracksMonoTime( ::uint64_t value);
+
+  inline  ::uint64_t getCarStateMonoTime();
+  inline void setCarStateMonoTime( ::uint64_t value);
+
+  inline  ::uint64_t getCarControlMonoTime();
+  inline void setCarControlMonoTime( ::uint64_t value);
+
+  inline  ::uint64_t getControlsStateMonoTime();
+  inline void setControlsStateMonoTime( ::uint64_t value);
+
+  inline  ::uint64_t getSelfdriveStateMonoTime();
+  inline void setSelfdriveStateMonoTime( ::uint64_t value);
+
+  inline float getPreviousTarget();
+  inline void setPreviousTarget(float value);
+
+  inline float getInputTarget();
+  inline void setInputTarget(float value);
+
+  inline float getOutputTarget();
+  inline void setOutputTarget(float value);
+
+  inline  ::cereal::StarPilotLongitudinalPlan::SonataApproach::FusedStage getFusedStage();
+  inline void setFusedStage( ::cereal::StarPilotLongitudinalPlan::SonataApproach::FusedStage value);
+
+  inline  ::uint64_t getPrimarySinceMonoTime();
+  inline void setPrimarySinceMonoTime( ::uint64_t value);
+
+  inline  ::uint8_t getPrimarySamples();
+  inline void setPrimarySamples( ::uint8_t value);
+
+  inline  ::uint64_t getPrimaryFirstMonoTime();
+  inline void setPrimaryFirstMonoTime( ::uint64_t value);
+
+  inline bool getReferenceAligned();
+  inline void setReferenceAligned(bool value);
+
+  inline  ::cereal::StarPilotLongitudinalPlan::SonataApproach::RawStage getRawStage();
+  inline void setRawStage( ::cereal::StarPilotLongitudinalPlan::SonataApproach::RawStage value);
+
+  inline  ::int32_t getRawTrackId();
+  inline void setRawTrackId( ::int32_t value);
+
+  inline  ::uint32_t getRawSamples();
+  inline void setRawSamples( ::uint32_t value);
+
+  inline  ::uint32_t getCameraVotes();
+  inline void setCameraVotes( ::uint32_t value);
+
+  inline  ::uint64_t getRawSinceMonoTime();
+  inline void setRawSinceMonoTime( ::uint64_t value);
+
+  inline  ::uint64_t getLastCameraVoteMonoTime();
+  inline void setLastCameraVoteMonoTime( ::uint64_t value);
+
+  inline bool getRawConfirmed();
+  inline void setRawConfirmed(bool value);
+
+  inline bool getFusedConfirmed();
+  inline void setFusedConfirmed(bool value);
+
+  inline bool getRawReinforced();
+  inline void setRawReinforced(bool value);
+
+  inline bool getPreviewAvailable();
+  inline void setPreviewAvailable(bool value);
+
+  inline float getPreviewAccel();
+  inline void setPreviewAccel(float value);
+
+private:
+  ::capnp::_::StructBuilder _builder;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::ToDynamic_;
+  friend class ::capnp::Orphanage;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::_::PointerHelpers;
+};
+
+#if !CAPNP_LITE
+class StarPilotLongitudinalPlan::SonataApproach::Pipeline {
+public:
+  typedef SonataApproach Pipelines;
 
   inline Pipeline(decltype(nullptr)): _typeless(nullptr) {}
   inline explicit Pipeline(::capnp::AnyPointer::Pipeline&& typeless)
@@ -9198,6 +9484,9 @@ public:
   inline bool hasTorqueTuning() const;
   inline  ::cereal::StarPilotLateralState::TorqueTuning::Reader getTorqueTuning() const;
 
+  inline bool hasSonataSteering() const;
+  inline  ::cereal::StarPilotLateralState::SonataSteering::Reader getSonataSteering() const;
+
 private:
   ::capnp::_::StructReader _reader;
   template <typename, ::capnp::Kind>
@@ -9292,6 +9581,13 @@ public:
   inline void adoptTorqueTuning(::capnp::Orphan< ::cereal::StarPilotLateralState::TorqueTuning>&& value);
   inline ::capnp::Orphan< ::cereal::StarPilotLateralState::TorqueTuning> disownTorqueTuning();
 
+  inline bool hasSonataSteering();
+  inline  ::cereal::StarPilotLateralState::SonataSteering::Builder getSonataSteering();
+  inline void setSonataSteering( ::cereal::StarPilotLateralState::SonataSteering::Reader value);
+  inline  ::cereal::StarPilotLateralState::SonataSteering::Builder initSonataSteering();
+  inline void adoptSonataSteering(::capnp::Orphan< ::cereal::StarPilotLateralState::SonataSteering>&& value);
+  inline ::capnp::Orphan< ::cereal::StarPilotLateralState::SonataSteering> disownSonataSteering();
+
 private:
   ::capnp::_::StructBuilder _builder;
   template <typename, ::capnp::Kind>
@@ -9316,6 +9612,223 @@ public:
   inline  ::cereal::StarPilotLateralState::FeedbackConsumption::Pipeline getFeedbackConsumption();
   inline  ::cereal::LiveTrackingApplication::Pipeline getTrackingApplication();
   inline  ::cereal::StarPilotLateralState::TorqueTuning::Pipeline getTorqueTuning();
+  inline  ::cereal::StarPilotLateralState::SonataSteering::Pipeline getSonataSteering();
+private:
+  ::capnp::AnyPointer::Pipeline _typeless;
+  friend class ::capnp::PipelineHook;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::ToDynamic_;
+};
+#endif  // !CAPNP_LITE
+
+class StarPilotLateralState::SonataSteering::Reader {
+public:
+  typedef SonataSteering Reads;
+
+  Reader() = default;
+  inline explicit Reader(::capnp::_::StructReader base): _reader(base) {}
+
+  inline ::capnp::MessageSize totalSize() const {
+    return _reader.totalSize().asPublic();
+  }
+
+#if !CAPNP_LITE
+  inline ::kj::StringTree toString() const {
+    return ::capnp::_::structString(_reader, *_capnpPrivate::brand());
+  }
+#endif  // !CAPNP_LITE
+
+  inline  ::uint16_t getVersion() const;
+
+  inline  ::uint64_t getCarControlMonoTime() const;
+
+  inline  ::uint64_t getControlsStateMonoTime() const;
+
+  inline  ::uint64_t getCarStateMonoTime() const;
+
+  inline  ::uint64_t getModelMonoTime() const;
+
+  inline  ::uint64_t getCarOutputMonoTime() const;
+
+  inline  ::uint64_t getVehicleParametersMonoTime() const;
+
+  inline  ::uint64_t getLateralDelayMonoTime() const;
+
+  inline bool getOutputCurrent() const;
+
+  inline bool getCurvatureLimited() const;
+
+  inline bool getSafetyLimited() const;
+
+  inline bool getActive() const;
+
+  inline float getDelay() const;
+
+  inline float getBeforeDamping() const;
+
+  inline float getLaneWeight() const;
+
+  inline float getLaneConfidence() const;
+
+  inline float getOutwardSpeed() const;
+
+  inline float getDamping() const;
+
+  inline float getPlanLead() const;
+
+  inline  ::uint64_t getLaneModelMonoTime() const;
+
+  inline bool getTermsAvailable() const;
+
+  inline bool getPredictorUsed() const;
+
+  inline float getPredictedCorrection() const;
+
+  inline float getDelayedRequest() const;
+
+  inline float getPolicyRequest() const;
+
+  inline float getFriction() const;
+
+  inline float getWheelDamping() const;
+
+  inline float getReversalDamping() const;
+
+  inline bool getIntegratorFrozen() const;
+
+private:
+  ::capnp::_::StructReader _reader;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::ToDynamic_;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::_::PointerHelpers;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::List;
+  friend class ::capnp::MessageBuilder;
+  friend class ::capnp::Orphanage;
+};
+
+class StarPilotLateralState::SonataSteering::Builder {
+public:
+  typedef SonataSteering Builds;
+
+  Builder() = delete;  // Deleted to discourage incorrect usage.
+                       // You can explicitly initialize to nullptr instead.
+  inline Builder(decltype(nullptr)) {}
+  inline explicit Builder(::capnp::_::StructBuilder base): _builder(base) {}
+  inline operator Reader() const { return Reader(_builder.asReader()); }
+  inline Reader asReader() const { return *this; }
+
+  inline ::capnp::MessageSize totalSize() const { return asReader().totalSize(); }
+#if !CAPNP_LITE
+  inline ::kj::StringTree toString() const { return asReader().toString(); }
+#endif  // !CAPNP_LITE
+
+  inline  ::uint16_t getVersion();
+  inline void setVersion( ::uint16_t value);
+
+  inline  ::uint64_t getCarControlMonoTime();
+  inline void setCarControlMonoTime( ::uint64_t value);
+
+  inline  ::uint64_t getControlsStateMonoTime();
+  inline void setControlsStateMonoTime( ::uint64_t value);
+
+  inline  ::uint64_t getCarStateMonoTime();
+  inline void setCarStateMonoTime( ::uint64_t value);
+
+  inline  ::uint64_t getModelMonoTime();
+  inline void setModelMonoTime( ::uint64_t value);
+
+  inline  ::uint64_t getCarOutputMonoTime();
+  inline void setCarOutputMonoTime( ::uint64_t value);
+
+  inline  ::uint64_t getVehicleParametersMonoTime();
+  inline void setVehicleParametersMonoTime( ::uint64_t value);
+
+  inline  ::uint64_t getLateralDelayMonoTime();
+  inline void setLateralDelayMonoTime( ::uint64_t value);
+
+  inline bool getOutputCurrent();
+  inline void setOutputCurrent(bool value);
+
+  inline bool getCurvatureLimited();
+  inline void setCurvatureLimited(bool value);
+
+  inline bool getSafetyLimited();
+  inline void setSafetyLimited(bool value);
+
+  inline bool getActive();
+  inline void setActive(bool value);
+
+  inline float getDelay();
+  inline void setDelay(float value);
+
+  inline float getBeforeDamping();
+  inline void setBeforeDamping(float value);
+
+  inline float getLaneWeight();
+  inline void setLaneWeight(float value);
+
+  inline float getLaneConfidence();
+  inline void setLaneConfidence(float value);
+
+  inline float getOutwardSpeed();
+  inline void setOutwardSpeed(float value);
+
+  inline float getDamping();
+  inline void setDamping(float value);
+
+  inline float getPlanLead();
+  inline void setPlanLead(float value);
+
+  inline  ::uint64_t getLaneModelMonoTime();
+  inline void setLaneModelMonoTime( ::uint64_t value);
+
+  inline bool getTermsAvailable();
+  inline void setTermsAvailable(bool value);
+
+  inline bool getPredictorUsed();
+  inline void setPredictorUsed(bool value);
+
+  inline float getPredictedCorrection();
+  inline void setPredictedCorrection(float value);
+
+  inline float getDelayedRequest();
+  inline void setDelayedRequest(float value);
+
+  inline float getPolicyRequest();
+  inline void setPolicyRequest(float value);
+
+  inline float getFriction();
+  inline void setFriction(float value);
+
+  inline float getWheelDamping();
+  inline void setWheelDamping(float value);
+
+  inline float getReversalDamping();
+  inline void setReversalDamping(float value);
+
+  inline bool getIntegratorFrozen();
+  inline void setIntegratorFrozen(bool value);
+
+private:
+  ::capnp::_::StructBuilder _builder;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::ToDynamic_;
+  friend class ::capnp::Orphanage;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::_::PointerHelpers;
+};
+
+#if !CAPNP_LITE
+class StarPilotLateralState::SonataSteering::Pipeline {
+public:
+  typedef SonataSteering Pipelines;
+
+  inline Pipeline(decltype(nullptr)): _typeless(nullptr) {}
+  inline explicit Pipeline(::capnp::AnyPointer::Pipeline&& typeless)
+      : _typeless(kj::mv(typeless)) {}
+
 private:
   ::capnp::AnyPointer::Pipeline _typeless;
   friend class ::capnp::PipelineHook;
@@ -19801,6 +20314,423 @@ inline void StarPilotLongitudinalPlan::Builder::setExtraBoostMps2(float value) {
       ::capnp::bounded<1>() * ::capnp::ELEMENTS, value);
 }
 
+inline bool StarPilotLongitudinalPlan::Reader::hasSonataApproach() const {
+  return !_reader.getPointerField(
+      ::capnp::bounded<0>() * ::capnp::POINTERS).isNull();
+}
+inline bool StarPilotLongitudinalPlan::Builder::hasSonataApproach() {
+  return !_builder.getPointerField(
+      ::capnp::bounded<0>() * ::capnp::POINTERS).isNull();
+}
+inline  ::cereal::StarPilotLongitudinalPlan::SonataApproach::Reader StarPilotLongitudinalPlan::Reader::getSonataApproach() const {
+  return ::capnp::_::PointerHelpers< ::cereal::StarPilotLongitudinalPlan::SonataApproach>::get(_reader.getPointerField(
+      ::capnp::bounded<0>() * ::capnp::POINTERS));
+}
+inline  ::cereal::StarPilotLongitudinalPlan::SonataApproach::Builder StarPilotLongitudinalPlan::Builder::getSonataApproach() {
+  return ::capnp::_::PointerHelpers< ::cereal::StarPilotLongitudinalPlan::SonataApproach>::get(_builder.getPointerField(
+      ::capnp::bounded<0>() * ::capnp::POINTERS));
+}
+#if !CAPNP_LITE
+inline  ::cereal::StarPilotLongitudinalPlan::SonataApproach::Pipeline StarPilotLongitudinalPlan::Pipeline::getSonataApproach() {
+  return  ::cereal::StarPilotLongitudinalPlan::SonataApproach::Pipeline(_typeless.getPointerField(0));
+}
+#endif  // !CAPNP_LITE
+inline void StarPilotLongitudinalPlan::Builder::setSonataApproach( ::cereal::StarPilotLongitudinalPlan::SonataApproach::Reader value) {
+  ::capnp::_::PointerHelpers< ::cereal::StarPilotLongitudinalPlan::SonataApproach>::set(_builder.getPointerField(
+      ::capnp::bounded<0>() * ::capnp::POINTERS), value);
+}
+inline  ::cereal::StarPilotLongitudinalPlan::SonataApproach::Builder StarPilotLongitudinalPlan::Builder::initSonataApproach() {
+  return ::capnp::_::PointerHelpers< ::cereal::StarPilotLongitudinalPlan::SonataApproach>::init(_builder.getPointerField(
+      ::capnp::bounded<0>() * ::capnp::POINTERS));
+}
+inline void StarPilotLongitudinalPlan::Builder::adoptSonataApproach(
+    ::capnp::Orphan< ::cereal::StarPilotLongitudinalPlan::SonataApproach>&& value) {
+  ::capnp::_::PointerHelpers< ::cereal::StarPilotLongitudinalPlan::SonataApproach>::adopt(_builder.getPointerField(
+      ::capnp::bounded<0>() * ::capnp::POINTERS), kj::mv(value));
+}
+inline ::capnp::Orphan< ::cereal::StarPilotLongitudinalPlan::SonataApproach> StarPilotLongitudinalPlan::Builder::disownSonataApproach() {
+  return ::capnp::_::PointerHelpers< ::cereal::StarPilotLongitudinalPlan::SonataApproach>::disown(_builder.getPointerField(
+      ::capnp::bounded<0>() * ::capnp::POINTERS));
+}
+
+inline  ::uint16_t StarPilotLongitudinalPlan::SonataApproach::Reader::getVersion() const {
+  return _reader.getDataField< ::uint16_t>(
+      ::capnp::bounded<0>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint16_t StarPilotLongitudinalPlan::SonataApproach::Builder::getVersion() {
+  return _builder.getDataField< ::uint16_t>(
+      ::capnp::bounded<0>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLongitudinalPlan::SonataApproach::Builder::setVersion( ::uint16_t value) {
+  _builder.setDataField< ::uint16_t>(
+      ::capnp::bounded<0>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint64_t StarPilotLongitudinalPlan::SonataApproach::Reader::getSampleMonoTime() const {
+  return _reader.getDataField< ::uint64_t>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint64_t StarPilotLongitudinalPlan::SonataApproach::Builder::getSampleMonoTime() {
+  return _builder.getDataField< ::uint64_t>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLongitudinalPlan::SonataApproach::Builder::setSampleMonoTime( ::uint64_t value) {
+  _builder.setDataField< ::uint64_t>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint64_t StarPilotLongitudinalPlan::SonataApproach::Reader::getRadarStateMonoTime() const {
+  return _reader.getDataField< ::uint64_t>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint64_t StarPilotLongitudinalPlan::SonataApproach::Builder::getRadarStateMonoTime() {
+  return _builder.getDataField< ::uint64_t>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLongitudinalPlan::SonataApproach::Builder::setRadarStateMonoTime( ::uint64_t value) {
+  _builder.setDataField< ::uint64_t>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint64_t StarPilotLongitudinalPlan::SonataApproach::Reader::getRadarTracksMonoTime() const {
+  return _reader.getDataField< ::uint64_t>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint64_t StarPilotLongitudinalPlan::SonataApproach::Builder::getRadarTracksMonoTime() {
+  return _builder.getDataField< ::uint64_t>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLongitudinalPlan::SonataApproach::Builder::setRadarTracksMonoTime( ::uint64_t value) {
+  _builder.setDataField< ::uint64_t>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint64_t StarPilotLongitudinalPlan::SonataApproach::Reader::getCarStateMonoTime() const {
+  return _reader.getDataField< ::uint64_t>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint64_t StarPilotLongitudinalPlan::SonataApproach::Builder::getCarStateMonoTime() {
+  return _builder.getDataField< ::uint64_t>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLongitudinalPlan::SonataApproach::Builder::setCarStateMonoTime( ::uint64_t value) {
+  _builder.setDataField< ::uint64_t>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint64_t StarPilotLongitudinalPlan::SonataApproach::Reader::getCarControlMonoTime() const {
+  return _reader.getDataField< ::uint64_t>(
+      ::capnp::bounded<5>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint64_t StarPilotLongitudinalPlan::SonataApproach::Builder::getCarControlMonoTime() {
+  return _builder.getDataField< ::uint64_t>(
+      ::capnp::bounded<5>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLongitudinalPlan::SonataApproach::Builder::setCarControlMonoTime( ::uint64_t value) {
+  _builder.setDataField< ::uint64_t>(
+      ::capnp::bounded<5>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint64_t StarPilotLongitudinalPlan::SonataApproach::Reader::getControlsStateMonoTime() const {
+  return _reader.getDataField< ::uint64_t>(
+      ::capnp::bounded<6>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint64_t StarPilotLongitudinalPlan::SonataApproach::Builder::getControlsStateMonoTime() {
+  return _builder.getDataField< ::uint64_t>(
+      ::capnp::bounded<6>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLongitudinalPlan::SonataApproach::Builder::setControlsStateMonoTime( ::uint64_t value) {
+  _builder.setDataField< ::uint64_t>(
+      ::capnp::bounded<6>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint64_t StarPilotLongitudinalPlan::SonataApproach::Reader::getSelfdriveStateMonoTime() const {
+  return _reader.getDataField< ::uint64_t>(
+      ::capnp::bounded<7>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint64_t StarPilotLongitudinalPlan::SonataApproach::Builder::getSelfdriveStateMonoTime() {
+  return _builder.getDataField< ::uint64_t>(
+      ::capnp::bounded<7>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLongitudinalPlan::SonataApproach::Builder::setSelfdriveStateMonoTime( ::uint64_t value) {
+  _builder.setDataField< ::uint64_t>(
+      ::capnp::bounded<7>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotLongitudinalPlan::SonataApproach::Reader::getPreviousTarget() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotLongitudinalPlan::SonataApproach::Builder::getPreviousTarget() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLongitudinalPlan::SonataApproach::Builder::setPreviousTarget(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotLongitudinalPlan::SonataApproach::Reader::getInputTarget() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<16>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotLongitudinalPlan::SonataApproach::Builder::getInputTarget() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<16>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLongitudinalPlan::SonataApproach::Builder::setInputTarget(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<16>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotLongitudinalPlan::SonataApproach::Reader::getOutputTarget() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<17>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotLongitudinalPlan::SonataApproach::Builder::getOutputTarget() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<17>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLongitudinalPlan::SonataApproach::Builder::setOutputTarget(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<17>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::cereal::StarPilotLongitudinalPlan::SonataApproach::FusedStage StarPilotLongitudinalPlan::SonataApproach::Reader::getFusedStage() const {
+  return _reader.getDataField< ::cereal::StarPilotLongitudinalPlan::SonataApproach::FusedStage>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS);
+}
+
+inline  ::cereal::StarPilotLongitudinalPlan::SonataApproach::FusedStage StarPilotLongitudinalPlan::SonataApproach::Builder::getFusedStage() {
+  return _builder.getDataField< ::cereal::StarPilotLongitudinalPlan::SonataApproach::FusedStage>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLongitudinalPlan::SonataApproach::Builder::setFusedStage( ::cereal::StarPilotLongitudinalPlan::SonataApproach::FusedStage value) {
+  _builder.setDataField< ::cereal::StarPilotLongitudinalPlan::SonataApproach::FusedStage>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint64_t StarPilotLongitudinalPlan::SonataApproach::Reader::getPrimarySinceMonoTime() const {
+  return _reader.getDataField< ::uint64_t>(
+      ::capnp::bounded<9>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint64_t StarPilotLongitudinalPlan::SonataApproach::Builder::getPrimarySinceMonoTime() {
+  return _builder.getDataField< ::uint64_t>(
+      ::capnp::bounded<9>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLongitudinalPlan::SonataApproach::Builder::setPrimarySinceMonoTime( ::uint64_t value) {
+  _builder.setDataField< ::uint64_t>(
+      ::capnp::bounded<9>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint8_t StarPilotLongitudinalPlan::SonataApproach::Reader::getPrimarySamples() const {
+  return _reader.getDataField< ::uint8_t>(
+      ::capnp::bounded<80>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint8_t StarPilotLongitudinalPlan::SonataApproach::Builder::getPrimarySamples() {
+  return _builder.getDataField< ::uint8_t>(
+      ::capnp::bounded<80>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLongitudinalPlan::SonataApproach::Builder::setPrimarySamples( ::uint8_t value) {
+  _builder.setDataField< ::uint8_t>(
+      ::capnp::bounded<80>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint64_t StarPilotLongitudinalPlan::SonataApproach::Reader::getPrimaryFirstMonoTime() const {
+  return _reader.getDataField< ::uint64_t>(
+      ::capnp::bounded<11>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint64_t StarPilotLongitudinalPlan::SonataApproach::Builder::getPrimaryFirstMonoTime() {
+  return _builder.getDataField< ::uint64_t>(
+      ::capnp::bounded<11>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLongitudinalPlan::SonataApproach::Builder::setPrimaryFirstMonoTime( ::uint64_t value) {
+  _builder.setDataField< ::uint64_t>(
+      ::capnp::bounded<11>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotLongitudinalPlan::SonataApproach::Reader::getReferenceAligned() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<648>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotLongitudinalPlan::SonataApproach::Builder::getReferenceAligned() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<648>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLongitudinalPlan::SonataApproach::Builder::setReferenceAligned(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<648>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::cereal::StarPilotLongitudinalPlan::SonataApproach::RawStage StarPilotLongitudinalPlan::SonataApproach::Reader::getRawStage() const {
+  return _reader.getDataField< ::cereal::StarPilotLongitudinalPlan::SonataApproach::RawStage>(
+      ::capnp::bounded<41>() * ::capnp::ELEMENTS);
+}
+
+inline  ::cereal::StarPilotLongitudinalPlan::SonataApproach::RawStage StarPilotLongitudinalPlan::SonataApproach::Builder::getRawStage() {
+  return _builder.getDataField< ::cereal::StarPilotLongitudinalPlan::SonataApproach::RawStage>(
+      ::capnp::bounded<41>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLongitudinalPlan::SonataApproach::Builder::setRawStage( ::cereal::StarPilotLongitudinalPlan::SonataApproach::RawStage value) {
+  _builder.setDataField< ::cereal::StarPilotLongitudinalPlan::SonataApproach::RawStage>(
+      ::capnp::bounded<41>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::int32_t StarPilotLongitudinalPlan::SonataApproach::Reader::getRawTrackId() const {
+  return _reader.getDataField< ::int32_t>(
+      ::capnp::bounded<21>() * ::capnp::ELEMENTS, -1);
+}
+
+inline  ::int32_t StarPilotLongitudinalPlan::SonataApproach::Builder::getRawTrackId() {
+  return _builder.getDataField< ::int32_t>(
+      ::capnp::bounded<21>() * ::capnp::ELEMENTS, -1);
+}
+inline void StarPilotLongitudinalPlan::SonataApproach::Builder::setRawTrackId( ::int32_t value) {
+  _builder.setDataField< ::int32_t>(
+      ::capnp::bounded<21>() * ::capnp::ELEMENTS, value, -1);
+}
+
+inline  ::uint32_t StarPilotLongitudinalPlan::SonataApproach::Reader::getRawSamples() const {
+  return _reader.getDataField< ::uint32_t>(
+      ::capnp::bounded<24>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint32_t StarPilotLongitudinalPlan::SonataApproach::Builder::getRawSamples() {
+  return _builder.getDataField< ::uint32_t>(
+      ::capnp::bounded<24>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLongitudinalPlan::SonataApproach::Builder::setRawSamples( ::uint32_t value) {
+  _builder.setDataField< ::uint32_t>(
+      ::capnp::bounded<24>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint32_t StarPilotLongitudinalPlan::SonataApproach::Reader::getCameraVotes() const {
+  return _reader.getDataField< ::uint32_t>(
+      ::capnp::bounded<25>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint32_t StarPilotLongitudinalPlan::SonataApproach::Builder::getCameraVotes() {
+  return _builder.getDataField< ::uint32_t>(
+      ::capnp::bounded<25>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLongitudinalPlan::SonataApproach::Builder::setCameraVotes( ::uint32_t value) {
+  _builder.setDataField< ::uint32_t>(
+      ::capnp::bounded<25>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint64_t StarPilotLongitudinalPlan::SonataApproach::Reader::getRawSinceMonoTime() const {
+  return _reader.getDataField< ::uint64_t>(
+      ::capnp::bounded<13>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint64_t StarPilotLongitudinalPlan::SonataApproach::Builder::getRawSinceMonoTime() {
+  return _builder.getDataField< ::uint64_t>(
+      ::capnp::bounded<13>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLongitudinalPlan::SonataApproach::Builder::setRawSinceMonoTime( ::uint64_t value) {
+  _builder.setDataField< ::uint64_t>(
+      ::capnp::bounded<13>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint64_t StarPilotLongitudinalPlan::SonataApproach::Reader::getLastCameraVoteMonoTime() const {
+  return _reader.getDataField< ::uint64_t>(
+      ::capnp::bounded<14>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint64_t StarPilotLongitudinalPlan::SonataApproach::Builder::getLastCameraVoteMonoTime() {
+  return _builder.getDataField< ::uint64_t>(
+      ::capnp::bounded<14>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLongitudinalPlan::SonataApproach::Builder::setLastCameraVoteMonoTime( ::uint64_t value) {
+  _builder.setDataField< ::uint64_t>(
+      ::capnp::bounded<14>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotLongitudinalPlan::SonataApproach::Reader::getRawConfirmed() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<649>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotLongitudinalPlan::SonataApproach::Builder::getRawConfirmed() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<649>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLongitudinalPlan::SonataApproach::Builder::setRawConfirmed(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<649>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotLongitudinalPlan::SonataApproach::Reader::getFusedConfirmed() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<650>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotLongitudinalPlan::SonataApproach::Builder::getFusedConfirmed() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<650>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLongitudinalPlan::SonataApproach::Builder::setFusedConfirmed(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<650>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotLongitudinalPlan::SonataApproach::Reader::getRawReinforced() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<651>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotLongitudinalPlan::SonataApproach::Builder::getRawReinforced() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<651>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLongitudinalPlan::SonataApproach::Builder::setRawReinforced(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<651>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotLongitudinalPlan::SonataApproach::Reader::getPreviewAvailable() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<652>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotLongitudinalPlan::SonataApproach::Builder::getPreviewAvailable() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<652>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLongitudinalPlan::SonataApproach::Builder::setPreviewAvailable(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<652>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotLongitudinalPlan::SonataApproach::Reader::getPreviewAccel() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<30>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotLongitudinalPlan::SonataApproach::Builder::getPreviewAccel() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<30>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLongitudinalPlan::SonataApproach::Builder::setPreviewAccel(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<30>() * ::capnp::ELEMENTS, value);
+}
+
 inline bool SlcState::Reader::hasSlotId() const {
   return !_reader.getPointerField(
       ::capnp::bounded<0>() * ::capnp::POINTERS).isNull();
@@ -27597,6 +28527,451 @@ inline void StarPilotLateralState::Builder::adoptTorqueTuning(
 inline ::capnp::Orphan< ::cereal::StarPilotLateralState::TorqueTuning> StarPilotLateralState::Builder::disownTorqueTuning() {
   return ::capnp::_::PointerHelpers< ::cereal::StarPilotLateralState::TorqueTuning>::disown(_builder.getPointerField(
       ::capnp::bounded<5>() * ::capnp::POINTERS));
+}
+
+inline bool StarPilotLateralState::Reader::hasSonataSteering() const {
+  return !_reader.getPointerField(
+      ::capnp::bounded<6>() * ::capnp::POINTERS).isNull();
+}
+inline bool StarPilotLateralState::Builder::hasSonataSteering() {
+  return !_builder.getPointerField(
+      ::capnp::bounded<6>() * ::capnp::POINTERS).isNull();
+}
+inline  ::cereal::StarPilotLateralState::SonataSteering::Reader StarPilotLateralState::Reader::getSonataSteering() const {
+  return ::capnp::_::PointerHelpers< ::cereal::StarPilotLateralState::SonataSteering>::get(_reader.getPointerField(
+      ::capnp::bounded<6>() * ::capnp::POINTERS));
+}
+inline  ::cereal::StarPilotLateralState::SonataSteering::Builder StarPilotLateralState::Builder::getSonataSteering() {
+  return ::capnp::_::PointerHelpers< ::cereal::StarPilotLateralState::SonataSteering>::get(_builder.getPointerField(
+      ::capnp::bounded<6>() * ::capnp::POINTERS));
+}
+#if !CAPNP_LITE
+inline  ::cereal::StarPilotLateralState::SonataSteering::Pipeline StarPilotLateralState::Pipeline::getSonataSteering() {
+  return  ::cereal::StarPilotLateralState::SonataSteering::Pipeline(_typeless.getPointerField(6));
+}
+#endif  // !CAPNP_LITE
+inline void StarPilotLateralState::Builder::setSonataSteering( ::cereal::StarPilotLateralState::SonataSteering::Reader value) {
+  ::capnp::_::PointerHelpers< ::cereal::StarPilotLateralState::SonataSteering>::set(_builder.getPointerField(
+      ::capnp::bounded<6>() * ::capnp::POINTERS), value);
+}
+inline  ::cereal::StarPilotLateralState::SonataSteering::Builder StarPilotLateralState::Builder::initSonataSteering() {
+  return ::capnp::_::PointerHelpers< ::cereal::StarPilotLateralState::SonataSteering>::init(_builder.getPointerField(
+      ::capnp::bounded<6>() * ::capnp::POINTERS));
+}
+inline void StarPilotLateralState::Builder::adoptSonataSteering(
+    ::capnp::Orphan< ::cereal::StarPilotLateralState::SonataSteering>&& value) {
+  ::capnp::_::PointerHelpers< ::cereal::StarPilotLateralState::SonataSteering>::adopt(_builder.getPointerField(
+      ::capnp::bounded<6>() * ::capnp::POINTERS), kj::mv(value));
+}
+inline ::capnp::Orphan< ::cereal::StarPilotLateralState::SonataSteering> StarPilotLateralState::Builder::disownSonataSteering() {
+  return ::capnp::_::PointerHelpers< ::cereal::StarPilotLateralState::SonataSteering>::disown(_builder.getPointerField(
+      ::capnp::bounded<6>() * ::capnp::POINTERS));
+}
+
+inline  ::uint16_t StarPilotLateralState::SonataSteering::Reader::getVersion() const {
+  return _reader.getDataField< ::uint16_t>(
+      ::capnp::bounded<0>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint16_t StarPilotLateralState::SonataSteering::Builder::getVersion() {
+  return _builder.getDataField< ::uint16_t>(
+      ::capnp::bounded<0>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::SonataSteering::Builder::setVersion( ::uint16_t value) {
+  _builder.setDataField< ::uint16_t>(
+      ::capnp::bounded<0>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint64_t StarPilotLateralState::SonataSteering::Reader::getCarControlMonoTime() const {
+  return _reader.getDataField< ::uint64_t>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint64_t StarPilotLateralState::SonataSteering::Builder::getCarControlMonoTime() {
+  return _builder.getDataField< ::uint64_t>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::SonataSteering::Builder::setCarControlMonoTime( ::uint64_t value) {
+  _builder.setDataField< ::uint64_t>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint64_t StarPilotLateralState::SonataSteering::Reader::getControlsStateMonoTime() const {
+  return _reader.getDataField< ::uint64_t>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint64_t StarPilotLateralState::SonataSteering::Builder::getControlsStateMonoTime() {
+  return _builder.getDataField< ::uint64_t>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::SonataSteering::Builder::setControlsStateMonoTime( ::uint64_t value) {
+  _builder.setDataField< ::uint64_t>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint64_t StarPilotLateralState::SonataSteering::Reader::getCarStateMonoTime() const {
+  return _reader.getDataField< ::uint64_t>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint64_t StarPilotLateralState::SonataSteering::Builder::getCarStateMonoTime() {
+  return _builder.getDataField< ::uint64_t>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::SonataSteering::Builder::setCarStateMonoTime( ::uint64_t value) {
+  _builder.setDataField< ::uint64_t>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint64_t StarPilotLateralState::SonataSteering::Reader::getModelMonoTime() const {
+  return _reader.getDataField< ::uint64_t>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint64_t StarPilotLateralState::SonataSteering::Builder::getModelMonoTime() {
+  return _builder.getDataField< ::uint64_t>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::SonataSteering::Builder::setModelMonoTime( ::uint64_t value) {
+  _builder.setDataField< ::uint64_t>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint64_t StarPilotLateralState::SonataSteering::Reader::getCarOutputMonoTime() const {
+  return _reader.getDataField< ::uint64_t>(
+      ::capnp::bounded<5>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint64_t StarPilotLateralState::SonataSteering::Builder::getCarOutputMonoTime() {
+  return _builder.getDataField< ::uint64_t>(
+      ::capnp::bounded<5>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::SonataSteering::Builder::setCarOutputMonoTime( ::uint64_t value) {
+  _builder.setDataField< ::uint64_t>(
+      ::capnp::bounded<5>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint64_t StarPilotLateralState::SonataSteering::Reader::getVehicleParametersMonoTime() const {
+  return _reader.getDataField< ::uint64_t>(
+      ::capnp::bounded<6>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint64_t StarPilotLateralState::SonataSteering::Builder::getVehicleParametersMonoTime() {
+  return _builder.getDataField< ::uint64_t>(
+      ::capnp::bounded<6>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::SonataSteering::Builder::setVehicleParametersMonoTime( ::uint64_t value) {
+  _builder.setDataField< ::uint64_t>(
+      ::capnp::bounded<6>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint64_t StarPilotLateralState::SonataSteering::Reader::getLateralDelayMonoTime() const {
+  return _reader.getDataField< ::uint64_t>(
+      ::capnp::bounded<7>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint64_t StarPilotLateralState::SonataSteering::Builder::getLateralDelayMonoTime() {
+  return _builder.getDataField< ::uint64_t>(
+      ::capnp::bounded<7>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::SonataSteering::Builder::setLateralDelayMonoTime( ::uint64_t value) {
+  _builder.setDataField< ::uint64_t>(
+      ::capnp::bounded<7>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotLateralState::SonataSteering::Reader::getOutputCurrent() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<16>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotLateralState::SonataSteering::Builder::getOutputCurrent() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<16>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::SonataSteering::Builder::setOutputCurrent(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<16>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotLateralState::SonataSteering::Reader::getCurvatureLimited() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<17>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotLateralState::SonataSteering::Builder::getCurvatureLimited() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<17>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::SonataSteering::Builder::setCurvatureLimited(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<17>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotLateralState::SonataSteering::Reader::getSafetyLimited() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<18>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotLateralState::SonataSteering::Builder::getSafetyLimited() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<18>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::SonataSteering::Builder::setSafetyLimited(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<18>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotLateralState::SonataSteering::Reader::getActive() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<19>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotLateralState::SonataSteering::Builder::getActive() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<19>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::SonataSteering::Builder::setActive(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<19>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotLateralState::SonataSteering::Reader::getDelay() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotLateralState::SonataSteering::Builder::getDelay() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::SonataSteering::Builder::setDelay(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotLateralState::SonataSteering::Reader::getBeforeDamping() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<16>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotLateralState::SonataSteering::Builder::getBeforeDamping() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<16>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::SonataSteering::Builder::setBeforeDamping(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<16>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotLateralState::SonataSteering::Reader::getLaneWeight() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<17>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotLateralState::SonataSteering::Builder::getLaneWeight() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<17>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::SonataSteering::Builder::setLaneWeight(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<17>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotLateralState::SonataSteering::Reader::getLaneConfidence() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<18>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotLateralState::SonataSteering::Builder::getLaneConfidence() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<18>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::SonataSteering::Builder::setLaneConfidence(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<18>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotLateralState::SonataSteering::Reader::getOutwardSpeed() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<19>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotLateralState::SonataSteering::Builder::getOutwardSpeed() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<19>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::SonataSteering::Builder::setOutwardSpeed(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<19>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotLateralState::SonataSteering::Reader::getDamping() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<20>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotLateralState::SonataSteering::Builder::getDamping() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<20>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::SonataSteering::Builder::setDamping(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<20>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotLateralState::SonataSteering::Reader::getPlanLead() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<21>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotLateralState::SonataSteering::Builder::getPlanLead() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<21>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::SonataSteering::Builder::setPlanLead(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<21>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint64_t StarPilotLateralState::SonataSteering::Reader::getLaneModelMonoTime() const {
+  return _reader.getDataField< ::uint64_t>(
+      ::capnp::bounded<11>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint64_t StarPilotLateralState::SonataSteering::Builder::getLaneModelMonoTime() {
+  return _builder.getDataField< ::uint64_t>(
+      ::capnp::bounded<11>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::SonataSteering::Builder::setLaneModelMonoTime( ::uint64_t value) {
+  _builder.setDataField< ::uint64_t>(
+      ::capnp::bounded<11>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotLateralState::SonataSteering::Reader::getTermsAvailable() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<20>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotLateralState::SonataSteering::Builder::getTermsAvailable() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<20>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::SonataSteering::Builder::setTermsAvailable(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<20>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotLateralState::SonataSteering::Reader::getPredictorUsed() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<21>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotLateralState::SonataSteering::Builder::getPredictorUsed() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<21>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::SonataSteering::Builder::setPredictorUsed(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<21>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotLateralState::SonataSteering::Reader::getPredictedCorrection() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<24>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotLateralState::SonataSteering::Builder::getPredictedCorrection() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<24>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::SonataSteering::Builder::setPredictedCorrection(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<24>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotLateralState::SonataSteering::Reader::getDelayedRequest() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<25>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotLateralState::SonataSteering::Builder::getDelayedRequest() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<25>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::SonataSteering::Builder::setDelayedRequest(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<25>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotLateralState::SonataSteering::Reader::getPolicyRequest() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<26>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotLateralState::SonataSteering::Builder::getPolicyRequest() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<26>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::SonataSteering::Builder::setPolicyRequest(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<26>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotLateralState::SonataSteering::Reader::getFriction() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<27>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotLateralState::SonataSteering::Builder::getFriction() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<27>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::SonataSteering::Builder::setFriction(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<27>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotLateralState::SonataSteering::Reader::getWheelDamping() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<28>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotLateralState::SonataSteering::Builder::getWheelDamping() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<28>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::SonataSteering::Builder::setWheelDamping(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<28>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotLateralState::SonataSteering::Reader::getReversalDamping() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<29>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotLateralState::SonataSteering::Builder::getReversalDamping() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<29>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::SonataSteering::Builder::setReversalDamping(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<29>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotLateralState::SonataSteering::Reader::getIntegratorFrozen() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<22>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotLateralState::SonataSteering::Builder::getIntegratorFrozen() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<22>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::SonataSteering::Builder::setIntegratorFrozen(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<22>() * ::capnp::ELEMENTS, value);
 }
 
 inline  ::uint16_t StarPilotLateralState::TorqueTuning::Reader::getVersion() const {

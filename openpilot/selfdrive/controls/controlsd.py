@@ -44,6 +44,7 @@ from openpilot.starpilot.lateral.model_turn_assist import (
 )
 from openpilot.starpilot.lateral.sonata_lane_damping import SonataLaneDamping, switched_on as lane_damping_on
 from openpilot.starpilot.lateral.sonata_turn_assist import SonataTurnAssist
+from openpilot.starpilot.sonata_diagnostics import write_steering
 from openpilot.starpilot.lateral.turn_unlock import TurnUnlock
 from openpilot.starpilot.lateral.turn_initiation_preferences import TurnInitiationPreference
 from openpilot.starpilot.aol.runtime import (
@@ -819,6 +820,7 @@ class Controls:
         steering_limited=self.steer_limited_by_safety,
         actuator_delay_s=lat_delay,
       )
+    before_damping = new_desired_curvature
     if getattr(self, 'lane_damping', None) is not None:
       # Part of the request: it passes the same limits below, and desiredCurvature is logged with it (what the car is asked to follow).
       # The clock is carState's, so a log is enough to compute it again.
@@ -905,6 +907,8 @@ class Controls:
       stamp = self.sm.logMonoTime['carOutput']
       output_is_current = self.sm.valid['carOutput'] and self.sm.alive['carOutput'] and 0 <= lane_policy_now_ns - stamp <= 50_000_000 and stamp > 0
       self.LaC.reported_steering_torque = self.sm['carOutput'].actuatorsOutput.torque if output_is_current else None
+      self.LaC.sonata_terms = None
+      self.sonata_inputs = (before_damping, lat_delay, output_is_current, curvature_limited, self.steer_limited_by_safety)
     automatic = getattr(self, 'global_learning', None)
     if automatic is not None:
       try:
@@ -1215,6 +1219,9 @@ class Controls:
       self.learning_feedback_prior_publish_ns = 0
     if publish_timing is not None:
       publish_timing.mark()
+    if getattr(self, 'sonata_inputs', None) is not None:
+      write_steering(feedback.starpilotLateralState, self, dat.logMonoTime, cc_send.logMonoTime, CC.latActive)
+      self.sonata_inputs = None
     self.pm.send('starpilotLateralState', feedback)
     diagnostic_observer = getattr(self, 'aol_transition_diagnostic', None)
     if diagnostic_observer is not None:
