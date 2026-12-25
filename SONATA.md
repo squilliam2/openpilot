@@ -4130,3 +4130,31 @@ Found in the check of the changes that came in on Dec 24 from another agent (d89
   by 0.13 to 0.22 m/s^2, the empty one by 2.2.
 - `joining.py`, `interface.py`, `status.py`, `modeld.py` and the note in `jetlink_bridge.py` are back to the version of Dec 24. The repaired model icon
   on the driving screen stays. New test: a hold-up of 0.3 s in each of the four frames (eight cases).
+
+## Dec 25: StarPilot testing merged, and the changes of the night of Dec 24 to 25
+
+**Merged: StarPilot testing `e9f9f05185`** (six commits). For this car:
+
+- Faster Lead Takeoff also starts when a stopped car ahead pulls straight away over a longer distance. Read and replayed: this new rule never becomes
+  active on the Sonata Hybrid, so nothing changes in how it starts off.
+- Galaxy: the Driving page opens with its four parts closed, and two layout fixes for the sliders.
+- The rest is for the Ioniq 6 and the EV6.
+
+**Already on the branch, without a section until now: twelve commits from another agent** (`d895448b` to `d20b1c32`). Only the first two were on the
+car for the drives of Dec 25. Everything else in this list has never been driven, only simulated or replayed.
+
+- Steering: the friction part stays calmer around the middle also at road speed, the damping follows the real movement of the wheel, and the plan's
+  small lead is held back near a lane line. Simulated on recorded road: the wheel is 7 % calmer, the car weaves 4.7 % more, so they
+  are to be replaced with the next steering update. In a replay of the drives of Dec 25 they moved the car sideways by less than 1 cm.
+- Steering, not driven: a damping that acts only right after the wheel has turned back.
+- Gas: when the car goes from slowing to pulling, the pull builds up more slowly (0.31 to 0.34 instead of 0.48 m/s^2 in the test's first moment). Four tests in
+  `test_sonata_ramp_release.py` still expect the old value and fail; they are to be settled together with the new gas package.
+- Brakes, not driven: a quicker reaction to a car that has just come in and slows hard, and a gentle early slowing for a radar echo in the own lane
+  that the camera supports. In 305 minutes of recorded driving the second one acted once, by 0.04 m/s^2.
+- Display: a "Radar only" strip when only the radar sees something ahead. More fields in the log. Auto Tune: long drives and crowded lots.
+- The hand-over from the laptop that came with them is taken back, see the section above.
+
+**Checked on a computer, not on the road:** always-on lateral 16,790 tests in all 280 files, Auto Tune 4,402, models 760, gas and brake 2,810, lateral 2,149,
+all passed. Car and controller tests: 60 failures and 3 in Galaxy, the same ones as without this update. In 20,000 made-up hand-overs with a busy comma
+not one empty answer came through (before: 22,094). Price: after a hold-up of seconds the last answer of the big model can be that old, too; before
+it was cut at 0.5 s and replaced by an empty one, which was worse.
