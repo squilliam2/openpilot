@@ -225,10 +225,34 @@ def test_alignment_only_reconciles_the_prior_change_cost_and_does_not_count_a_pa
   reference = np.array([.5, -.7, -.25, .5, .5])
   owner.align_reference(sm, now, 1, -.3, np.array([0., .25, .5, 1., 2.]), reference)
   np.testing.assert_allclose(reference, [.325, -.7, -.2875, .4125, .5])
+  once = reference.copy()
+  owner.align_reference(sm, now, 1, -.3, np.array([0., .25, .5, 1., 2.]), reference)
+  np.testing.assert_array_equal(reference, once)
   assert tuple(owner.history) == history
   assert step(owner, sm, now, target=-3.5) == -3.5
   assert owner.history[-1][0] == sm.logMonoTime['radarState']
   assert not owner.responding
+
+
+@pytest.mark.parametrize('times', [[0., float('nan')], [0., float('inf')], [-1., 0.], [0.]])
+def test_rejected_timing_does_not_modify_or_consume_the_observation(times):
+  owner = started_response(.6)
+  sm, now = sample(17, braking=True)
+  reference = np.array([.5, .5])
+  owner.align_reference(sm, now, 1, -.3, np.array(times), reference)
+  np.testing.assert_array_equal(reference, [.5, .5])
+  owner.align_reference(sm, now, 1, -.3, np.array([0., 2.]), reference)
+  np.testing.assert_allclose(reference, [.325, .5])
+
+
+def test_new_packet_can_reconcile_the_next_solve():
+  owner = started_response(.6)
+  reference = np.array([.5, .5])
+  for i in (17, 18):
+    sm, now = sample(i, braking=True)
+    owner.align_reference(sm, now, 1, -.3, np.array([0., 2.]), reference)
+    step(owner, sm, now, target=-.1, previous=-.3)
+  np.testing.assert_allclose(reference, [.15, .5])
 
 
 @pytest.mark.parametrize('preview', [None, float('nan'), float('inf'), -.6, 0., .25])

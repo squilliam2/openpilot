@@ -47,6 +47,7 @@ class SonataApproach:
     self.history.clear()
     self.track.reset()
     self.drive = self.last = self.radar = self.model = 0
+    self.aligned_radar = 0
     self.reconcile = False
     self.primary = None
     self.entered = 0
@@ -145,15 +146,18 @@ class SonataApproach:
               -MAX_BRAKING <= previous < 0. and self._fresh(sm, now, drive)):
         return
       stamp = sm.logMonoTime['radarState']
-      if stamp <= self.radar or not self._braking_lead(sm, sm['carState'].vEgo, stamp, preview=True):
+      if stamp <= max(self.radar, self.aligned_radar) or not self._braking_lead(sm, sm['carState'].vEgo, stamp, preview=True):
         return
-      if not np.isfinite(reference).all():
+      if times.shape != reference.shape or not np.isfinite(reference).all() or not np.isfinite(times).all() or (times < 0.).any():
         return
       step = HARD_APPROACH_RATE * min(.05, (now - self.last) * 1e-9)
       correction = np.clip(reference - previous, 0., step)
       # Taper out over the MPC change-cost horizon. Nothing beyond two
       # seconds carries weight in the previous-acceleration penalty.
       reference -= correction * np.maximum(1. - times / 2., 0.)
+      # A retry before limit() commits the observation must not apply a
+      # second ramp step. Leave self.radar and the lead history to limit().
+      self.aligned_radar = stamp
     except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError):
       return
 
