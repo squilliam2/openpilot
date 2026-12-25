@@ -432,9 +432,61 @@ def test_corrupt_lane_geometry_is_not_proof_of_a_lane_crossing():
   assert drive.settle(picture(heading=DRIFT), frames=150, changing=True, moving=True) == 0.0
 
 
+@pytest.mark.parametrize('line', [0, 1, 2, 3])
+@pytest.mark.parametrize('fault', ['shift', 'short', 'nan'])
+def test_mismatched_lane_stations_cannot_confirm_lane_loss(line, fault):
+  drive = Drive()
+  moving = {'changing': True, 'moving': True}
+  drive.settle(picture(), frames=50, **moving)
+  lost = picture(prob=0.05)
+  bad = X.copy()
+  if fault == 'shift':
+    bad[8] += 0.25  # still increasing, but no longer the same distances
+  elif fault == 'short':
+    bad.pop()
+  else:
+    bad[8] = math.nan
+  lost.laneLines[line].x = bad
+  drive.settle(lost, frames=10, **moving)
+  assert drive.damper.stage == 1
+  assert drive.settle(picture(heading=DRIFT), frames=150, **moving) == 0.0
+  drive.settle(picture(prob=0.05), frames=10, **moving)
+  assert drive.settle(picture(heading=DRIFT), frames=150, **moving) < 0.0
+
+
+@pytest.mark.parametrize('source, times', [
+  ('orientationRate', [0.4, 0.6]),  # starts after the requested action
+  ('orientationRate', [0.0, 0.5]),  # lead reaches beyond the end
+  ('orientation', [0.0, 0.75]),
+  ('orientation', [0.85, 1.0]),
+])
+def test_partial_plan_cannot_supply_a_clamped_endpoint(source, times):
+  drive = Drive()
+  model = picture(heading=DRIFT)
+  plan = getattr(model, source)
+  plan.t, plan.z = times, [0.0, 0.02]
+  assert drive.settle(model, frames=150) == 0.0
+  assert drive.damper.clear_pictures == 0
+  assert drive.settle(picture(heading=DRIFT), frames=150) < 0.0
+
+
+def test_broken_station_grid_breaks_confirmation_and_allows_recovery():
+  drive = Drive()
+  moving = {'changing': True, 'moving': True}
+  drive.settle(picture(), frames=50, **moving)
+  drive.settle(picture(prob=0.05), frames=10, **moving)
+  drive.settle(picture(), frames=25, **moving)
+  bad = picture(heading=DRIFT)
+  bad.laneLines[2].x = [x * 1.2 for x in X]
+  drive.settle(bad, frames=5, **moving)
+  assert drive.damper.clear_pictures == 0
+  assert drive.settle(picture(heading=DRIFT), frames=25, **moving) == 0.0
+  assert drive.settle(picture(heading=DRIFT), frames=150, **moving) < 0.0
+
+
 def test_older_frame_breaks_the_run_of_clear_pictures_after_lane_loss():
   drive = Drive()
-  options = dict(changing=True, moving=True)
+  options = {'changing': True, 'moving': True}
   drive.settle(picture(), frames=100, **options)
   drive.settle(picture(prob=0.05), frames=20, **options)
   drive.settle(picture(heading=DRIFT), frames=25, **options)

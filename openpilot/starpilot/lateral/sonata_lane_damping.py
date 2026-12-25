@@ -145,15 +145,21 @@ class SonataLaneDamping:
 
   def _new_picture(self, model, v_ego, delay, age, elapsed):
     """Lane direction, confidence and plan lead from one model output. Raises on missing or broken data."""
-    x = np.asarray(model.laneLines[1].x, dtype=float)
-    lines = np.array([line.y for line in model.laneLines], dtype=float)
+    # The fit, widening and per-line movement all compare samples by index.
+    # modeld emits the same longitudinal stations for all four lines.
+    lanes = list(model.laneLines)
+    stations = np.array([line.x for line in lanes], dtype=float)
+    if stations.ndim != 2 or stations.shape[0] != 4 or stations.shape[1] < 3 or not (stations == stations[1]).all():
+      raise ValueError("mismatched lane distances")
+    x = stations[1]
+    lines = np.array([line.y for line in lanes], dtype=float)
     plan_t, plan_rate = np.asarray(model.orientationRate.t, dtype=float), np.asarray(model.orientationRate.z, dtype=float)
     probs = np.asarray(model.laneLineProbs, dtype=float)
     yaw_t, yaw = np.asarray(model.orientation.t, dtype=float), np.asarray(model.orientation.z, dtype=float)
     # Reject the entire observation before it can change the plan lead or the lane-change state.
     # min(a, NaN) can otherwise accept a missing right line.
     if (probs.shape != (4,) or not np.all((probs >= 0.) & (probs <= 1.)) or
-        x.ndim != 1 or x.size < 3 or lines.shape != (4, x.size) or
+        lines.shape != stations.shape or
         not np.isfinite(x).all() or not np.all(np.diff(x) > 0.) or
         not np.isfinite(lines).all()):
       raise ValueError("invalid lane observation")
@@ -162,6 +168,11 @@ class SonataLaneDamping:
       if (times.ndim != 1 or times.size < 2 or values.shape != times.shape or
           not np.isfinite(times).all() or not np.all(np.diff(times) > 0.) or not np.isfinite(values).all()):
         raise ValueError("invalid model plan")
+    # np.interp would silently reuse an endpoint outside a truncated plan.
+    action_t = delay + ACTION_EXTRA_S
+    lead_t = action_t + at_speed(v_ego, SLOW_PLAN_LEAD_S, PLAN_LEAD_S)
+    if not (plan_t[0] <= action_t <= lead_t <= plan_t[-1] and yaw_t[0] <= PLANNED_AHEAD_S <= yaw_t[-1]):
+      raise ValueError("insufficient model horizon")
     ahead = max(v_ego * (steering_answer(v_ego) + age), 6.0)
     start = max(ahead - LANE_FIT_HALF_LENGTH, 0.0)
     near = (x >= start) & (x <= max(ahead + LANE_FIT_HALF_LENGTH, start + 20.0))
@@ -173,8 +184,7 @@ class SonataLaneDamping:
     slope = float(offsets @ (left + right)[near]) / (2.0 * square)
     widening = float(offsets @ (right - left)[near]) / square
     prob = float(min(probs[1], probs[2]))
-    action_t = delay + ACTION_EXTRA_S
-    lead = v_ego * float(np.interp(action_t + at_speed(v_ego, SLOW_PLAN_LEAD_S, PLAN_LEAD_S), plan_t, plan_rate) - np.interp(action_t, plan_t, plan_rate))
+    lead = v_ego * float(np.interp(lead_t, plan_t, plan_rate) - np.interp(action_t, plan_t, plan_rate))
     if not math.isfinite(slope + widening + prob + lead):
       raise ValueError("model output is not finite")
     if prob < LOST_LINE_PROB:
