@@ -202,6 +202,7 @@ class StopPlan:
   sign_approach_decel: float | None = None
   model_sign_accel: float | None = None
   queue_creep: bool = False
+  straight_departure: bool = False
 
 
 class EnhancedStop:
