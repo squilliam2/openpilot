@@ -427,6 +427,10 @@ class LongitudinalPlanner:
                      "ev6_default": ev6_default, "compensation_m": compensation, "mpc_input_m": stopped_gap + compensation})
       self.last_gap_setting = gap_setting
       self.next_gap_log_ns = sample_now_ns + 5_000_000_000
+    if (self.sonata_approach is not None and self.sonata_approach.responding and self.mpc.source == LongitudinalPlanSource.lead0 and
+        profile_eligible and not reset_state and v_cruise_initialized and not force_decel and self.mpc.solution_status == 0 and
+        sm['controlsState'].longControlState == LongCtrlState.pid and not self.force_stop_plan.forcing and not self.force_stop_plan.should_stop):
+      self.sonata_approach.align_reference(sm, sample_now_ns, drive_id, self.output_a_target, T_IDXS_MPC, self.mpc.a_prev)
     self.mpc.update(sm['radarState'], personality=personality,
                     follow_seconds=follow if follow is not None else profile_follow,
                     acceleration_max=acceleration_cap, faster_takeoffs=faster_takeoffs,
@@ -767,7 +771,8 @@ class LongitudinalPlanner:
       else:
         self.sonata_override_ns = None
 
-    candidates = [(output_a_target_mpc, self.mpc.source, output_should_stop_mpc),
+    solver_source = self.mpc.source
+    candidates = [(output_a_target_mpc, solver_source, output_should_stop_mpc),
                   (cruise_candidate, LongitudinalPlanSource.cruise, cruise_should_stop)]
     if (self.force_stop_distance_braking and self.force_stop_plan.forcing and self.force_stop_plan.obstacle_m is not None and
         (not self.kona_distance_handoff or self.force_stop_plan.should_stop)):
@@ -852,6 +857,7 @@ class LongitudinalPlanner:
     if self.sonata_approach is not None:
       output_a_target = self.sonata_approach.limit(
         sm, float(output_a_target), float(a_prev), sample_now_ns, drive_id,
+        preview_accel=float(np.interp(.5, T_IDXS_MPC, self.mpc.a_solution)) if solver_source == LongitudinalPlanSource.lead0 else None,
         active=bool(profile_eligible and not reset_state and v_cruise_initialized and not force_decel and
                     sm['controlsState'].longControlState == LongCtrlState.pid and self.mpc.solution_status == 0 and
                     not self.output_should_stop and not self.force_stop_plan.forcing and not self.force_stop_plan.should_stop))

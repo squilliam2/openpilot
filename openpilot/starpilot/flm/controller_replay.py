@@ -87,13 +87,15 @@ def _tree(values, path, value):
 
 def _object(values, prefix, obj, *, ignored=()):
   from openpilot.common.filter_simple import FirstOrderFilter
+  from openpilot.starpilot.lateral.sonata_policy import ReversalDamping
   from openpilot.starpilot.lateral.sonata_shaping import ResponsePredictor
 
   for name, value in vars(obj).items():
     if name in ignored:
       continue
     path = prefix + '.' + name
-    if isinstance(value, FirstOrderFilter) or (path == 'policy.predictor' and type(value) is ResponsePredictor):
+    if (isinstance(value, FirstOrderFilter) or (path == 'policy.predictor' and type(value) is ResponsePredictor) or
+        (path == 'policy.reversals' and type(value) is ReversalDamping)):
       _object(values, path, value)
     elif value is None:
       values.append((path + '.none', 1.0))

@@ -1,6 +1,7 @@
 """Separate a slowing fused cut-in from a closer, unassociated radar track."""
 from types import SimpleNamespace as NS
 
+import numpy as np
 import pytest
 
 from openpilot.cereal import log
@@ -206,3 +207,106 @@ def test_no_extra_braking_without_a_new_hard_braking_primary(failure):
     if failure == 'radar_fault':
       sm['radarState'].radarErrors.canError = True
     assert step(owner, sm, now, target=request, previous=previous) == request
+
+
+def started_response(preview):
+  owner = SonataApproach()
+  for i in range(17):
+    sm, now = sample(i, braking=i >= 13)
+    owner.limit(sm, -.1, -.1, now, 1, active=True, preview_accel=preview)
+  assert owner.responding
+  return owner
+
+
+def test_alignment_only_reconciles_the_prior_change_cost_and_does_not_count_a_packet_twice():
+  owner = started_response(.6)
+  sm, now = sample(17, braking=True)
+  history = tuple(owner.history)
+  reference = np.array([.5, -.7, -.25, .5, .5])
+  owner.align_reference(sm, now, 1, -.3, np.array([0., .25, .5, 1., 2.]), reference)
+  np.testing.assert_allclose(reference, [.325, -.7, -.2875, .4125, .5])
+  assert tuple(owner.history) == history
+  assert step(owner, sm, now, target=-3.5) == -3.5
+  assert owner.history[-1][0] == sm.logMonoTime['radarState']
+  assert not owner.responding
+
+
+@pytest.mark.parametrize('preview', [None, float('nan'), float('inf'), -.6, 0., .25])
+def test_positive_forecast_must_exist_at_onset(preview):
+  owner = started_response(preview)
+  assert not owner.reconcile
+  sm, now = sample(17, braking=True)
+  owner.limit(sm, -.1, -.1, now, 1, active=True, preview_accel=.9)
+  assert owner.responding and not owner.reconcile
+
+
+@pytest.mark.parametrize('reason', ['lane', 'track', 'absent', 'lost_speed', 'driver', 'brake', 'gas', 'repeat', 'new_drive',
+                                     'blinker', 'old_model', 'can_error', 'not_fresh', 'stronger', 'invalid'])
+def test_no_reference_change_without_continuing_primary_evidence(reason):
+  owner = started_response(.8)
+  sm, now = sample(17, braking=True)
+  car, lead = sm['carState'], sm['radarState'].leadOne
+  if reason == 'lane':
+    lead.yRel = 3.4
+  elif reason == 'track':
+    lead.radarTrackId += 1
+  elif reason == 'absent':
+    lead.present = False
+  elif reason == 'lost_speed':
+    lead.vLead += .4
+  elif reason == 'driver':
+    car.steeringPressed = True
+  elif reason == 'brake':
+    car.brakePressed = True
+  elif reason == 'gas':
+    car.gasPressed = True
+  elif reason == 'repeat':
+    sm.logMonoTime['radarState'] = owner.radar
+  elif reason == 'blinker':
+    car.rightBlinker = True
+  elif reason == 'old_model':
+    sm.logMonoTime['modelV2'] = owner.model
+  elif reason == 'can_error':
+    car.canValid = False
+  elif reason == 'not_fresh':
+    now += 200_000_000
+  reference = np.array([.1, float('nan') if reason == 'invalid' else .5, .8])
+  before = reference.copy()
+  owner.align_reference(sm, now, 2 if reason == 'new_drive' else 1, -2. if reason == 'stronger' else -.3,
+                        np.array([0., .5, 1.]), reference)
+  np.testing.assert_array_equal(reference, before)
+
+
+@pytest.mark.parametrize('offset', [-3.4, 0., 3.4])
+def test_mpc_feedback_is_specific_to_the_confirmed_in_lane_cut_in(offset, monkeypatch):
+  from openpilot.selfdrive.controls.radard import KalmanParams, Track
+
+  baseline, revised = [LongitudinalPlanner(sonata(), init_v=30.) for _ in range(2)]
+  monkeypatch.setattr(baseline.sonata_approach, 'align_reference', lambda *_: None)
+  track = Track(7, 35., KalmanParams(.05))
+  differences = []
+  for i in range(44):
+    sm, now = road(i)
+    cs = sm['carState']
+    cs.vEgo, cs.aEgo, cs.vCruise = 30., 0., 118.8
+    sm['selfdriveState'].personality = 'relaxed'
+    model = sm['modelV2']
+    model.velocity.x = [30.] * 33
+    model.action.desiredAcceleration = .6 if 6 <= i < 21 else .05
+    t = (i - 21) * .05
+    if i == 21:
+      track = Track(9, 27., KalmanParams(.05))
+    v = 35. if i < 21 else 27. - 3. * t
+    d = 90. + .25 * i if i < 21 else 50. - 3. * t - 1.5 * t**2
+    track.update(d, 0. if i < 21 else offset, v - 30., v)
+    for field, value in track.get_RadarState(.99).items():
+      setattr(sm['radarState'].leadOne, field, value)
+    for planner in (baseline, revised):
+      planner.update(sm, now_ns=now, drive_id=1, experimental_speed_nudge=True)
+      assert planner.mpc.solution_status == 0
+    differences.append(revised.output_a_target - baseline.output_a_target)
+  if offset:
+    np.testing.assert_array_equal(differences, np.zeros(len(differences)))
+  else:
+    assert min(differences) < -.02
+    np.testing.assert_array_equal(differences[:25], np.zeros(25))

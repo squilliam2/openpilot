@@ -42,6 +42,47 @@ def supported_cp(cp):
   return supported_torque_cp(cp, SONATA_CARS)
 
 
+class ReversalDamping:
+  """Damp alternating requests without delaying the first move into a bend."""
+
+  def __init__(self, dt):
+    self.dt = dt
+    self.reset()
+
+  def reset(self):
+    self.last_curvature = None
+    self.rising = self.falling = self.recent = self.mean = 0.
+
+  def correction(self, curvature, speed, effort, pressed):
+    if pressed or speed <= 7. or not all(map(math.isfinite, (curvature, speed, effort))):
+      self.reset()
+      return 0.
+    if self.last_curvature is None:
+      # Arm only at road speeds. Keep the history as speed falls through
+      # the blend, avoiding repeated resets in stop-and-go traffic.
+      if speed < 11.:
+        return 0.
+      self.last_curvature = curvature
+      self.mean = effort
+    # Accumulate travel in each direction over a quarter second. Convert
+    # curvature differences at the current speed so acceleration alone
+    # cannot turn a constant-radius bend into a steering reversal.
+    change = (curvature - self.last_curvature) * speed ** 2
+    self.last_curvature = curvature
+    decay = 1. - self.dt / .25
+    self.rising = self.rising * decay + max(0., change)
+    self.falling = self.falling * decay + max(0., -change)
+    travel = max(0., min(self.rising, self.falling) - .001)
+    # Fade out between bursts instead of switching at each zero crossing.
+    self.recent = max(min(1., travel / .002), self.recent - self.dt / .8)
+    weight = min(1., self.recent * 2.) * min(1., (speed - 7.) / 10.)
+    residual = effort - self.mean
+    self.mean += residual * self.dt / (.2 + self.dt)
+    # Decays to zero at steady demand. Soft bound of 0.04 m/s^2 even
+    # when the request changes sharply. No scaling of the integral term.
+    return weight * .2 * residual / math.hypot(1., residual / .2)
+
+
 class SonataTorquePolicy(HKGShapedTorquePolicy):
   FACTOR_MULT = shaping.SONATA_BASE_LAT_ACCEL_FACTOR_MULT
   # LatControlTorque installs this proportional table after creating the
@@ -69,6 +110,7 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     self.follow = 0.0
     self.follow_curvature = None
     self.wheel = deque(maxlen=shaping.SONATA_WHEEL_DAMPING_FRAMES + 1)  # physical wheel angle in degrees
+    self.reversals = ReversalDamping(self.dt)
     self._apply_gains()
 
   def _predicted_correction(self, cs, reset):
@@ -159,6 +201,7 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     future = curvature * cs.vEgo**2
     if not active:
       parent.pid.reset()
+      self.reversals.reset()
       self.expected_filter = None
       self.output_filter = None
       self.yield_level = self.yield_sign = 0.0
@@ -254,6 +297,7 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
       moved = math.radians(cs.steeringAngleDeg - self.wheel[0])
       wheel_delta = -vm.calc_curvature(moved, cs.vEgo, 0.0) * cs.vEgo**2
       ff -= shaping.wheel_damping(wheel_delta / (shaping.SONATA_WHEEL_DAMPING_FRAMES * self.dt), cs.vEgo)
+    ff -= self.reversals.correction(curvature, cs.vEgo, ff + kp * error, cs.steeringPressed)
     if cs.vEgo < self.low_speed_reset_threshold:
       parent.pid.reset()
     freeze = safety_limited or curvature_limited or cs.steeringPressed or cs.vEgo < self.low_speed_reset_threshold or unwind

@@ -6,6 +6,8 @@ cannot initiate braking, raise acceleration or replace a planner lead.
 from collections import deque
 import math
 
+import numpy as np
+
 from openpilot.cereal import log
 from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA
 from openpilot.starpilot.conditional_mode.ui_action import fresh_service
@@ -45,11 +47,12 @@ class SonataApproach:
     self.history.clear()
     self.track.reset()
     self.drive = self.last = self.radar = self.model = 0
+    self.reconcile = False
     self.primary = None
     self.entered = 0
     self.responding = False
 
-  def _braking_lead(self, sm, speed, stamp):
+  def _braking_lead(self, sm, speed, stamp, *, preview=False):
     # The acceleration filter starts at zero on a cut-in. Require both
     # a consistent fall in measured speed and a negative filtered estimate.
     lead = sm['radarState'].leadOne
@@ -57,22 +60,24 @@ class SonataApproach:
     # reinterpret a speed fluctuation while following an established car
     # as another cut-in. Acquisition at startup is not a witnessed change.
     key = lead.radarTrackId if lead.present and lead.radar else 0
+    h = self.history.copy() if preview else self.history
     if key != self.primary:
-      self.history.clear()
+      if preview:
+        return False
+      h.clear()
       self.responding = False
       self.entered = stamp if self.primary is not None and key > 0 else 0
       self.primary = key
     if not self.entered or stamp - self.entered > 1_000_000_000:
-      self.history.clear()
+      h.clear()
       return False
     if not (lead.present and lead.radar and lead.radarTrackId > 0 and .8 <= lead.modelProb <= 1. and
             20. <= speed <= 40. and 20. < lead.dRel < 100. and -15. <= lead.vRel <= -2.5 and
             4. < lead.vLead <= speed - 2. and abs(lead.vLead - speed - lead.vRel) < 1.5 and
             abs(lead.vLeadK - lead.vLead) <= 1.5 and
             in_path(sm['modelV2'], lead)):
-      self.history.clear()
+      h.clear()
       return False
-    h = self.history
     if h:
       t, k, d, v, y, closing = h[-1]
       dt = (stamp - t) * 1e-9
@@ -116,25 +121,53 @@ class SonataApproach:
     seen = self.track.observe(stamp, point, support and model_ns > self.model)
     return seen is not None and seen.distance < -10. * seen.relative
 
-  def limit(self, sm, target, previous, now, drive, *, active):
+  def _fresh(self, sm, now, drive):
+    if not (type(drive) is int and 0 < drive < now and
+            all(fresh_service(sm, name, drive, now, MAX_AGE) for name in
+                ('radarState', 'modelV2', 'carState', 'carControl', 'controlsState', 'selfdriveState'))):
+      return False
+    car = sm['carState']
+    override = car.gasPressed or car.brakePressed or car.steeringPressed or car.leftBlinker or car.rightBlinker
+    return (car.canValid and not override and not car.standstill and sm['modelV2'].meta.laneChangeState == log.LaneChangeState.off and
+            14. <= car.vEgo <= 42. and sm['carControl'].longActive and sm['selfdriveState'].enabled and
+            not any(sm['radarState'].radarErrors.to_dict().values()) and
+            sm.logMonoTime['radarState'] >= self.radar and sm.logMonoTime['modelV2'] > self.model)
+
+  def align_reference(self, sm, now, drive, previous, times, reference):
+    """Match the next solve's change cost to a confirmed early braking request.
+
+    Only the previous-acceleration reference changes. Preserve stronger braking
+    and the full trajectory beyond two seconds. A fresh, still braking primary
+    is required on both sides of the solve. Never count this preview twice.
+    """
+    try:
+      if not (self.responding and self.reconcile and self.drive == drive and 0 < now - self.last <= MAX_AGE and
+              -MAX_BRAKING <= previous < 0. and self._fresh(sm, now, drive)):
+        return
+      stamp = sm.logMonoTime['radarState']
+      if stamp <= self.radar or not self._braking_lead(sm, sm['carState'].vEgo, stamp, preview=True):
+        return
+      if not np.isfinite(reference).all():
+        return
+      step = HARD_APPROACH_RATE * min(.05, (now - self.last) * 1e-9)
+      correction = np.clip(reference - previous, 0., step)
+      # Taper out over the MPC change-cost horizon. Nothing beyond two
+      # seconds carries weight in the previous-acceleration penalty.
+      reference -= correction * np.maximum(1. - times / 2., 0.)
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError):
+      return
+
+  def limit(self, sm, target, previous, now, drive, *, active, preview_accel=None):
     try:
       if self.drive != drive or not 0 < now - self.last <= MAX_AGE:
         self.reset()
       dt = min(.05, (now - self.last) * 1e-9) if self.last else 0.
       self.drive, self.last = drive, now
-      if not (active and type(drive) is int and 0 < drive < now and math.isfinite(target) and math.isfinite(previous) and
-              all(fresh_service(sm, name, drive, now, MAX_AGE) for name in
-                  ('radarState', 'modelV2', 'carState', 'carControl', 'controlsState', 'selfdriveState'))):
+      if not (active and math.isfinite(target) and math.isfinite(previous) and self._fresh(sm, now, drive)):
         self.reset()
         return target
       car, model = sm['carState'], sm['modelV2']
       radar_ns, model_ns = sm.logMonoTime['radarState'], sm.logMonoTime['modelV2']
-      if (not car.canValid or car.gasPressed or car.brakePressed or car.steeringPressed or car.standstill or
-          car.leftBlinker or car.rightBlinker or model.meta.laneChangeState != log.LaneChangeState.off or
-          not 14. <= car.vEgo <= 42. or not sm['carControl'].longActive or not sm['selfdriveState'].enabled or
-          any(sm['radarState'].radarErrors.to_dict().values()) or radar_ns < self.radar or model_ns <= self.model):
-        self.reset()
-        return target
       hard = radar_ns > self.radar and self._braking_lead(sm, car.vEgo, radar_ns)
       near = self._closer_return(sm, now, car.vEgo, model_ns)
       self.radar, self.model = radar_ns, model_ns
@@ -145,6 +178,11 @@ class SonataApproach:
         if not self.responding and (radar_ns - self.entered > 250_000_000 or previous - target >= 2.5 * dt):
           return target
         ceiling = max(-MAX_BRAKING, previous - HARD_APPROACH_RATE * dt)
+        # Qualify once at onset. Do not disturb a plan already braking or
+        # nearly coasting. Require two full ramp steps of predicted positive
+        # acceleration half a second ahead, on this same primary.
+        if not self.responding:
+          self.reconcile = preview_accel is not None and math.isfinite(preview_accel) and preview_accel >= 2. * HARD_APPROACH_RATE * .05
         self.responding = target > ceiling
         return min(target, ceiling)
       self.responding = False

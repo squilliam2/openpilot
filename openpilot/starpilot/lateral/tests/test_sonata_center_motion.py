@@ -88,3 +88,72 @@ def test_center_reversals_preserve_intentional_turn_and_sign(speed, direction):
   np.testing.assert_allclose(sent, -opposite, atol=1e-6)
   assert np.isfinite(sent).all()
   assert abs(sent[-1]) > 5 * np.max(np.abs(sent[100:245]))
+
+
+def test_steady_radius_speed_change_and_one_way_turn_do_not_arm_reversal_damping():
+  damp = policy.ReversalDamping(.01)
+  for i in range(300):
+    speed = 24. + 4. * np.sin(i / 15.)
+    assert damp.correction(min(1., i / 100.) * .002, speed, np.sin(i / 4.), False) == 0.
+
+
+def test_alternating_requests_are_bounded_symmetric_and_release_at_steady_demand():
+  left, right = policy.ReversalDamping(.01), policy.ReversalDamping(.01)
+  values = []
+  for i in range(300):
+    target, effort = .02 * np.sin(i * .15), .6 * np.sin(i * .2)
+    a = left.correction(target / 900., 30., effort, False)
+    b = right.correction(-target / 900., 30., -effort, False)
+    assert abs(a) <= .04 and a == pytest.approx(-b)
+    values.append(a)
+  assert max(values) > .005
+  for _ in range(400):
+    v = left.correction(.001, 30., .3, False)
+  assert v == 0.
+
+
+@pytest.mark.parametrize('speed,pressed', [(6., False), (30., True)])
+def test_steering_override_and_low_speed_clear_reversal_state(speed, pressed):
+  damp = policy.ReversalDamping(.01)
+  for i in range(100):
+    damp.correction((-1.)**i / 9000., 30., (-1.)**i, False)
+  assert damp.recent > 0.
+  assert damp.correction(0., speed, .5, pressed) == 0.
+  assert damp.correction(.002, 30., -.2, False) == 0.
+  assert damp.recent == 0.
+
+
+def test_inactive_steering_clears_reversal_history():
+  _, lac, vm = drive(.02 * np.sin(np.arange(200) * .25), 30.)
+  damp = lac.starpilot_extension.policy.reversals
+  assert damp.recent > 0.
+  drive([0.], 30., active=lambda _: False, state=(lac, vm))
+  assert damp.last_curvature is None and damp.recent == 0.
+
+
+def test_reversal_history_only_arms_at_road_speed_and_fades_out_at_low_speed():
+  damp = policy.ReversalDamping(.01)
+  for speed in (8., 10.5, 10.9):
+    for i in range(50):
+      assert damp.correction((-1.)**i * .001, speed, (-1.)**i, False) == 0.
+    assert damp.last_curvature is None
+  for i in range(50):
+    damp.correction((-1.)**i * .001, 12., (-1.)**i, False)
+  assert damp.correction(.001, 10., .5, False) != 0.
+  assert damp.correction(.001, 7., .5, False) == 0.
+  assert damp.last_curvature is None
+
+
+def test_active_reversal_replay_restores_the_next_command():
+  from openpilot.starpilot.flm.controller_replay import capture_snapshot, restore_snapshot
+
+  _, lac, vm = drive(.025 * np.sin(np.arange(300) * .15), 30.)
+  assert lac.starpilot_extension.policy.reversals.recent > 0.
+  snap = capture_snapshot(lac, vm)
+  restored, vm2 = controller()
+  restore_snapshot(restored, vm2, snap)
+  assert vars(restored.starpilot_extension.policy.reversals) == vars(lac.starpilot_extension.policy.reversals)
+  requests = .02 * np.sin(np.arange(120) * .13)
+  expected = drive(requests, 30., state=(lac, vm))[0]
+  actual = drive(requests, 30., state=(restored, vm2))[0]
+  np.testing.assert_array_equal(expected, actual)
