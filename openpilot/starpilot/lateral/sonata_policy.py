@@ -230,12 +230,15 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     # alternating ones. Attenuate only this term for small on-center movements.
     # Keep full help through a purposeful change or as the bend builds. No added lag.
     center = center_chatter_friction_jerk_deadzone(cs.vEgo, max(abs(future), abs(delayed), abs(setpoint)), 0.0)
-    quiet = max(0.0, 1.0 - abs(self.follow) / 0.55)
+    quiet = max(0.0, 1.0 - abs(self.follow) / 0.85)
     # The two friction terms can already be cancelling each other. Only
-    # attenuate when they add, by at most half of the smaller contribution.
+    # attenuate when they add. Use a smooth overlap instead of a hard
+    # minimum that switches sides when the contributions cross. The
+    # overlap never exceeds the smaller term, and selected is positive.
     if follow * selected_friction > 0.0:
-      overlap = min(abs(follow) * full_friction, abs(selected_friction))
-      relief = 0.5 * road * min(center / 0.18, 1.0) * quiet * overlap
+      following, selected = abs(follow) * full_friction, abs(selected_friction)
+      overlap = following * selected / math.hypot(following, selected)
+      relief = 0.85 * road * min(center / 0.18, 1.0) * quiet * overlap
       selected_friction -= math.copysign(relief, follow)
     selected_friction = np.clip(selected_friction + follow * full_friction, -full_friction, full_friction)
     ff += auto_stages.apply_selected_friction(parent, cs, setpoint, float(selected_friction),

@@ -1,0 +1,158 @@
+"""Earlier response to confirmed in-path slowing on the Sonata Hybrid.
+
+Keep the two evidence levels separate. A near return without a fused lead
+cannot initiate braking, raise acceleration or replace a planner lead.
+"""
+from collections import deque
+import math
+
+from openpilot.cereal import log
+from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA
+from openpilot.starpilot.conditional_mode.ui_action import fresh_service
+from openpilot.starpilot.longitudinal.early_lead_braking import BUILD_RATE, MAX_BRAKING
+from openpilot.starpilot.longitudinal.follow_distance import COMFORT_BRAKE, STOP_DISTANCE
+from openpilot.starpilot.longitudinal.sonata_radar import MAX_AGE, ClosingTrack, at_distance, candidate, centered
+
+HARD_APPROACH_RATE = 3.5  # m/s^3, only for a rapidly braking, fused primary
+COAST_LIMIT = .5  # m/s^2, below the flat highway coast estimate
+
+
+def in_path(model, lead):
+  d, y = lead.dRel + RADAR_TO_CAMERA, lead.yRel
+  offset = at_distance(model.position, d) + y
+  if not (abs(y) < 4. and abs(offset) <= .65):
+    return False
+  # A fused primary already has a camera match. Respect lane boundaries
+  # whenever the model supplies them. Never substitute a straight path.
+  lines, probs = model.laneLines, model.laneLineProbs
+  if len(lines) == len(probs) == 0:
+    # A path without lines needs a high-confidence primary centered both
+    # on the ego axis and on the predicted path. Partial lines fail closed.
+    return lead.modelProb >= .95 and abs(y) <= .35 and abs(offset) <= .35
+  if not (len(lines) == len(probs) == 4 and .8 <= probs[1] <= 1. and .8 <= probs[2] <= 1.):
+    return False
+  left, right = at_distance(lines[1], d) + y, at_distance(lines[2], d) + y
+  return centered(offset, left, right)
+
+
+class SonataApproach:
+  def __init__(self):
+    self.track = ClosingTrack()
+    self.history = deque(maxlen=5)
+    self.reset()
+
+  def reset(self):
+    self.history.clear()
+    self.track.reset()
+    self.drive = self.last = self.radar = self.model = 0
+    self.primary = None
+    self.entered = 0
+    self.responding = False
+
+  def _braking_lead(self, sm, speed, stamp):
+    # The acceleration filter starts at zero on a cut-in. Require both
+    # a consistent fall in measured speed and a negative filtered estimate.
+    lead = sm['radarState'].leadOne
+    # Only bridge the filter startup of a newly acquired primary. Do not
+    # reinterpret a speed fluctuation while following an established car
+    # as another cut-in. Acquisition at startup is not a witnessed change.
+    key = lead.radarTrackId if lead.present and lead.radar else 0
+    if key != self.primary:
+      self.history.clear()
+      self.responding = False
+      self.entered = stamp if self.primary is not None and key > 0 else 0
+      self.primary = key
+    if not self.entered or stamp - self.entered > 1_000_000_000:
+      self.history.clear()
+      return False
+    if not (lead.present and lead.radar and lead.radarTrackId > 0 and .8 <= lead.modelProb <= 1. and
+            20. <= speed <= 40. and 20. < lead.dRel < 100. and -15. <= lead.vRel <= -2.5 and
+            4. < lead.vLead <= speed - 2. and abs(lead.vLead - speed - lead.vRel) < 1.5 and
+            abs(lead.vLeadK - lead.vLead) <= 1.5 and
+            in_path(sm['modelV2'], lead)):
+      self.history.clear()
+      return False
+    h = self.history
+    if h:
+      t, k, d, v, y, closing = h[-1]
+      dt = (stamp - t) * 1e-9
+      if (lead.radarTrackId != k or not .015 <= dt <= .105 or abs(lead.yRel - y) > .45 or
+          lead.dRel >= d or abs(lead.dRel - d - closing * dt) > .5 or not 1.25 * dt <= v - lead.vLead <= 10. * dt):
+        h.clear()
+    h.append((stamp, lead.radarTrackId, lead.dRel, lead.vLead, lead.yRel, lead.vRel))
+    span = (stamp - h[0][0]) * 1e-9
+    if len(h) < 4 or not .145 <= span <= .32 or not -9. <= lead.aLeadK < -.2:
+      return False
+    fall = (h[0][3] - lead.vLead) / span
+    # Project a stop at the observed rate, capped at 5 m/s^2. This only
+    # gates the existing comfort limit. It never sets an emergency target.
+    room = lead.dRel - STOP_DISTANCE + lead.vLead ** 2 / (2. * min(5., fall))
+    required_decel = speed ** 2 / (2. * room)
+    # Require both measured slowing and stopping demand above normal comfort.
+    return fall >= COMFORT_BRAKE and required_decel >= COMFORT_BRAKE
+
+  def _closer_return(self, sm, now, speed, model_ns):
+    if not fresh_service(sm, 'radarTracks', self.drive, now, MAX_AGE):
+      self.track.reset()
+      return False
+    stamp = sm.logMonoTime['radarTracks']
+    raw, radar = sm['radarTracks'], sm['radarState']
+    if any(raw.errors.to_dict().values()) or abs(stamp - model_ns) > 100_000_000:
+      self.track.reset()
+      return False
+    covered = math.inf
+    for lead in (radar.leadOne, radar.leadTwo):
+      if lead.present:
+        if not 0. < lead.dRel < 500.:
+          self.track.reset()
+          return False
+        covered = min(covered, lead.dRel)
+    point, support = candidate(sm['modelV2'], raw, speed, covered)
+    if stamp == self.track.stamp:
+      # A previously read radar packet cannot increase the evidence count.
+      if point is None or point != self.track.last:
+        self.track.reset()
+      return False
+    seen = self.track.observe(stamp, point, support and model_ns > self.model)
+    return seen is not None and seen.distance < -10. * seen.relative
+
+  def limit(self, sm, target, previous, now, drive, *, active):
+    try:
+      if self.drive != drive or not 0 < now - self.last <= MAX_AGE:
+        self.reset()
+      dt = min(.05, (now - self.last) * 1e-9) if self.last else 0.
+      self.drive, self.last = drive, now
+      if not (active and type(drive) is int and 0 < drive < now and math.isfinite(target) and math.isfinite(previous) and
+              all(fresh_service(sm, name, drive, now, MAX_AGE) for name in
+                  ('radarState', 'modelV2', 'carState', 'carControl', 'controlsState', 'selfdriveState'))):
+        self.reset()
+        return target
+      car, model = sm['carState'], sm['modelV2']
+      radar_ns, model_ns = sm.logMonoTime['radarState'], sm.logMonoTime['modelV2']
+      if (not car.canValid or car.gasPressed or car.brakePressed or car.steeringPressed or car.standstill or
+          car.leftBlinker or car.rightBlinker or model.meta.laneChangeState != log.LaneChangeState.off or
+          not 14. <= car.vEgo <= 42. or not sm['carControl'].longActive or not sm['selfdriveState'].enabled or
+          any(sm['radarState'].radarErrors.to_dict().values()) or radar_ns < self.radar or model_ns <= self.model):
+        self.reset()
+        return target
+      hard = radar_ns > self.radar and self._braking_lead(sm, car.vEgo, radar_ns)
+      near = self._closer_return(sm, now, car.vEgo, model_ns)
+      self.radar, self.model = radar_ns, model_ns
+      if hard:
+        # Leave an already rapid onset entirely to the native plan. A
+        # small one-tick difference can be undone by feedback before the
+        # next 50 Hz SCC update. Never start late on an established lead.
+        if not self.responding and (radar_ns - self.entered > 250_000_000 or previous - target >= 2.5 * dt):
+          return target
+        ceiling = max(-MAX_BRAKING, previous - HARD_APPROACH_RATE * dt)
+        self.responding = target > ceiling
+        return min(target, ceiling)
+      self.responding = False
+      # Only reinforce a slowdown already requested by the model AND
+      # selected by the planner. Never brake on raw radar alone.
+      if (near and sm['selfdriveState'].experimentalMode and -COAST_LIMIT < target < -.02 and
+          -3.5 <= model.action.desiredAcceleration <= -.05 and previous < 0.):
+        return min(target, max(-COAST_LIMIT, previous - BUILD_RATE * dt))
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError):
+      self.reset()
+    return target

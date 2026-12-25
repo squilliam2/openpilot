@@ -76,3 +76,15 @@ def test_small_alternating_requests_need_less_friction_help(monkeypatch):
   raw = drive(requests, 30.)[0]
   assert np.std(np.diff(normal[100:])) < np.std(np.diff(raw[100:]))
   np.testing.assert_allclose(bend, drive(requests + .8, 30.)[0], atol=1e-8)
+
+
+@pytest.mark.parametrize("speed", [23., 30., 34.])
+@pytest.mark.parametrize("direction", [-1., 1.])
+def test_center_reversals_preserve_intentional_turn_and_sign(speed, direction):
+  t = np.arange(550)
+  request = direction * np.where(t < 250, .015 * np.sin(.3 * t), np.minimum(.9, .015 * (t - 250)))
+  sent = drive(request, speed)[0]
+  opposite = drive(-request, speed)[0]
+  np.testing.assert_allclose(sent, -opposite, atol=1e-6)
+  assert np.isfinite(sent).all()
+  assert abs(sent[-1]) > 5 * np.max(np.abs(sent[100:245]))

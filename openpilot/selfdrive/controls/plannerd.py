@@ -309,6 +309,11 @@ def starpilot_main():
   subscribed_services.extend(optional_slc)
   subscribed_services.append('starpilotNavigation')
   optional_conditional = ['starpilotNavigation'] + optional_slc
+  # Raw tracks can corroborate an existing slowdown. A missing optional stream
+  # must leave normal lead handling and the native validity checks untouched.
+  if longitudinal_planner.sonata_approach is not None:
+    subscribed_services.append('radarTracks')
+    optional_conditional.append('radarTracks')
   if downhill_available:
     subscribed_services.append('deviceMotion')
     optional_conditional.append('deviceMotion')
