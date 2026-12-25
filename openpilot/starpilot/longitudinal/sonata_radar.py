@@ -54,6 +54,8 @@ class ClosingTrack:
 
   def reset(self):
     self.last = None
+    self.closest = math.inf
+    self.progress = 0
     self.stamp = self.last_change = self.start = self.frames = self.votes = 0
     self.last_vote = 0
 
@@ -88,6 +90,16 @@ class ClosingTrack:
       self.start = stamp
     if point != self.last:
       self.last_change = stamp
+    # A changing bearing or relative speed alone cannot prove closing.
+    # Check net progress on the radar clock, independent of packet age.
+    # Allow up to half the qualification period for a new track to settle.
+    # Once eligible, require progress within one freshness interval.
+    if point.distance <= self.closest - .05:  # half a 0.1 m Mando range bin
+      self.closest = point.distance
+      self.progress = stamp
+    elif stamp - self.progress > (MAX_AGE if stamp - self.start >= REQUIRED_SPAN else REQUIRED_SPAN // 2):
+      self.reset()
+      return None
     self.frames += 1
     self.stamp, self.last = stamp, point
     if stamp - self.last_vote > MAX_AGE:

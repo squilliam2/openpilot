@@ -71,3 +71,48 @@ def test_marker_expires_even_with_a_new_packet_containing_the_same_return(event_
     update = event if age <= 150_000_000 or event_arrives else None
     marker = reader.update(sm, update, stamp)
     assert (marker is not None) == (age <= 150_000_000)
+
+
+@pytest.mark.parametrize('noise', ['bearing', 'speed', 'range', 'receding'])
+@pytest.mark.parametrize('confirmed', [False, True])
+def test_range_must_make_net_progress_even_when_other_fields_change(noise, confirmed):
+  owner = SonataApproach()
+  stop = 15 if confirmed else 0
+  for i in range(45):
+    sm, now = packet(i, min(i, stop))
+    p = sm['radarTracks'].points[0]
+    if i > stop:
+      if noise == 'bearing':
+        p.yRel += .05 * (i % 2)
+      elif noise == 'speed':
+        p.vRel += .01 * (i % 2)
+      elif noise == 'range':
+        p.dRel += .1 * (i % 2)
+      else:
+        p.dRel += .1 * (i - stop)
+    result = step(owner, sm, now)
+    assert (result < -.1) == (confirmed and 14 <= i <= stop + 3)
+
+
+def test_marker_expires_when_only_bearing_changes():
+  sm, event, point = scene()
+  reader = SonataRadar()
+  for i in range(16):
+    tick(reader, sm, event, i)
+  assert reader.visible is not None
+  for j in range(1, 12):
+    event.logMonoTime += 50_000_000
+    point.yRel = .05 * (j % 2)
+    sm.logMonoTime = dict.fromkeys(sm, event.logMonoTime)
+    assert (reader.update(sm, event, event.logMonoTime) is not None) == (j <= 3)
+
+
+@pytest.mark.parametrize('settle', [6, 7, 8])
+def test_short_acquisition_pause_then_normal_closing(settle):
+  owner = SonataApproach()
+  for i in range(26):
+    sm, now = packet(i, max(0, i - settle))
+    sm['radarTracks'].points[0].yRel = .05 * (i % 2)
+    # More than half the qualification time without progress requires a new streak.
+    first = 14 if settle <= 7 else 23
+    assert (step(owner, sm, now) < -.1) == (i >= first)
