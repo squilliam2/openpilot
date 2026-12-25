@@ -6,6 +6,7 @@ import pytest
 
 from openpilot.cereal import log
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
+from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA
 from openpilot.starpilot.longitudinal.sonata_approach import COAST_LIMIT, SonataApproach
 from openpilot.starpilot.longitudinal.tests.test_sonata_hybrid_traffic import road, sonata
 
@@ -73,6 +74,44 @@ def test_raw_track_only_reinforces_existing_model_and_planner_slowdown():
   sm, now = sample(44)
   sm['modelV2'].action.desiredAcceleration = 0.
   assert step(owner, sm, now) == -.1
+
+
+@pytest.mark.parametrize('side', [-1., 1.])
+@pytest.mark.parametrize('leave', [False, True])
+def test_nearer_return_needs_camera_support_in_its_own_lane_on_a_bend(side, leave):
+  owner = SonataApproach()
+  for i in range(32):
+    sm, now = sample(i)
+    if not leave or i >= 21:
+      # The farther car is across the line at 95 m. A nearer radar
+      # point in our lane still agrees in lateral position and speed.
+      model = sm['modelV2']
+      camera_x = model.leadsV3[0].x[0]
+      for line in (model.position, *model.laneLines):
+        line.y = [y + side * 2.9 * (x / camera_x) ** 2 for x, y in zip(line.x, line.y, strict=True)]
+      point = sm['radarTracks'].points[0]
+      point.yRel = -side * 2.9 * ((point.dRel + RADAR_TO_CAMERA) / camera_x) ** 2
+      if i >= 14:  # Matching lateral position once a track could qualify.
+        assert abs(point.yRel) < 1.25
+    result = step(owner, sm, now)
+    if leave and 14 <= i < 21:
+      assert result < -.1
+    else:
+      assert result == -.1
+  assert owner.track.votes == 0
+
+
+@pytest.mark.parametrize('side', [-1., 1.])
+def test_camera_leaving_the_lane_clears_votes_before_the_next_return(side):
+  owner = fill()
+  sm, now = sample(25)
+  sm['modelV2'].leadsV3[0].y = [3.4 * side]
+  assert step(owner, sm, now) == -.1
+  assert owner.track.votes == 0
+  for i in range(26, 29):
+    assert step(owner, *sample(i)) == -.1
+  assert step(owner, *sample(29)) < -.1
+  assert step(owner, *sample(30), target=-2.) == -2.
 
 
 @pytest.mark.parametrize('fused', [True, False])

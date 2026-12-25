@@ -114,6 +114,8 @@ class SonataApproach:
           return False
         covered = min(covered, lead.dRel)
     point, support = candidate(sm['modelV2'], raw, speed, covered)
+    if point is not None and not self.track.check_camera(sm['modelV2']):
+      support = False
     if stamp == self.track.stamp:
       # A previously read radar packet cannot increase the evidence count.
       if point is None or point != self.track.last:

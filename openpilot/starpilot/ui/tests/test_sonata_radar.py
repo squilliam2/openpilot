@@ -46,6 +46,35 @@ def test_adjacent_or_merging_car_cannot_create_advisory(y):
     assert tick(reader, sm, event, i) is None
 
 
+@pytest.mark.parametrize('x,y', [(98., -3.4), (98., 3.4), (150., 0.), (98., float('nan')), (float('nan'), 0.)])
+def test_camera_outside_lane_or_coverage_clears_advisory_immediately(x, y):
+  sm, event, _ = scene()
+  reader = sr.SonataRadar()
+  for i in range(15):
+    tick(reader, sm, event, i)
+  assert reader.visible is not None
+  lead = sm['modelV2'].leadsV3[0]
+  lead.x, lead.y = [x], [y]
+  assert tick(reader, sm, event, 15) is None
+  assert reader.check.votes == 0
+
+
+def test_new_camera_frame_can_revoke_but_not_add_votes_without_a_radar_packet():
+  sm, event, _ = scene()
+  reader = sr.SonataRadar()
+  for i in range(15):
+    tick(reader, sm, event, i)
+  assert reader.visible is not None
+  sm['modelV2'].leadsV3[0].y = [3.4]
+  sm.logMonoTime['modelV2'] += 25_000_000
+  assert reader.update(sm, None, sm.logMonoTime['modelV2']) is None
+  assert reader.check.votes == 0
+  sm['modelV2'].leadsV3[0].y = [0.]
+  for i in range(15, 18):
+    assert tick(reader, sm, event, i) is None
+  assert tick(reader, sm, event, 18) is not None
+
+
 def test_same_target_on_bend_and_separate_adjacent_return():
   sm, event, pt = scene()
   pt.yRel = -3.5

@@ -49,6 +49,21 @@ class ClosingTrack:
     self.stamp = self.start = self.frames = self.votes = 0
     self.last_vote = 0
 
+  def check_camera(self, model):
+    # On a bend, a farther car in the next lane can line up laterally
+    # with a nearer return. Check the camera lead at its own range in
+    # camera coordinates. Revoke camera votes, not the continuous radar
+    # history. A return to the lane still needs four independent votes.
+    if len(model.leadsV3) and len(model.laneLines) == len(model.laneLineProbs) == 4:
+      lead = model.leadsV3[0]
+      if len(lead.x) and len(lead.y) and .8 <= model.laneLineProbs[1] <= 1. and .8 <= model.laneLineProbs[2] <= 1.:
+        left = at_distance(model.laneLines[1], lead.x[0])
+        right = at_distance(model.laneLines[2], lead.x[0])
+        if 2.8 <= right - left <= 4.25 and left + .9 < lead.y[0] < right - .9:
+          return True
+    self.votes = self.last_vote = 0
+    return False
+
   def observe(self, stamp, point, supported):
     if point is None or stamp <= self.stamp:
       self.reset()

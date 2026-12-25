@@ -51,12 +51,16 @@ class SonataRadar:
       if (not 0 <= now - self.check.stamp <= MAX_AGE or
           (self.visible is not None and covered <= self.visible.distance + 8.)):
         self.clear()
+      elif self.check.votes and not self.check.check_camera(sm['modelV2']):
+        self.visible = None
       return self.visible
     if (not event.valid or not 0 <= now - event.logMonoTime <= MAX_AGE or
         any(event.radarTracks.errors.to_dict().values())):
       self.clear()
       return None
     point, support = candidate(sm['modelV2'], event.radarTracks, car.vEgo, covered)
+    if point is not None and not self.check.check_camera(sm['modelV2']):
+      support = False
     # A repeated camera observation cannot confirm a return twice.
     model_ns = sm.logMonoTime['modelV2']
     if model_ns < self.last_model_ns:
