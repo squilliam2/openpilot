@@ -48,7 +48,7 @@ class SonataRadar:
           return None
         covered = min(covered, lead.dRel)
     if event is None:
-      if (not 0 <= now - self.check.stamp <= MAX_AGE or
+      if (not 0 <= now - self.check.last_change <= MAX_AGE or
           (self.visible is not None and covered <= self.visible.distance + 8.)):
         self.clear()
       elif self.check.votes and not self.check.check_camera(sm['modelV2']):
@@ -65,6 +65,6 @@ class SonataRadar:
     model_ns = sm.logMonoTime['modelV2']
     if model_ns < self.last_model_ns:
       self.clear()
-    self.visible = self.check.observe(event.logMonoTime, point, support and model_ns > self.last_model_ns)
+    self.visible = self.check.observe(event.logMonoTime, point, support and model_ns > self.last_model_ns, now=now)
     self.last_model_ns = model_ns
     return self.visible

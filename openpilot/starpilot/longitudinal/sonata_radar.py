@@ -54,7 +54,7 @@ class ClosingTrack:
 
   def reset(self):
     self.last = None
-    self.stamp = self.start = self.frames = self.votes = 0
+    self.stamp = self.last_change = self.start = self.frames = self.votes = 0
     self.last_vote = 0
 
   def check_camera(self, model):
@@ -72,8 +72,11 @@ class ClosingTrack:
     self.votes = self.last_vote = 0
     return False
 
-  def observe(self, stamp, point, supported):
-    if point is None or stamp <= self.stamp:
+  def observe(self, stamp, point, supported, *, now):
+    # The Sonata can publish the same return on successive scans. A new
+    # packet advances the stream clock, but cannot prove closing motion
+    # or refresh the age of a frozen range, bearing and relative speed.
+    if point is None or stamp <= self.stamp or (point == self.last and now - self.last_change > MAX_AGE):
       self.reset()
       return None
     old = self.last
@@ -83,8 +86,10 @@ class ClosingTrack:
         abs(point.relative - old.relative) > 1.25 or abs(point.lateral - old.lateral) > .65):
       self.reset()
       self.start = stamp
-    self.stamp, self.last = stamp, point
+    if point != self.last:
+      self.last_change = stamp
     self.frames += 1
+    self.stamp, self.last = stamp, point
     if stamp - self.last_vote > MAX_AGE:
       self.votes = 0
     if supported:

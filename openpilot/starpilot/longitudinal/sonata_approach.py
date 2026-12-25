@@ -121,7 +121,7 @@ class SonataApproach:
       if point is None or point != self.track.last:
         self.track.reset()
       return False
-    seen = self.track.observe(stamp, point, support and model_ns > self.model)
+    seen = self.track.observe(stamp, point, support and model_ns > self.model, now=now)
     return seen is not None and seen.distance < -10. * seen.relative
 
   def _fresh(self, sm, now, drive):
