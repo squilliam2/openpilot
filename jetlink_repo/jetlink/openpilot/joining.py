@@ -67,11 +67,10 @@ from __future__ import annotations
 import os
 import threading
 import time
-from collections import deque
 
 from jetlink import protocol as P
 from jetlink.comma import gadget
-from jetlink.openpilot.interface import BRIDGE_MAX_SOURCE_S, WIFI_DIAL
+from jetlink.openpilot.interface import WIFI_DIAL
 from jetlink.openpilot.model_state import JetlinkModelState
 from jetlink.transport.base import LinkError
 from jetlink.transport.priority import background_thread
@@ -201,7 +200,6 @@ class JoiningModelState:
     self._shadow_frames = 0
     self._shadow_agreed = 0
     self._shadow_since = 0.0
-    self._shadow_output_at = 0.0
     self._shadow_next = 0.0
     # shadows in a row that ended without a fault, and strained ones this drive
     self._shadow_tries = 0
@@ -215,11 +213,6 @@ class JoiningModelState:
     self._answer_at = 0.0
     self._frame_at = 0.0
     self._bridge: int | None = None
-    self._bridge_at = 0.0
-    self._cold_frames = 0
-    # answer_age counts frames, not elapsed time. Keep real starts through
-    # a warm promotion, but never borrow one from a previous connection.
-    self._starts: deque[float] = deque(maxlen=round(BRIDGE_MAX_SOURCE_S / FRAME_S) + 1)
     self._active = small
     self._connect = connect
     self._build = build
@@ -433,8 +426,6 @@ class JoiningModelState:
 
   def run(self, bufs, transforms, inputs, after_enqueue=None):
     self._frame_at = time.monotonic()
-    if self._cold_frames:
-      self._cold_frames -= 1
     if self._ask_in_control is not None:
       self.in_control = self._ask_in_control()
     if self._lagging:
@@ -462,32 +453,20 @@ class JoiningModelState:
 
   # -- StarPilot's bridge -----------------------------------------------------
 
-  @property
-  def cold_pose(self) -> bool:
-    """An expired bridge exposed an empty-history pose from the small model."""
-    return self._active is self._small and self._cold_frames > 0
-
   def _run_bridge(self, bufs, transforms, inputs, after_enqueue):
     """One frame of a hand-back: the small model runs, to fill its history,
     and the large model's last answer is published once more."""
     self._bridge -= 1
     self._small_frames += 1
-    small = self._small.run(bufs, transforms, inputs, after_enqueue)
-    # A stalled link or a long local inference can exhaust the budget in
-    # fewer than four frames. Return this very frame, without rerunning it.
-    now = time.monotonic()
-    if not self._answer_at <= self._frame_at <= now <= self._answer_at + BRIDGE_MAX_SOURCE_S:
-      self._end_bridge()
-      return small
-    self._bridge_at = now
-    if self._bridge == BRIDGE_FRAMES - 1:
-      self._record.set()
+    # the large model's answer still drives, and the record says so: an
+    # engagement in these frames must not take the change for a failure
+    self._output_at = self._frame_at
+    self._small.run(bufs, transforms, inputs, after_enqueue)
     return self._answer
 
   def _end_bridge(self) -> None:
-    """The small model drives now, either warmed up or out of bridge time."""
+    """The small model has seen enough of the road and drives from this frame."""
     self._bridge = self._answer = None
-    self._bridge_at = 0.0
     self._active = self._small
     self._handed_over()
 
@@ -528,15 +507,10 @@ class JoiningModelState:
       self._end_shadow(BEHIND)
       return result
     self._shadow_frames += 1
-    # A warming client can skip sends without advancing its frame number
-    # until its first reply. Start counting only at an identified answer.
-    if self._ahead is not None and (self._starts or (answer is not None and not big.held)):
-      self._starts.append(self._frame_at)
     # only answers in time count, and a late one starts the run again: the
     # switch lands right after frames the large model kept up on
     agreed = False
     if answer is not None and not big.held:
-      self._shadow_output_at = time.monotonic()
       try:
         agreed = bool(self._agree(result, answer, inputs))
       except Exception:
@@ -569,7 +543,6 @@ class JoiningModelState:
     self._shadow = big
     self._shadow_frames = self._shadow_agreed = 0
     self._shadow_since = time.monotonic()
-    self._shadow_output_at = 0.0
     self._promote_why = None
     big.ahead_paused = True
     big.warming = True
@@ -599,10 +572,9 @@ class JoiningModelState:
                       self._shadow_frames, why)
     now = time.monotonic()
     self._big = big
-    # A promotion itself is not another reply. A shadow that never
-    # answered stays 'joining' until its first driving answer.
-    self._output_at = self._shadow_output_at if self._ahead is not None else now
-    self._joined_at = self._output_at or now
+    # it has answered all along: the record says running from this frame, not
+    # joining, so selfdrived knows whose model hands back if it does
+    self._joined_at = self._output_at = now
     self._shadow_tries = 0
     self._handovers += 1
     self._active = big
@@ -614,7 +586,6 @@ class JoiningModelState:
     short of time keep the link and wait SHADOW_RETRY_S, doubled per one in a
     row, or for a window."""
     big, self._shadow = self._shadow, None
-    self._starts.clear()
     self._promote_why = None
     getattr(big, 'stop_ahead', lambda wait: None)(wait=False)
     with self._lock:
@@ -665,23 +636,11 @@ class JoiningModelState:
                         (done - started) * 1e3, (failed - started) * 1e3,
                         (demoted - failed) * 1e3, (done - demoted) * 1e3)
       return result
-    now = time.monotonic()
-    held = getattr(big, 'held', False)
+    if not getattr(big, 'held', False):
+      self._output_at = time.monotonic()
     if self._ahead is not None:
-      self._starts.append(self._frame_at)
-      age = getattr(big, 'answer_age', 0)
-      source = self._starts[-age - 1] if 0 <= age < len(self._starts) else None
-      if source is None or (held and not age) or not source <= self._frame_at <= now <= source + BRIDGE_MAX_SOURCE_S:
-        # The previous answer, if any, has its own deadline. A first
-        # failure leaves the small model's existing history intact.
-        self._demote(BEHIND)
-        if self._bridge:
-          return self._run_bridge(bufs, transforms, inputs, None)
-        return self._small.run(bufs, transforms, inputs, None)
       self._answer = result
-      self._answer_at = source
-    if not held:
-      self._output_at = now
+      self._answer_at = self._frame_at - FRAME_S * getattr(big, 'answer_age', 0)
     if self._loading:
       # a connected engine can still fail its first inference; only announce
       # readiness after a frame the caller can publish
@@ -764,7 +723,6 @@ class JoiningModelState:
     the link, moments later. Counted as a lost link or a hand-back for lag,
     and backed off."""
     big, self._big = self._big, None
-    self._starts.clear()
     # nothing more of this model's goes ahead on the link, from this frame on
     getattr(big, 'stop_ahead', lambda wait: None)(wait=False)
     if why in LAGS:
@@ -778,7 +736,6 @@ class JoiningModelState:
     if self._answer is not None:
       # modelV2.big, and with it the driver's notice, changes at _end_bridge
       self._bridge = BRIDGE_FRAMES
-      self._cold_frames = BRIDGE_FRAMES
     else:
       self._active = self._small
     self._handed_over()
@@ -1075,7 +1032,6 @@ class JoiningModelState:
     return {'pid': pid, 'at': time.monotonic(), 'stopping': stopping, 'state': state,
             'handovers': self._handovers, 'active': big is not None and self._active is big,
             'last_output_at': self._output_at, 'held': bool(getattr(big, 'held', False)),
-            'bridge_at': self._bridge_at, 'bridge_source_at': self._answer_at if self._bridge_at else 0.0,
             'sha256': sha, 'name': self._name_of(sha, names) if sha else None,
             'checkpoint': getattr(spec, 'checkpoint', None),
             'transport': kinds.get(swapped_at) if big is not None else None, 'drops': self._drops,

@@ -4117,3 +4117,16 @@ Drive of Dec 23 (route 46), the big model lost five times. Steering stayed switc
 - Two rare holes closed (`joining.py`): a loss on the very first frame the big model drives no longer wipes the small model (it drove until then, so
   it goes on at once), and engaging during the hand-back is no longer taken for a failed big model, which would have ended the engagement.
 - Tests: 33 new. The other two losses were the laptop itself stopping; that cannot be fixed on the comma.
+
+## Dec 25: a busy comma can no longer switch everything off when the laptop is lost
+
+Found in the check of the changes that came in on Dec 24 from another agent (d895448b), not on the road.
+
+- **What was wrong.** That change ended the bridge above as soon as the big model's last answer was 0.5 s old. If the comma was held up for a moment
+  just then, the small model's empty answers were published after all, and its motion estimate was marked as invalid. Replayed through the real
+  programs on the recorded loss at 210:23: one such frame switches steering, gas and brake off for 0.05 s and four of them for 0.45 s, with
+  "TAKE CONTROL IMMEDIATELY". None of the five recorded losses would have done it; with the timing recorded on this car it would be 0.03 to 1.4 % of losses.
+- **Now** the bridge lasts four frames again, as built on Dec 24, however long they take. In recorded bends an answer 0.6 to 1.0 s old was off
+  by 0.13 to 0.22 m/s^2, the empty one by 2.2.
+- `joining.py`, `interface.py`, `status.py`, `modeld.py` and the note in `jetlink_bridge.py` are back to the version of Dec 24. The repaired model icon
+  on the driving screen stays. New test: a hold-up of 0.3 s in each of the four frames (eight cases).

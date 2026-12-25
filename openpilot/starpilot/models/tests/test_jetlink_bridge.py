@@ -1,5 +1,5 @@
 """The hand-back from the large model to the small one while openpilot steers (jetlink's joining bridge, StarPilot's
-jetlink_bridge): only a fresh answer can cover the small model's cold start."""
+jetlink_bridge): the small model's first answers from an empty history never reach the controls."""
 from types import SimpleNamespace
 
 import numpy as np
@@ -109,12 +109,28 @@ def test_the_car_keeps_steering_through_a_lost_link(driving, how):
   assert driving.frame(state)[:2] == ("small", False) and state.handovers == before + 1
 
 
+@pytest.mark.parametrize("stalled", range(joining.BRIDGE_FRAMES))
+@pytest.mark.parametrize("held", [0, 4])
+def test_a_busy_comma_never_exposes_the_empty_history(driving, clock, stalled, held):
+  # The bridge is counted in frames, not in seconds: until the small model has seen four of them its answers have no lanes
+  # and no speed. An old plan is off by a few tenths in a bend; an empty one lets go of the wheel, and marked invalid it
+  # switches everything off.
+  big = DrivingBig(curve(2.), lost_at=5 + held)
+  state, _ = driving(big)
+  for k in range(4 + held):
+    big.answer_age = max(0, k - 3)
+    driving.frame(state)
+  for k in range(joining.BRIDGE_FRAMES):
+    clock["t"] += .3 if k == stalled else 0.
+    who, is_big, lateral = driving.frame(state)
+    assert who == "big" and is_big and lateral == pytest.approx(2., abs=.05)
+  assert driving.frame(state)[:2] == ("small", False) and state._small.frames == joining.BRIDGE_FRAMES + 1
+
+
 def test_a_late_answer_is_read_further_along_its_plan(driving):
   big = DrivingBig(curve(1., jerk=.5))
   state, _ = driving(big)
   assert driving.frame(state)[2] == pytest.approx(1. + .5 * LAT_T, abs=1e-3)
-  for _ in range(2):
-    driving.frame(state)
   big.answer_age = 3
   assert driving.frame(state)[2] == pytest.approx(1. + .5 * (LAT_T + .15), abs=.03)
 
@@ -131,122 +147,15 @@ def test_engaging_during_the_hand_back_is_no_big_model_failure(driving, clock, m
   big.spec.sha256 = "ab" * 32
   state, _ = driving(big)
   for k in range(11):
-    big.answer_age = max(0, k - 6)  # four frames held before loss on the recorded right turn
+    big.answer_age = max(0, k - 1)
     driving.frame(state)
   monkeypatch.setattr(status, "time", SimpleNamespace(monotonic=lambda: clock["t"]))
   monkeypatch.setattr(status.gadget, "owner_alive", lambda record: True)
-  source, receipt = state._answer_at, state._output_at
   for _ in range(joining.BRIDGE_FRAMES):
     assert driving.frame(state)[1]
-    assert state._answer_at == source and state._output_at == receipt
     record = state._runtime(1, {}, {}, False)
     monkeypatch.setattr(status.gadget, "read_record", lambda path, record=record: record)
     assert status.runtime().active
-
-
-def test_source_and_publication_are_distinct_during_a_turn(driving, clock, monkeypatch):
-  # The last fresh pose preceded the hand-back by 261 ms. The first four
-  # small poses read 0.004-0.005 m/s at 10.66 m/s, then the fifth read 11.72.
-  speed = 10.66
-  big = DrivingBig(dict(curve(.01496 * speed**2, speed=speed), pose_x=10.219), lost_at=6)
-  state, _ = driving(big)
-  small_run = state._small.run
-
-  def small(*args):
-    result = small_run(*args)
-    result['pose_x'] = .005 if state._small.frames <= 4 else 11.72
-    return result
-
-  monkeypatch.setattr(state._small, 'run', small)
-  start = clock['t']
-  for k, ms in enumerate((0, 64, 114, 163, 213, 261, 303, 352, 401, 451)):
-    clock['t'] = start + .001 * ms
-    big.answer_age = k
-    out = state.run({}, {}, desire())
-    if k < 9:
-      assert out['pose_x'] == 10.219 and state._answer_at == start
-      action = state.get_action_from_model(out, None, LAT_T, .5, speed)
-      assert action.desiredCurvature == pytest.approx(.01496, abs=.0001)
-    else:
-      assert out['pose_x'] == 11.72 and not state.chestnut
-    assert not state.cold_pose
-
-
-def test_previously_held_frames_spend_the_bridge_budget(driving, clock):
-  assert joining.BRIDGE_MAX_SOURCE_S == MAX_AGE_S
-  big = DrivingBig(curve(1.), lost_at=12)
-  state, _ = driving(big)
-  for k in range(11):
-    big.answer_age = max(0, k - 1)
-    assert driving.frame(state)[0] == 'big'
-  # Nine holds left at most a frame, not another four publications.
-  clock['t'] = state._answer_at + MAX_AGE_S
-  assert state.run({}, {}, desire())['who'] == 'big'
-  clock['t'] += .0001
-  assert state.run({}, {}, desire())['who'] == 'small'
-  assert state._bridge is None and state._answer is None and state.cold_pose
-  assert not state._runtime(1, {}, {}, False)['active']
-  for _ in range(2):
-    assert driving.frame(state)[0] == 'small' and state.cold_pose
-  assert driving.frame(state)[0] == 'small' and not state.cold_pose
-
-
-@pytest.mark.parametrize("failure", ["lost", "held", "warmup", "clock_reversed"])
-def test_scheduling_gap_cannot_renew_a_previous_answer(driving, clock, monkeypatch, failure):
-  big = DrivingBig(curve(1.), lost_at=2 if failure != 'held' else None)
-  state, resets = driving(big)
-  driving.frame(state)
-  receipt = state._output_at
-  small_run = state._small.run
-
-  def small(*args):
-    if failure == 'warmup':
-      clock['t'] += .1
-    return small_run(*args)
-
-  monkeypatch.setattr(state._small, 'run', small)
-  clock['t'] += {'warmup': .4, 'clock_reversed': -.2}.get(failure, .5)
-  big.answer_age = 1
-  assert driving.frame(state)[:2] == ('small', False)
-  assert resets == [0] and state._small.frames == 1 and state._output_at == receipt
-  assert state.cold_pose and state._bridge is None
-
-
-def test_cannot_borrow_a_timestamp_from_before_joining(driving):
-  big = DrivingBig(curve(1.))
-  state, resets = driving(big)
-  big.answer_age = 1
-  assert driving.frame(state)[:2] == ('small', False)
-  assert not state.cold_pose and not resets
-
-
-def test_promotion_does_not_renew_the_last_shadow_receipt(driving, clock):
-  big = DrivingBig(curve(1.))
-  state, _ = driving(big)
-  state._big, state._active = None, state._small
-  state._start_shadow(big)
-  state._shadow_output_at = receipt = clock['t']
-  state._starts.append(receipt)
-  clock['t'] += MAX_AGE_S
-  state._promote("nothing is in control")
-  assert state._output_at == receipt
-  big.answer_age = 1
-  assert driving.frame(state)[:2] == ('small', False)
-  assert not state._starts and not state.cold_pose
-
-
-def test_stalled_bridge_status_expires_at_the_source_deadline(driving, clock, monkeypatch):
-  state, _ = driving(DrivingBig(curve(1.), lost_at=2))
-  monkeypatch.setattr(status, 'time', SimpleNamespace(monotonic=lambda: clock['t']))
-  monkeypatch.setattr(status.gadget, 'owner_alive', lambda record: True)
-  monkeypatch.setattr(status.gadget, 'pid_alive', lambda pid: True)
-  driving.frame(state)
-  driving.frame(state)
-  record = state._runtime(1, {}, {}, False)
-  monkeypatch.setattr(status.gadget, 'read_record', lambda path: record)
-  assert status.runtime().active
-  clock['t'] = state._answer_at + MAX_AGE_S + .001
-  assert not status.runtime().active
 
 
 def test_without_the_forks_reading_the_small_model_drives_at_once(driving):

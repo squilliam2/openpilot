@@ -16,7 +16,7 @@ from openpilot.selfdrive.controls.lib.drive_helpers import MIN_SPEED, get_curvat
 from openpilot.selfdrive.modeld.constants import Plan
 from openpilot.starpilot.models.jetlink_shadow import T_IDXS, _plan
 
-# Joining limits held and bridged answers together to this source age.
+# an answer is at most 0.2 s old when the link gives up, and four frames of bridge follow
 MAX_AGE_S = 0.5
 MAX_LATERAL_JERK = 3.0  # m/s^3, what the plan may move the request by; openpilot's own limit is 5
 MIN_READ_SPEED = 5.0  # m/s; below, a plan's yaw says little about the curvature a moment later
