@@ -199,6 +199,7 @@ class LongitudinalPlanner:
     self.early_lead_braking = EarlyLeadBraking() if early_lead_eligible(CP) else None
     self.sonata_approach = SonataApproach() if self.early_lead_braking is not None else None
     self.plan_drive_id = 0
+    self.sonata_radar_input = (0, 0)
     self.throttle_gate = ModelThrottleGate()
     self.ioniq6_throttle_gate_enabled = ioniq6_long_eligible(CP)
     self.bolt_regen_preview = CP.carFingerprint in NO_ACC_BOLT_CAR and is_bolt_pedal_profile(CP)
@@ -272,6 +273,13 @@ class LongitudinalPlanner:
     if self.max_accel_override is not None:
       accel_ceiling = min(accel_ceiling, self.max_accel_override)
     sample_now_ns = self.clock_ns() if now_ns is None else now_ns
+    if self.sonata_approach is not None:
+      # A new radar result can arrive after the planner takes its snapshot.
+      # Capture the selected input clock here, before solving, for rlog joins.
+      stamps = getattr(sm, 'logMonoTime', {})
+      radar_ns = stamps.get('radarState', 0)
+      self.sonata_radar_input = (stamps.get('modelV2', 0),
+                                 radar_ns if type(radar_ns) is int and 0 < radar_ns <= sample_now_ns else 0)
     if len(sm['carControl'].orientationNED) == 3:
       accel_coast = get_coast_accel(sm['carControl'].orientationNED[1])
     else:
@@ -895,6 +903,11 @@ class LongitudinalPlanner:
 
     longitudinalPlan = plan_send.longitudinalPlan
     longitudinalPlan.modelMonoTime = sm.logMonoTime['modelV2']
+    if self.sonata_approach is not None:
+      model_ns, radar_ns = self.sonata_radar_input
+      if model_ns == longitudinalPlan.modelMonoTime and 0 < radar_ns <= plan_send.logMonoTime:
+        # Existing wire slot, used only to identify the radarState in offline replay.
+        longitudinalPlan.deprecated.radarStateMonoTime = radar_ns
     longitudinalPlan.processingDelay = (plan_send.logMonoTime - sm.logMonoTime['modelV2']) / 1e9
     longitudinalPlan.solverExecutionTime = self.mpc.solve_time
 
