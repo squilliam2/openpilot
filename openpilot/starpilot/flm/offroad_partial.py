@@ -61,7 +61,7 @@ def partial_inventory(root, route_id, *, permitted, selected_segment=None):
 
 
 @route_reader
-def walk_partial_route(root, route, *, permitted, consume, on_progress=None, on_segment=None):
+def walk_partial_route(root, route, *, permitted, consume, on_progress=None, on_segment=None, on_clock_gap=None):
   from openpilot.starpilot.flm.runtime_adapter_registry import car_params_digest
   from openpilot.starpilot.flm.offroad_evidence import torque_vehicle
 
@@ -125,7 +125,12 @@ def walk_partial_route(root, route, *, permitted, consume, on_progress=None, on_
             end = max(end, stamp)
         if selected_segment is None and 'endOfRoute' in endings and number != len(route['segments']) - 1:
           raise RouteInputError(route_id, 'Route ended before its final original segment')
-        if cp is None or start is None or start >= end or len(endings) != 1 or clock is None or not 0 <= end - clock[0] <= 10_000_000_000:
+        closed = cp is not None and start is not None and start < end and len(endings) == 1
+        if not closed or clock is None or not 0 <= end - clock[0] <= 10_000_000_000:
+          # Count only otherwise closed sections. Preserve both the original clock gate and
+          # the exact omission text, which is part of the immutable source receipt hash.
+          if closed and on_clock_gap is not None:
+            on_clock_gap(number)
           raise LogDecodeError('Segment has no complete identity, closing record or clock')
         if not current() or not allowed():
           raise RouteInputCancelled('Partial source changed or review cancelled')
@@ -170,8 +175,11 @@ def analyze_partial(root, route_id, previous, *, permitted, on_progress=None, se
 
   route = partial_inventory(root, route_id, permitted=permitted, selected_segment=selected_segment)
   before = source_revisions(root, route) if selected_segment is not None else None
-  inputs = collect_route_inputs(root, route, permitted=permitted, walker=partial(walk_partial_route, on_segment=on_segment),
-                                isolate_segments=True, on_progress=on_progress)
+  clock_gaps = []
+  walker = partial(walk_partial_route, on_segment=on_segment, on_clock_gap=clock_gaps.append)
+  inputs = collect_route_inputs(root, route, permitted=permitted, walker=walker, isolate_segments=True, on_progress=on_progress)
+  if clock_gaps:
+    inputs.counts['excluded_clock_segments'] = len(clock_gaps)
   _reading_progress(on_progress, 'checking', inputs.counts['original_segments_reviewed'], len(inputs.receipt.segments))
   inputs.counts.update(evidence_drives=0, evidence_windows=0)
   assessment = assess_recording(route, inputs, previous, permitted=permitted)

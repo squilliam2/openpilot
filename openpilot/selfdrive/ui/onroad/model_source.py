@@ -57,6 +57,9 @@ class ModelSource(Widget):
       icon = self._active
       opacity = 1.0
     else:
+      # A disconnected or ready interval draws nothing. A direct return
+      # to ACTIVE can otherwise reuse a faded icon and hide the rejoin.
+      self._icon = None
       return
 
     if icon is not self._icon:

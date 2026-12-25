@@ -363,3 +363,27 @@ def test_small_lead_line_scales_without_changing_stop_lines(distance, expected):
   assert renderer._lead.box.height == pytest.approx(expected)
   assert renderer.LINE_PX == (2, 4)
   assert large_model.ModelRenderer.LEAD_LINE_PX is None
+
+
+def test_separate_sonata_advisory_does_not_replace_the_lead_or_stop(monkeypatch):
+  renderer = Renderer()
+  sm = messages(lead(91.))
+  radar = NS(distance=51., lateral=-.2)
+  monkeypatch.setattr(renderer._radar_check, 'sample', lambda sm, cp, enabled: radar if enabled else None)
+  monkeypatch.setattr(pm, 'draw_polygon', Mock())
+  label = Mock()
+  monkeypatch.setattr(renderer, '_draw_lead_info', label)
+  run(renderer, sm, 3)
+  assert renderer._lead.info.dRel == 91.
+  assert renderer._radar_strip is not None
+  renderer._draw_markers()
+  assert label.call_args.args[1] == 'Radar only'
+  box = pm.bounds(renderer._radar_strip)
+  text_box = label.call_args.args[0]
+  assert text_box.width >= 80.
+  assert text_box.x + text_box.width / 2 == pytest.approx(box.x + box.width / 2)
+  assert pm.draw_polygon.call_count == 2
+  run(renderer, sm, markers=replace(SHOWN, stop_committed=True))
+  assert renderer._radar_strip is None
+  run(renderer, messages(lead(30.)))
+  assert renderer._radar_strip is None

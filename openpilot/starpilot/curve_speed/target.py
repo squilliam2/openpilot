@@ -36,7 +36,7 @@ class CurveProfile:
       raise ValueError("invalid curvature or distance")
 
   @classmethod
-  def from_model(cls, model, observed_ns: int) -> 'CurveProfile | None':
+  def from_model(cls, model, observed_ns: int, *, sonata: bool = False) -> 'CurveProfile | None':
     try:
       rates = tuple(model.orientationRate.z)
       velocities = tuple(model.velocity.x)
@@ -46,12 +46,62 @@ class CurveProfile:
         return None
       # The predicted origin can round slightly below zero (observed around
       # -7e-11 meters). Accept only sub-micrometer origin roundoff; the typed
-      # profile still rejects negative future points and backwards geometry.
+      # profile rejects negative future points and unverified backtracking.
       distances = normalized_origin(distances)
       curvatures = tuple(min(abs(rate) / v, 0.1) if v >= 3.0 else 0.0 for rate, v in zip(rates, velocities, strict=True))
+      if sonata:
+        # Keep turn direction so adjacent points can confirm a sustained turn.
+        curvatures = tuple(math.copysign(k, r) for k, r in zip(curvatures, rates, strict=True))
+        if any(b < a for a, b in zip(distances, distances[1:], strict=False)):
+          distances = _sonata_turn_distances(model, distances, velocities, rates)
       return cls(curvatures, distances, observed_ns)
     except (AttributeError, TypeError, ValueError, OverflowError):
       return None
+
+
+def _sonata_turn_distances(model, x, speeds, rates) -> tuple[float, ...]:
+  """Measure a coherent forward arc whose projection folds after a quarter turn.
+
+  On the Sonata's 46/302 cloverleaf forward speed stayed positive, but x peaked
+  at ~70 m. Treating x as distance discarded 16 s of the curve. Do not sort,
+  clamp or truncate a bad path. Require the entire timed 2-D path, headings and
+  yaw rates to agree on forward motion through a sustained turn.
+  """
+  from openpilot.selfdrive.modeld.constants import ModelConstants
+
+  times = ModelConstants.T_IDXS
+  y = normalized_origin(tuple(model.position.y))
+  yaw = tuple(model.orientation.z)
+  if (not len(x) == len(y) == len(yaw) == len(times) or x[0] != 0.0 or y[0] != 0.0 or
+      not all(finite_number(v) and v >= 0.0 for v in x) or not all(finite_number(v) for v in y) or
+      not all(finite_number(v) and abs(v) < math.pi for v in yaw) or abs(yaw[0]) > 0.03 or
+      not all(5.0 <= v <= 45.0 for v in speeds) or
+      any(abs(r) > 0.04 * v for r, v in zip(rates, speeds, strict=True))):
+    raise ValueError("invalid turn geometry")
+  for series in (model.position, model.velocity, model.orientation, model.orientationRate):
+    stamps = tuple(series.t)
+    if len(stamps) != len(times) or any(not finite_number(t) or abs(t - expected) > 1e-5
+                                       for t, expected in zip(stamps, times, strict=True)):
+      raise ValueError("misaligned turn prediction")
+  distance = [0.0]
+  for i in range(1, len(x)):
+    dt = times[i] - times[i-1]
+    dx, dy = x[i] - x[i-1], y[i] - y[i-1]
+    step = math.hypot(dx, dy)
+    expected_step = 0.5 * (speeds[i] + speeds[i-1]) * dt
+    heading = 0.5 * (yaw[i] + yaw[i-1])
+    expected_turn = 0.5 * (rates[i] + rates[i-1]) * dt
+    # The far end of the model path stretches in tight turns. Require each
+    # chord to point along the car's predicted heading, even beyond 90 degrees.
+    if (not 0.65 * expected_step <= step <= 1.7 * expected_step or
+        abs(math.atan2(dy, dx) - heading) > 0.35 or
+        abs(yaw[i] - yaw[i-1] - expected_turn) > 0.02 or
+        (dx < 0.0 and (abs(heading) < 1.45 or heading * dy <= 0.0))):
+      raise ValueError("inconsistent turn prediction")
+    distance.append(distance[-1] + step)
+  if max(map(abs, yaw)) < math.pi / 2:
+    raise ValueError("backtrack without a quarter turn")
+  return tuple(distance)
 
 
 @dataclass(frozen=True)
@@ -106,7 +156,7 @@ def evaluate(profile: CurveProfile, comfort: LearnedCurve, cruise_mps: float, *,
   if not finite_number(cruise_mps) or cruise_mps <= 0 or not finite_number(weather_reduction) or not 0 <= weather_reduction <= 1:
     raise ValueError("invalid cruise or weather input")
   result = Envelope(float(cruise_mps), 0.0)
-  for curvature, distance in zip(profile.curvatures, profile.distances, strict=True):
+  for i, (curvature, distance) in enumerate(zip(profile.curvatures, profile.distances, strict=True)):
     magnitude = abs(curvature)
     if magnitude >= FAR_TIGHT_CURVATURE and distance >= FAR_TIGHT_DISTANCE:
       magnitude *= shape.far_tight_scale
@@ -114,7 +164,16 @@ def evaluate(profile: CurveProfile, comfort: LearnedCurve, cruise_mps: float, *,
     denominator = max(magnitude, 1e-4)
     lateral = max(comfort.comfort(magnitude), shape.floor(magnitude)) * (1 - weather_reduction)
     apex_speed = min(max(math.sqrt(lateral / denominator), MIN_SPEED), math.sqrt(MAX_LATERAL_ACCEL / denominator))
-    allowed = math.sqrt(apex_speed**2 + (2 * APPROACH_DECEL) * distance)
+    approach = distance
+    if (shape is SONATA_HYBRID_SHAPE and magnitude > 0.009 and 0 < i < len(profile.curvatures) - 1
+        and profile.distances[i+1] - profile.distances[i-1] >= 8.0):
+      # A radius below ~110 m sustained over three same-direction samples.
+      # Reserve up to 25 m for approach lag without changing
+      # the learned apex speed, gentle bends or filter/authority limits.
+      support = min(math.copysign(1.0, curvature) * k for k in profile.curvatures[i-1:i+2])
+      reserve = 25.0 * min(1.0, max(0.0, (support - 0.009) / 0.004))
+      approach = max(0.0, distance - reserve)
+    allowed = math.sqrt(apex_speed**2 + (2 * APPROACH_DECEL) * approach)
     if allowed < result.speed_mps:
       result = Envelope(allowed, float(distance))
   return result

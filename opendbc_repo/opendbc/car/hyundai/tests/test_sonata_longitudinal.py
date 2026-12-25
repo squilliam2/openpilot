@@ -4,7 +4,7 @@ import pytest
 from opendbc.can import CANParser
 from opendbc.car import Bus, gen_empty_fingerprint, structs
 from opendbc.car.hyundai.interface import CarInterface
-from opendbc.car.hyundai.sonata_longitudinal import (CRAWL_SPEED, ENTRY_HOLD_SPEED, ENTRY_MIN_BRAKE, LASH_HIGH, LASH_LOW, LASH_RISE,
+from opendbc.car.hyundai.sonata_longitudinal import (CRAWL_SPEED, ENTRY_HOLD_SPEED, ENTRY_MIN_BRAKE, LASH_EXIT_RISE, LASH_HIGH, LASH_LOW, LASH_RISE,
                                                      LAUNCH_ACCEL, LAUNCH_CREEP_END, LAUNCH_RISE, LAUNCH_SPEED, LAUNCH_STALL_ACCEL,
                                                      LAUNCH_STALL_MIN_ACCEL, LAUNCH_STALL_SECONDS, LAUNCH_STEEP_PITCH, LAUNCH_STEP, SonataLaunch,
                                                      ROLLING_HOLD_MIN,
@@ -653,7 +653,7 @@ def test_launch_never_raises_a_request_and_leaves_gentle_ones_alone():
 @pytest.mark.parametrize('state', [LongCtrlState.pid, LongCtrlState.stopping, LongCtrlState.starting, LongCtrlState.off])
 def test_launch_never_changes_or_delays_braking(speed, state):
   policy = SonataLaunch()
-  for frame in range(100):
+  for _ in range(100):
     policy.update(2.0, speed, True, LongCtrlState.pid)
   # straight from a limited launch into braking: every braking and zero request passes through at once
   for request in (-0.01, -0.5, -2.0, -3.5, 0.0, -1.2):
@@ -675,7 +675,7 @@ def test_launch_ceiling_ends_at_the_top_speed_and_inactive_requests_pass():
 
 def test_after_the_drivers_brake_or_gas_the_request_builds_again_from_the_step():
   policy = SonataLaunch()
-  for frame in range(200):
+  for _ in range(200):
     policy.update(1.4, 8.0, True, LongCtrlState.pid)
   assert policy.output == pytest.approx(1.4)
   policy.update(1.4, 8.0, False, LongCtrlState.pid)  # driver braking or pressing the accelerator
@@ -736,3 +736,38 @@ def test_classic_can_sends_the_limited_launch_and_panda_accepts_every_frame():
   assert sent[199][1] == pytest.approx(np.interp(sent[199][0], LAUNCH_SPEED, LAUNCH_ACCEL), abs=1e-6)
   assert sent[0][1] == pytest.approx(min(LAUNCH_ACCEL[0], LAUNCH_STEP + LAUNCH_RISE * 0.01), abs=1e-6)
   assert all(accel == pytest.approx(-1.5) for _, accel in sent[200:])
+
+
+@pytest.mark.parametrize('speed', [8., 15., 21.7, 30.9])
+@pytest.mark.parametrize('demand', [.31, .55, .56, .85])
+def test_lash_exit_keeps_a_bounded_rise_until_the_demand_is_reached(speed, demand):
+  policy = SonataSoftStop()
+  history = [policy.update(demand, speed, False, LongCtrlState.pid, True) for _ in range(125)]
+  assert history[-1] == pytest.approx(demand)
+  for parity in (0, 1):
+    sent = [round(x, 2) for x in history[parity::2]]
+    assert max(np.diff(sent)) <= .02 + 1e-9
+  assert all(0. <= b - a <= LASH_EXIT_RISE * .01 + 1e-9 for a, b in zip(history, history[1:], strict=False))
+  assert all(b - a <= LASH_EXIT_RISE * .02 + 1e-9 for a, b in zip(history, history[2:], strict=False))
+  assert policy.update(demand + .22, speed, False, LongCtrlState.pid, True) == pytest.approx(demand + .22)
+
+
+@pytest.mark.parametrize('target', [-3.5, -2., -.5, -.01, 0., .12])
+def test_lash_exit_yields_to_reduction_in_the_same_frame(target):
+  for ticks in (60, 61, 70, 80):
+    policy = SonataSoftStop()
+    for _ in range(ticks):
+      policy.update(.63, 25., False, LongCtrlState.pid, True)
+    assert policy.catching_up
+    assert policy.update(target, 25., False, LongCtrlState.pid, True) == target
+    assert not policy.catching_up
+
+
+@pytest.mark.parametrize('state, active', [(LongCtrlState.starting, True), (LongCtrlState.pid, False)])
+def test_lash_exit_resets_outside_moving_pid(state, active):
+  policy = SonataSoftStop()
+  for _ in range(62):
+    policy.update(.62, 22., False, LongCtrlState.pid, True)
+  assert policy.catching_up
+  assert policy.update(.75, 22., False, state, active) == .75
+  assert policy.update(.92, 22., False, LongCtrlState.pid, True) == .92

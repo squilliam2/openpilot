@@ -128,6 +128,10 @@ export function reviewModel(route, historical = false, updating = false) {
       'No supported suggestion was found in the usable sections. Your existing tune was kept.'
     tone = count ? 'review' : 'neutral'
   }
+  if (route.partial && route.clockExclusions) {
+    const skipped = route.clockExclusions
+    description += ` Auto Learn skipped ${skipped} otherwise intact section${skipped === 1 ? '' : 's'} because the recorded clock was missing or too old.`
+  }
   if (updating && route.overall && !route.partial) {
     const { drives, withFindings } = route.overall
     title = available ? 'Suggestions so far' : 'Review in progress'

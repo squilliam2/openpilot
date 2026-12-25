@@ -157,7 +157,7 @@ class StatusReport:
     progress = value.get('analysis_progress')
     if value.get('status') == 'fitting' and type(progress) is dict and progress.get('phase') in ('preparing', 'reading', 'verifying', 'checking'):
       completed, total = progress.get('completed'), progress.get('total')
-      if not (type(completed) is int and type(total) is int and 0 <= completed <= total <= 180 and total > 0):
+      if not (type(completed) is int and type(total) is int and 0 <= completed <= total <= MAX_ROOT_ENTRIES and total > 0):
         completed = total = None
       details['Parked analysis progress'] = [progress['phase'], completed, total]
       position, recordings = progress.get('recording_position'), progress.get('recording_total')
@@ -328,6 +328,8 @@ class StatusReport:
       details['Steering checks after calibration'] = [
         count('calibration_handover_segment'), count('calibration_tracking_windows'), count('calibration_wheel_checks'),
       ]
+    if value.get('partial_drive') is True and count('excluded_clock_segments') and len(details) < 64:
+      details['Sections excluded for clock timing'] = count('excluded_clock_segments')
     current = {
       'enabled': value.get('enabled'),
       'status': value['status'],
@@ -479,7 +481,7 @@ def _device_status_snapshot(sm, hardwared_pid, progress, *, now=None):
       counts['hardwared_pid_changed'] = int(process.pid != hardwared_pid)
   if progress is not None:
     completed, total = progress.get('completed'), progress.get('total')
-    if type(completed) is int and type(total) is int and 0 <= completed <= total <= 180 and total > 0:
+    if type(completed) is int and type(total) is int and 0 <= completed <= total <= MAX_ROOT_ENTRIES and total > 0:
       counts.update(original_segments_reviewed=completed, original_segments_available=total)
   return counts
 

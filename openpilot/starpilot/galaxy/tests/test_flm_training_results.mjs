@@ -464,3 +464,15 @@ for (const reason of ['not_a_phase', 'constructor', 'toString']) {
 }
 scan.current.status = 'collecting';assert.equal(parkedAnalysisProgress(scan), null)
 console.log('Current section progress, indeterminate checks, retained-count separation and malformed-count refusal passed')
+
+const longReview = structuredClone(truncated)
+longReview.current.details['Partial drive segments'] = [311, 334]
+longReview.current.details['Sections excluded for clock timing'] = 8
+assert.equal(offroadView(longReview).clockExclusions, 8)
+for (const invalid of [0, -1, true, 23, 1.5]) {
+  longReview.current.details['Sections excluded for clock timing'] = invalid
+  assert.equal(offroadView(longReview).clockExclusions, undefined)
+}
+const manySections = { current: { status: 'fitting', details: { 'Parked analysis progress': ['reading', 175, 334] } } }
+assert.equal(parkedAnalysisProgress(manySections).total, 334)
+assert.equal(parkedAnalysisProgress(manySections).completed, 175)

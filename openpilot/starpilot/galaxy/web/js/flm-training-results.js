@@ -485,6 +485,7 @@ export function offroadView(report) {
   const savedCount = details['Saved route adjustment count']
   const partial = details['Drive analysis is partial'] === true
   const partialSegments = details['Partial drive segments']
+  const clockExclusions = details['Sections excluded for clock timing']
   const truncatedTail = partial && details['Final log segment truncated'] === true
   if (partial && (!Array.isArray(partialSegments) || partialSegments.length !== 2 || !partialSegments.every(stamp) ||
       partialSegments[0] < 1 || partialSegments[0] > partialSegments[1] || partialSegments[1] > 16384)) return null
@@ -533,6 +534,8 @@ export function offroadView(report) {
     ...(Array.isArray(steeringContext) && steeringContext.length === 2 && steeringContext.every(stamp) ? { steeringContext } : {}),
     ...(Array.isArray(motionChecks) && motionChecks.length === 3 && motionChecks.every(stamp) ? { motionChecks } : {}),
     partial, truncatedTail, partialSegments: partial ? partialSegments : null,
+    ...(partial && stamp(clockExclusions) && clockExclusions > 0 &&
+      clockExclusions <= partialSegments[1] - partialSegments[0] - Number(truncatedTail) ? { clockExclusions } : {}),
     evidenceDrives: stamp(details['Drives in steering evidence history']) && details['Drives in steering evidence history'] <= 8 ?
       details['Drives in steering evidence history'] : null,
     reason: details['Analysis decision'], saved: details['Automatic configuration changed'] === true,

@@ -14,6 +14,7 @@ from openpilot.starpilot.ui.onroad_cem_gauge import COLOR_FORCE_STOP
 from openpilot.starpilot.ui.onroad_conditional import stop_active
 from openpilot.starpilot.ui.raylib import rl
 from openpilot.starpilot.ui.road_colors import lead_marker_color
+from openpilot.starpilot.ui.sonata_radar import SonataRadar
 from openpilot.system.ui.lib.application import FONT_SCALE, FontWeight, gui_app
 from openpilot.system.ui.lib.shader_polygon import draw_polygon
 from openpilot.system.ui.lib.text_measure import measure_text_cached
@@ -172,6 +173,8 @@ class PathMarkers:
   def _init_markers(self):
     self._lead = LeadMarker()
     self._stop_point = StopPoint()
+    self._radar_check = SonataRadar()
+    self._radar_strip = None
 
   def render_with_markers(self, rect: rl.Rectangle, markers: PathMarkerInput | None, paint: bool = True):
     self._markers, self._paint = markers, paint
@@ -220,6 +223,14 @@ class PathMarkers:
                              markers.lateral_active)
     available = bool(scene_available and markers.indicator and len(path) > 1 and np.isfinite(path).all() and not (cp is not None and cp.passive))
     source = self._lead_source(sm) if available else None
+    # The amber strip is independent of the followed lead and stop marker.
+    # Never feed an unassociated return back as an accepted vision lead.
+    self._radar_strip = None
+    point = self._radar_check.sample(sm, cp, available and self._paint and not markers.stop_committed)
+    if point is not None:
+      d = point.distance + RADAR_TO_CAMERA
+      if path[0, 0] <= d <= path[-1, 0] and (source is None or d + 8. < source[0]):
+        self._radar_strip = self._road_strip(d, -point.lateral - .85, -point.lateral + .85, cap=True, hold=False)
     disengaged = self._visual_status() == UIStatus.DISENGAGED
     calm, urgent = LEAD_OPACITY[disengaged]
 
@@ -301,6 +312,19 @@ class PathMarkers:
       base = COLOR_FORCE_STOP if stop.committed else rl.WHITE
       draw_polygon(self._rect, stop.strip, rl.Color(base.r, base.g, base.b, int(255 * alpha)))
     lead = self._lead
+    advisory = False
+    if self._radar_strip is not None and stop.box is None:
+      box = bounds(self._radar_strip)
+      # Keep this distinct from the white lead and red stop markers. Draw
+      # no numeric range or speed suggesting that the planner selected it.
+      if lead.box is None or box.y > lead.box.y + lead.box.height + 2:
+        draw_polygon(self._rect, self._radar_strip, rl.Color(255, 184, 55, 235))
+        # A distant strip can be just a few pixels wide. Give its label
+        # enough space to remain legible, still centered on the return.
+        width = max(80., box.width)
+        label = rl.Rectangle(box.x + (box.width - width) / 2, box.y, width, box.height)
+        self._draw_lead_info(label, "Radar only", 1., lead.box)
+        advisory = True
     if lead.box is None or lead.strip is None:
       return
     alpha = lead.fade_filter.x
@@ -308,7 +332,7 @@ class PathMarkers:
     draw_polygon(self._rect, lead.strip, color if color is not None else rl.Color(255, 255, 255, int(255 * alpha)))
     markers = self._marker_input()
     text = format_lead_info(lead.info, markers.info_mode, markers.metric) if lead.info is not None else ""
-    if text:
+    if text and not advisory:
       self._draw_lead_info(lead.box, text, min(1.0, alpha / LEAD_OPACITY[True][0]), stop.box)
 
   def _draw_lead_info(self, line: rl.Rectangle, text: str, alpha: float, avoid: rl.Rectangle | None):

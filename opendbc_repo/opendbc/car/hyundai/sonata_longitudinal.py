@@ -65,7 +65,7 @@ pulling away, so on a climb steeper than LAUNCH_STEEP_PITCH the car is treated a
 Faster Lead Takeoff asks the planner for more below 5-10 m/s; on this car that request is bounded by the same
 ceiling.
 
-From LAUNCH_SPEED[-1] up there is no ceiling and no rise limit.
+From LAUNCH_SPEED[-1] up there is no launch ceiling. A clipped lash crossing still has a bounded recovery.
 """
 
 import math
@@ -95,6 +95,7 @@ ENTRY_MIN_BRAKE = -0.5
 LASH_LOW = -0.2
 LASH_HIGH = 0.3
 LASH_RISE = 0.5  # m/s^3
+LASH_EXIT_RISE = 1.0  # 0.02 m/s^2 per 50 Hz SCC message while catching up
 LASH_MIN_SPEED = 1.0
 # A rolling soft stop never eases below this (route 29: creep torque won at the G90 table's lightest values).
 ROLLING_HOLD_MIN = -0.45
@@ -192,6 +193,7 @@ class SonataSoftStop:
     self.stop_accel = stop_accel
     self.output = 0.0
     self.grade = False
+    self.catching_up = False
     self._reset()
 
   def _reset(self):
@@ -208,10 +210,18 @@ class SonataSoftStop:
   def update(self, accel: float, speed: float, standstill: bool, state, active: bool, *,
              pitch: float | None = None) -> float:
     self.grade = pitch is not None and math.isfinite(pitch) and abs(pitch) >= GRADE_HOLD_PITCH
+    catching_up, self.catching_up = self.catching_up, False
     if not active or state != LongCtrlState.stopping:
       moving = active and state == LongCtrlState.pid and not standstill
-      if moving and speed >= LASH_MIN_SPEED and accel > self.output and self.output < LASH_HIGH:
-        accel = min(accel, max(self.output, LASH_LOW) + LASH_RISE * DT_CTRL)
+      if moving and speed >= LASH_MIN_SPEED and accel > self.output:
+        # When the lash ramp runs out at +0.30 the upstream request may
+        # already be +0.55. Catch that gap at a bounded rolling rise rate
+        # instead of releasing it in one SCC message. Never bank a target.
+        if self.output < LASH_HIGH or catching_up:
+          rate = LASH_RISE if self.output < LASH_HIGH else LASH_EXIT_RISE
+          bound = max(self.output, LASH_LOW) + rate * DT_CTRL
+          self.catching_up = accel > bound and bound >= LASH_HIGH
+          accel = min(accel, bound)
       # Route 29/4: the first enabled frame can still report 'off' while carrying
       # the next positive target. Do not transmit it or seed the ramp with it.
       if active and state == LongCtrlState.off and not standstill and speed > .1 and accel > 0.0:

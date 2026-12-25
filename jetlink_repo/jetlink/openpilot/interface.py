@@ -30,6 +30,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
+# StarPilot only: the maximum elapsed time from the source frame to the
+# publication of a held or bridged answer. The fork reads no further ahead.
+BRIDGE_MAX_SOURCE_S = 0.5
+
 # the Jetlink setting: off; a Jetson, a Linux PC or a Mac on USB; an
 # iPhone on the cable; an iPhone over its Wi-Fi hotspot. The INT param holds
 # the index. wifi is set over SSH only, for testing: the panels offer the rest

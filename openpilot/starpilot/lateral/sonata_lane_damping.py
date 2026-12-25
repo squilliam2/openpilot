@@ -6,8 +6,9 @@ car swings slowly around its line. Two small corrections to the model's request 
 1. Damping: a push against the sideways speed the car will have in its lane once the steering has answered. The direction
    of the lane comes from the two lane lines, filtered in a frame that does not turn with the car, so the picture's noise
    is smoothed while the car's own movement is seen at once (from the steering angle and the curvature already ordered).
-   Only speed counts, never the place: the car is not pulled to the middle or to a line. Part of the speed the model
-   plans itself is left alone.
+   Speed drives the damping. The car is never pulled to the middle or to a line. Part of the speed the model
+   plans itself is left alone. When drifting toward a close, well-observed line, do not add as much
+   optional assistance in the direction of that drift. This never adds a correction for position alone.
 2. Lead: the model's own plan slightly later than the moment the request is made for.
 
 In a lane change both are off until the old lane is out of sight and both lines of the new lane are clear; from there on the
@@ -57,8 +58,14 @@ TURNING_DRIFT = 0.0062  # rad/s
 BEND_LENGTH = 80.0  # m of lane line for the bend
 LINE_JUMP = 0.15  # m between two pictures: another line, not a movement
 PLAN_LEAD_LIMIT = 0.1  # m/s^2
+# Fade only optional *outward* assistance near the closer line. Distances are
+# camera-relative observations, not a tire-clearance estimate or a desired position.
+NEAR_LINE_RANGE = (1.0, 1.35)  # m
+OUTWARD_SPEED_RANGE = (0.04, 0.16)  # m/s
+NEAR_LINE_LIMIT = 0.03  # m/s^2, at most 15% of the existing damping limit
+NEAR_LINE_PROB_RANGE = (0.85, 0.95)
 # This share of the sideways speed the model itself plans to have a moment later is not damped: a movement the model wants
-# needs no damping, and the wheel gets quieter. It only passes on the model's plan; the place in the lane is not looked at.
+# normally needs less damping. The close-line guard only changes the separate plan lead.
 PLANNED_SHARE = 0.4
 PLANNED_AHEAD_S = 0.8
 
@@ -121,6 +128,7 @@ class SonataLaneDamping:
     self.tracked_cov = np.zeros((3, 3))
     self.tracked_direction = 0.0  # goes on along the bend while a picture is missing
     self.planned_speed = 0.0  # m/s to the right in the lane, from the model's plan
+    self.left_guard = self.right_guard = 0.0
     self.tracked_heading = 0.0  # heading at the last picture
     self.near_lines = None
     self.place_seen = 0.0  # m, sum of the changes
@@ -176,6 +184,11 @@ class SonataLaneDamping:
       raise ValueError("lines not clear")  # an exit or a merge must not turn the lane's direction
     self._track(x, lines, probs, yaw_t, yaw, v_ego, age, elapsed, self.lane_updates == 0)
     self.lead = _clip(lead, PLAN_LEAD_LIMIT)
+    self.left_guard = self.right_guard = 0.0
+    if left[0] < 0.0 < right[0] and 2.9 <= right[0] - left[0] <= 4.0:
+      confidence = _share(prob, NEAR_LINE_PROB_RANGE) * self.confidence
+      self.left_guard = confidence * (1.0 - _share(float(-left[0]), NEAR_LINE_RANGE))
+      self.right_guard = confidence * (1.0 - _share(float(right[0]), NEAR_LINE_RANGE))
     # The lines' direction at the car, in the frame that does not turn with the car.
     seen = slope + self._past(self.headings, age) - (self.lane_turning * distance / v_ego if self.lane_updates else 0.0)
     if self.lane_updates == 0:
@@ -306,7 +319,15 @@ class SonataLaneDamping:
     share = _share(v_ego, TRACKING_RANGE)
     lane_then = ((1.0 - share) * (self.lane_direction + self.lane_turning * (age + answer)) +
                  share * (self.tracked_direction + float(self.tracked[2]) * (age + answer)))
-    side_speed = v_ego * (self.ordered + self.offset - lane_then) - share * PLANNED_SHARE * self.planned_speed
+    outward = v_ego * (self.ordered + self.offset - lane_then)
+    side_speed = outward - share * PLANNED_SHARE * self.planned_speed
     damping = _clip(-at_speed(v_ego, SLOW_LANE_DAMPING, LANE_DAMPING) * side_speed, LANE_DAMPING_LIMIT)
     self.correction = self.weight * (damping + self.lead)
+    # Withdraw only the extra plan lead reinforcing an observed outward drift.
+    # Keep the model request, ordinary side-speed damping and inward lead intact.
+    if steady and fresh and not changing and self.confidence > 0.0 and abs(outward) > OUTWARD_SPEED_RANGE[0]:
+      guard = self.right_guard if outward > 0.0 else self.left_guard
+      if guard > 0.0 and self.lead * outward > 0.0:
+        fade = guard * share * _share(abs(outward), OUTWARD_SPEED_RANGE)
+        self.correction -= self.weight * fade * _clip(self.lead, NEAR_LINE_LIMIT)
     return self.correction / v_ego ** 2

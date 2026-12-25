@@ -226,7 +226,7 @@ for (const id of ["wheel", "sounds"]) {
 }
 
 const deviceData = SETTINGS_SECTIONS.find((item) => item.id === "device")
-assert.deepEqual(deviceData.pages, ["power", "browser_preferences", "localization", "developer"])
+assert.deepEqual(deviceData.pages, ["power", "recording", "browser_preferences", "localization", "developer"])
 assert.equal(SettingsPage.computed.atSectionRoot.call({ activeSection: deviceData,
   state: { data: { page: "hub" } } }), true)
 assert.equal(SettingsPage.computed.atSectionRoot.call({ activeSection: deviceData,
@@ -234,12 +234,14 @@ assert.equal(SettingsPage.computed.atSectionRoot.call({ activeSection: deviceDat
 
 const dataLinks = SettingsPage.computed.visibleRows.call({ initialPage: "hub", activeSection: deviceData,
   state: { query: "", data: { page: "hub", rows: [] } } })
-assert.deepEqual(dataLinks.map(({ row }) => row.page), ["power", "browser_preferences", "localization", "developer"])
-assert.equal(dataLinks[2].row.label, "Localization")
+assert.deepEqual(dataLinks.map(({ row }) => row.page), ["power", "recording", "browser_preferences", "localization", "developer"])
+assert.equal(dataLinks[1].row.label, "Recording & Uploads")
+assert.equal(dataLinks[3].row.label, "Localization")
 const coolingLinks = SettingsPage.computed.visibleRows.call({ initialPage: "hub", activeSection: deviceData,
   state: { query: "", data: { page: "hub", rows: [], coolingAvailable: true } } })
-assert.deepEqual(coolingLinks.map(({ row }) => row.page), ["power", "browser_preferences", "localization", "developer"])
-assert.equal(coolingLinks[2].row.label, "Localization")
+assert.deepEqual(coolingLinks.map(({ row }) => row.page), ["power", "recording", "browser_preferences", "localization", "developer"])
+assert.equal(coolingLinks[1].row.label, "Recording & Uploads")
+assert.equal(coolingLinks[3].row.label, "Localization")
 assert.equal(dataLinks[0].row.label, "Power & Cooling")
 assert.equal(coolingLinks[0].row.label, "Power & Cooling")
 

@@ -10,6 +10,9 @@ from openpilot.starpilot.flm.offroad_tracking import estimate, suggest
 from openpilot.starpilot.flm.offroad_coordinate_policy import tracking_coordinate_candidates
 
 MAX_WINDOWS = 4096
+# Six hours of dense, two-second tracking at the recorded 100 Hz.
+# The processor separately verifies vehicle, point density, overlap and grid bounds.
+MAX_LONG_HYBRID_WINDOWS = 6 * 60 * 30
 MAX_COHORT_WINDOWS = 24
 
 
@@ -22,11 +25,11 @@ def _spread(rows, count):
   return tuple(rows[i * (len(rows) - 1) // (count - 1)] for i in range(count))
 
 
-def analyze(windows, previous, *, permitted=lambda: True, route_order=None, comparison=None):
+def analyze(windows, previous, *, permitted=lambda: True, route_order=None, comparison=None, long_hybrid=False):
   """Return source-bound suggestions; caller still owes controller qualification."""
   if (
     type(windows) is not tuple
-    or len(windows) > MAX_WINDOWS
+    or len(windows) > (MAX_LONG_HYBRID_WINDOWS if long_hybrid else MAX_WINDOWS)
     or type(previous) is not dict
     or set(previous) != set(NAMES)
     or any(type(w) is not RouteWindow or not w.valid() for w in windows)

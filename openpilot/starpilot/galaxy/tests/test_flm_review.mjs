@@ -298,3 +298,7 @@ assert.match(ideaExplanation({ ...idea('highway_center_taper_max'), reason:'part
 
 assert(FlmPage.template.indexOf('<FlmBackup') > FlmPage.template.indexOf('gx-tuner__tune-layout'), 'Backup sits below parameter tuning')
 assert.equal((FlmPage.template.match(/class="gx-tuner__badge gx-pill" :data-tone="dialIdeas/g) || []).length, 1, 'One status badge per dial')
+
+const longPartial = reviewModel({ ...route, partial: true, truncatedTail: true, partialSegments: [311, 334], clockExclusions: 8 })
+assert.match(longPartial.description, /311 of 334/)
+assert.match(longPartial.description, /8 otherwise intact sections.*clock/)

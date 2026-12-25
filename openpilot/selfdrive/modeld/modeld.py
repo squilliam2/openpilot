@@ -831,6 +831,10 @@ def main(demo=False):
 
       fill_driving_model_data(drivingdata_send, modelv2_send)
       fill_pose_msg(posenet_send, model_output, meta_main.frame_id, vipc_dropped_frames, meta_main.timestamp_eof, extrinsics_calibration_seen)
+      # If the last large answer expired before the small history filled,
+      # its cold pose can report near-zero motion at highway speed.
+      if model is jetlink_model and getattr(model, 'cold_pose', False):
+        posenet_send.valid = False
       receipt_owner.publish(pm, time.monotonic_ns())
       if model is not jetlink_model or not model.chestnut:
         live_personality_inputs.publish(pm, time.monotonic_ns())

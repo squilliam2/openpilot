@@ -444,3 +444,25 @@ def test_physical_chestnut_keeps_its_own_status_with_jetlink_feed():
   UIState._update_chestnut_state(state)
   feed.snapshot.assert_not_called()
   assert state.chestnut_state == ChestnutState.READY
+
+
+@pytest.mark.parametrize('gap', [ChestnutState.DISCONNECTED, ChestnutState.READY])
+def test_active_badge_reappears_after_silent_gap_and_fades(source, gap):
+  rect = rl.Rectangle(0, 0, 476, 240)
+
+  def draw(state, now, frames=1):
+    source.clock.return_value = now
+    source.ui.chestnut_present = state != ChestnutState.DISCONNECTED
+    source.ui.chestnut_state = state
+    for _ in range(frames):
+      source.draw.reset_mock()
+      source.widget._update_state()
+      source.widget._render(rect)
+    return source.draw.call_args.args[0] if source.draw.called else None
+
+  assert draw(ChestnutState.ACTIVE, 10.) is source.widget._active
+  assert draw(ChestnutState.ACTIVE, 14., 120) is None
+  assert draw(gap, 15.) is None
+  assert draw(gap, 16.) is None
+  assert draw(ChestnutState.ACTIVE, 17.) is source.widget._active
+  assert draw(ChestnutState.ACTIVE, 21., 120) is None

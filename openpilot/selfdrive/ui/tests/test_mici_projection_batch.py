@@ -42,6 +42,9 @@ def renderer():
   view = object.__new__(ModelRenderer)
   view._car_space_transform = np.array([[580, -480, 0], [400, 0, -480], [1, 0, 0]], dtype=np.float32)
   view._clip_region = rl.Rectangle(-500, -500, 2160, 1800)
+  view.road_style = {}
+  view._rect = view._clip_region
+  view._disengaged_path_alpha = SimpleNamespace(x=0.)
   return view
 
 
@@ -119,7 +122,7 @@ def test_transform_guard_preserves_render_projection_updates(renderer, monkeypat
   sm = Messages(carOutput=SimpleNamespace(actuatorsOutput=SimpleNamespace(torque=0)),
                 selfdriveState=SimpleNamespace(experimentalMode=False),
                 extrinsicsCalibration=SimpleNamespace(height=[]), modelV2=object())
-  monkeypatch.setattr(model_renderer, "ui_state", SimpleNamespace(sm=sm, started_frame=0))
+  monkeypatch.setattr(model_renderer, "ui_state", SimpleNamespace(sm=sm, started_frame=0, CP=None, started=True))
   renderer._torque_filter = Mock()
   renderer._path = SimpleNamespace(raw_points=np.array([[10, 0, 0]], dtype=np.float32))
   renderer._visual_status = lambda: model_renderer.UIStatus.DISENGAGED
@@ -137,7 +140,7 @@ def test_transform_guard_preserves_render_projection_updates(renderer, monkeypat
   assert renderer._update_model.call_count == 1
   # markers keep time every frame, whether or not the model geometry changed
   assert renderer._update_markers.call_count == renderer._draw_markers.call_count == 2
-  renderer._update_markers.assert_called_with(sm)
+  renderer._update_markers.assert_called_with(sm, scene_available=False)
   changed = renderer._car_space_transform.copy()
   changed[0, 0] += 1
   renderer.set_transform(changed)
@@ -168,13 +171,14 @@ def test_radar_only_reuses_lane_geometry_without_changing_path_filters_or_clip(r
   renderer._road_edges = [ModelPoints(raw_points=points + np.array([0, y, 0], dtype=np.float32)) for y in (-6, 6)]
   renderer._lane_line_probs = np.array([.6, .9, .8, .5], dtype=np.float32)
   renderer._acceleration_x = np.array([.2] * 33, dtype=np.float32)
-  monkeypatch.setattr(renderer, "_acceleration_x_filter", Mock(), raising=False)
-  monkeypatch.setattr(renderer, "_acceleration_x_filter2", Mock(), raising=False)
+  acceleration = renderer._acceleration_x.copy()
   renderer._experimental_mode = False
   renderer._car_space_transform[1, 2] = 480
   renderer._path_offset_z = 1.22
   renderer._update_experimental_gradient = Mock()
-  reference = copy.deepcopy(renderer)
+  # Native raylib rectangles are not picklable. Give each renderer its own clip.
+  clip = renderer._clip_region
+  reference = copy.deepcopy(renderer, {id(clip): rl.Rectangle(clip.x, clip.y, clip.width, clip.height)})
   renderer._update_model(None, points[:, 0])
   reference._update_model(None, points[:, 0])
   lane_arrays = [line.projected_points for line in [*renderer._lane_lines, *renderer._road_edges]]
@@ -193,11 +197,9 @@ def test_radar_only_reuses_lane_geometry_without_changing_path_filters_or_clip(r
     np.testing.assert_array_equal(line.projected_points, expected.projected_points)
   np.testing.assert_array_equal(renderer._path.projected_points, reference._path.projected_points)
   assert renderer._path.projected_points.shape != old_path.shape
-  filter_updates = 2 if renderer_class is ModelRenderer else 0
-  for name in ("_acceleration_x_filter", "_acceleration_x_filter2"):
-    current, expected = getattr(renderer, name), getattr(reference, name)
-    assert isinstance(current, Mock) and isinstance(expected, Mock)
-    assert current.update.call_count == expected.update.call_count == filter_updates
+  # Both renderers now consume the same acceleration samples directly.
+  np.testing.assert_array_equal(renderer._acceleration_x, acceleration)
+  np.testing.assert_array_equal(reference._acceleration_x, acceleration)
   gradient, expected_gradient = renderer._update_experimental_gradient, reference._update_experimental_gradient
   assert isinstance(gradient, Mock) and isinstance(expected_gradient, Mock)
   assert gradient.call_count == expected_gradient.call_count == 2
@@ -234,8 +236,9 @@ def test_large_render_updates_markers_every_frame_and_keeps_lane_invalidation(re
   sm = Messages(selfdriveState=SimpleNamespace(experimentalMode=False),
                 extrinsicsCalibration=SimpleNamespace(height=[]), modelV2=object(),
                 radarState=SimpleNamespace(leadOne=None))
-  monkeypatch.setattr(model_renderer, "ui_state", SimpleNamespace(sm=sm, started_frame=0))
+  monkeypatch.setattr(model_renderer, "ui_state", SimpleNamespace(sm=sm, started_frame=0, CP=None, started=True))
   view = object.__new__(LargeModelRenderer)
+  view.road_style = {}
   view._path = ModelPoints(raw_points=np.array([[10, 0, 0]], dtype=np.float32))
   view._longitudinal_control = True
   view._update_model = Mock()

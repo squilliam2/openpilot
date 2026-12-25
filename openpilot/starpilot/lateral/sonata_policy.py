@@ -68,7 +68,7 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     self.yield_sign = 0.0   # direction of the driver's last push
     self.follow = 0.0
     self.follow_curvature = None
-    self.wheel = deque(maxlen=shaping.SONATA_WHEEL_DAMPING_FRAMES + 1)  # lateral acceleration the wheel angle stands for
+    self.wheel = deque(maxlen=shaping.SONATA_WHEEL_DAMPING_FRAMES + 1)  # physical wheel angle in degrees
     self._apply_gains()
 
   def _predicted_correction(self, cs, reset):
@@ -220,18 +220,37 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     friction_jerk = math.copysign(max(abs(jerk) - jerk_deadzone, 0.0), jerk)
     ff, threshold = auto_stages.apply_stages(parent, cs, setpoint, jerk, ff, threshold,
       active=active, limited=safety_limited or curvature_limited, curvature_limited=curvature_limited)
-    friction_lead = (1.0 - road) * JERK_GAIN * friction_jerk + road * shaping.SONATA_ROAD_JERK_GAIN * jerk
+    # Apply the same on-center deadzone through the road-speed blend. Using raw jerk in
+    # the second term put all of the small alternating friction requests back above 17 m/s.
+    friction_lead = (1.0 - road) * JERK_GAIN * friction_jerk + road * shaping.SONATA_ROAD_JERK_GAIN * friction_jerk
     selected_friction = friction_scale * parent.friction(error + friction_lead, deadzone, threshold, cs, setpoint)
     full_friction = abs(parent.torque_params.friction * parent.torque_params.latAccelFactor)
-    selected_friction = np.clip(selected_friction + self._follow(curvature, cs.vEgo) * full_friction, -full_friction, full_friction)
+    follow = self._follow(curvature, cs.vEgo)
+    # The optional friction help follows *every* change of request, including tiny
+    # alternating ones. Attenuate only this term for small on-center movements.
+    # Keep full help through a purposeful change or as the bend builds. No added lag.
+    center = center_chatter_friction_jerk_deadzone(cs.vEgo, max(abs(future), abs(delayed), abs(setpoint)), 0.0)
+    quiet = max(0.0, 1.0 - abs(self.follow) / 0.55)
+    # The two friction terms can already be cancelling each other. Only
+    # attenuate when they add, by at most half of the smaller contribution.
+    if follow * selected_friction > 0.0:
+      overlap = min(abs(follow) * full_friction, abs(selected_friction))
+      relief = 0.5 * road * min(center / 0.18, 1.0) * quiet * overlap
+      selected_friction -= math.copysign(relief, follow)
+    selected_friction = np.clip(selected_friction + follow * full_friction, -full_friction, full_friction)
     ff += auto_stages.apply_selected_friction(parent, cs, setpoint, float(selected_friction),
       active=active, limited=safety_limited or curvature_limited, curvature_limited=curvature_limited)
     # Against the wheel's own movement, so that it does not run past its place after breaking loose. Never against the driver.
     if cs.steeringPressed:
       self.wheel.clear()
-    self.wheel.append(actual)
-    if len(self.wheel) == self.wheel.maxlen:
-      ff -= shaping.wheel_damping((actual - self.wheel[0]) / (shaping.SONATA_WHEEL_DAMPING_FRAMES * self.dt), cs.vEgo)
+    else:
+      self.wheel.append(cs.steeringAngleDeg)
+    if len(self.wheel) == self.wheel.maxlen and road > 0.0:
+      # Only motion of the wheel counts. Differencing two lateral accelerations also
+      # responded to changing roll, angle-offset estimates and speed at a fixed wheel.
+      moved = math.radians(cs.steeringAngleDeg - self.wheel[0])
+      wheel_delta = -vm.calc_curvature(moved, cs.vEgo, 0.0) * cs.vEgo**2
+      ff -= shaping.wheel_damping(wheel_delta / (shaping.SONATA_WHEEL_DAMPING_FRAMES * self.dt), cs.vEgo)
     if cs.vEgo < self.low_speed_reset_threshold:
       parent.pid.reset()
     freeze = safety_limited or curvature_limited or cs.steeringPressed or cs.vEgo < self.low_speed_reset_threshold or unwind

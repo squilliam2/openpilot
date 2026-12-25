@@ -50,7 +50,8 @@ def frame_from_submaster(sm, CP, now_ns: int, *, drive_id: int = 0) -> Frame:
   model_ns = model_ns if type(model_ns) is int else 0
   try:
     model = sm['modelV2']
-    profile = CurveProfile.from_model(model, model_ns) if _fresh(sm, 'modelV2', now_ns) else None
+    profile = (CurveProfile.from_model(model, model_ns, sonata=curve_shape(CP) is SONATA_HYBRID_SHAPE)
+               if _fresh(sm, 'modelV2', now_ns) else None)
     car_state, car_control = sm['carState'], sm['carControl']
     controls, selfdrive = sm['controlsState'], sm['selfdriveState']
     cruise_mps = float(car_state.vCruise) / 3.6

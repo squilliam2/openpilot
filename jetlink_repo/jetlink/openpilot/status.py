@@ -19,7 +19,7 @@ import time
 from typing import NamedTuple
 
 from jetlink.comma import gadget
-from jetlink.openpilot.interface import PORT_MODES, WIFI_DIAL
+from jetlink.openpilot.interface import BRIDGE_MAX_SOURCE_S, PORT_MODES, WIFI_DIAL
 
 # -- progress -----------------------------------------------------------------
 # Written by the provisioning run and the joining state, read by the UI: a
@@ -258,8 +258,16 @@ def runtime() -> Runtime:
        or not gadget.pid_alive(record.get('pid')):
       return Runtime()
     # the answer's age when written: the writer wakes once a second, the frames 20 times
-    answered = record['at'] - record.get('last_output_at', 0.0) < OUTPUT_FRESH
-    active = bool(record.get('active')) and answered and time.monotonic() - record['at'] < ACTIVE_FRESH
+    now = time.monotonic()
+    if published := record.get('bridge_at'):
+      # During a hand-back the last host receipt stays put. Neither
+      # publishing the same answer nor a late writer resets its age.
+      source = record.get('bridge_source_at', 0.0)
+      answered = (0 < source <= published <= record['at'] <= now and
+                  record['at'] - published < OUTPUT_FRESH and now - source <= BRIDGE_MAX_SOURCE_S)
+    else:
+      answered = record['at'] - record.get('last_output_at', 0.0) < OUTPUT_FRESH
+    active = bool(record.get('active')) and answered and now - record['at'] < ACTIVE_FRESH
 
     def text(key: str, shown: bool = True) -> str | None:
       value = record.get(key)

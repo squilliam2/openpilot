@@ -5,7 +5,7 @@ from bisect import bisect_left
 import hashlib
 from statistics import fmean
 
-from openpilot.starpilot.flm.offroad_analysis import analyze, MAX_WINDOWS, cohort, _spread, MAX_COHORT_WINDOWS
+from openpilot.starpilot.flm.offroad_analysis import analyze, MAX_WINDOWS, MAX_LONG_HYBRID_WINDOWS, cohort, _spread, MAX_COHORT_WINDOWS
 from openpilot.starpilot.flm.offroad_baseline_windows import baseline_windows
 from openpilot.starpilot.flm.canonical_surface_adapter import NAMES as AMPLITUDE_NAMES
 from openpilot.starpilot.flm.offroad_residual import analyze_stable_windows
@@ -359,23 +359,40 @@ class RecordedInputs:
   center_sources: dict = field(default_factory=dict)
 
 
-def _window_credit(cp, tracking, stable, baseline, raw, *, previous=0, proposal=False):
+def _long_hybrid(cp, route, baseline):
+  # A normal segment can supply at most 30 whole two-second windows.
+  # Extend only a long, single Hybrid recording without independent baseline grids.
+  return (str(getattr(cp, 'carFingerprint', '')) == 'HYUNDAI_SONATA_HYBRID'
+          and len(route.get('segments', ())) * 30 > MAX_WINDOWS and not any(baseline.values()))
+
+
+def _window_credit(cp, tracking, stable, baseline, raw, *, previous=0, proposal=False, long_hybrid=False):
   """Count only exact six-second views of three retained Hybrid tracking windows once."""
   short, long = sum(map(len, tracking.values())), sum(map(len, stable.values()))
   independent = sum(map(len, baseline.values()))
   total = short + long + (0 if proposal else independent)
-  if total <= MAX_WINDOWS:
+  message = 'Whole-drive proposal window bound exceeded' if proposal else 'Whole-drive tracking window bound exceeded'
+  limit = MAX_WINDOWS
+  if long_hybrid:
+    if independent or str(getattr(cp, 'carFingerprint', '')) != 'HYUNDAI_SONATA_HYBRID':
+      raise ValueError(message)
+    limit = MAX_LONG_HYBRID_WINDOWS
+    # Never extend the old bound to oversized sample arrays or a second independent grid.
+    for grid, capacity, size in ((tracking, limit, 220), (raw, limit, 220), (stable, limit // 3, 660)):
+      if (sum(map(len, grid.values())) > capacity
+          or any(len(w.points) > size or w.domain != 'lateral_acceleration' for rows in grid.values() for w in rows)):
+        raise ValueError(message)
+  if total <= limit:
     return 0
 
-  message = 'Whole-drive proposal window bound exceeded' if proposal else 'Whole-drive tracking window bound exceeded'
   # Above the usual limit, leave all baseline and unsupported cases on the original path.
   # Bound each grid and the aggregate independently, including unqualified diagnostic rows.
   if (str(getattr(cp, 'carFingerprint', '')) != 'HYUNDAI_SONATA_HYBRID' or independent
-      or short > MAX_WINDOWS or long > MAX_WINDOWS // 3 or sum(map(len, raw.values())) > MAX_WINDOWS
-      or total > MAX_WINDOWS + min(long, short // 3)):
+      or short > limit or long > limit // 3 or sum(map(len, raw.values())) > limit
+      or total > limit + min(long, short // 3)):
     raise ValueError(message)
   # During collection only, previously checked points are immutable and the grids append-only.
-  if previous >= total - MAX_WINDOWS:
+  if previous >= total - limit:
     return previous
 
   shared = 0
@@ -402,7 +419,7 @@ def _window_credit(cp, tracking, stable, baseline, raw, *, previous=0, proposal=
       if len(points) == len(combined) and all(p is q for p, q in zip(points, combined, strict=True)):
         shared += 1
         unused = index + 3
-  if total - shared > MAX_WINDOWS:
+  if total - shared > limit:
     raise ValueError(message)
   return shared
 
@@ -501,6 +518,9 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
     applied_count = 0
     timeline = []
     phase_rows = []
+    # Share equal immutable context strings in one segment. Never retain every
+    # frame's identical 64-character hashes for the lifetime of a multi-hour review.
+    keys = {}
     point_count = 0
     previous_delay = delay = None
     active = False
@@ -590,6 +610,7 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
         if context is None:
           context = ('original_mode_unrecorded', 'original_revision_unrecorded', 'original_baseline_unrecorded')
         key = hashlib.sha256(repr((state['cp_sha'], subtype, context)).encode()).hexdigest()
+        key = keys.setdefault(key, key)
         point = read_point(event, companions, route=route['routeId'], segment=segment, context_key=key)
         if point is None:
           counts['missing_join'] += 1
@@ -672,6 +693,7 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
           comparison.pop('route_revision')
           context = hashlib.sha256(repr(metadata).encode()).hexdigest()
           comparison_key = hashlib.sha256(repr(comparison).encode()).hexdigest()
+          comparison_key = keys.setdefault(comparison_key, comparison_key)
           context_metadata[context] = metadata
           if run_context != context:
             selected.setdefault(context, []).append([])
@@ -706,7 +728,12 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
                for child in baseline)
       ]
       windows.setdefault(context, []).extend(sorted([*baseline, *standalone], key=lambda w: w.points[0].mono_ns))
-    shared_views = _window_credit(state['cp'], windows, stable_windows, baseline_tracking, raw_windows, previous=shared_views)
+    long_hybrid = _long_hybrid(state['cp'], route, baseline_tracking)
+    shared_views = _window_credit(state['cp'], windows, stable_windows, baseline_tracking, raw_windows, previous=shared_views,
+                                  long_hybrid=long_hybrid)
+    if long_hybrid:
+      from openpilot.starpilot.flm.offroad_evidence import compact_segment
+      compact_segment(segment, windows, stable_windows, raw_windows)
 
   progress = {'on_progress': on_progress} if on_progress is not None else {}
   receipt = (walk_completed_route if walker is None else walker)(root, route, permitted=permitted, consume=consume, **progress)
@@ -888,7 +915,8 @@ def _assess_inputs(route, collected, previous, *, permitted, sources=None, route
 
   proposal_windows, proposal_grades = tracking_proposal_windows(windows, baseline_tracking)
   stable_windows, stable_grades = stable_proposal_windows(stable_windows, baseline_tracking)
-  _window_credit(state['cp'], proposal_windows, stable_windows, baseline_tracking, raw_windows, proposal=True)
+  long_hybrid = len(sources) <= 1 and _long_hybrid(state['cp'], route, baseline_tracking)
+  _window_credit(state['cp'], proposal_windows, stable_windows, baseline_tracking, raw_windows, proposal=True, long_hybrid=long_hybrid)
   counts['qualified_whole_windows'] = sum(map(len, windows.values()))
   counts['proposal_tracking_whole_windows'] = sum(map(len, proposal_windows.values()))
   prior = previous(state['cp']) if callable(previous) else previous
@@ -903,7 +931,8 @@ def _assess_inputs(route, collected, previous, *, permitted, sources=None, route
       if recorded is None:
         continue
       prior_values = {name: recorded[name] for name in AMPLITUDE_NAMES}
-    report = analyze(tuple(values), prior_values, permitted=permitted, route_order=route_order, comparison=comparisons.get(key))
+    report = analyze(tuple(values), prior_values, permitted=permitted, route_order=route_order, comparison=comparisons.get(key),
+                     long_hybrid=long_hybrid)
     if key in proposal_grades:
       report['tracking_source_grade'] = proposal_grades[key]
       _separate_qualification(report, windows.get(key, ()), route_order=route_order, role_windows=values)
@@ -1043,7 +1072,7 @@ def _assess_inputs(route, collected, previous, *, permitted, sources=None, route
           [{'identity': w.identity, 'route': w.points[0].route, 'segment': w.points[0].segment,
             'start_ns': w.points[0].mono_ns, 'end_ns': w.points[-1].mono_ns} for w in run] for run in runs
         ]} if runs else {}),
-        **analyze(tuple(values), {name: baselines.get(name, 0.0) for name in AMPLITUDE_NAMES}, permitted=permitted),
+        **analyze(tuple(values), {name: baselines.get(name, 0.0) for name in AMPLITUDE_NAMES}, permitted=permitted, long_hybrid=long_hybrid),
         'diagnostic_baselines': baselines,
         **({'sonata_laws': sorted(state['sonata_laws'])} if 'sonata_laws' in state else {}),
         'qualification': 'recorded_tracking_only_not_controller_or_native_qualification',

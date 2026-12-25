@@ -7,6 +7,7 @@ applies a correction. Torque-actuated PID and torque laws keep distinct units.
 from dataclasses import dataclass
 import hashlib
 import math
+from struct import Struct, unpack_from
 
 MAX_JOIN_NS = 30_000_000
 MAX_GAP_NS = 50_000_000
@@ -17,7 +18,7 @@ DOMAINS = {
 }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RoutePoint:
   route: str
   segment: int
@@ -56,10 +57,76 @@ class RoutePoint:
     )
 
 
+# Keep all source numbers (including missing torque and signed zero) at original
+# precision. This representation stays in RAM and never becomes a saved format.
+_POINT = Struct('<QQQddddd??????')
+
+
+@dataclass(frozen=True, slots=True)
+class _StoredPoint:
+  route: str
+  segment: int
+  domain: str
+  context_key: str
+  payload: bytes
+
+  mono_ns = property(lambda self: unpack_from('<Q', self.payload, 0)[0])
+  control_header_ns = property(lambda self: unpack_from('<Q', self.payload, 8)[0])
+  output_header_ns = property(lambda self: unpack_from('<Q', self.payload, 16)[0])
+  desired = property(lambda self: unpack_from('<d', self.payload, 24)[0])
+  actual = property(lambda self: unpack_from('<d', self.payload, 32)[0])
+  speed_mps = property(lambda self: unpack_from('<d', self.payload, 40)[0])
+  commanded_torque = property(lambda self: unpack_from('<d', self.payload, 48)[0] if self.payload[64] else None)
+  emitted_torque = property(lambda self: unpack_from('<d', self.payload, 56)[0] if self.payload[65] else None)
+  active = property(lambda self: bool(self.payload[66]))
+  driver_override = property(lambda self: bool(self.payload[67]))
+  saturated = property(lambda self: bool(self.payload[68]))
+  healthy = property(lambda self: bool(self.payload[69]))
+
+  def original(self):
+    mono, control, output, desired, actual, speed, cmd, emitted, has_cmd, has_emit, *flags = _POINT.unpack(self.payload)
+    return RoutePoint(self.route, self.segment, mono, self.domain, self.context_key, desired, actual, speed,
+                      cmd if has_cmd else None, emitted if has_emit else None, control, output, *flags)
+
+  def valid(self):
+    return self.original().valid()
+
+
+def compact_segment(segment, *grids):
+  """Pack only after selection, preserving distinct point identities across the grids."""
+  payloads, retained = {}, {}
+
+  def store(p):
+    if id(p) not in retained:
+      # The real reader has already validated the original typed fields. Other
+      # numeric types must never be rounded or cast by this storage optimization.
+      if type(p) is not RoutePoint or any(v is not None and type(v) is not float for v in
+                                          (p.desired, p.actual, p.speed_mps, p.commanded_torque, p.emitted_torque)):
+        return p
+      if not p.valid() or max(p.mono_ns, p.control_header_ns, p.output_header_ns) >= 2**64:
+        raise ValueError('Invalid source point for compact storage')
+      cmd, emitted = p.commanded_torque, p.emitted_torque
+      payload = _POINT.pack(p.mono_ns, p.control_header_ns, p.output_header_ns, p.desired, p.actual, p.speed_mps,
+                            0. if cmd is None else cmd, 0. if emitted is None else emitted, cmd is not None, emitted is not None,
+                            p.active, p.driver_override, p.saturated, p.healthy)
+      # Share bytes even if the diagnostic and replay contexts differ. Only the
+      # same original object can share an instance for the overlap accounting.
+      retained[id(p)] = _StoredPoint(p.route, p.segment, p.domain, p.context_key, payloads.setdefault(payload, payload))
+    return retained[id(p)]
+
+  for grid in grids:
+    for rows in grid.values():
+      for i in range(len(rows) - 1, -1, -1):
+        window = rows[i]
+        if window.points[0].segment != segment:
+          break
+        rows[i] = RouteWindow(window.identity, tuple(store(point) for point in window.points))
+
+
 @dataclass(frozen=True)
 class RouteWindow:
   identity: str
-  points: tuple[RoutePoint, ...]
+  points: tuple[RoutePoint | _StoredPoint, ...]
 
   @property
   def domain(self):
@@ -253,7 +320,8 @@ def compare_same_windows(windows, predicted_actual, *, minimum_windows=3, model_
     baseline = tracking_metrics(window.points, model_rmse=model_rmse)
     from dataclasses import replace
 
-    forecast = tuple(replace(point, actual=value) for point, value in zip(window.points, values, strict=True))
+    forecast = tuple(replace(point.original() if type(point) is _StoredPoint else point, actual=value)
+                     for point, value in zip(window.points, values, strict=True))
     candidate = tracking_metrics(forecast, model_rmse=model_rmse)
     loss = sum((p.desired - value) ** 2 for p, value in zip(window.points, values, strict=True)) / len(values)
     before = baseline['rmse'] ** 2
