@@ -89,6 +89,15 @@ class SonataApproach:
     span = (stamp - h[0][0]) * 1e-9
     if len(h) < 4 or not .145 <= span <= .32 or not -9. <= lead.aLeadK < -.2:
       return False
+    # Small range changes can pass each pairwise check even when their
+    # sum contradicts a rapidly closing track. Allow two 50 ms scan
+    # intervals of skew and a 0.1 m range bin. Use the slowest closing
+    # speed in the history. Faster-than-expected approaches stay eligible.
+    closing = min(-entry[5] for entry in h)
+    progress = h[0][2] - lead.dRel
+    if closing * span - progress > .5 and progress + .1 < closing * (span - .1):
+      h.clear()
+      return False
     fall = (h[0][3] - lead.vLead) / span
     # Project a stop at the observed rate, capped at 5 m/s^2. This only
     # gates the existing comfort limit. It never sets an emergency target.
