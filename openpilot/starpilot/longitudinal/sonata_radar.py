@@ -23,11 +23,19 @@ def at_distance(line, distance):
   if len(xs) != 33 or len(ys) != 33 or not xs[0] <= distance <= xs[-1]:
     return math.nan
   x0 = xs[0]
+  if not math.isfinite(x0):
+    return math.nan
   for i in range(1, len(xs)):
     x = xs[i]
     if not x > x0 or not math.isfinite(x):
       return math.nan
     if x >= distance:
+      # A stopping trajectory can flatten beyond the return. Reject it
+      # only if the range becomes ambiguous or coverage is unknown.
+      for j in range(i + 1, len(xs)):
+        later = xs[j]
+        if not math.isfinite(later) or later <= distance:
+          return math.nan
       return ys[i - 1] + (ys[i] - ys[i - 1]) * ((distance - x0) / (x - x0))
     x0 = x
   return math.nan

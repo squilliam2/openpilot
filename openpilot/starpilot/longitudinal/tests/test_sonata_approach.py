@@ -8,6 +8,7 @@ from openpilot.cereal import log
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
 from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA
 from openpilot.starpilot.longitudinal.sonata_approach import COAST_LIMIT, SonataApproach
+from openpilot.starpilot.longitudinal.sonata_radar import at_distance
 from openpilot.starpilot.longitudinal.tests.test_sonata_hybrid_traffic import road, sonata
 
 
@@ -373,3 +374,40 @@ def test_mpc_feedback_is_specific_to_the_confirmed_in_lane_cut_in(offset, monkey
   else:
     assert min(differences) < -.02
     np.testing.assert_array_equal(differences[:25], np.zeros(25))
+
+
+@pytest.mark.parametrize('fused', [False, True])
+@pytest.mark.parametrize('line', ['path', 'left', 'right'])
+@pytest.mark.parametrize('fault', ['fold', 'nan', 'inf'])
+def test_ambiguous_range_cannot_confirm_extra_slowing(fused, line, fault):
+  owner = SonataApproach()
+  for i in range(23):
+    sm, now = sample(i, braking=fused and i >= 13)
+    result = step(owner, sm, now)
+    if i == 22:
+      assert result < -.1
+  sm, now = sample(23, braking=fused)
+  model = sm['modelV2']
+  curve = {'path': model.position, 'left': model.laneLines[1], 'right': model.laneLines[2]}[line]
+  # The first crossing looks centered. The distance ceases to be a
+  # valid lookup key later, while both endpoints still look normal.
+  curve.x[28] = {'fold': 35., 'nan': float('nan'), 'inf': float('inf')}[fault]
+  curve.y[28] += 5.
+  assert step(owner, sm, now) == -.1
+  assert step(owner, *sample(24, braking=fused), target=-3.) == -3.
+  for i in range(25, 27):
+    assert step(owner, *sample(i, braking=fused)) == -.1
+  # Only fresh evidence may requalify the helper.
+  for i in range(27, 43):
+    sm, now = sample(i, braking=fused and i >= 38)
+    result = step(owner, sm, now)
+  assert result < -.1
+
+
+def test_stopped_path_beyond_lookup_does_not_invalidate_a_unique_crossing():
+  line = NS(x=[float(i) for i in range(27)] + [26.] * 6, y=[float(i) / 2. for i in range(33)])
+  assert at_distance(line, 23.5) == 11.75
+  assert at_distance(line, 25.) == 12.5
+  assert np.isnan(at_distance(line, 26.))
+  line.x[29] = 23.5
+  assert np.isnan(at_distance(line, 23.5))
