@@ -17,8 +17,10 @@ def test_above_the_launch_speeds_the_request_passes_unchanged(demand):
 
 @pytest.mark.parametrize('phase', [0, 1])
 @pytest.mark.parametrize('lead', [False, True])
-def test_wire_command_after_the_lash_ramp(phase, lead):
-  # The rest of the request goes out in one SCC12 send once the ramp is through the band, and braking is never late.
+@pytest.mark.parametrize('brake_tick', [114, 132])
+def test_wire_command_after_the_lash_ramp(phase, lead, brake_tick):
+  # SCC12 catches up by 0.02 m/s² per 50 Hz send above the 0.30 lash band.
+  # Braking must take the next send both during recovery and after reaching demand.
   cp = CarInterface.get_params(CAR.HYUNDAI_SONATA_HYBRID, gen_empty_fingerprint(), [], True, False, False)
   ci = CarInterface(cp)
   ci.update([])
@@ -30,15 +32,18 @@ def test_wire_command_after_the_lash_ramp(phase, lead):
   command.actuators.longControlState = LongCtrlState.pid
   parser = CANParser(DBC[CAR.HYUNDAI_SONATA_HYBRID][Bus.pt], [('SCC12', 0)], 0)
   sent = []
-  for i in range(116 + phase):
+  for i in range(brake_tick + 2 + phase):
     tick = i - phase
-    command.actuators.accel = -.2 if tick < 10 else .48 if tick < 114 else -1.5
+    command.actuators.accel = -.2 if tick < 10 else .48 if tick < brake_tick else -1.5
     _, messages = ci.CC.update(command.as_reader(), ci.CS, i * 10_000_000)
     if i % 2 == 0:
       parser.update((1_000_000_000 + i * 10_000_000, messages))
       if tick >= 110:
         sent.append(parser.vl['SCC12']['aReqRaw'])
-  assert sent == pytest.approx([.48, .48, -1.5])
+  # Phase selects which 100 Hz controller tick supplies the first wire sample.
+  first = .31 if phase == 0 else .32
+  rising = [min(.48, first + .02 * frame) for frame in range((brake_tick - 110) // 2)]
+  assert sent == pytest.approx([*rising, -1.5])
 
 
 def test_override_sends_the_request_unlimited():
