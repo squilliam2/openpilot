@@ -21,7 +21,7 @@ from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.personality_accel_boost import PersonalityAccelBoost
 from openpilot.starpilot.longitudinal.encouragement import BOOST_RATE, Encouragement
 from openpilot.starpilot.longitudinal.sonata_approach import SonataApproach
-from openpilot.starpilot.sonata_diagnostics import approach_snapshot, write_approach
+from openpilot.starpilot.sonata_diagnostics import approach_snapshot, decision_snapshot, write_approach
 from openpilot.starpilot.longitudinal.early_lead_braking import EarlyLeadBraking, eligible as early_lead_eligible
 from openpilot.starpilot.longitudinal.lead_transition import LeadTransition, eligible as lead_transition_eligible
 from openpilot.starpilot.longitudinal.traffic_coast import TrafficCoast, supported as traffic_coast_supported
@@ -516,6 +516,7 @@ class LongitudinalPlanner:
     output_should_stop_mpc = forecast_should_stop(
       self.CP, self.v_desired_trajectory, CONTROL_N_T_IDX, action_t,
       fallback=should_stop(v_ego, output_a_target_mpc, self.stop_speed))
+    solver_target = output_a_target_mpc  # Record the unmodified solver sample.
     if self.early_lead_braking is not None:
       # Sonata Hybrid: up to highway speed begin early and lightly for a car ahead that is stopping or much slower.
       output_a_target_mpc = self.early_lead_braking.limit(
@@ -791,6 +792,7 @@ class LongitudinalPlanner:
     solver_source = self.mpc.source
     candidates = [(output_a_target_mpc, solver_source, output_should_stop_mpc),
                   (cruise_candidate, LongitudinalPlanSource.cruise, cruise_should_stop)]
+    stop_target = None
     if (self.force_stop_distance_braking and self.force_stop_plan.forcing and self.force_stop_plan.obstacle_m is not None and
         (not self.kona_distance_handoff or self.force_stop_plan.should_stop)):
       stop_target = distance_target(v_ego, sm['carState'].aEgo, self.force_stop_plan.obstacle_m, action_t,
@@ -809,7 +811,8 @@ class LongitudinalPlanner:
     if e2e_active:
       candidates.append((output_a_target_e2e, LongitudinalPlanSource.e2e, output_should_stop_e2e))
 
-    output_a_target, self.mpc.source, _ = min(candidates, key=lambda c: c[0])
+    winner = min(candidates, key=lambda c: c[0])
+    output_a_target, self.mpc.source, _ = winner
     extra_boost_ceiling = min(extra_boost_model, output_a_target)
     without_extra_boost = max(manual_model, personality_model)
     # A curve candidate cannot own driver feedback when a hump, lead, model or lower speed limit wins.
@@ -881,7 +884,11 @@ class LongitudinalPlanner:
         active=bool(profile_eligible and not reset_state and v_cruise_initialized and not force_decel and
                     sm['controlsState'].longControlState == LongCtrlState.pid and self.mpc.solution_status == 0 and
                     not self.output_should_stop and not self.force_stop_plan.forcing and not self.force_stop_plan.should_stop))
-      self.sonata_diagnostic = approach_snapshot(sm, sample_now_ns, a_prev, before_approach, output_a_target, aligned, preview)
+      decision = decision_snapshot(
+        self, candidates, winner, solver_target=solver_target, stop_target=stop_target, model_active=e2e_active,
+        manual=manual_model, encouraged=encouraged_model, boost_blocked=boost_blocked, convergence_blocked=convergence_blocked,
+        curve_offset=curve_offset, curve_ceiling=curve.effective_mps, effective_cruise=v_cruise)
+      self.sonata_diagnostic = approach_snapshot(sm, sample_now_ns, a_prev, before_approach, output_a_target, aligned, preview, decision)
     self.output_a_target = clip_float64(output_a_target, ACCEL_MIN, 0. if downhill_error is not None else accel_ceiling)
 
     self.extra_boost_mps2 = 0.

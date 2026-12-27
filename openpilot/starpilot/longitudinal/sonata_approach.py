@@ -13,7 +13,7 @@ from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA
 from openpilot.starpilot.conditional_mode.ui_action import fresh_service
 from openpilot.starpilot.longitudinal.early_lead_braking import BUILD_RATE, MAX_BRAKING
 from openpilot.starpilot.longitudinal.follow_distance import COMFORT_BRAKE, STOP_DISTANCE
-from openpilot.starpilot.longitudinal.sonata_radar import MAX_AGE, ClosingTrack, at_distance, candidate, centered
+from openpilot.starpilot.longitudinal.sonata_radar import MAX_AGE, ClosingTrack, at_distance, candidate_search, centered
 
 HARD_APPROACH_RATE = 3.5  # m/s^3, only for a rapidly braking, fused primary
 COAST_LIMIT = .5  # m/s^2, below the flat highway coast estimate
@@ -52,6 +52,7 @@ class SonataApproach:
     self.primary = None
     # Diagnostic stages describe the committed pass only. Preview works on a copy.
     self.fused_stage = self.raw_stage = 'inactive'
+    self.raw_search = 'skipped'
     self.fused_confirmed = self.raw_confirmed = False
     self.entered = 0
     self.responding = False
@@ -127,6 +128,7 @@ class SonataApproach:
 
   def _closer_return(self, sm, now, speed, model_ns):
     self.raw_stage = 'unavailable'
+    self.raw_search = 'skipped'
     if not fresh_service(sm, 'radarTracks', self.drive, now, MAX_AGE):
       self.track.reset()
       return False
@@ -143,7 +145,7 @@ class SonataApproach:
           self.track.reset()
           return False
         covered = min(covered, lead.dRel)
-    point, support = candidate(sm['modelV2'], raw, speed, covered)
+    point, support, self.raw_search = candidate_search(sm['modelV2'], raw, speed, covered)
     self.raw_stage = 'noCandidate' if point is None else ('tracking' if support else 'cameraRejected')
     if point is not None and not self.track.check_camera(sm['modelV2']):
       self.raw_stage = 'cameraRejected'

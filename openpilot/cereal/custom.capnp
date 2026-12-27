@@ -299,7 +299,7 @@ struct StarPilotLongitudinalPlan @0xda96579883444c35 {
   # Optional replay evidence only. The enclosing message identifies the plan and model.
   # All clocks are monotonic ns. Zero is unavailable. Acceleration is in m/s^2.
   struct SonataApproach {
-    version @0 :UInt16;  # Written last. Ignore absent or incomplete records.
+    version @0 :UInt16;  # Written last for the base fields through previewAccel.
     sampleMonoTime @1 :UInt64;
     radarStateMonoTime @2 :UInt64;
     radarTracksMonoTime @3 :UInt64;  # Planner's raw input, distinct from the fused radar source.
@@ -326,6 +326,59 @@ struct StarPilotLongitudinalPlan @0xda96579883444c35 {
     rawReinforced @24 :Bool;
     previewAvailable @25 :Bool;
     previewAccel @26 :Float32;  # Solver sample 0.5 s ahead, only when available.
+
+    # Older v1 routes default to unknown for rawSearch and zero for decisionVersion.
+    # Use winner through solverStatus only if decisionVersion == 1.
+    rawSearch @27 :RawSearch; # Before track continuity and camera checks. See rawStage for the outcome.
+    decisionVersion @28 :UInt16;
+    winner @29 :Candidate; # Minimum before post-selection modifiers. Does not imply engagement.
+    solverSource @30 :UInt16; # LongitudinalPlanSource before selecting the winner
+    solverTarget @31 :Float32; # Before early lead braking
+    mpcTarget @32 :Float32; # After early lead braking
+    cruiseTarget @33 :Float32; # Before pedal handoff
+    cruiseCandidate @34 :Float32; # After pedal handoff
+    pedalHandoffMonoTime @35 :UInt64; # Last qualifying gas override or zero if inactive
+    modelCandidate @36 :Float32; # After boost and gentle curve slowdown, only when modelActive
+    modelActive @37 :Bool;
+    manualModel @38 :Float32; # After the saved pedal boost fade
+    encouragedModel @39 :Float32; # With encouragement/personality boost
+    boostBlocked @40 :Bool; # Common boost gate, not the manual preference
+    convergenceBlocked @41 :Bool;
+    curveOffset @42 :Float32; # Gentle curve slowdown, m/s^2
+    effectiveCruise @43 :Float32; # m/s after ceilings
+    curveCeiling @44 :Float32 = -1; # m/s, -1 if absent
+    stopTarget @45 :Float32; # Only when stopTargetAvailable
+    stopTargetAvailable @46 :Bool;
+    signTarget @47 :Float32; # Only when signTargetAvailable
+    signTargetAvailable @48 :Bool;
+    stopObstacle @49 :Float32 = -1; # m to the planner obstacle, -1 if absent
+    manualHold @50 :Bool;
+    resumeOverride @51 :Bool;
+    mpcStop @52 :Bool;
+    cruiseStop @53 :Bool;
+    modelStop @54 :Bool;
+    earlyHoldNanos @55 :UInt64; # Remaining early lead braking hold budget, not proof of a dropout
+    followSeconds @56 :Float32;
+    solverStatus @57 :Int32;
+
+    enum Candidate {
+      unknown @0;
+      solver @1;
+      cruise @2;
+      distanceStop @3;
+      signStop @4;
+      model @5;
+    }
+
+    enum RawSearch {
+      unknown @0;
+      skipped @1;
+      sceneUnavailable @2;
+      cameraUnavailable @3;
+      noClosingReturn @4; # No point passed the range, motion and identity gates
+      outsidePath @5; # At least one passed, none met the path and lane checks
+      matched @6;
+    }
 
     enum FusedStage {
       inactive @0;
@@ -1015,6 +1068,21 @@ struct StarPilotLateralState @0xc2243c65e0340384 {
     wheelDamping @26 :Float32;
     reversalDamping @27 :Float32;
     integratorFrozen @28 :Bool;
+
+    # Optional v1 detail. Steering decisions can be logged while lateral is inactive.
+    steeringDetailVersion @29 :UInt16;
+    planLeadBeforeGuard @30 :Float32; # Weighted m/s^2. Subtract planLead to see what was removed.
+    plannedLateralSpeed @31 :Float32; # m/s right, only with nonzero laneWeight
+    laneStage @32 :UInt8; # Damper transition (0 idle, 1 changing, 2 lost lane, 3 reacquired)
+    turnPreference @33 :Bool; # Automatic turn request before checking the model
+    automaticTurn @34 :Bool; # After checking the model
+    turnUnlocked @35 :Bool;
+    turnWanted @36 :Bool;
+    turnReady @37 :Bool; # After checking stop requests and driver braking
+    turnAdmitted @38 :Bool; # Permission for the rolling assist, not proof of a turn
+    assistReady @39 :Bool;
+    rolling @40 :Bool;
+    longitudinalPlanMonoTime @41 :UInt64;
   }
 
   struct TorqueTuning {

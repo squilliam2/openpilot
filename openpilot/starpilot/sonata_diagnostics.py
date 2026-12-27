@@ -11,20 +11,63 @@ def _stamp(stamps, name, now):
   return t if type(t) is int and 0 < t <= now else 0
 
 
-def approach_snapshot(sm, now, previous, before, after, aligned, preview):
+def decision_snapshot(planner, candidates, winner, *, solver_target, stop_target, model_active, manual, encouraged,
+                      boost_blocked, convergence_blocked, curve_offset, curve_ceiling, effective_cruise):
+  """Freeze inputs to the actual minimum, including ties. Never re-solve or read live state at publish time."""
+  try:
+    stop = planner.force_stop_plan
+    names = ['solver', 'cruise']
+    if stop_target is not None:
+      names.append('distanceStop')
+    if stop.model_sign_accel is not None:
+      names.append('signStop')
+    if model_active:
+      names.append('model')
+    # Avoid conflating the solver, cruise and stop candidates, which can share both value and source.
+    if len(names) != len(candidates):
+      return None
+    source = next(name for name, item in zip(names, candidates, strict=True) if item is winner)
+    result = {
+      'winner': source, 'solverSource': int(candidates[0][1]), 'solverTarget': float(solver_target),
+      'mpcTarget': float(candidates[0][0]), 'mpcStop': bool(candidates[0][2]), 'cruiseTarget': float(planner.a_cruise),
+      'cruiseCandidate': float(candidates[1][0]), 'cruiseStop': bool(candidates[1][2]),
+      'pedalHandoffMonoTime': planner.sonata_override_ns or 0, 'modelActive': bool(model_active),
+      'boostBlocked': bool(boost_blocked), 'convergenceBlocked': bool(convergence_blocked),
+      'curveOffset': float(curve_offset), 'effectiveCruise': float(effective_cruise),
+      'manualHold': bool(stop.manual_hold), 'resumeOverride': bool(stop.resume_override),
+      'earlyHoldNanos': int(planner.early_lead_braking.hold_ns), 'followSeconds': float(planner.mpc.params[0, 4]),
+      'solverStatus': int(planner.mpc.solution_status),
+    }
+    if model_active:
+      result.update(modelCandidate=float(candidates[-1][0]), modelStop=bool(candidates[-1][2]),
+                    manualModel=float(manual), encouragedModel=float(encouraged))
+    if curve_ceiling is not None:
+      result['curveCeiling'] = float(curve_ceiling)
+    if stop.obstacle_m is not None:
+      result['stopObstacle'] = float(stop.obstacle_m)
+    if stop_target is not None:
+      result.update(stopTarget=float(stop_target), stopTargetAvailable=True)
+    if stop.model_sign_accel is not None:
+      result.update(signTarget=float(stop.model_sign_accel), signTargetAvailable=True)
+    return result
+  except Exception:
+    return None
+
+
+def approach_snapshot(sm, now, previous, before, after, aligned, preview, decision=None):
   # Freeze the planner's clocks. Never look up the latest radar at publication.
   try:
     stamps = sm.logMonoTime
     return (now, _stamp(stamps, 'modelV2', now), _stamp(stamps, 'radarState', now), _stamp(stamps, 'radarTracks', now),
             _stamp(stamps, 'carState', now), _stamp(stamps, 'carControl', now), _stamp(stamps, 'controlsState', now),
-            _stamp(stamps, 'selfdriveState', now), previous, before, after, aligned, preview)
+            _stamp(stamps, 'selfdriveState', now), previous, before, after, aligned, preview, decision)
   except Exception:
     return None
 
 
 def write_approach(hold, approach, snapshot):
   try:
-    now, model, radar, raw, state, command, controls, engaged, previous, before, after, aligned, preview = snapshot
+    now, model, radar, raw, state, command, controls, engaged, previous, before, after, aligned, preview, decision = snapshot
     if not model or model != hold.modelMonoTime or now > hold.sourcePlanMonoTime:
       return
     out = hold.init('sonataApproach')
@@ -50,6 +93,12 @@ def write_approach(hold, approach, snapshot):
       out.previewAccel = float(preview)
       out.previewAvailable = True
     out.version = 1
+    # Older builds wrote v1 without search detail or decisionVersion. Preserve the base
+    # record even if a newer diagnostic is unavailable or incomplete.
+    out.rawSearch = approach.raw_search
+    if decision is not None:
+      out.from_dict(decision)
+      out.decisionVersion = 1
   except Exception:
     # A diagnostic failure must never suppress the companion or its existing fields.
     return
@@ -88,5 +137,16 @@ def write_steering(state, owner, controls_ns, command_ns, active):
       out.integratorFrozen = bool(frozen)
       out.termsAvailable = True
     out.version = 1
+    preference, automatic, unlocked, wanted, ready, admitted, assist, rolling = owner.sonata_turn
+    out.longitudinalPlanMonoTime = _stamp(stamps, 'longitudinalPlan', controls_ns)
+    out.turnPreference, out.automaticTurn = bool(preference), bool(automatic)
+    out.turnUnlocked, out.turnWanted, out.turnReady = bool(unlocked), bool(wanted), bool(ready)
+    out.turnAdmitted, out.assistReady, out.rolling = bool(admitted), bool(assist), bool(rolling)
+    if lane is not None:
+      out.laneStage = lane.stage
+      if lane.weight > 0.:
+        out.planLeadBeforeGuard = float(lane.weight * lane.lead)
+        out.plannedLateralSpeed = float(lane.planned_speed)
+    out.steeringDetailVersion = 1
   except Exception:
     return

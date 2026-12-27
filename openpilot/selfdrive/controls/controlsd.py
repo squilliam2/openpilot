@@ -750,6 +750,7 @@ class Controls:
       lateral_active=CC.latActive, curvature=self.curvature)
     automatic_turn = self.turn_initiation_preferences.sample(lane_policy_now_ns,
       signaling=bool(CS.leftBlinker or CS.rightBlinker), maneuver_active=lane_change_active)
+    turn_preference = automatic_turn  # Retain the preference separately for Sonata Hybrid diagnostics.
     if isinstance(self.model_turn_assist, SonataTurnAssist):  # the signal alone turns nothing: wait for the model
       automatic_turn = self.model_turn_assist.model_turns(CS, model_v2, direction, self.curvature) and automatic_turn
     resume_turn = self.turn_unlock.slow_turn or self.turn_unlock.measured_turn
@@ -931,6 +932,7 @@ class Controls:
       self.LaC.reported_steering_torque = self.sm['carOutput'].actuatorsOutput.torque if output_is_current else None
       self.LaC.sonata_terms = None
       self.sonata_inputs = (before_damping, lat_delay, output_is_current, curvature_limited, self.steer_limited_by_safety)
+      self.sonata_turn = (turn_preference, automatic_turn, unlocked, turn_wanted, turn_ready, turn_admitted, assist_ready, rolling)
     automatic = getattr(self, 'global_learning', None)
     if automatic is not None:
       try:

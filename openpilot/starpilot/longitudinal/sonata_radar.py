@@ -113,19 +113,26 @@ class ClosingTrack:
 
 
 def candidate(model, radar, speed, covered):
+  return candidate_search(model, radar, speed, covered)[:2]
+
+
+def candidate_search(model, radar, speed, covered):
+  # Keep the UI pair unchanged. Report the search stage without scanning the points twice.
   if not (14. <= speed <= 42. and len(model.laneLines) == len(model.laneLineProbs) == 4 and
           .80 <= model.laneLineProbs[1] <= 1. and .80 <= model.laneLineProbs[2] <= 1. and
           model.meta.laneChangeState == log.LaneChangeState.off and len(model.leadsV3)):
-    return None, False
+    return None, False, 'sceneUnavailable'
   vision = model.leadsV3[0]
   if not (len(vision.x) and len(vision.y) and len(vision.v)):
-    return None, False
+    return None, False, 'cameraUnavailable'
   best = None
+  stage = 'noClosingReturn'
   for p in radar.points:
     x, y, v = p.dRel, p.yRel, p.vRel
     if not (25. < x < min(85., covered - 8.) and -12. <= v <= -2. and speed + v > 5. and
             x < -14. * v and abs(y) <= 4. and p.trackId > 0):
       continue
+    stage = 'outsidePath'
     distance = x + RADAR_TO_CAMERA
     if not centered(y + at_distance(model.position, distance),
                     y + at_distance(model.laneLines[1], distance), y + at_distance(model.laneLines[2], distance)):
@@ -133,10 +140,10 @@ def candidate(model, radar, speed, covered):
     if best is None or x < best.distance:
       best = Return(p.trackId, x, y, v)
   if best is None:
-    return None, False
+    return None, False, stage
   # A low-confidence camera lead can't establish a range. Use repeated
   # agreement on bearing and speed as supporting evidence only.
   x = vision.x[0] - RADAR_TO_CAMERA
   support = (.25 <= vision.prob <= 1. and best.distance + 8. < x < 2.3 * best.distance and
              abs(best.lateral + vision.y[0]) < 1.25 and abs(speed + best.relative - vision.v[0]) < 3.5)
-  return best, support
+  return best, support, 'matched'
