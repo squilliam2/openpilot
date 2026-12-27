@@ -249,7 +249,7 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
     self.drive_state = DriveStateControl(DriveStateOwner(ui_state.params, starpilot_storage_root() / "drive-state"),
                                          PhysicalSource(ui_state.sm))
     self.system_power_action: Callable[[int], None] | None = None
-    self.power_owner = PowerOwner(ui_state.params, self._settings_preference_authority)
+    self.power_owner = PowerOwner(ui_state.params, self._settings_preference_authority, vehicle_params=lambda: ui_state.CP)
     self._power_request_epoch = 0
     self._pip_request_epoch = 0
     self._lane_change_request_epoch = 0

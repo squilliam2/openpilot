@@ -463,7 +463,7 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
       'controller_revision': control.controller_revision,
       'baseline_revision': control.baseline_revision,
       'domain': domain,
-      'baseline_values': control.baseline_values,
+      'baseline_values': getattr(control, 'tracking_baseline', ()) or control.baseline_values,
       'vehicle_model_anchor': control.vehicle_model_anchor,
       'route_scope': getattr(control, 'route_configuration_scope', ''),
       'route_revision': getattr(control, 'route_effect_revision', ''),
@@ -826,7 +826,7 @@ def analyze_latest(params, root, previous, *, permitted, selected_route=None, ev
 
   identity = history_identity(collected.state['cp'])
   if identity is None:
-    return single  # Review this recording without pooling unidentified physical cars.
+    return replace(single, counts=dict(single.counts, history_skipped_vehicle_identity=1))
   from openpilot.starpilot.flm.sonata_calibration import HYBRID
   from openpilot.starpilot.flm.offroad_findings import calibration_phase
 
@@ -847,7 +847,7 @@ def analyze_latest(params, root, previous, *, permitted, selected_route=None, ev
       raise
     # Unreadable derived history provides no evidence. The independently
     # complete current recording can still be analyzed without that cache.
-    return replace(single, route_skips=(('Stored steering history', str(error)[:160]),))
+    return replace(single, counts=dict(single.counts, history_skipped_cache_error=1), route_skips=(('Stored steering history', str(error)[:160]),))
   pooled, sources, order = combine(collected, route, history, root=root, permitted=permitted, on_skip=lambda name, reason: skips.append((name, reason)))
   if skips:
     try:
@@ -859,7 +859,19 @@ def analyze_latest(params, root, previous, *, permitted, selected_route=None, ev
         raise
       skips.append(('Stored steering history', str(error)[:160]))
   result = _assess_inputs(route, pooled, previous, permitted=permitted, sources=sources, route_order=order)
-  return replace(result, single_drive=single, recorded_tracking=single.recorded_tracking, route_skips=tuple(skips))
+  # The pooled assessment includes the current drive even when it was not retained.
+  counts = dict(result.counts, history_current_windows=0)
+  if collected.quality_stops:
+    counts['history_skipped_quality_stop'] = 1
+  elif not any(rows for group in (collected.windows, collected.stable_windows, collected.baseline_tracking) for rows in group.values()):
+    counts['history_skipped_no_windows'] = 1
+  else:
+    current = next((row for row in history if row['receipt']['route_id'] == collected.receipt.route_id), None)
+    if current is None:
+      counts['history_skipped_capacity'] = 1
+    else:
+      counts['history_current_windows'] = len(current['windows'])
+  return replace(result, counts=counts, single_drive=single, recorded_tracking=single.recorded_tracking, route_skips=tuple(skips))
 
 
 def assess_recording(route, collected, previous, *, permitted):
