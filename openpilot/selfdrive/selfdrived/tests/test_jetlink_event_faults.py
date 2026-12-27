@@ -4,8 +4,10 @@ from unittest.mock import patch
 
 import pytest
 
-from opendbc.car.honda.interface import CarInterface
-from opendbc.car.honda.values import CAR
+from opendbc.car import gen_empty_fingerprint
+from opendbc.car.car_helpers import interfaces
+from opendbc.car.honda.values import CAR as HONDA
+from opendbc.car.hyundai.values import CAR as HYUNDAI
 from opendbc.car.structs import car
 from openpilot.cereal import log, messaging
 from openpilot.selfdrive.selfdrived.events import EventName
@@ -50,9 +52,20 @@ class Sources:
       self.valid[name] for name in self.data if services is None or name in services)
 
 
-def events_drive():
+@pytest.fixture(params=(HONDA.HONDA_CIVIC, HYUNDAI.HYUNDAI_SONATA_HYBRID))
+def events_drive(request):
   drive = jetlink_drive()
-  drive.CP = CarInterface.get_non_essential_params(CAR.HONDA_CIVIC)
+  if request.param == HYUNDAI.HYUNDAI_SONATA_HYBRID:
+    # The radar fault check requires a radar-equipped Sonata with Alpha Long active.
+    fingerprint = gen_empty_fingerprint()
+    fingerprint[1].update(dict.fromkeys(range(0x500, 0x520), 8))
+    drive.CP = interfaces[request.param].get_params(request.param, fingerprint, [], alpha_long=True, is_release=False, docs=False)
+    assert drive.CP.openpilotLongitudinalControl and not drive.CP.radarUnavailable
+  else:
+    drive.CP = interfaces[request.param].get_non_essential_params(request.param)
+  # jetlink_drive builds a lightweight SelfdriveD without its constructor.
+  # Match the inactive V40 alert handlers on both test vehicles.
+  drive.volvo_brake_gap = drive.volvo_stop_handoff = None
   drive.sm = Sources()
   drive.enabled = drive.active = drive.initialized = True
   drive.aol_replay = drive.axis_transport_required = False
@@ -81,8 +94,8 @@ def events_drive():
 @pytest.mark.parametrize('fault,event', [('comm', EventName.commIssue),
   ('posenet', EventName.posenetInvalid), ('localizer', EventName.locationdTemporaryError),
   ('can', EventName.canError), ('radar', EventName.radarFault), ('process', EventName.processNotRunning)])
-def test_real_selfdrived_faults_survive_jetlink_swap(fault, event):
-  drive, cs = events_drive()
+def test_real_selfdrived_faults_survive_jetlink_swap(events_drive, fault, event):
+  drive, cs = events_drive
   with patch('openpilot.selfdrive.selfdrived.helpers.time.monotonic', return_value=100.):
     drive.update_events(cs)
     assert drive.jetlink_settling
@@ -109,8 +122,8 @@ def test_real_selfdrived_faults_survive_jetlink_swap(fault, event):
   assert state.state != log.SelfdriveState.OpenpilotState.enabled
 
 
-def test_known_healthy_jetlink_fallback_keeps_native_state_enabled():
-  drive, cs = events_drive()
+def test_known_healthy_jetlink_fallback_keeps_native_state_enabled(events_drive):
+  drive, cs = events_drive
   with patch('openpilot.selfdrive.selfdrived.helpers.time.monotonic', return_value=100.):
     drive.update_events(cs)
     drive.sm['modelV2'].big = False

@@ -1,7 +1,7 @@
 import pytest
 
 from opendbc.car.hyundai.classic_long_aol import aol_word, independent_buttons_qualified
-from opendbc.car.hyundai.values import CAR, HyundaiFlags
+from opendbc.car.hyundai.values import CAR, HyundaiFlags, HyundaiSafetyFlags
 from openpilot.starpilot.aol.tests.test_classic_long_profiles import params
 from openpilot.starpilot.aol.tests import test_classic_cancel_guards as shared
 
@@ -19,6 +19,19 @@ def test_exact_gas_and_hybrid_profiles_keep_original_marker_boundary(identity, w
   assert cp.to_dict() == before
 
 
+@pytest.mark.parametrize('identity,word', [(CAR.HYUNDAI_SONATA, 0xC04), (CAR.HYUNDAI_SONATA_HYBRID, 0xC06)])
+def test_sonata_only_escc_may_extend_the_exact_marked_profile(identity, word):
+  cp = params(identity, lda=True)
+  cp.alternativeExperience = 32
+  for bit in range(16):
+    mask = 1 << bit
+    cp.safetyConfigs[0].safetyParam = word ^ mask
+    # 0x80 is now the upstream classic ESCC marker, not an arbitrary extra bit.
+    assert independent_buttons_qualified(cp) == (mask == int(HyundaiSafetyFlags.ESCC))
+  cp.safetyConfigs[0].safetyParam = word
+  assert independent_buttons_qualified(cp)
+
+
 @pytest.mark.parametrize('defect', ['experience', 'wrong_gas_word', 'no_lda', 'extra_word', 'stock', 'pcm', 'passive',
                                     'fingerprint', 'identity_flags', 'release'])
 def test_hybrid_added_scope_preserves_existing_profile_vetoes(defect):
@@ -34,7 +47,7 @@ def test_hybrid_added_scope_preserves_existing_profile_vetoes(defect):
     cp.flags = int(cp.flags) & ~int(HyundaiFlags.HAS_LDA_BUTTON)
     cp.safetyConfigs[0].safetyParam = 0x406
   elif defect == 'extra_word':
-    cp.safetyConfigs[0].safetyParam |= 0x80
+    cp.safetyConfigs[0].safetyParam |= int(HyundaiSafetyFlags.FCEV_GAS)  # incompatible with either Sonata profile
   elif defect == 'stock':
     cp.openpilotLongitudinalControl = False
   elif defect == 'pcm':

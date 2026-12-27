@@ -5,7 +5,7 @@ import pytest
 from opendbc.car import structs
 from opendbc.car.hyundai.classic_long_aol import independent_buttons_qualified
 from opendbc.car.hyundai.interface import CarInterface
-from opendbc.car.hyundai.values import CAR, HyundaiFlags
+from opendbc.car.hyundai.values import CAR, HyundaiFlags, HyundaiSafetyFlags
 from openpilot.cereal import messaging
 from openpilot.selfdrive.car.card import Car
 from openpilot.starpilot.aol.intent import AolSettings
@@ -69,7 +69,7 @@ def test_sonata_scope_never_promotes_other_classic_contracts(case):
     owner = structs.CarParams.SafetyConfig(safetyModel=str(cp.safetyConfigs[0].safetyModel), safetyParam=0xC04)
     cp.safetyConfigs = [structs.CarParams.SafetyConfig(safetyModel='noOutput'), owner]
   elif case == 'extra_word':
-    cp.safetyConfigs[0].safetyParam |= 0x80
+    cp.safetyConfigs[0].safetyParam |= int(HyundaiSafetyFlags.FCEV_GAS)  # incompatible with either Sonata profile
   elif case == 'release':
     cp = params(CAR.HYUNDAI_SONATA, lda=True, release=True)
   assert independent_buttons_qualified(cp) == (case == 'exact')

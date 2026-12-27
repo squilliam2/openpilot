@@ -193,8 +193,9 @@ class TestChestnutStatusRefresh(unittest.TestCase):
     self.assertTrue(drive.update_big_model_status())
 
 
-def test_params_thread_keeps_button_personality_until_saved_value_changes():
+def test_params_thread_keeps_button_personality_until_saved_value_changes(tmp_path):
   drive = fixture(None)
+  drive.params.get_param_path = lambda key: str(tmp_path / key)
   drive.aol_replay = False
   drive.refresh_saved_driving_mode = Mock()
   drive.switchback_setting_ns = 0
