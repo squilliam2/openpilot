@@ -202,20 +202,10 @@ class TestJetlinkSettings(unittest.TestCase):
     }).encode()
     catalog_body = json.dumps({**json.loads(CATALOG_PATH.read_text()), "manifest_version": MANIFEST_VERSION}).encode()
 
-    class Response:
-      def __init__(self, body):
-        self._body = body
-      def __enter__(self):
-        return self
-      def __exit__(self, *args):
-        return False
-      def read(self, size=-1):
-        return self._body if size < 0 else self._body[:size]
-
     requested = []
     def opener(url, timeout=0):
       requested.append(url)
-      return Response(index_body if url == INDEX_URL else catalog_body)
+      return io.BytesIO(index_body if url == INDEX_URL else catalog_body)
 
     with tempfile.TemporaryDirectory() as tmp:
       root = Path(tmp)
@@ -256,7 +246,18 @@ class TestJetlinkSettings(unittest.TestCase):
       path = root / "jetlink" / "index.json"
       saved = path.stat().st_mtime_ns
       oversized = json.dumps({**index, "pad": "x" * MAX_INDEX}).encode()
-      for body in (good, OSError("offline"), IncompleteRead(b""), b"{", b'{"schema": 9}', oversized):
+      malformed = [json.dumps({**index, "default": value}).encode() for value in ([], {})]
+      malformed.append(json.dumps({**index, "refs": {"a" * 40: {"oid": ONNX, "size": 100, "inputs": {"v": 10**500}}}}).encode())
+      for name in (None, "  "):
+        malformed.append(json.dumps({**index, "models": [{**index["models"][0], "name": name}]}).encode())
+      # A valid registry row can be hidden by a different first row in Galaxy.
+      valid = index["models"][0]
+      fake = {"oid": ONNX, "name": "incomplete"}
+      for models in ([{**valid, "name": " "}, fake], [fake, {**valid, "name": None}],
+                     [{**valid, "size": 10**500}], [{**valid, "size": 101, "ref": "?"}, valid]):
+        malformed.append(json.dumps({**index, "models": models}).encode())
+      malformed.extend([json.dumps({**index, "onnx": {ONNX: {"size": 99}}}).encode(), b"[" * 2000 + b"]" * 2000])
+      for body in (good, OSError("offline"), IncompleteRead(b""), b"{", b'{"schema": 9}', oversized, *malformed):
         with self.subTest(body=repr(body)[:40]):
           served[0] = body
           (root / "catalog.json").unlink()
@@ -264,6 +265,51 @@ class TestJetlinkSettings(unittest.TestCase):
           self.assertEqual(path.stat().st_mtime_ns, saved)
           self.assertEqual([m["sha256"] for m in manager.jetlink_catalog.models()], [ONNX])
           self.assertTrue((root / "catalog.json").is_file())
+
+  def test_index_read_is_bounded_and_handles_short_reads(self):
+    from openpilot.starpilot.models.jetlink_catalog import MAX_INDEX
+    index = {"schema": 1, "models": [{"name": "test", "oid": ONNX, "ref": "a" * 40, "size": 100}]}
+    good = json.dumps(index).encode()
+    replacement = good.replace(ONNX.encode(), b"e" * 64)
+
+    class Stream(io.BytesIO):
+      def __init__(self, data, chunk, length=None):
+        super().__init__(data)
+        self.chunk, self.length, self.total = chunk, length, 0
+
+      def read(self, size=-1):
+        if size <= 0 or size > MAX_INDEX + 1 - self.total:
+          raise AssertionError("Jetlink refresh must bound each read against the remaining input budget")
+        data = super().read(min(size, self.chunk))
+        self.total += len(data)
+        return data
+
+    self.owner.configure({"mode": "usb"})
+    with tempfile.TemporaryDirectory() as tmp:
+      root = Path(tmp)
+      path = root / "jetlink" / "index.json"
+      stream = Stream(good, 7, len(good))
+      manager = ModelManager(root=root, parked=lambda: True, gpu_present=lambda: False,
+                             opener=lambda *a, **kw: stream, jetlink=self.owner)
+      manager._refresh_jetlink()
+      self.assertEqual(json.loads(path.read_bytes()), index)
+      self.assertTrue(stream.closed)
+      saved = path.stat().st_mtime_ns
+      for stream in (Stream(replacement, 11, len(replacement) + 5),
+                     Stream(replacement.ljust(MAX_INDEX + 10), 65536),
+                     Stream(replacement.ljust(MAX_INDEX + 10), 65536, MAX_INDEX + 10)):
+        manager._refresh_jetlink()
+        self.assertEqual(path.stat().st_mtime_ns, saved)
+        self.assertTrue(stream.closed)
+        self.assertLessEqual(stream.total, MAX_INDEX + 1)
+      mixed = {**index, "models": [{"ref": "malformed"}, *json.loads(replacement)["models"]]}
+      stream = Stream(json.dumps(mixed).encode(), 4)
+      manager._refresh_jetlink()
+      self.assertEqual(json.loads(path.read_bytes()), mixed)
+      stream = Stream(replacement.ljust(MAX_INDEX), 65536, MAX_INDEX)
+      manager._refresh_jetlink()
+      self.assertEqual(json.loads(path.read_bytes()), json.loads(replacement))
+      self.assertTrue(stream.closed)
 
 
 class TestJetsonVersions(unittest.TestCase):
@@ -397,19 +443,9 @@ class TestJetlinkIndexModels(unittest.TestCase):
     write_index(self.root)
     served, asked = {"schema": 1, "models": [{"ref": "c" * 40, "oid": "3" * 64, "size": 700, "name": "Impala Model v1.4 (December 20, 2026)"}]}, []
 
-    class Response:
-      def __init__(self, body):
-        self.body = body
-      def __enter__(self):
-        return self
-      def __exit__(self, *exc):
-        return False
-      def read(self, *size):
-        return self.body
-
     def opener(url, timeout):
       asked.append(url)
-      return Response(json.dumps(served).encode())
+      return io.BytesIO(json.dumps(served).encode())
 
     self.manager.opener = opener
     self.manager._refresh_jetlink()

@@ -900,16 +900,40 @@ class ModelManager:
     if not owner.chooses_big():
       return
     try:
-      from jetlink.registry.index import RegistryError, fetch_index
+      from jetlink.registry.index import INDEX_TIMEOUT, INDEX_URL, RegistryError, parse_index
     except ImportError:
       logging.exception("Jetlink is unavailable; its model index was not refreshed")
       return
     try:
-      data, _ = fetch_index(opener=self.opener)
+      # Cap the transfer before parsing. A sized HTTP read can return short
+      # without raising IncompleteRead, even when the prefix is valid JSON.
+      with self.opener(INDEX_URL, timeout=INDEX_TIMEOUT) as response:
+        expected = getattr(response, "length", None)
+        if isinstance(expected, int) and expected > MAX_INDEX:
+          raise ValueError("Jetlink model index is too large")
+        raw = bytearray()
+        while chunk := response.read(min(65536, MAX_INDEX + 1 - len(raw))):
+          raw.extend(chunk)
+          if len(raw) > MAX_INDEX:
+            raise ValueError("Jetlink model index is too large")
+        if isinstance(expected, int) and len(raw) != expected:
+          raise ValueError("Incomplete Jetlink model index")
+      data = json.loads(raw.decode())
+      parsed = parse_index(data)
+      # Galaxy deduplicates by ONNX, the registry by ref. Validate a row
+      # Galaxy will actually offer, including its resolved download size.
+      def usable(row):
+        model = parsed.by_oid.get(row["sha256"])
+        ref = row["ref"]
+        return (model is not None and row["name"].strip() and row["size"] == model.size and model.size <= 2**53 - 1
+                and (ref is None or parsed.pointer(ref) == parsed.pointer(model.ref)))
+
+      if not any(map(usable, JetlinkCatalog.models_from_index(data))):
+        raise ValueError("Jetlink model index has no usable models")
       if len(json.dumps(data, ensure_ascii=False).encode()) > MAX_INDEX:
         raise ValueError("Jetlink model index is too large")
       save_if_changed(self.root / "jetlink" / "index.json", data, MAX_INDEX)
-    except (RegistryError, HTTPException, OSError, ValueError):
+    except (RegistryError, HTTPException, OSError, ValueError, TypeError, OverflowError, RecursionError):
       logging.warning("Jetlink model index refresh failed", exc_info=True)
 
   def _refresh(self) -> None:

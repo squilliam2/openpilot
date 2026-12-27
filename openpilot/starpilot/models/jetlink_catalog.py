@@ -62,7 +62,7 @@ class JetlinkCatalog:
       if st.st_size > MAX_INDEX:
         return None
       data = json.loads(path.read_bytes())
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
       return None
     if not isinstance(data, dict):
       return None
@@ -76,10 +76,13 @@ class JetlinkCatalog:
       return False
 
   def models(self) -> list[dict]:
+    return self.models_from_index(self.index())
+
+  @staticmethod
+  def models_from_index(index: dict | None) -> list[dict]:
     """The index's models, one per ONNX. One it listed from a guessed (ambiguous) match keeps its row but not the
     guessed commit: it is picked by a commit the index matched to the ONNX itself, or by its ONNX alone. (Impala v1.3,
     1c0b59d6, is listed so in December 2026.)"""
-    index = self.index()
     if index is None or not isinstance(index.get("models"), list):
       return []
     refs, onnx = _dict(index.get("refs")), _dict(index.get("onnx"))
