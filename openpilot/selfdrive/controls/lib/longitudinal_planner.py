@@ -929,7 +929,8 @@ class LongitudinalPlanner:
         # Existing wire slot, used only to identify the radarState in offline replay.
         longitudinalPlan.deprecated.radarStateMonoTime = radar_ns
     longitudinalPlan.processingDelay = (plan_send.logMonoTime - sm.logMonoTime['modelV2']) / 1e9
-    longitudinalPlan.solverExecutionTime = self.mpc.solve_time
+    failure = getattr(self.mpc, 'failed_solve', None) if self.sonata_approach is not None else None
+    longitudinalPlan.solverExecutionTime = failure.duration if failure is not None else self.mpc.solve_time
 
     longitudinalPlan.speeds = self.v_desired_trajectory.tolist()
     longitudinalPlan.accels = self.a_desired_trajectory.tolist()

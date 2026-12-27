@@ -16,6 +16,7 @@ def decision_snapshot(planner, candidates, winner, *, solver_target, stop_target
   """Freeze inputs to the actual minimum, including ties. Never re-solve or read live state at publish time."""
   try:
     stop = planner.force_stop_plan
+    failure = getattr(planner.mpc, 'failed_solve', None)
     names = ['solver', 'cruise']
     if stop_target is not None:
       names.append('distanceStop')
@@ -35,8 +36,9 @@ def decision_snapshot(planner, candidates, winner, *, solver_target, stop_target
       'boostBlocked': bool(boost_blocked), 'convergenceBlocked': bool(convergence_blocked),
       'curveOffset': float(curve_offset), 'effectiveCruise': float(effective_cruise),
       'manualHold': bool(stop.manual_hold), 'resumeOverride': bool(stop.resume_override),
-      'earlyHoldNanos': int(planner.early_lead_braking.hold_ns), 'followSeconds': float(planner.mpc.params[0, 4]),
-      'solverStatus': int(planner.mpc.solution_status),
+      'earlyHoldNanos': int(planner.early_lead_braking.hold_ns),
+      'followSeconds': float(failure.follow_seconds if failure is not None else planner.mpc.params[0, 4]),
+      'solverStatus': int(failure.status if failure is not None else planner.mpc.solution_status),
     }
     if model_active:
       result.update(modelCandidate=float(candidates[-1][0]), modelStop=bool(candidates[-1][2]),

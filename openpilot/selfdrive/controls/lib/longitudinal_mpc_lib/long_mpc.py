@@ -448,6 +448,13 @@ def gen_long_ocp():
   return ocp
 
 
+@dataclass(frozen=True)
+class FailedSolve:
+  status: int
+  follow_seconds: float
+  duration: float
+
+
 class LongitudinalMpc:
   def __init__(self, dt=DT_MDL):
     self.dt = dt
@@ -482,6 +489,7 @@ class LongitudinalMpc:
     self.solution_status = 0
     # timers
     self.solve_time = 0.0
+    self.failed_solve: FailedSolve | None = None
     self.x0 = np.zeros(X_DIM)
     self.set_weights()
 
@@ -635,6 +643,7 @@ class LongitudinalMpc:
     self.solver.constraints_set(0, "lbx", self.x0)
     self.solver.constraints_set(0, "ubx", self.x0)
 
+    self.failed_solve = None
     self.solution_status = self.solver.solve()
     self.solve_time = float(self.solver.get_stats('time_tot')[0])
 
@@ -655,7 +664,10 @@ class LongitudinalMpc:
       if t > self.last_cloudlog_t + 5.0:
         self.last_cloudlog_t = t
         cloudlog.warning(f"Long mpc reset, solution_status: {self.solution_status}")
+      # Preserve diagnostic evidence only. Failed trajectories and controller state still reset.
+      failure = FailedSolve(status, float(self.params[0, 4]), self.solve_time)
       self.reset()
+      self.failed_solve = failure
     return status
 
 

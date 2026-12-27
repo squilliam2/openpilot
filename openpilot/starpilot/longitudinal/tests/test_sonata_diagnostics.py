@@ -224,3 +224,38 @@ def test_observe_signed_plan_lead_removed_by_near_line_guard(side):
   assert out.steeringDetailVersion == 1
   assert 0. < side * out.planLead < side * out.planLeadBeforeGuard
   assert out.damping + out.planLead == pytest.approx(lane.damper.correction, abs=1e-7)
+
+
+def test_solver_reset_preserves_only_current_failure_evidence():
+  planner = LongitudinalPlanner(sonata(), init_v=30.)
+  mpc = planner.mpc
+  native = mpc.solver
+
+  class Solver:
+    def __getattr__(self, name):
+      return getattr(native, name)
+
+    def solve(self):
+      self.follow_seconds = mpc.params[0, 4]
+      assert native.solve() == 0
+      return self.status
+
+    def get_stats(self, field):
+      return [self.duration] if field == 'time_tot' else native.get_stats(field)
+
+  solver = Solver()
+  mpc.solver = solver
+  for i, status in enumerate((0, 4, 1, 0, 4, 0)):
+    sm, now = sample(i)
+    solver.status, solver.duration = status, .0005 * (i + 1)
+    planner.update(sm, now_ns=now, drive_id=1)
+    plan, other = publish(planner, sm, now + 1)
+    detail = other.starpilotLongitudinalPlan.sonataApproach
+    assert detail.decisionVersion == 1 and detail.solverStatus == status
+    assert detail.followSeconds == pytest.approx(solver.follow_seconds)
+    assert plan.longitudinalPlan.solverExecutionTime == pytest.approx(solver.duration)
+    if status:
+      assert not mpc.params.any() and not mpc.a_solution.any()
+      assert not mpc.v_solution.any() and not mpc.j_solution.any()
+  mpc.reset()
+  assert mpc.failed_solve is None
