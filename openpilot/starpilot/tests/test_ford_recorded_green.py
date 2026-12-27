@@ -4,12 +4,17 @@ from pathlib import Path
 
 import pytest
 from openpilot.starpilot.conditional_mode.tests import test_stop_commit_transport as transport
-from openpilot.starpilot.longitudinal.enhanced_stop import STANDSTILL_HOLD_NS
+from openpilot.starpilot.conditional_mode.projection import _horizon
 from openpilot.starpilot.longitudinal.enhanced_stop_hold import KEY as ALWAYS_HOLD_KEY
 from openpilot.starpilot.longitudinal.tests import green_release as green
 from openpilot.starpilot.tests.ford_lifecycle_helpers import FORD_FACTORIES, ford_joined as ford_joined
 from openpilot.starpilot.tests.test_ford_recorded_departure import _motion_payloads
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
+
+
+# Unclassified stops retain a two-second hold when the spatial forecast
+# is unavailable. The one-second hold requires usable perception.
+UNCLASSIFIED_NO_PERCEPTION_HOLD_NS = 2_000_000_000
 
 
 @pytest.mark.parametrize('geometry', ['recorded', 'shifted-origin', 'late-backtrack'])
@@ -42,6 +47,7 @@ def test_captured_green_forecast_and_enhanced_stop_deadline(ford_joined, monkeyp
       held, plan = case.cycle(stopped=True, position=sample['model']['position']['x'],
         velocity=sample['model']['velocity']['x'], should_stop=sample['model']['action']['shouldStop'],
         desired_accel=sample['model']['action']['desiredAcceleration'], lead=False)
+      assert _horizon(case.last_frame['modelV2']) is None
       plans.append((held, plan.shouldStop, plan.aTarget))
       # The stationary detector tolerates recorded near-zero launch noise.
       # It is an independent observer, not an override of Enhanced Stops.
@@ -50,7 +56,9 @@ def test_captured_green_forecast_and_enhanced_stop_deadline(ford_joined, monkeyp
         model_should_stop=sample['model']['action']['shouldStop'])
       assert result.accepted
       committed.append(observer.host.projector.stop_detector.committed)
-    assert case.owner.plan.model_ns - case.hold_start_ns < STANDSTILL_HOLD_NS
+    elapsed_ns = case.owner.plan.model_ns - case.hold_start_ns
+    assert elapsed_ns == 1_900_000_000 < UNCLASSIFIED_NO_PERCEPTION_HOLD_NS
+    assert case.owner.policy.standstill_reason == ('manual' if always_hold else 'unclassified')
     assert committed[0]
     if geometry == 'recorded':
       assert not any(committed[-4:]), committed
@@ -62,11 +70,13 @@ def test_captured_green_forecast_and_enhanced_stop_deadline(ford_joined, monkeyp
     # past the normal deadline. The unmodified forecast can still time out.
     invalid_path = geometry != 'recorded'
     assert all(held and stop and target <= 0 for held, stop, target in plans), plans
-    for _ in range(8):
+    for tick in range(1, 9):
       held, plan = case.cycle(stopped=True, position=sample['model']['position']['x'],
         velocity=sample['model']['velocity']['x'], should_stop=sample['model']['action']['shouldStop'],
         desired_accel=sample['model']['action']['desiredAcceleration'], lead=False)
-      if invalid_path or always_hold or case.owner.plan.model_ns - case.hold_start_ns < STANDSTILL_HOLD_NS:
+      elapsed_ns = case.owner.plan.model_ns - case.hold_start_ns
+      assert elapsed_ns == 1_900_000_000 + tick * 50_000_000
+      if invalid_path or always_hold or elapsed_ns < UNCLASSIFIED_NO_PERCEPTION_HOLD_NS:
         assert held and plan.shouldStop and plan.aTarget <= 0
       else:
         assert not held
