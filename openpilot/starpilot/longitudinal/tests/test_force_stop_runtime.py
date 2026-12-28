@@ -91,6 +91,43 @@ class ForceStopRuntimeTests(ForceStopRuntimeFixture):
           self.assertIsNotNone(result.model_sign_accel)
           self.assertFalse(result.should_stop)
 
+  def test_v40_offset_preserves_experimental_model_handoff(self):
+    from unittest.mock import patch
+
+    self.cp.carFingerprint = 'VOLVO_V40'
+    self.cp.openpilotLongitudinalControl = True
+    for offset in (-4, 0, 4):
+      self.params.put('ForceStopDistanceOffset', offset, block=True)
+      self.owner = EnhancedStopRuntime(self.params)
+      self.sample(Frame(0))
+      with patch.object(self.owner.policy, 'step', wraps=self.owner.policy.step) as step:
+        for tick, experimental in enumerate((False, True), 1):
+          sm = Frame(tick)
+          sm['selfdriveState'].experimentalMode = experimental
+          self.sample(sm)
+          frame, tune, applied = step.call_args.args
+          self.assertEqual(frame.follow_model_stop, experimental)
+          self.assertEqual(applied, offset)
+          self.assertFalse(tune.distance_control or tune.distance_handoff)
+
+  def test_sonata_hybrid_keeps_its_existing_stop_handoff_across_offsets(self):
+    from unittest.mock import patch
+
+    self.cp.carFingerprint = 'HYUNDAI_SONATA_HYBRID'
+    self.cp.openpilotLongitudinalControl = True
+    for offset in (-4, 0, 4):
+      self.params.put('ForceStopDistanceOffset', offset, block=True)
+      self.owner = EnhancedStopRuntime(self.params)
+      self.sample(Frame(0))
+      with patch.object(self.owner.policy, 'step', wraps=self.owner.policy.step) as step:
+        for tick, experimental in enumerate((False, True), 1):
+          sm = Frame(tick)
+          sm['selfdriveState'].experimentalMode = experimental
+          self.sample(sm)
+          frame, _, applied = step.call_args.args
+          self.assertFalse(frame.follow_model_stop)
+          self.assertEqual(applied, offset)
+
   def test_launch_trough_cannot_acquire_a_new_waypoint(self):
     from unittest.mock import patch
 

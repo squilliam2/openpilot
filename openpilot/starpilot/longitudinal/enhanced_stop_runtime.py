@@ -321,6 +321,7 @@ class EnhancedStopRuntime:
       dashboard_sign = dashboard_stop_sign(sm, now_ns=now_ns, drive_id=drive_id)
       pending_ns = self.vision_stop.pending_ns
       sign_pending = bool(pending_ns and 0 <= now_ns - pending_ns < STOP_MAX_AGE_NS)
+      distance_enabled = distance_braking_eligible(cp)
       # A stationary forecast tail alone does not identify a fixed stop line.
       frame = StopFrame(stamp, float(car.vEgo), horizon, light_context, horizon is not None and horizon < 50,
                         bool(model.action.shouldStop), bool(car.standstill), True, bool(car.gasPressed),
@@ -341,13 +342,12 @@ class EnhancedStopRuntime:
                         sign_pending=sign_pending,
                         # Keep the existing distance handoff on the Sonata. On
                         # route 26/4 the model stop flag arrived 3.4 s later.
-                        follow_model_stop=bool(state.experimentalMode and self.offset == 0 and
+                        follow_model_stop=bool(state.experimentalMode and (self.offset == 0 or not distance_enabled) and
                                                cp.carFingerprint != 'HYUNDAI_SONATA_HYBRID'),
                         secondary_lead=bool(sm['radarState'].leadTwo.present),
                         moving_preview=bool(perception_available and not model.action.shouldStop and
                                             len(model.velocity.x) == len(model.position.x) and
                                             math.isfinite(model.velocity.x[-1])))
-      distance_enabled = distance_braking_eligible(cp)
       kona_handoff = distance_enabled and kona_eligible(cp)
       tune = replace(vehicle_tune(str(cp.carFingerprint)), distance_control=distance_enabled and not kona_handoff,
                      distance_handoff=kona_handoff)
