@@ -53,6 +53,12 @@ _GM_VALUES = 'opendbc_repo/opendbc/car/gm/values.py'
 _GM_BEFORE = 'af55d929d70f7cfb1059fd73a7bfeabd75c88ccd8c588b55e7e9db0e8723f1d4'
 _GM_AFTER = '417e0bc333affe4d3fb1dcbd8b0dc0d30570802912e0698cbaa8d66be96352cc'
 
+# Only this reviewed SCC12 hold correction changes longitudinal output without
+# changing steering. Keep hashing every Hyundai source, including future edits.
+_HYUNDAI_CONTROLLER = 'opendbc_repo/opendbc/car/hyundai/carcontroller.py'
+_HYUNDAI_BEFORE_HOLD = 'cb0fcaacb6dde58f39bb7aa994a27f1b61d9e6525b0348d3a54e293fe0e5c096'
+_HYUNDAI_AFTER_HOLD = 'bab609e426652c2d734c68db90a528fcfb9271ece0063b8b0bdfbdf69f8f4356'
+
 
 def _reviewed(root, hashes):
   receipt = root / 'openpilot/starpilot/flm/gm_profile_transition.json'
@@ -79,6 +85,8 @@ def revision(root, controller_file, brand_file, names, native, *, optimized_gm=F
       hashes[f'openpilot/starpilot/flm/{name}.py'] = prior
     if not optimized_gm and hashes.get(_GM_VALUES) == _GM_AFTER:
       hashes[_GM_VALUES] = _GM_BEFORE
+    if hashes.get(_HYUNDAI_CONTROLLER) == _HYUNDAI_AFTER_HOLD:
+      hashes[_HYUNDAI_CONTROLLER] = _HYUNDAI_BEFORE_HOLD
   result = hashlib.sha256(repr((REVISION, names, native)).encode())
   for name, digest in hashes.items():
     result.update(name.encode())

@@ -1,8 +1,12 @@
 """Compatibility follows steering consumers, not unrelated platform discovery."""
 from dataclasses import replace
+import hashlib
+from pathlib import Path
+from shutil import copyfile
 from types import SimpleNamespace
 
 import pytest
+from openpilot.starpilot.flm import steering_compatibility as compatibility
 from openpilot.starpilot.flm.steering_compatibility import source_paths, revision
 from openpilot.starpilot.flm.offroad_store import RouteScope, startup_row, NAMESPACE, KEY
 from openpilot.starpilot.flm.offroad_surface import ROUTE_NAMES
@@ -77,10 +81,60 @@ def test_missing_semantics_or_changed_native_cannot_reuse_identity(closure):
     token()
 
 
+ROOT = Path(__file__).resolve().parents[4]
+TORQUE = Path('openpilot/selfdrive/controls/lib/latcontrol_torque.py')
+RECEIPT = Path('openpilot/starpilot/flm/gm_profile_transition.json')
+
+
+def copy_sources(directory, brand):
+  for src in (*source_paths(ROOT, ROOT / TORQUE, ROOT / brand), ROOT / RECEIPT):
+    dest = directory / src.relative_to(ROOT)
+    dest.parent.mkdir(exist_ok=True, parents=True)
+    copyfile(src, dest)
+
+
+def reviewed_gm_tree(directory):
+  # The Card review was specific to 0a39081751. Reconstruct that exact file
+  # in the test fixture before exercising both historical keys. The later
+  # Tahoe addition must remain unreviewed in the real source tree.
+  copy_sources(directory, Path(compatibility._GM_VALUES).with_name('interface.py'))
+  path = directory / compatibility._GM_VALUES
+  tahoe = """  CHEVROLET_TAHOE_CC = GMPlatformConfig(
+    [GMCommunityCarDocs("Chevrolet Tahoe (CC) 2016", "Cruise control; configuration-specific installation")],
+    GMC_YUKON_CC.specs,
+  )
+"""
+  prior = path.read_text().replace(tahoe, '').replace('CAR.CHEVROLET_TAHOE_CC, ', '')
+  assert hashlib.sha256(prior.encode()).hexdigest() == compatibility._GM_AFTER
+  path.write_text(prior)
+
+
+@pytest.fixture(params=['reviewed', 'current'])
+def gm_sources(request, monkeypatch, tmp_path):
+  from openpilot.starpilot.flm.runtime_adapter_registry import implementation_revision
+
+  if request.param == 'current':
+    assert hashlib.sha256((ROOT / compatibility._GM_VALUES).read_bytes()).hexdigest() != compatibility._GM_AFTER
+    yield False
+    return
+  tree = tmp_path / 'historical'
+  reviewed_gm_tree(tree)
+
+  def archived_revision(root, control, brand, names, native, *, optimized_gm):
+    return revision(tree, tree / control.relative_to(root), tree / brand.relative_to(root),
+                    names, native, optimized_gm=optimized_gm)
+
+  implementation_revision.cache_clear()
+  monkeypatch.setattr(compatibility, 'revision', archived_revision)
+  try:
+    yield True
+  finally:
+    implementation_revision.cache_clear()
+
+
 @pytest.mark.parametrize('optimized', [False, True])
 @pytest.mark.parametrize('state', ['ready_for_next_drive', 'accepted_after_drive', 'retained_after_drive', 'rolled_back'])
-def test_gm_card_update_loads_existing_learning_without_rewriting(tmp_path, optimized, state):
-  from pathlib import Path
+def test_gm_card_update_loads_existing_learning_without_rewriting(tmp_path, optimized, state, gm_sources):
   from opendbc.car.car_helpers import interfaces
   from opendbc.car.gm.values import CAR
   from openpilot.common.params import Params
@@ -97,7 +151,7 @@ def test_gm_card_update_loads_existing_learning_without_rewriting(tmp_path, opti
     scope, descriptor, numeric = current_configuration(cp, params)
     ci, controller = _current_controller(cp, params)
     alternate = optimized_descriptor(descriptor, ci, controller)
-    assert alternate != descriptor
+    assert (alternate != descriptor) is gm_sources
     if optimized:
       descriptor = alternate
       scope = replace(scope, controller_revision=descriptor.controller_revision, baseline_revision=baseline_revision(descriptor, numeric))
@@ -120,25 +174,57 @@ def test_gm_card_update_loads_existing_learning_without_rewriting(tmp_path, opti
 
 
 def test_gm_review_does_not_alias_unreviewed_source(tmp_path):
-  from pathlib import Path
-  from shutil import copyfile
-  from openpilot.starpilot.flm.steering_compatibility import _GM_VALUES
-  root = Path(__file__).resolve().parents[4]
-  control = root / 'openpilot/selfdrive/controls/lib/latcontrol_torque.py'
-  brand = (root / _GM_VALUES).with_name('interface.py')
-  receipt = root / 'openpilot/starpilot/flm/gm_profile_transition.json'
-  for src in (*source_paths(root, control, brand), receipt):
-    dest = tmp_path / src.relative_to(root)
-    dest.parent.mkdir(exist_ok=True, parents=True)
-    copyfile(src, dest)
+  reviewed_gm_tree(tmp_path)
+  brand = Path(compatibility._GM_VALUES).with_name('interface.py')
+
   def keys():
-    return {revision(tmp_path, tmp_path / control.relative_to(root), tmp_path / brand.relative_to(root),
+    return {revision(tmp_path, tmp_path / TORQUE, tmp_path / brand,
                      ('torque', 'gm'), 'native', optimized_gm=v) for v in (False, True)}
   original = keys()
   assert len(original) == 2
-  for path in (tmp_path / _GM_VALUES, tmp_path / receipt.relative_to(root), tmp_path / control.relative_to(root),
+  for path in (tmp_path / compatibility._GM_VALUES, tmp_path / RECEIPT, tmp_path / TORQUE,
                tmp_path / 'openpilot/starpilot/flm/offroad_runtime.py'):
     before = path.read_bytes()
     path.write_bytes(before + b'changed')
     assert original.isdisjoint(keys())
     path.write_bytes(before)
+
+
+def test_hyundai_review_preserves_only_the_exact_scc12_change(tmp_path):
+  brand = Path(compatibility._HYUNDAI_CONTROLLER).with_name('interface.py')
+  copy_sources(tmp_path, brand)
+  controller = tmp_path / compatibility._HYUNDAI_CONTROLLER
+  current = controller.read_bytes()
+  assert hashlib.sha256(current).hexdigest() == compatibility._HYUNDAI_AFTER_HOLD
+  # Recreate the pre-change controller without dropping any other source byte.
+  start = current.index(b'      sonata_active = ')
+  end = current.index(b'    set_speed_in_units = ', start)
+  before = current[:start] + b"""      accel = self.sonata_soft_stop.update(accel, CS.out.vEgo, CS.out.standstill, actuators.longControlState,
+                                           CC.enabled and CC.longActive and not CC.cruiseControl.override,
+                                           pitch=pitch)
+      stopping = self.sonata_soft_stop.stop_request(stopping)
+      accel = self.sonata_launch.update(accel, CS.out.vEgo, CC.enabled and CC.longActive and not CC.cruiseControl.override,
+                                        actuators.longControlState, CS.out.aEgo, pitch)
+""" + current[end:]
+  assert hashlib.sha256(before).hexdigest() == compatibility._HYUNDAI_BEFORE_HOLD
+
+  def key(names=('torque', 'hyundai'), native='native'):
+    return revision(tmp_path, tmp_path / TORQUE, tmp_path / brand, names, native)
+
+  controller.write_bytes(before)
+  original = key()
+  controller.write_bytes(current)
+  assert key() == original
+  assert key(native='different') != original
+  assert key(names=('other', 'hyundai')) != original
+  for path in (controller, tmp_path / brand, tmp_path / TORQUE, tmp_path / RECEIPT,
+               tmp_path / 'openpilot/starpilot/lateral/sonata_policy.py',
+               tmp_path / 'opendbc_repo/opendbc/safety/modes/hyundai.h',
+               tmp_path / 'openpilot/starpilot/flm/steering_compatibility.py'):
+    reviewed = path.read_bytes()
+    path.write_bytes(reviewed + b'changed')
+    assert key() != original
+    path.write_bytes(reviewed)
+  assert key() == original
+  (tmp_path / RECEIPT).unlink()
+  assert key() != original
