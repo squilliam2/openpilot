@@ -211,6 +211,8 @@ class StatusReport:
         ]
         if count('wheel_rechecked'):
           details['Higher rate wheel checks'] = [count(k) for k in ('wheel_rechecked', 'wheel_confirmed', 'wheel_request_confirmed')]
+        if count('wheel_shifted_matches'):
+          details['Shifted wheel checks'] = count('wheel_shifted_matches')
         if 'wheel_trial_verdict' in counts:  # Also published when too few minutes compared (verdict 0).
           details['Wheel chatter trial comparison'] = [count(f'wheel_trial_{k}') for k in (
             'before_checks', 'before_flags', 'after_checks', 'after_flags', 'before_minutes', 'after_minutes', 'verdict')]
@@ -343,10 +345,10 @@ class StatusReport:
     raw = json.dumps(report, allow_nan=False, separators=(',', ':')).encode()
     # Prefer the review and its exact acceptance bindings over the optional
     # plot and redundant legacy display rows if the telemetry envelope is full.
-    for key in ('Recorded steering response', 'Recorded route suggestions', 'Overall review routes'):
+    for key in ('Shifted wheel checks', 'Recorded steering response', 'Recorded route suggestions', 'Overall review routes'):
       if len(details) <= 64 and len(raw) <= READ_MAX_BYTES:
         break
-      if 'Recorded coordinate recommendations' not in details:
+      if key != 'Shifted wheel checks' and 'Recorded coordinate recommendations' not in details:
         return
       details.pop(key, None)
       raw = json.dumps(report, allow_nan=False, separators=(',', ':')).encode()

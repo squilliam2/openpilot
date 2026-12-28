@@ -564,6 +564,10 @@ export const FlmPage = {
             <details v-if="offroad?.wheelChatter" class="gx-tuner__disclosure gx-disclosure" data-role="wheel-chatter">
               <summary>Center chatter · {{ offroad.wheelChatter.flags }} of {{ offroad.wheelChatter.checks }} eight-second checks</summary>
               <p class="gx-tuner__caption">Each flag marks a possible oscillation of the wheel and steering torque at 20 samples per second.<template v-if="offroad.wheelChatter.flags"> The steering request also oscillated in {{ offroad.wheelChatter.matching }} {{ offroad.wheelChatter.matching === 1 ? 'check' : 'checks' }}.</template></p>
+              <p v-if="offroad.wheelChatter.shifted" class="gx-tuner__caption" data-role="wheel-shifted">
+                <strong>Additional observations</strong> · {{ offroad.wheelChatter.shifted }} more {{ offroad.wheelChatter.shifted === 1 ? 'interval showed' : 'intervals showed' }} possible chatter when checked two seconds earlier.
+                Wheel motion, torque and steering request matched at two sample timings and at the higher recording rate. These observations are for review only and do not affect tuning or trial comparisons.
+              </p>
               <p v-if="offroad.wheelChatter.higherRate" class="gx-tuner__caption" data-role="wheel-higher-rate">
                 <strong>Higher sample rate</strong> · {{ offroad.wheelChatter.higherRate.confirmed }} of {{ offroad.wheelChatter.higherRate.checked }} rechecked flags still showed wheel and torque oscillation in the same band, using every recorded sample (about 100 per second).
                 The request matched in {{ offroad.wheelChatter.higherRate.matching }}. A flag that does not show it again may be fast vibration, which can look like slow wobble at 20 samples per second, or a check close to its limits. This extra check does not change tuning: Auto Tune's trial comparison uses the 20-per-second flags.

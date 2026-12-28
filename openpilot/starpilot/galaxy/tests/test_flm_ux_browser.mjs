@@ -132,6 +132,9 @@ function report() {
   if (scenario === 'sonata-directions') {
     value.vehicle = value.preference.vehicle = 'HYUNDAI_SONATA_HYBRID'
     value.preference.sonataController = true
+    value.current.details['Wheel chatter by speed'] = [[0, 0, 0], [3, 0, 0], [0, 0, 0]]
+    value.current.details['Wheel chatter during speed changes'] = [[0, 0], [0, 0], [0, 0], [3, 0]]
+    value.current.details['Shifted wheel checks'] = 1
     value.current.details['Recorded coordinate recommendations'] = [
       ['ff_gain_left', 0, .01, 10, 'observed_understeer_left'], ['ff_gain_right', 0, -.01, 12, 'observed_oversteer_right'],
     ]
@@ -828,7 +831,13 @@ try {
   assert(!JSON.stringify(last).includes('declared-ui-drive'))
   assert(!JSON.stringify(last).includes('a'.repeat(64)))
   assert.equal(requests.length, beforeRolling + 1, 'Diagnostics and snapshot downloads never change settings')
-  await change('sonata-directions');await click('#tuner-tab-tune')
+  await change('sonata-directions');await clickVisible('#tuner-tab-overview')
+  assert.match(await execute('return document.querySelector("[data-role=wheel-chatter] summary").textContent'), /0 of 3/)
+  await clickVisible('[data-role=wheel-chatter] summary')
+  assert.match(await execute('return document.querySelector("[data-role=wheel-shifted]").innerText'), /1 more interval showed possible chatter/)
+  assert.equal(requests.length, beforeRolling + 1, 'Reviewing extra wheel observations must never write a tune')
+  checks.push('sonata/shifted-review/no-standard-flags')
+  await click('#tuner-tab-tune')
   await until(() => execute('return window.flm.manualState.status==="ready" && window.flm.manualState.data?.parked===true'))
   await execute('return window.flm.reviewSetting("ff_gain_left")')
   assert.match(await execute('return document.querySelector("#tuner-dial-ff_gain_left").textContent'), /Right steering gain/)

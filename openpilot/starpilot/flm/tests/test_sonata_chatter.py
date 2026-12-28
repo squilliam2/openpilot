@@ -256,3 +256,95 @@ def test_invalid_intermediate_rows_cannot_confirm_a_flag_or_remove_a_veto(field)
     assert not counts and not spans
   else:
     assert counts['wheel_flagged_50_to_65'] == 1 and spans[0][-1] is True
+
+
+def short_burst(hz=1., *, rate=100, continuous=False):
+  points, steering = [], {}
+  for second in (1, 9):
+    group, _, pairs = high_rate_segment(hz, rate=rate, origin=second * 1_000_000_000)
+    points.extend(group)
+    steering.update(pairs)
+  for i, point in enumerate(points):
+    # Both standard checks see movement on only one half. Starting at
+    # 6 seconds captures repeated motion on both halves of the check.
+    if (i < 6 * rate and not continuous) or i >= 12 * rate:
+      point.emitted_torque = 0.
+      steering[point.mono_ns] = 0., 0.
+  return points, set(steering), steering
+
+
+def test_shifted_check_is_separate_from_all_trial_inputs_and_tuning(tmp_path):
+  points, eligible, steering = short_burst()
+  counts, spans, baseline = {}, [], []
+  flags = list(checks(points, eligible, steering, spans=baseline))
+  assert len(flags) == 2 and not any(row[-2] for row in flags)
+  add_counts(counts, points, eligible, steering, spans=spans)
+  assert spans == baseline
+  assert counts.pop('wheel_shifted_matches') == 1
+  assert counts == {'wheel_checked_50_to_65': 2, 'wheel_checked_other': 2, 'wheel_flagged_50_to_65': 0,
+                    'wheel_flagged_other': 0, 'wheel_matched_50_to_65': 0}
+  report = StatusReport(path=tmp_path / 'review.json')
+  counts['wheel_shifted_matches'] = 1
+  report.set({'status': 'collecting', 'reason': 'waiting_for_completed_drive', 'completed_route': 'example', 'analysis_counts': counts})
+  report.publish()
+  details = json.loads(report.path.read_bytes())['current']['details']
+  assert details['Shifted wheel checks'] == 1
+  assert details['Wheel chatter by speed'][1] == [2, 0, 0]
+  assert 'Higher rate wheel checks' not in details
+  assert not details['Automatic configuration changed']
+
+
+@pytest.mark.parametrize('reason', [
+  'prior_flag', 'override', 'gap', 'alias', 'sparse', 'no_request', 'no_torque', 'curve', 'one_phase', 'nan', 'same_phase', 'tail'])
+def test_shifted_check_omits_ambiguous_or_duplicate_observations(reason):
+  points, eligible, steering = short_burst(19. if reason == 'alias' else 1., rate=20 if reason == 'sparse' else 100, continuous=reason == 'prior_flag')
+  if reason == 'override':
+    eligible.remove(points[727].mono_ns)
+  elif reason == 'gap':
+    del points[701:708]
+  elif reason == 'one_phase':
+    del points[603:605]
+  elif reason == 'same_phase':
+    del points[600:602]  # Only 10 ms between phase origins.
+  elif reason == 'tail':
+    steering[points[1501].mono_ns] = (math.nan, .1)  # Only the original high-rate check sees this.
+  elif reason == 'no_request':
+    steering = {stamp: (angle, 0.) for stamp, (angle, _) in steering.items()}
+  elif reason == 'no_torque':
+    for point in points:
+      point.emitted_torque = 0.
+  elif reason == 'curve':
+    steering[points[771].mono_ns] = (.1, .75)
+  elif reason == 'nan':
+    steering[points[711].mono_ns] = (math.nan, .1)
+  counts, spans, baseline = {}, [], []
+  list(checks(points, eligible, steering, spans=baseline))
+  add_counts(counts, points, eligible, steering, spans=spans)
+  assert spans == baseline
+  assert 'wheel_shifted_matches' not in counts
+  if reason == 'prior_flag':
+    assert counts['wheel_flagged_50_to_65'] == 1
+
+
+def test_optional_shifted_count_cannot_displace_a_review_at_the_size_limit(tmp_path, monkeypatch):
+  from openpilot.starpilot.flm import offroad_daemon
+  from openpilot.starpilot.flm.training_report import read_report
+
+  counts = {}
+  add_counts(counts, *short_burst())
+  now = 11_000_000_000
+  def publish(name, fields):
+    report = StatusReport(path=tmp_path / name, clock_ns=lambda: now)
+    report.set({'status': 'collecting', 'reason': 'waiting_for_completed_drive', 'completed_route': 'example',
+                'vehicle': 'HYUNDAI_SONATA_HYBRID', 'analysis_counts': fields})
+    report.publish()
+    return report.path
+
+  shifted = counts.pop('wheel_shifted_matches')
+  original = publish('before.json', counts).read_bytes()
+  counts['wheel_shifted_matches'] = shifted
+  current = publish('normal.json', counts)
+  assert read_report(current, now_ns=now, expected_vehicle='HYUNDAI_SONATA_HYBRID')['current']['details']['Shifted wheel checks'] == 1
+  assert read_report(current, now_ns=now, expected_vehicle='HYUNDAI_SONATA')['current'] is None
+  monkeypatch.setattr(offroad_daemon, 'READ_MAX_BYTES', len(original))
+  assert publish('bounded.json', counts).read_bytes() == original

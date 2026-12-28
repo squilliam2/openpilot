@@ -441,6 +441,7 @@ function wheelChatter(details) {
     })) : []
   const comparable = Array.isArray(trial) && trial.length === 3 && trial.every(stamp) &&
     trial[0] > 0 && trial[0] <= checks && trial[1] <= trial[0] && trial[2] <= Math.min(trial[0], flags)
+  const shifted = details['Shifted wheel checks']
   const extra = details['Higher rate wheel checks']
   const rechecked = Array.isArray(extra) && extra.length === 3 && extra.every(stamp) &&
     extra[0] > 0 && extra[0] <= flags && extra[1] <= extra[0] && extra[2] <= Math.min(extra[1], total(bands, 2))
@@ -456,6 +457,7 @@ function wheelChatter(details) {
   const percent = (part, whole) => Math.round(100 * part / whole)
   const verdicts = ['tooFew', 'noRise', 'noMatchedRise', 'withinDrives', 'vetoed']
   return { checks, flags, matching: total(bands, 2),
+    ...(stamp(shifted) && shifted > 0 && shifted <= checks - flags ? { shifted } : {}),
     ...(rechecked ? { higherRate: { checked: extra[0], confirmed: extra[1], matching: extra[2] } } : {}),
     ...(tracking.length ? { tracking } : {}),
     ...(comparable ? { trial: { pairs: trial[0], before: trial[1], after: trial[2] } } : {}),

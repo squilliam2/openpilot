@@ -1,6 +1,8 @@
 """Parked Sonata center chatter observations. A flag never supplies a tuning direction."""
 
 import math
+from bisect import bisect_left
+from operator import attrgetter
 
 import numpy as np
 
@@ -118,7 +120,7 @@ def _speed_change(rows):
   return 'mixed' if up and down else 'speeding_up' if up else 'slowing_down' if down else 'other'
 
 
-def checks(points, eligible, steering, *, spans=None, counts=None):
+def _checks(points, eligible, steering, *, spans=None, counts=None):
   """One ordered original segment and controller context, after normal override buffers."""
   if not points or not steering:
     return
@@ -172,11 +174,50 @@ def checks(points, eligible, steering, *, spans=None, counts=None):
               for key, amount in (('wheel_rechecked', 1), ('wheel_confirmed', int(extra[0])),
                                   ('wheel_request_confirmed', int(result[1] and extra[1]))):
                 counts[key] = counts.get(key, 0) + amount
-          yield start, BANDS[int(mean_mph >= 50) + int(mean_mph >= 65)], change, *result
+          yield start, BANDS[int(mean_mph >= 50) + int(mean_mph >= 65)], change, *result, native
+
+
+def checks(points, eligible, steering, *, spans=None, counts=None):
+  for start, band, change, chatter, matched, _ in _checks(points, eligible, steering, spans=spans, counts=counts):
+    yield start, band, change, chatter, matched
+
+
+def _shifted_pair(points, eligible, steering, start, native):
+  # Display only. Even the unflagged original interval must show wheel,
+  # torque and request agreement at the full recording rate.
+  original = _higher_rate_check(native)
+  if not original or not original[1]:
+    return False
+  # Move a quarter window earlier and check two sampling phases a half
+  # period apart. Keep the source group and all original eligibility gates.
+  stamp = attrgetter('mono_ns')
+  target = start - WINDOW_NS // 4
+  first = bisect_left(points, target, key=stamp)
+  second = bisect_left(points, target + PERIOD_NS // 2, key=stamp)
+  if second >= len(points) or points[second].mono_ns >= target + PERIOD_NS:
+    return False
+  if abs(points[second].mono_ns - points[first].mono_ns - PERIOD_NS // 2) > PERIOD_NS // 4:
+    return False
+  for index in (first, second):
+    stop = bisect_left(points, points[index].mono_ns + WINDOW_NS, lo=index, key=stamp)
+    scratch = {}
+    next(checks(points[index:stop], eligible, steering, counts=scratch), None)
+    if not scratch.get('wheel_request_confirmed'):
+      return False
+  return True
 
 
 def add_counts(counts, points, eligible, steering, *, spans=None):
-  for _, band, change, chatter, matched in checks(points, eligible, steering, spans=spans, counts=counts):
+  previous = None
+  for start, band, change, chatter, matched, native in _checks(points, eligible, steering, spans=spans, counts=counts):
+    # A shifted observation cannot overlap a prior flag or another shifted
+    # observation. Never add it to the standard counts or comparison spans.
+    if chatter:
+      previous = start
+    elif (start > points[0].mono_ns and (previous is None or start - previous > WINDOW_NS)
+          and _shifted_pair(points, eligible, steering, start, native)):
+      counts['wheel_shifted_matches'] = counts.get('wheel_shifted_matches', 0) + 1
+      previous = start
     for prefix, amount in (('checked', 1), ('flagged', int(chatter)), ('matched', int(matched))):
       key = f'wheel_{prefix}_{band}'
       counts[key] = counts.get(key, 0) + amount

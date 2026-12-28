@@ -134,6 +134,17 @@ for (const bad of [[], [0, 0, 0], [2, 3, 0], [4, 4, 4], [4, 0, 1], [5, 1, 1], [2
   assert.deepEqual(offroadView(wheelReview).wheelChatter.trial, { pairs: 12, before: 5, after: 2 })
 }
 delete wheelReview.current.details[higherRate]
+const shifted = 'Shifted wheel checks'
+assert.equal(wheel.shifted, undefined)
+wheelReview.current.details[shifted] = 10
+assert(validTrainingResults(wheelReview))
+assert.equal(offroadView(wheelReview).wheelChatter.shifted, 10)
+for (const bad of [0, -1, 1.5, 11, '1', true, [2], null]) {
+  wheelReview.current.details[shifted] = bad
+  assert.equal(offroadView(wheelReview).wheelChatter.shifted, undefined)
+  assert.deepEqual(offroadView(wheelReview).wheelChatter.trial, { pairs: 12, before: 5, after: 2 })
+}
+delete wheelReview.current.details[shifted]
 // Saved by the earlier paired comparison: shown as before, never as the same-model comparison.
 assert.equal(offroadView(wheelReview).wheelChatter.comparison, undefined)
 for (const invalid of [[], [0, 0, 0], [12, 13, 3], [12, 4, 5], [15, 0, 1]]) {
