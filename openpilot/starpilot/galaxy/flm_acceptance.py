@@ -6,7 +6,7 @@ from secrets import token_hex
 import time
 
 from openpilot.starpilot.flm.manual_coordinates import ManualCoordinates, context, selected_manual
-from openpilot.starpilot.flm.review_settings import review_configuration_issue, review_evidence_start, review_settings
+from openpilot.starpilot.flm.review_settings import review_configuration_issue, review_evidence_bounds, review_settings
 from openpilot.starpilot.flm.offroad_cache import AssessmentCache, directory_for_params
 from openpilot.starpilot.flm.offroad_store import KEY, MAX_BYTES, NAMESPACE, RouteScope
 from openpilot.starpilot.flm.offroad_runtime import current_scope
@@ -169,9 +169,13 @@ def accept_finding(settings, reports, payload, *, authorized):
       if (previous is not None and parameter in (previous.automatic or ()) and parameter not in cutoffs
           and origin.get('recommendation_policy') != 'recorded_baseline_v2'):
         raise ValueError('Refresh the drive review before accepting another change to this setting.')
-      if review_evidence_start(origin) <= cutoffs.get(parameter, -1):
+      start, end = document.get('compact_bounds', review_evidence_bounds(origin))
+      now = time.time_ns()
+      if type(start) is not int or start <= cutoffs.get(parameter, -1):
         raise ValueError('Drive again after accepting this setting before using another finding for it.')
-      cutoffs[parameter] = time.time_ns()
+      if (type(end) is not int or not 0 <= start <= end <= now < 2**63 or now <= cutoffs.get(parameter, -1)):
+        raise ValueError('Check the device clock and refresh the drive review. No setting was changed.')
+      cutoffs[parameter] = now
     values[parameter] = target
     automatic = set(() if previous is None else previous.automatic or ()) | {parameter}
     if active is not None:

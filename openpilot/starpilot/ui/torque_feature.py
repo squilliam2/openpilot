@@ -149,7 +149,7 @@ class TorqueFeature:
     cutoffs = () if saved is None else tuple(row for row in saved.accepted_at_ns if row[0] != name)
     manual = ManualCoordinates(current, tuple((n, values[n]) for n in values),
                                '' if saved is None else saved.compatibility, automatic, accepted_at_ns=cutoffs).validate()
-    return {**profiles, fingerprint: replace(prior, manual_coordinates=manual if any(values.values()) else None)}
+    return {**profiles, fingerprint: replace(prior, manual_coordinates=manual if any(values.values()) or cutoffs else None)}
 
   def _factor_editable(self, fingerprint: str) -> bool:
     if fingerprint not in GM_VEHICLES:

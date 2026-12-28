@@ -88,6 +88,54 @@ def test_sonata_pairing_follows_the_agreed_change_only_on_the_sonata_controller(
       assert proposal['values']['turn_in_boost_left'] == 0  # its own agreed evidence wins over the pairing
 
 
+@pytest.mark.parametrize(('cutoff', 'paired'), [(99, True), (100, False), (101, False), (102, False)])
+def test_accepted_companion_requires_fresh_votes_for_the_full_offset(cutoff, paired):
+  from openpilot.starpilot.flm import manual_coordinates as manual
+  from openpilot.starpilot.flm.tests import test_wander_trials as fixtures
+  from openpilot.starpilot.flm.tests.test_sonata_missing_trial import recorded_hybrid
+
+  other = 'turn_in_boost_left'
+  selected = manual.ManualCoordinates(('a' * 64, 'sonata', 'b' * 64), tuple(ZERO.items()), automatic=(other,),
+                                      accepted_at_ns=((other, cutoff),)).validate()
+  original = fixtures.assessment
+  saved = {}
+
+  def sample(number, prior, *args):
+    observation = original(number, prior, *args)
+    observation.groups[0]['cohorts'][0]['proposal'] = {
+      'values': dict(ZERO, ff_gain_left=.005), 'parameter': 'ff_gain_left', 'delta': .005,
+    }
+    return observation
+
+  def collect(params, _cache):
+    saved.update(fixtures.saved_rows(params)[fixtures.OWNER.key()]['values'])
+
+  # The independent original recordings start at 100 and 101. Their arrival
+  # order, checkpoint time and pooled review completion cannot make either newer.
+  with patch.object(manual, 'selected_manual', return_value=selected), patch.object(fixtures, 'assessment', sample):
+    history = recorded_hybrid([dict(fixtures.QUIET), dict(fixtures.QUIET)], after=collect)
+  assert history[-1][1] == 'pooled_agreement_trial_configured_for_next_drive'
+  assert saved == dict(ZERO, ff_gain_left=.005, turn_in_boost_left=-.005 if paired else 0.)
+
+
+@pytest.mark.parametrize(('older', 'expected'), [(None, -.006), (0, 0.), (400, 0.), (401, -.006)])
+def test_pairing_checks_all_recorded_sources_across_compact_vote_rotation(review, older, expected):
+  drives = [drive(review, n, {'ff_gain_left': .006}) for n in (6, 5)]
+  for index, row in enumerate(drives):
+    doc = review.cache.get(row['assessment_sha256'])
+    original = doc['assessment']['route']
+    original.update(original_start_ns=1, original_end_ns=101)
+    if index == 1 and older is not None:
+      doc['assessment']['evidence_sources'] = [dict(original, completed_wall_ns=older + 100)]
+    row['assessment_sha256'] = review.cache.put(doc)
+    if index:
+      review.cache.remember_review(dict(row, drive_recommendations=row['recommendations']))
+      (review.cache.directory / (row['assessment_sha256'] + '.json')).unlink()
+  drives[0]['accepted_at_ns'] = {'turn_in_boost_left': 400}
+  values_ = proposals(review, drives, SONATA)[0]['values']
+  assert values_['ff_gain_left'] == .006 and values_['turn_in_boost_left'] == expected
+
+
 def test_most_supported_change_is_tried_first(review):
   drives = [drive(review, 7, {'friction_threshold_low': .004, 'friction_threshold_mid': .004}),
             drive(review, 6, {'friction_threshold_low': .004, 'friction_threshold_mid': .004}),

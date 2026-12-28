@@ -100,7 +100,71 @@ class TestFindingAcceptance(unittest.TestCase):
     use_report(cutoff - 1000)
     self.assertEqual(self.accept('ff_gain_right')['value'], .005)
     use_report(cutoff + 1000)
-    self.assertEqual(self.accept(target=.01)['value'], .01)
+    saved = self.raw()
+    for now in (cutoff - 1000, cutoff, cutoff + 800, cutoff + 999):
+      with patch('openpilot.starpilot.galaxy.flm_acceptance.time.time_ns', return_value=now):
+        with self.assertRaisesRegex(ValueError, 'device clock'):
+          self.accept(target=.01)
+      self.assertEqual(self.raw(), saved)
+    with patch('openpilot.starpilot.galaxy.flm_acceptance.time.time_ns', return_value=cutoff + 1000):
+      self.assertEqual(self.accept(target=.01)['value'], .01)
+
+  def test_rotated_reviews_use_the_first_recording_in_the_pooled_vote(self):
+    from openpilot.starpilot.flm.offroad_runtime import current_scope
+
+    cutoff = 1_800_000_000_000_000_000
+    with patch('openpilot.starpilot.galaxy.flm_acceptance.time.time_ns', return_value=cutoff):
+      self.accept()
+    before = self.raw()
+    details = self.report['current']['details']
+    details['Recorded coordinate recommendations'] = [['ff_gain_left', .005, .01, 6, 'recorded_provisional_suggestion']]
+    for offset in (-1, 0, 1):
+      route = {'route_id': '00000001--aaaaaaaaaa', 'cp_sha256': car_params_digest(self.cp), 'source_sha256': self.source,
+               'completed_wall_ns': cutoff + 1000, 'original_start_ns': 1, 'original_end_ns': 101}
+      original = dict(route, completed_wall_ns=cutoff + 100 + offset)
+      scope = current_scope(self.cp, self.params).document()
+      self.assessment = self.cache.put({'kind': 'completed_assessment', 'assessment': {
+        'route': route, 'current_scope': scope, 'evidence_sources': [original], 'recommendation_policy': 'recorded_baseline_v2',
+      }})
+      details['Offroad assessment hash'] = self.assessment
+      self.cache.remember_review({'assessment_sha256': self.assessment, 'source_sha256': self.source,
+                                  'drive_recommendations': [], 'completed_route': route['route_id']})
+      (self.cache.directory / (self.assessment + '.json')).unlink()
+      if offset <= 0:
+        with self.assertRaisesRegex(ValueError, 'Drive again'):
+          self.accept(target=.01)
+        self.assertEqual(self.raw(), before)
+      else:
+        with patch('openpilot.starpilot.galaxy.flm_acceptance.time.time_ns', return_value=cutoff + 999):
+          with self.assertRaisesRegex(ValueError, 'device clock'):
+            self.accept(target=.01)
+        self.assertEqual(self.raw(), before)
+        with patch('openpilot.starpilot.galaxy.flm_acceptance.time.time_ns', return_value=cutoff + 1001):
+          self.assertEqual(self.accept(target=.01)['value'], .01)
+
+  def test_zero_accepted_value_keeps_cutoff_when_a_different_coordinate_is_reset(self):
+    from openpilot.starpilot.flm.manual_coordinates import ManualCoordinates
+    from openpilot.starpilot.lateral.torque_settings import FieldChoice, PlatformProfile, parse_document, serialize_document
+    from openpilot.starpilot.ui.torque_feature import TorqueFeature
+
+    identity = ('a' * 64, 'sonata', 'b' * 64)
+    hybrid, basis = 'HYUNDAI_SONATA_HYBRID', (2., 0., .1)
+    feature = SimpleNamespace(authority=lambda _: True, _manual_token=lambda: 'current', _manual_context=lambda: identity,
+                              _manual_compatible=lambda _: True)
+    values = dict.fromkeys(ROUTE_NAMES, 0.)
+    values['ff_gain_right'] = .005
+    manual = ManualCoordinates(identity, tuple(values.items()), automatic=('ff_gain_left',), accepted_at_ns=(('ff_gain_left', 100),)).validate()
+    profiles = {hybrid: PlatformProfile(basis, FieldChoice(), FieldChoice(), manual_coordinates=manual)}
+
+    def edit(saved, name, value):
+      request = SimpleNamespace(key='torque:surface:' + name, value=value, related_source='current', confirmation=True)
+      result = TorqueFeature._edit_manual(feature, saved, request, hybrid, basis)
+      return parse_document(serialize_document(result))
+
+    updated = edit(profiles, 'ff_gain_right', 0.)
+    self.assertEqual(updated[hybrid].manual_coordinates.accepted_at_ns, manual.accepted_at_ns)
+    self.assertIsNone(edit(updated, 'reset', 'Reset')[hybrid].manual_coordinates)
+    self.assertIsNone(edit(updated, 'ff_gain_left', 0.)[hybrid].manual_coordinates)
 
   def test_canonical_report_without_envelope_identity_uses_exact_original_car_params(self):
     self.report.pop('vehicle')

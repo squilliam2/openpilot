@@ -208,7 +208,9 @@ class TestSavedTuneFindingAcceptance(unittest.TestCase):
     assert profile.manual_coordinates is not None
     assert profile.manual_coordinates.automatic is not None
     automatic = tuple(name for name in profile.manual_coordinates.automatic if name != 'ff_gain_left')
-    profiles[str(self.cp.carFingerprint)] = replace(profile, manual_coordinates=replace(profile.manual_coordinates, automatic=automatic))
+    cutoffs = tuple(row for row in profile.manual_coordinates.accepted_at_ns if row[0] in automatic)
+    edited = replace(profile.manual_coordinates, automatic=automatic, accepted_at_ns=cutoffs)
+    profiles[str(self.cp.carFingerprint)] = replace(profile, manual_coordinates=edited)
     self.params.put(DOCUMENT_KEY, json.loads(serialize_document(profiles)), block=True)
     before = self.raw()
     self.report['current']['details']['Recorded coordinate recommendations'][0][2] = .005

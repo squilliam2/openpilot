@@ -302,9 +302,9 @@ class AssessmentCache:
       return
     fields = ('current_scope', 'vehicle', 'review_settings_sha256', 'recommendation_policy', 'steering_calibration', 'wander_coordinates',
               'straight_conflicts', 'wander_bands')
-    from openpilot.starpilot.flm.review_settings import review_evidence_start
+    from openpilot.starpilot.flm.review_settings import review_evidence_bounds
     binding = {k: assessment[k] for k in fields if k in assessment}
-    binding['first_evidence_ns'] = review_evidence_start(assessment)
+    binding['first_evidence_ns'], binding['last_evidence_ns'] = review_evidence_bounds(assessment)
     binding['route'] = {k: receipt[k] for k in ('route_id', 'source_sha256', 'cp_sha256', 'completed_wall_ns', 'last_intact_wall_ns') if k in receipt}
     if receipt.get('truncated_tail') is True:
       binding['route']['truncated_tail'] = True
@@ -339,7 +339,10 @@ class AssessmentCache:
     except FileNotFoundError:
       for item in self.route_reviews().values():
         if item['result']['assessment_sha256'] == digest:
-          return item['binding']
+          binding = item['binding']
+          # Reuse the original bounds after the full assessment has aged out.
+          proof = binding['assessment']
+          return dict(binding, compact_bounds=(proof.get('first_evidence_ns', 0), proof.get('last_evidence_ns', 0)))
       raise
 
   def reviewed_inputs(self):

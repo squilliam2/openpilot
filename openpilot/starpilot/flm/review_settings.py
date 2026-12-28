@@ -45,16 +45,23 @@ def review_settings(cp, params):
 
 def review_evidence_start(assessment):
   """Conservative first original wall timestamp across the recordings used in a review."""
-  starts = []
+  return review_evidence_bounds(assessment)[0]
+
+
+def review_evidence_bounds(assessment):
+  """Oldest start and latest completion in the original evidence, never a checkpoint time."""
+  starts, ends = [], []
   sources = assessment.get('evidence_sources', ())
   if not isinstance(sources, (list, tuple)):
-    return 0
+    return 0, 0
   for route in (assessment.get('route'), *sources):
     if not isinstance(route, dict):
-      return 0
+      return 0, 0
     first, last = route.get('original_start_ns'), route.get('original_end_ns')
     wall = route.get('last_intact_wall_ns', route.get('completed_wall_ns'))
-    if any(type(value) is not int for value in (first, last, wall)) or not 0 < first < last or wall <= last - first:
-      return 0
+    if (any(type(value) is not int for value in (first, last, wall))
+        or not 0 < first < last < 2**63 or not last - first < wall < 2**63):
+      return 0, 0
     starts.append(wall - (last - first))
-  return min(starts)
+    ends.append(wall)
+  return min(starts), max(ends)

@@ -1949,9 +1949,12 @@ class OffroadWorker:
         self.on_recommendations(dict(recorded))
 
     recommendations_ready()
-    choices = [(group, cohort, proposal) for group, cohort, proposal in choices
-               if all(proposal['values'][name] == value for name, value in locked.items())
-               and all(proposal['values'][name] == current[name] for name in waiting)]
+    protected = {**{name: current[name] for name in waiting}, **locked}
+
+    def allowed_change(change):
+      return all(change['values'].get(name) == value for name, value in protected.items())
+
+    choices = [(group, cohort, proposal) for group, cohort, proposal in choices if allowed_change(proposal)]
     reserved, conflicts = set(), set()
     if scope.controller_mode == 'sonata':
       reserved, conflicts = straight_trial_controls(report, current, recorded['recommendations'], voted)
@@ -2005,6 +2008,8 @@ class OffroadWorker:
       )
     def configure_trial(group, cohort, proposal, checked, independent_checks, wander=None):
       """Save a qualified bounded change as the next-drive trial (shared by every automatic path)."""
+      if not allowed_change(proposal):
+        raise ValueError('Trial changes a protected setting')
       record = {
         'kind': 'next_drive_trial',
         'configured_after_route': latest['routeId'],
@@ -2264,7 +2269,9 @@ class OffroadWorker:
         display = {**recorded, 'status': 'collecting',
                    'assessment_sha256': self.cache.put({'kind': assessment_kind, 'assessment': report})}
         history = [r['result'].get('pending_review', r['result']) for r in self.cache.checkpoints()]
-        for proposal in pooled_agreement_proposals(self.cache, display, [display, *history], current, locked, scope, tune_rate().route_step):
+        for proposal in pooled_agreement_proposals(self.cache, display, [display, *history], current, protected, scope, tune_rate().route_step):
+          if not allowed_change(proposal):
+            continue
           name = proposal['parameter'].removeprefix('stable:')
           if any(proposal['values'][n] != current[n] for n in conflicts):
             continue
@@ -2340,7 +2347,7 @@ class OffroadWorker:
             if fitted is not None:
               proposal = fitted
               offered = {'values': proposal['values'], 'parameter': proposal['parameter'], 'delta': proposal['delta']}
-              feasible = not rejected_trial_change(self.cache, row, proposal)
+              feasible = allowed_change(proposal) and not rejected_trial_change(self.cache, row, proposal)
           if not feasible:
             reason = 'no_new_native_feasible_training_step'
             if independent_checks is not None:
@@ -2433,7 +2440,7 @@ class OffroadWorker:
         }
         if status == 'collecting' and reason == 'more_independent_eligible_tracking_required':
           reason = 'recorded_tracking_suggestion_not_yet_qualified_for_automatic_application'
-    if offered is not None and offered.get('parameter', '').removeprefix('stable:') in waiting:
+    if offered is not None and (offered.get('parameter', '').removeprefix('stable:') in waiting or not allowed_change(offered)):
       offered = None
     profile_suggestions = [row for row in profile_suggestions if row.get('parameter', '').removeprefix('stable:') not in waiting]
     if status == 'collecting' and reason == 'more_independent_eligible_tracking_required' and offered is None:
@@ -2490,7 +2497,8 @@ class OffroadWorker:
       result['recommendations'] = [r for r in result['recommendations'] if r['target'] is None or r['target'] != configured['values'][r['parameter']]]
     result['recommendation_count'] = len(result['recommendations'])
     if not result['recommendation_count'] and status == 'collecting':
-      if waiting:
+      if waiting and result['reason'] in ('recorded_tracking_suggestion_not_yet_qualified_for_automatic_application',
+                                           'more_independent_eligible_tracking_required', 'no_consistent_adjustment_in_completed_drive'):
         result['reason'] = 'waiting_for_new_drive_after_acceptance'
       elif result['reason'] == 'recorded_tracking_suggestion_not_yet_qualified_for_automatic_application':
         result['reason'] = 'no_consistent_adjustment_in_completed_drive'
