@@ -15,7 +15,7 @@ from opendbc.car.structs import car
 from openpilot.starpilot.conditional_mode.policy import ModeChoice
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.selfdrive.ui.mici.onroad import confidence_colors
-from openpilot.starpilot.ui.onroad_customization import placement, rgba, widget_size
+from openpilot.starpilot.ui.onroad_customization import MODE_WIDGET, placement, rgba, widget_size
 from openpilot.starpilot.ui.onroad_state import AlertSize, ObservationKind, OnroadState, is_lane_change_notice, manual_slc_confirmation
 from openpilot.starpilot.ui.onroad_curve import controlling as curve_controlling
 from openpilot.starpilot.ui.onroad_conditional import reason as conditional_reason, status as conditional_status, stop_active, stop_observed
@@ -436,6 +436,15 @@ class MiciSidebarWidgets:
         rl.rl_scalef(scale, scale, 1)
         moving = True
     try:
+      # Keep the stop icon and its existing cue. A label fits inside this same cell when the mode text is off.
+      if (name == 'stop' and state.show_stop_request and self.fonts is not None and self.fonts.profile == Profile.COMPACT and
+          not placement(state.customization, "compact", MODE_WIDGET)["enabled"]):
+        text = self.fonts.measure("Stop plan", FontRole.BOLD, 11)
+        if text.width <= 50 and text.height <= 14 and center.width >= 60 and center.height >= 80:
+          self._stop_icon(rl.Rectangle(center.x, center.y - 7, center.width, center.height))
+          self.fonts.draw("Stop plan", FontRole.BOLD, 11, center.x + (center.width - text.width) / 2,
+                          center.y + center.height / 2 + 24, rl.WHITE)
+          return
       draw = getattr(self, f'_{name}_icon')
       if name in ('turn', 'speed'):
         draw(center, state)

@@ -159,6 +159,36 @@ def display_message(sm: Any, service: str, now_ns: int, *, after_frame: int = 0)
   return _message_at_age(sm, service, now_ns, after_frame, max_age_ns)
 
 
+def _rolling_sonata_stop(sm, cp, now_ns, device, car, control, selfdrive, model, plan, hold) -> bool:
+  """Describe a live stop request while the wheels still roll. Never infer a physical hold or ask the driver to move."""
+  try:
+    if (hold is None or not hold.forceStopHolding or hold.version != 1 or
+        cp.carFingerprint != 'HYUNDAI_SONATA_HYBRID' or not cp.openpilotLongitudinalControl or
+        cp.notCar or cp.passive or cp.dashcamOnly or not device.started or model is None):
+      return False
+    # Same 150 ms horizon as the Enhanced Stop alert, with raw and filtered speed below the sign finish speed.
+    stamps = sm.logMonoTime
+    drive = device.startedMonoTime
+    if not (0 < drive == hold.driveStartMonoTime < hold.forceStopEpisodeMonoTime <= hold.modelMonoTime ==
+            plan.modelMonoTime <= hold.sourcePlanMonoTime == stamps['longitudinalPlan'] ==
+            stamps['starpilotLongitudinalPlan'] <= now_ns and hold.modelMonoTime <= stamps['modelV2'] and
+            now_ns - hold.modelMonoTime <= 150_000_000 and
+            all(drive < stamps[name] <= now_ns and now_ns - stamps[name] <= 150_000_000
+                for name in ('carState', 'carControl', 'selfdriveState'))):
+      return False
+    actuator, cruise, target = control.actuators, control.cruiseControl, plan.aTarget
+    return bool(selfdrive.enabled and selfdrive.active and not selfdrive.alertType and
+                control.enabled and control.longActive and not cruise.override and not cruise.resume and
+                actuator.longControlState == 'stopping' and math.isfinite(actuator.accel) and actuator.accel < 0 and
+                plan.shouldStop and math.isfinite(target) and target <= 0 and not plan.fcw and
+                car.canValid and not car.canTimeout and car.gearShifter == 'drive' and not car.standstill and
+                0 < car.vEgo < 2. and 0 < car.vEgoRaw < 2. and not car.steeringPressed and
+                not (car.brakePressed or car.gasPressed or car.regenBraking or car.parkingBrake or car.buttonEvents or
+                     car.stockAeb or car.stockFcw or car.espActive or car.accFaulted))
+  except (AttributeError, KeyError, TypeError, ValueError, OverflowError, RuntimeError):
+    return False
+
+
 def display_aol_latch(sm: Any, now_ns: int, *, after_frame: int) -> bool:
   raw = display_message(sm, INTENT_SERVICE, now_ns, after_frame=after_frame)
   intent = decode_intent(raw) if raw is not None else None
@@ -385,6 +415,8 @@ class RuntimeSnapshotAdapter:
     self._traffic_profile_valid = False
     self._personality_notice = PersonalityNotice()
     self._slowdown_since = None
+    self._rolling_episode: tuple[int, int] | None = None
+    self._rolling_visible = False
     self._slowdown_last = None
     self._drive_mode_notice = DriveModeNotice(ui_state.params)
     self._turn_notice = None
@@ -458,6 +490,15 @@ class RuntimeSnapshotAdapter:
   def connectivity_allowed(self) -> bool:
     """Fresh effective offroad admission for connectivity setup, regardless of ignition."""
     return self.confirmed_offroad()
+
+  def _show_rolling_stop(self, episode: tuple[int, int] | None) -> bool:
+    # Clear immediately on a lost pair or driver input. Do not flash the label as the two plan streams catch up.
+    if episode is None:
+      self._rolling_visible = False
+    elif self._rolling_episode != episode:
+      self._rolling_episode = episode
+      self._rolling_visible = True
+    return self._rolling_visible
 
   def _show_generic_slowdown(self, target: float | None, now_ns: int) -> bool:
     if target is None or target > -.30:
@@ -1011,6 +1052,10 @@ class RuntimeSnapshotAdapter:
     generic_target = target if e2e_slowdown == "Slowing" and not speed_limit_braking else None
     if not self._show_generic_slowdown(generic_target, now_ns) and generic_target is not None:
       e2e_slowdown = None
+    rolling_episode = None
+    if e2e_slowdown == "Stopping" and alert == OnroadAlert() and _rolling_sonata_stop(
+        sm, cp, now_ns, device, display_car, display_control, display_selfdrive, display_model, display_plan, display_force_stop):
+      rolling_episode = drive_id, display_force_stop.forceStopEpisodeMonoTime
     extra_boost = getattr(display_force_stop, 'extraBoostMps2', 0.)
     extra_boost_valid = bool(
       observed_experimental and display_long_active and not longitudinal_overridden and e2e_slowdown is None and
@@ -1029,6 +1074,7 @@ class RuntimeSnapshotAdapter:
                          experimental_available=False,
                          experimental_enabled=observed_experimental, e2e_selected=self._saved_e2e,
                          e2e_slowdown=e2e_slowdown, e2e_preview_slowdown=e2e_preview_slowdown,
+                         rolling_stop_request=self._show_rolling_stop(rolling_episode),
                          extra_boost_active=extra_boost_valid and extra_boost >= .08,
                          extra_boost_mps2=extra_boost if (extra_boost_valid and display_car_valid and
                                                              not display_car.brakePressed) else 0.,

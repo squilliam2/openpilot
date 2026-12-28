@@ -264,6 +264,15 @@ class OnroadState:
   speed_display_offset_percent: float = 0.0
   horizon_layout: bool = False
   resume_kph: float | None = None
+  rolling_stop_request: bool = False
+
+  @property
+  def show_stop_request(self) -> bool:
+    return (self.rolling_stop_request and self.e2e_slowdown == "Stopping" and self.longitudinal_active and
+            not self.longitudinal_overridden and not self.driver_override_active and not self.switchback_mode and
+            not self.reversing and not self.reverse_driver_camera and self.appearance.camera_view != CameraViewChoice.DRIVER and
+            self.visual_preview is None and
+            not self.quick_select_open and not self.slc_prompt_open and self.alert == OnroadAlert())
 
   @property
   def display_speed_mps(self) -> float | None:

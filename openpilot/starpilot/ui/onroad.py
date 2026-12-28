@@ -73,6 +73,8 @@ def driving_mode_description(state: OnroadState) -> str:
   if lateral and state.switchback_mode:
     return "Switchback Mode"
   if state.longitudinal_active:
+    if state.show_stop_request:
+      return "Stop requested"
     if state.e2e_slowdown is not None or stop_active(state) or active_curve_curvature(state) is not None:
       return "Slowing Down"
     if state.traffic_mode:
