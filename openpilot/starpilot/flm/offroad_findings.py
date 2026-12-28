@@ -49,7 +49,7 @@ def wander_speeds(name):
 def recent_findings(cache, results, display, *, automatic=False, vote_starts=None):
   """Keep compatible provisional findings; never merge save decisions or evidence counts."""
   from openpilot.starpilot.flm.offroad_surface import route_bounds, route_values
-  from openpilot.starpilot.flm.review_settings import review_evidence_start, same_review_controller
+  from openpilot.starpilot.flm.review_settings import review_evidence_bounds, same_review_controller, verified_start
 
   latest = results[0]
   if latest.get('status') not in ('collecting', 'ready_for_next_drive', 'accepted_after_drive', 'retained_after_drive', 'rolled_back'):
@@ -65,9 +65,13 @@ def recent_findings(cache, results, display, *, automatic=False, vote_starts=Non
       keys = ('current_scope', 'route', 'review_settings_sha256', 'vehicle', 'recommendation_policy', 'steering_calibration', 'wander_coordinates',
               'straight_conflicts', 'wander_bands')
       summary = {k: original['assessment'][k] for k in keys if k in original['assessment']}
-      summary['first_evidence_ns'] = review_evidence_start(original['assessment'])
+      summary['first_evidence_ns'], summary['last_evidence_ns'] = review_evidence_bounds(original['assessment'])
       documents[digest] = {'kind': original['kind'], 'assessment': summary}
     return documents[digest]
+
+  def first_recording(digest):
+    evidence = binding(digest)['assessment']
+    return verified_start(evidence.get('first_evidence_ns'), evidence.get('last_evidence_ns'))
 
   def source(value):
     document = binding(value['assessment_sha256'])
@@ -194,8 +198,7 @@ def recent_findings(cache, results, display, *, automatic=False, vote_starts=Non
         cutoff = latest.get('accepted_at_ns', {}).get(name)
         if cutoff is not None:
           # Include every pooled source. An older index without chronology cannot prove freshness.
-          start = binding(origin['assessment_sha256'])['assessment'].get('first_evidence_ns')
-          if type(cutoff) is not int or type(start) is not int or not 0 < cutoff < start < 2**63:
+          if type(cutoff) is not int or not 0 < cutoff < first_recording(origin['assessment_sha256']):
             continue
         if origin_partial and current[name] != 0 and origin_policy not in ('recorded_baseline_v1', 'recorded_baseline_v2'):
           continue  # Older partial reports may contain steps rebased onto a saved value.
@@ -314,9 +317,7 @@ def recent_findings(cache, results, display, *, automatic=False, vote_starts=Non
       votes.setdefault(name, []).append(entry)
       if entry[0] is not None:
         if automatic and vote_starts is not None:
-          evidence = binding(entry[2]['assessment_sha256'])['assessment']
-          start = evidence.get('first_evidence_ns')
-          start = start if type(start) is int and 0 < start < 2**63 else 0
+          start = first_recording(entry[2]['assessment_sha256'])
           vote_starts[name] = min(start, vote_starts.get(name, start))
         contributing.add(route)
   from openpilot.starpilot.flm.combined_limit import within_combined_limit

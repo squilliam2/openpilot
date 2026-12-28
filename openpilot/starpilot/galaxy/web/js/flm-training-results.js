@@ -274,6 +274,7 @@ const REASONS = {
   trial_measurement_inconclusive: "Your saved steering adjustments are kept for the next drive.",
   wander_reduced_after_drive: "Wandering decreased on comparable straight sections. Auto Tune kept the adjustment.",
   wander_not_reduced_after_drive: "Wandering persisted or increased on comparable straight sections. Auto Tune restored the previous tune.",
+  trial_wheel_evidence_incomplete: "Auto Tune found inconsistent steering wheel records and restored your previous tune. It can review another drive.",
   wheel_chatter_increased_after_drive: "Wheel chatter increased on comparable straight sections. Auto Tune restored the previous tune.",
   onroad_quality_guard_withdrew_map: "The steering quality check rejected this adjustment. Auto Tune restored the previous tune.",
   sonata_trial_baseline_unavailable: "The older trial was missing steering settings needed for comparison. Auto Tune restored your previous tune and can review a new drive.",

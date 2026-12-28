@@ -320,7 +320,7 @@ export const FlmPage = {
         if (result.status !== 'saved' || result.parameter !== draft.parameter || result.value !== draft.target || result.learning !== 'automatic')
           throw new Error('Could not confirm this finding was saved. Refresh the saved settings.')
         this.acceptedFindings = [...this.acceptedFindings.filter(row => row.parameter !== draft.parameter), draft]
-        this.findingNotice = `${this.parameterLabel(draft.parameter)} accepted for your next drive. Auto Learn will use new recordings to review this setting.`
+        this.findingNotice = `${this.parameterLabel(draft.parameter)} accepted for your next drive. Auto Learn stays on and will review this setting on new drives.`
         this.findingDraft = null
         if (this.manualFeed?.active) await this.manualFeed.load('tuning')
       } catch (error) {

@@ -112,3 +112,59 @@ def test_first_and_last_native_bin_edges_still_qualify(duration, mph):
 
   row = (3, 0, duration, mph * .44704, .35, 'other', True, fx.COMMA)
   assert _independent_wheel_rows([row]) == [row]
+
+
+@pytest.mark.parametrize('after', [False, True])
+@pytest.mark.parametrize('anchor', [FIRST, SECOND])
+@pytest.mark.parametrize('flags', [0, 5, 9])
+def test_damaged_matched_evidence_neither_confirms_nor_blacklists_a_trial(after, anchor, flags, monkeypatch):
+  from openpilot.starpilot.flm import offroad_worker as worker
+
+  original = worker._wheel_rows
+  decisions = []
+  first = dict(fx.QUIET, speed=14., wheel=0, anchor=FIRST, ordinary_center=True, turn_feasible=True)
+  final = dict(fx.QUIET, speed=14., wheel=flags, anchor=anchor, tracking='better')
+
+  def damaged(report, metadata, values, scope):
+    rows = original(report, metadata, values, scope)
+    if rows and any(values.values()) == after and len(decisions) < 2:
+      rows = [list(row) for row in rows]
+      rows[-1][2] = rows[-1][1] + 1
+    return rows
+
+  from openpilot.starpilot.flm.offroad_cache import AssessmentCache
+
+  outcomes = []
+  store = AssessmentCache.put
+
+  def capture(cache, document):
+    if document.get('kind') == 'next_drive_outcome':
+      outcomes.append(document)
+    return store(cache, document)
+
+  monkeypatch.setattr(AssessmentCache, 'put', capture)
+  monkeypatch.setattr(worker, '_wheel_rows', damaged)
+  history = recorded_hybrid([first, final, first, dict(final, wheel=9)], decisions=decisions)
+  assert history[1] == ('rolled_back', 'trial_wheel_evidence_incomplete', 0.)
+  assert 'wheel_comparison' not in decisions[1]
+  checks = outcomes[0]['intact_minute_diagnostic']
+  assert (checks['before_checks'], checks['after_checks']) == ((12, 11) if after else (11, 12))
+  assert history[2][0] == 'ready_for_next_drive'
+  assert history[3] == ('rolled_back', 'wheel_chatter_increased_after_drive', 0.)
+
+
+@pytest.mark.parametrize('model', [False, 'small:ch3:1234567890abcdef'])
+def test_damaged_unrelated_model_keeps_the_original_decision(model, monkeypatch):
+  from openpilot.starpilot.flm import offroad_worker as worker
+
+  original = worker._wheel_rows
+  baseline = paired(model=model)
+
+  def damaged(*args):
+    rows = original(*args)
+    return rows + [[*rows[0][:6], not rows[0][6], *rows[0][7:]]] if rows else rows
+
+  monkeypatch.setattr(worker, '_wheel_rows', damaged)
+  outcome, comparison = paired(model=model)
+  assert outcome == baseline[0]
+  assert comparison is None

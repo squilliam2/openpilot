@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import time
 from dataclasses import replace
 
 from openpilot.starpilot.flm.manual_coordinates import baseline_settings
@@ -45,7 +46,15 @@ def review_settings(cp, params):
 
 def review_evidence_start(assessment):
   """Conservative first original wall timestamp across the recordings used in a review."""
-  return review_evidence_bounds(assessment)[0]
+  return verified_start(*review_evidence_bounds(assessment))
+
+
+def verified_start(start, end):
+  # A clock rollback after acceptance must not make a recording from the
+  # future look like new evidence for this setting.
+  if type(start) is int and type(end) is int and 0 < start < end <= time.time_ns() < 2**63:
+    return start
+  return 0
 
 
 def review_evidence_bounds(assessment):

@@ -98,7 +98,8 @@ class TestFindingAcceptance(unittest.TestCase):
       self.assertEqual(self.raw(), before)
 
     use_report(cutoff - 1000)
-    self.assertEqual(self.accept('ff_gain_right')['value'], .005)
+    with patch('openpilot.starpilot.galaxy.flm_acceptance.time.time_ns', return_value=cutoff):
+      self.assertEqual(self.accept('ff_gain_right')['value'], .005)
     use_report(cutoff + 1000)
     saved = self.raw()
     for now in (cutoff - 1000, cutoff, cutoff + 800, cutoff + 999):

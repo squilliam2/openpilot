@@ -136,6 +136,24 @@ def test_pairing_checks_all_recorded_sources_across_compact_vote_rotation(review
   assert values_['ff_gain_left'] == .006 and values_['turn_in_boost_left'] == expected
 
 
+@pytest.mark.parametrize('now', [4999999999, 5000000000, 5999999999, 6000000000, 6000000001])
+@pytest.mark.parametrize('accepted', ['ff_gain_left', 'turn_in_boost_left'])
+def test_automatic_proposal_respects_the_device_clock_for_either_coordinate(review, accepted, now):
+  drives = [drive(review, n, {'ff_gain_left': .006}) for n in (6, 5)]
+  for row in drives:
+    doc = review.cache.get(row['assessment_sha256'])
+    doc['assessment']['route'].update(original_start_ns=1, original_end_ns=101)
+    row['assessment_sha256'] = review.cache.put(doc)
+  drives[0]['accepted_at_ns'] = {accepted: 400}
+  with patch('openpilot.starpilot.flm.review_settings.time.time_ns', return_value=now):
+    result = proposals(review, drives, SONATA)
+  if accepted == 'ff_gain_left' and now < 6000000000:
+    assert result == []
+  else:
+    assert result[0]['values']['ff_gain_left'] == .006
+    assert result[0]['values']['turn_in_boost_left'] == (-.006 if now >= 6000000000 else 0.)
+
+
 def test_most_supported_change_is_tried_first(review):
   drives = [drive(review, 7, {'friction_threshold_low': .004, 'friction_threshold_mid': .004}),
             drive(review, 6, {'friction_threshold_low': .004, 'friction_threshold_mid': .004}),

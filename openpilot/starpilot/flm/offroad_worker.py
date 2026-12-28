@@ -67,6 +67,7 @@ SETTINGS = tuple(
 
 
 WHEEL_VETO = 'wheel_chatter_increased_after_drive'
+WHEEL_INCOMPLETE = 'trial_wheel_evidence_incomplete'
 EARLIER_LAW = 'recorded_with_other_sonata_steering'
 
 
@@ -234,7 +235,7 @@ def rejected_trial_change(cache, row, proposal):
   timeout = (
     outcome.get('kind') == 'next_drive_outcome'
     and outcome.get('outcome') == 'rolled_back'
-    and outcome.get('reason') in ('trial_inconclusive_drive_limit', 'steering_calibration_trial_expired')
+    and outcome.get('reason') in ('trial_inconclusive_drive_limit', 'steering_calibration_trial_expired', WHEEL_INCOMPLETE)
     and outcome.get('observed_only') is True
     and type(comparisons) is list
     and type(outcome.get('assessment')) is dict
@@ -671,7 +672,7 @@ def wander_ledger(cache, row):
     # A change in the native learner cannot establish rejection of a route setting.
     result = cache.get(row['analysis_sha256'])
     # Older timeout receipts predate the distinction when no cohort matched.
-    if (result.get('reason') == 'steering_calibration_trial_expired' or (
+    if (result.get('reason') in ('steering_calibration_trial_expired', WHEEL_INCOMPLETE) or (
         result.get('reason') == 'trial_inconclusive_drive_limit' and not result.get('comparisons')
         and (result.get('missing_original_torque_baseline') is True
              or calibration_phase(trial.get('assessment', {}).get('steering_calibration')) !=
@@ -1194,6 +1195,22 @@ def _independent_wheel_rows(rows):
   return checked
 
 
+def _reported_models(rows):
+  """None means a broken row may have lost its identity. An empty set means no recorded model."""
+  if any(type(row) not in (tuple, list) or len(row) not in (7, 8) for row in rows):
+    return None
+  return {model for row in rows if (model := wheel_review._model(row)) is not None}
+
+
+def _sound_wheel_minutes(rows):
+  """Preserve intact minutes for diagnosis, never for accepting or blacklisting a damaged comparison."""
+  minutes = {}
+  for row in rows:
+    if type(row) in (tuple, list) and row and type(row[0]) is int:
+      minutes.setdefault(row[0], []).append(row)
+  return [row for minute in minutes.values() for row in _independent_wheel_rows(minute)]
+
+
 def _matched_wheel_rows(trial, outcome, report, scope, actual_drive):
   """Join a single re-estimated vehicle model to the independently checked trial, for veto only."""
   from openpilot.starpilot.flm.runtime_adapter_registry import vm_regime
@@ -1258,10 +1275,21 @@ def wheel_trial_outcome(trial, outcome, report, scope, *, actual_drive):
   after = _wheel_rows(report, metadata, trial['values'], scope)
   if before and not after:
     after = _matched_wheel_rows(trial, outcome, report, scope, actual_drive)
-  if _hybrid_steering(actual_drive.cp, scope):
-    before, after = _independent_wheel_rows(before), _independent_wheel_rows(after)
   if not before or not after:
     return outcome
+  if _hybrid_steering(actual_drive.cp, scope):
+    clean = _independent_wheel_rows(before), _independent_wheel_rows(after)
+    if not all(clean):
+      # Keep unsupported model comparisons optional, including older seven-field histories.
+      old, new = _reported_models(before), _reported_models(after)
+      if old == set() or new == set() or old is not None and new is not None and old.isdisjoint(new):
+        return outcome
+      # Removing even one minute can flip a marginal verdict in either direction.
+      # Restore just the unconfirmed step, without recording a measured rejection.
+      usable = [valid or _sound_wheel_minutes(raw) for raw, valid in zip((before, after), clean, strict=True)]
+      diagnostic = wheel_review.compare(*usable, name, zone)
+      return dict(outcome, outcome='rolled_back', reason=WHEEL_INCOMPLETE, intact_minute_diagnostic=diagnostic)
+    before, after = clean
   comparison = wheel_review.compare(before, after, name, zone)
   if comparison['reject']:
     outcome = dict(outcome, outcome='rolled_back', reason=WHEEL_VETO)
