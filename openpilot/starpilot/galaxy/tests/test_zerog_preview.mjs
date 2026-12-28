@@ -5,6 +5,10 @@ import { ZeroGPage } from '../web/js/zerog.js'
 
 const app = readFileSync(new URL('../web/js/app.js', import.meta.url), 'utf8')
 assert.match(app, /<ZeroGPage [^>]*:mode="state.monitorMode"/)
+const settings = readFileSync(new URL('../web/js/settings.js', import.meta.url), 'utf8')
+assert.match(settings, /<ZeroGPage [^>]*:mode="mode"[^>]*settings-only/)
+assert.equal(ZeroGPage.props.settingsOnly, Boolean)
+assert.equal(ZeroGPage.props.mode, String)
 assert.match(ZeroGPage.template, /v-if="mode !== 'local'"/)
 assert.equal(typeof compile(ZeroGPage.template, { decodeEntities: value => value.replaceAll('&amp;', '&') }), 'function')
 const original = globalThis.fetch
@@ -39,6 +43,25 @@ try {
   await page.run('refresh')
   assert.equal(requests.length, 2)
   page.mode = 'local'
+  const pkg = { source: 'fixture', id: 'sample', settings: [{ id: 'show', type: 'toggle', default: true }], settingValues: { show: true } }
+  page.settingsOnly = true
+  page.state = { parked: true, revision: 'known', installed: [pkg], sources: [] }
+  let saves = 0
+  globalThis.fetch = async (path, options) => {
+    saves++
+    assert.equal(path, './api/zerog')
+    assert.equal(options.method, 'POST')
+    assert.deepEqual(JSON.parse(options.body), { action: 'setting', revision: 'known', source: 'fixture', id: 'sample', key: 'show', value: false })
+    return { ok: true, status: 200, json: async () => ({ ...page.state, installed: [{ ...pkg, settingValues: { show: false } }] }) }
+  }
+  Object.defineProperty(page, 'locked', { get: () => ZeroGPage.computed.locked.call(page) })
+  for (const [mode, parked, safeMode, allowed] of [['sample', true, false, false], ['local', false, false, false],
+    ['local', true, true, false], ['local', true, false, true]]) {
+    page.mode = mode
+    Object.assign(page.state, { parked, safeMode })
+    assert.equal(await page.saveSetting(pkg, 0, 'Off'), allowed)
+    assert.equal(saves, allowed ? 1 : 0)
+  }
   globalThis.fetch = async () => ({ status: 401 })
   await page.run()
   assert.equal(expired, 1)
