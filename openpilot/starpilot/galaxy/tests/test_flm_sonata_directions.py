@@ -169,3 +169,111 @@ def test_foreign_report_cannot_inherit_the_current_hybrid_labels_or_saved_state(
   other['current'].update(status='collecting', reason='waiting_for_completed_drive', application=None, details={})
   write(path, other)
   assert owner.snapshot()['current']['reason'] == 'waiting_for_completed_drive'
+
+
+@pytest.mark.parametrize('parked', [True, False])
+@pytest.mark.parametrize('recorded, selected', [('sonata', ControllerMode.STARPILOT), ('starpilot', ControllerMode.SONATA)])
+@pytest.mark.parametrize('archived', [False, True])
+def test_review_keeps_verified_controller_after_switch(tmp_path, parked, recorded, selected, archived):
+  from openpilot.starpilot.flm.offroad_cache import AssessmentCache
+  from openpilot.starpilot.flm.offroad_daemon import StatusReport
+  from openpilot.starpilot.flm.offroad_store import RouteScope
+  from openpilot.starpilot.galaxy.flm_acceptance import review_binding_issue
+  from openpilot.starpilot.galaxy.test_flm_training_results import NOW
+
+  p, cp = config(tmp_path, parked, ControllerMode(recorded))
+  cache = AssessmentCache(tmp_path / 'archive')
+  path = tmp_path / 'training.json'
+  vehicle = str(cp.carFingerprint)
+  origin = RouteScope('a' * 64, 'reference', 'b' * 64, 'c' * 64, '1', recorded, 'torque')
+  route = {'route_id': '00000001--aaaaaaaaaa', 'source_sha256': 'd' * 64, 'cp_sha256': origin.cp_sha256, 'completed_wall_ns': NOW}
+  digest = cache.put({'kind': 'completed_assessment', 'assessment': {'vehicle': vehicle, 'route': route, 'current_scope': origin.document()}})
+  finding = {'parameter': 'ff_gain_left', 'baseline': 0., 'target': .0025, 'whole_windows': 8, 'reason': 'observed_understeer_left'}
+  result = {'status': 'collecting', 'reason': 'available_for_review', 'vehicle': vehicle, 'completed_route': route['route_id'],
+            'assessment_sha256': digest, 'source_sha256': route['source_sha256'], 'recommendations': [finding], 'drive_recommendations': [finding]}
+  if archived:
+    cache.remember_review(result)
+    (cache.directory / (digest + '.json')).unlink()
+  before = {f.name: f.read_bytes() for f in cache.directory.iterdir()}
+  assert review_binding_issue(cache, digest, cp, route['source_sha256'])[1] is None
+  owner = StatusReport(path=path, clock_ns=lambda: NOW)
+  owner.restore(cache)
+  owner.set(result)
+  owner.publish()
+  service = FlmTrainingResults(path, clock=lambda: NOW, params=p)
+  old = service.snapshot()
+  assert old['current']['reviewController'] == recorded
+  p.put(DOCUMENT_KEY, replace_mode(None, cp, selected))
+  new = service.snapshot()
+  assert old['preference'] != new['preference'] and old['current'] == new['current']
+  assert old['current']['details']['Offroad assessment hash'] == digest
+  assert old['current']['details']['Recorded coordinate recommendations'] == [['ff_gain_left', 0., .0025, 8, 'observed_understeer_left']]
+  assert review_binding_issue(cache, digest, cp, 'e' * 64)[1] == 'recording_mismatch'
+  assert {f.name: f.read_bytes() for f in cache.directory.iterdir()} == before
+
+  # Repeated reports and rolling review keep the original identity. A mixed
+  # source or unavailable binding cannot borrow the selected controller.
+  owner.analyzing({'reason': 'analyzing_last_completed_drive'})
+  owner.next_ns = 0
+  owner.publish()
+  assert service.snapshot()['current']['reviewController'] == recorded
+  for bad in ({'source_sha256': 'e' * 64}, {'completed_route': 'other'}, {'assessment_sha256': 'e' * 64},
+              {'recommendation_sources': [['ff_gain_left', route['route_id']]],
+               'recommendation_assessments': [['ff_gain_left', digest, 'e' * 64]]}):
+    owner.set({**result, **bad})
+    owner.next_ns = 0
+    owner.publish()
+    assert service.snapshot()['current']['reviewController'] == 'unknown'
+
+
+@pytest.mark.parametrize('old_mode, valid', [('sonata', True), ('standard', False)])
+def test_pooled_direction_requires_the_same_recorded_controller(tmp_path, old_mode, valid, monkeypatch):
+  from openpilot.starpilot.flm.offroad_cache import AssessmentCache
+  from openpilot.starpilot.flm.offroad_daemon import StatusReport
+  from openpilot.starpilot.flm.offroad_store import RouteScope
+  from openpilot.starpilot.galaxy.test_flm_training_results import NOW
+
+  params, cp = config(tmp_path, True, ControllerMode.SONATA)
+  cache = AssessmentCache(tmp_path / 'cache')
+  path = tmp_path / 'training.json'
+  owner = StatusReport(path=path, clock_ns=lambda: NOW)
+  owner.restore(cache)
+
+  def assessment(mode, route, source):
+    scope = RouteScope('a' * 64, 'reference', 'b' * 64, 'c' * 64, '1', mode, 'torque')
+    return cache.put({'kind': 'partial_assessment', 'assessment': {'vehicle': str(cp.carFingerprint), 'current_scope': scope.document(),
+                      'route': {'route_id': route, 'source_sha256': source, 'cp_sha256': scope.cp_sha256, 'last_intact_wall_ns': NOW}}})
+
+  new, old = '00000003--aaaaaaaaaa', '00000002--aaaaaaaaaa'
+  key = 'ff_gain_left'
+  value = {'status': 'collecting', 'reason': 'available_for_review', 'vehicle': str(cp.carFingerprint), 'completed_route': new,
+           'assessment_sha256': assessment('sonata', new, '2' * 64), 'source_sha256': '2' * 64,
+           'recommendations': [{'parameter': key, 'baseline': 0., 'target': .002, 'whole_windows': 8, 'reason': 'observed_understeer_left'}],
+           'recommendation_sources': [[key, old]], 'recommendation_assessments': [[key, assessment(old_mode, old, '1' * 64), '1' * 64]]}
+  # Multiple aged-out sources share one verified compact index read.
+  for route, digest in ((new, value['assessment_sha256']), (old, value['recommendation_assessments'][0][1])):
+    source = cache.get(digest)['assessment']['route']['source_sha256']
+    cache.remember_review({'completed_route': route, 'source_sha256': source, 'assessment_sha256': digest, 'partial_drive': True,
+                           'vehicle': value['vehicle'], 'drive_recommendations': value['recommendations']})
+    (cache.directory / (digest + '.json')).unlink()
+  loads = []
+  read_index = cache.route_reviews
+
+  def counted():
+    loads.append(1)
+    return read_index()
+
+  monkeypatch.setattr(cache, 'route_reviews', counted)
+  owner.set(value)
+  for _ in range(2):
+    owner.next_ns = 0
+    owner.publish()
+  assert len(loads) == 1
+  current = FlmTrainingResults(path, clock=lambda: NOW, params=params).snapshot()['current']
+  assert current['reviewController'] == ('sonata' if valid else 'unknown')
+  assert current['details']['Recorded suggestion assessments'] == value['recommendation_assessments']
+  # A legacy report without a binding must never adopt today's controller.
+  legacy = StatusReport(path=path, clock_ns=lambda: NOW)
+  legacy.set(value)
+  legacy.publish()
+  assert FlmTrainingResults(path, clock=lambda: NOW, params=params).snapshot()['current']['reviewController'] == 'unknown'

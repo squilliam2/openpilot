@@ -115,7 +115,11 @@ def read_report(path, *, now_ns, expected_vehicle=None):
       if (type(row) is not dict or type(row.get('applied')) is not bool or
           any(not _report_text(row.get(key)) for key in ('time', 'status', 'reason'))):
         raise ValueError('history entry')
-    return {'version': 1, 'current': _report_current(report.get('current'), now_ns - stamp),
+    current = _report_current(report.get('current'), now_ns - stamp)
+    if current and report['vehicle'] == 'HYUNDAI_SONATA_HYBRID' and 'Completed drive analyzed' in current['details']:
+      mode = report.get('reviewController') if report['session'] == 'parked-route-v1' else None
+      current['reviewController'] = mode if mode in ('sonata', 'starpilot', 'standard') else 'unknown'
+    return {'version': 1, 'current': current,
             'history': [{key: row[key] for key in ('time', 'status', 'reason', 'applied')} for row in history]}
   except (OSError, ValueError, TypeError, OverflowError, RecursionError):
     return empty

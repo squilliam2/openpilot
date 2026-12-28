@@ -134,3 +134,25 @@ assert.equal(reset.acceptedFindings.length, 2)
 reset.publishManual({ status: 'ready', data: { rows: [row] } })
 assert.deepEqual(reset.acceptedFindings, [finding])
 assert.equal(reset.findingNotice, '')
+
+// A parked result survives switching this vehicle's controller. Manual dials
+// and earlier profiles must never inherit the newly displayed review mode.
+for (const recorded of ['sonata', 'standard', 'starpilot', 'unknown', null]) {
+  for (const selected of [pref, { ...pref, sonataController: undefined }]) {
+    const panel = { ...page, preference: { ...selected, enabled: true, parked: true }, mode: 'local',
+      current: { reviewController: recorded }, manualState: { data: { rows: [] } }, acceptedFindings: [] }
+    const verified = ['sonata', 'starpilot', 'standard'].includes(recorded)
+    const matching = verified && ((selected.sonataController === true) === (recorded === 'sonata'))
+    const idea = { parameter: 'ff_gain_left', reason: 'observed_understeer_left', target: .0025 }
+    const side = recorded === 'sonata' ? 'right' : 'left'
+    for (const label of [panel.ideaHeading(idea.parameter), panel.ideaExplanation(idea), panel.parameterLabel(idea.parameter), panel.findingReason(idea)]) {
+      if (verified) assert(label.toLowerCase().includes(side), label)
+      else assert.doesNotMatch(label, /left|right/i)
+    }
+    assert.equal(FlmPage.computed.canReviewFindings.call(panel), matching)
+    assert.equal(!!FlmPage.computed.reviewDirectionNote.call(panel), !matching)
+    assert.equal(panel.parameterLabel('ff_gain_left', historic), 'Right steering gain')
+    assert.equal(panel.manualLabel({ coordinate: 'ff_gain_left' }), 'Left steering gain')
+    assert(!panel.findingAccepted(idea))
+  }
+}

@@ -32,6 +32,8 @@ class StatusReport:
     self.previous: dict[str, Any] = {}
     self.next_ns = 0
     self.diagnostics = None
+    self.review_cache = None
+    self.checked_directions = {}
 
   def set(self, value, *, diagnostic_value=None):
     # The eight scheduling checkpoints may predate a completed backfill. A skipped
@@ -93,6 +95,7 @@ class StatusReport:
 
   def restore(self, cache):
     """Recover historical display data, never a current tune or permission."""
+    self.review_cache = cache
     from types import SimpleNamespace
     from openpilot.starpilot.flm.offroad_worker import _recorded_values, recorded_recommendations, reported_checkpoint
     from openpilot.starpilot.flm.offroad_surface import route_values
@@ -138,6 +141,57 @@ class StatusReport:
       self.previous = result
     except (OSError, KeyError, ValueError, TypeError, AttributeError):
       pass  # The normal worker reports unreadable inputs; historical display is optional.
+
+  def _review_controller(self, value):
+    """Read the completed review's controller, including carried findings. No settings or receipt changes."""
+    from openpilot.starpilot.flm.offroad_store import RouteScope
+
+    archived = None
+
+    def source(digest, origin, route):
+      nonlocal archived
+      # The cache verifies an exact digest or a retained compact binding.
+      # Cache only validated identities, never entire assessments or permissions.
+      if any(type(h) is not str or len(h) != 64 or h.strip('0123456789abcdef') for h in (digest, origin)):
+        raise ValueError('Invalid review binding')
+      key = (digest, origin, route)
+      if key not in self.checked_directions:
+        try:
+          doc = self.review_cache.get(digest)
+        except FileNotFoundError:
+          # A pooled review can reference many archived drives. Decode and
+          # verify the entire compact index at most once per report.
+          if archived is None:
+            archived = {row['result']['assessment_sha256']: row['binding'] for row in self.review_cache.route_reviews().values()}
+          doc = archived[digest]
+        assessment = doc['assessment']
+        receipt = assessment['route']
+        scope = RouteScope(**assessment['current_scope']).validate()
+        if (doc['kind'] not in ('completed_assessment', 'partial_assessment') or
+            assessment['vehicle'] != 'HYUNDAI_SONATA_HYBRID' or scope.cp_sha256 != receipt['cp_sha256'] or
+            receipt['route_id'] != route or receipt['source_sha256'] != origin or scope.controller_domain != 'torque' or
+            scope.controller_mode not in ('sonata', 'starpilot', 'standard')):
+          raise ValueError('Unverified recorded controller')
+        if len(self.checked_directions) >= 64:
+          self.checked_directions.clear()
+        self.checked_directions[key] = scope.controller_mode
+      return self.checked_directions[key]
+
+    try:
+      if self.review_cache is not None:
+        mode = source(value['assessment_sha256'], value['source_sha256'], value['completed_route'])
+        sources = value.get('recommendation_sources', ())
+        if len(sources) > 35:
+          return None
+        routes = dict(sources)
+        links = value.get('recommendation_assessments', ())
+        if len(routes) != len(sources) or len(routes) != len(links) or set(routes) != {row[0] for row in links}:
+          return None
+        if all(source(digest, origin, routes[key]) == mode for key, digest, origin in links):
+          return mode
+    except (OSError, KeyError, ValueError, TypeError, AttributeError, IndexError, OverflowError, RecursionError):
+      pass
+    return None
 
   def publish(self):
     now = self.clock_ns()
@@ -352,6 +406,14 @@ class StatusReport:
         return
       details.pop(key, None)
       raw = json.dumps(report, allow_nan=False, separators=(',', ':')).encode()
+    # Add optional RAM telemetry only after the existing report has met its budget.
+    # If the identity cannot fit, the reader withholds unverified direction labels.
+    if report['vehicle'] == 'HYUNDAI_SONATA_HYBRID' and 'completed_route' in value:
+      mode = self._review_controller(value)
+      if mode is not None:
+        extended = json.dumps(dict(report, reviewController=mode), allow_nan=False, separators=(',', ':')).encode()
+        if len(extended) <= READ_MAX_BYTES:
+          raw = extended
     if not _report_bounded(report) or len(raw) > READ_MAX_BYTES:
       return
     temporary = None
