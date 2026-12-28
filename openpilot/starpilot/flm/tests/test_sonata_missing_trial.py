@@ -7,6 +7,7 @@ import pytest
 from openpilot.starpilot.flm import offroad_worker as worker
 from openpilot.starpilot.flm.native_refinement_wire import FIELD
 from openpilot.starpilot.flm.offroad_cache import AssessmentCache
+from openpilot.starpilot.flm.runtime_adapter_registry import ControllerDescriptor
 from openpilot.starpilot.flm.tests import test_wander_trials as fx
 
 NUMERIC = (1., 2., .01, .02, 0., -2., 2., 0., 3., 10., 17., 25., .2, .3, .4, .5, .6, 0., 3., 10., 17., 25., .02, .03, .04, .05, .06)
@@ -111,3 +112,71 @@ def test_prior_confirmed_values_are_preserved_after_obsolete_second_step():
 def test_equal_short_or_altered_trial_metadata_cannot_replace_the_registered_controller(projected):
   history, _ = scenario([dict(fx.QUIET, tracking='better')], old=projected, observed=projected)
   assert history[1][0] == ('accepted_after_drive' if projected == FIXED else 'ready_for_next_drive')
+
+
+def recorded_hybrid(steps, *, change_prior=None, change_proposal=None, after=None):
+  """Drive real parked state transitions. Only the recorded observations and encoder results are fixtures."""
+  original = fx.assessment
+  put = AssessmentCache.put
+  def build(index, *args):
+    observation = original(index, *args)
+    observation.cp.carFingerprint = HYBRID
+    source = observation.groups[0]['original_metadata']
+    source['baseline_values'] = FIXED
+    if change_proposal is not None:
+      change_proposal(source)
+    return observation
+
+  def store(cache, document):
+    if document.get('kind') == 'next_drive_trial' and change_prior is not None:
+      document = deepcopy(document)
+      document['original_metadata'] = deepcopy(document['original_metadata'])
+      change_prior(document['original_metadata'])
+    return put(cache, document)
+
+  descriptor = ControllerDescriptor('torque', 'sonata', 'policy', fx.OWNER.controller_revision, 'stage', fx.OWNER.cp_sha256, 'conversion', True)
+  with patch.object(AssessmentCache, 'put', store), patch.object(fx, 'assessment', build), \
+       patch.object(worker, '_current_configuration', return_value=(fx.OWNER, descriptor, NUMERIC)):
+    return fx.run(steps, after=after)[0]
+
+
+@pytest.mark.parametrize('marker', (None, 1, False, 'yes'))
+@pytest.mark.parametrize('wandering', (False, True))
+def test_unmarked_partial_baseline_never_starts_a_trial(marker, wandering):
+  def alter(source):
+    source['baseline_values'] = LOST
+    if marker is None:
+      source.pop('sonata_live_torque')
+    else:
+      source['sonata_live_torque'] = marker
+  steps = [fx.LOUD] * 2 if wandering else [dict(fx.QUIET, ordinary_center=True, turn_feasible=True)]
+  history = recorded_hybrid(steps, change_proposal=alter)
+  assert all(state != 'ready_for_next_drive' for state, *_ in history)
+
+
+@pytest.mark.parametrize('change', [
+  {'sonata_live_torque': 1}, {'sonata_live_torque': False}, {'controller_revision': 'other'}, {'route_scope': 'a'*64},
+  {'baseline_revision': 'a'*64}, {'route_values': ()}, {'vehicle_model_anchor': [12., 120030., 181122.]},
+])
+def test_detached_old_context_cannot_hide_a_physical_wheel_regression(change):
+  loud = dict(fx.LOUD, speed=14., wheel=0, change='speeding_up')
+  improved = dict(fx.QUIET, speed=14., wheel=9, change='speeding_up', tracking='better')
+  history = recorded_hybrid([loud, loud, improved], change_prior=lambda source: source.update(change))
+  assert history[1][0] == 'ready_for_next_drive'
+  assert history[-1][0] not in ('accepted_after_drive', 'retained_after_drive')
+
+
+def test_unmodified_physical_review_still_vetoes_better_tracking():
+  loud = dict(fx.LOUD, speed=14., wheel=0, change='speeding_up')
+  improved = dict(fx.QUIET, speed=14., wheel=9, change='speeding_up', tracking='better')
+  history = recorded_hybrid([loud, loud, improved])
+  assert history[-1] == ('rolled_back', 'wheel_chatter_increased_after_drive', 0.)
+
+
+@pytest.mark.parametrize('baseline', (NUMERIC, NUMERIC[:-1], (*NUMERIC[:2], 9999., *NUMERIC[3:]), (*NUMERIC[:5], 1., 2., *NUMERIC[7:])))
+def test_only_exact_older_full_baseline_qualifies_as_original_source(baseline):
+  def legacy(source):
+    source.pop('sonata_live_torque')
+    source['baseline_values'] = baseline
+  history = recorded_hybrid([dict(fx.QUIET, ordinary_center=True, turn_feasible=True)], change_proposal=legacy)
+  assert (history[0][0] == 'ready_for_next_drive') is (baseline == NUMERIC)

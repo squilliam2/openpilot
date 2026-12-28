@@ -197,6 +197,16 @@ def test_fixed_projection_matches_only_the_original_same_law_contract(monkeypatc
                   {'controller_revision': 'wrong'}, {'baseline_revision': 'c'*64}, {'baseline_values': fixed[:2]},
                   {'baseline_values': (*fixed, .5)}, {'baseline_values': (fixed[0], -0., *fixed[2:])}):
     assert worker.recorded_source_contract(cp, current | changed, owner, None) is None
+  older = dict(current, baseline_values=numeric)
+  del older['sonata_live_torque']
+  assert worker.recorded_source_contract(cp, older, owner, None)['kind'] == 'same_recorded_scope'
+  for bad in (fixed, sample.tracking_baseline, numeric[:2], numeric[:-1]):
+    assert worker.recorded_source_contract(cp, older | {'baseline_values': bad}, owner, None) is None
+  diagnostic = dict(older, baseline_values=sample.tracking_baseline)
+  diagnostic.pop('route_revision')
+  assert worker.recorded_source_contract(cp, diagnostic, owner, None) is None
+  assert worker.recorded_source_contract(cp, diagnostic, owner, None, diagnostic_only=True)['kind'] == 'same_recorded_scope'
+  assert worker.recorded_source_contract(cp, diagnostic | {'route_values': ()}, owner, None, diagnostic_only=True) is None
   for i in range(len(fixed)):
     altered = (*fixed[:i], fixed[i] + .125, *fixed[i+1:])
     assert worker.recorded_source_contract(cp, dict(metadata, baseline_values=altered), owner, None) is None

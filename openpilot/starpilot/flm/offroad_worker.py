@@ -102,13 +102,17 @@ def _current_scope(cp, params):
   return _current_configuration(cp, params)[0]
 
 
+def _hybrid_steering(cp, scope):
+  return (scope.controller_mode == 'sonata' and scope.controller_domain == 'torque'
+          and str(getattr(cp, 'carFingerprint', '')) == 'HYUNDAI_SONATA_HYBRID')
+
+
 def _lost_sonata_projection(trial, scope, cp, params):
   """Recognize only the old double projection, without granting it a replacement baseline."""
   from openpilot.starpilot.flm.native_refinement_wire import FIELD
 
   before = trial['original_metadata']
-  if (scope.controller_mode != 'sonata' or scope.controller_domain != 'torque'
-      or str(getattr(cp, 'carFingerprint', '')) != 'HYUNDAI_SONATA_HYBRID'
+  if (not _hybrid_steering(cp, scope)
       or before.get('controller_mode') != 'sonata' or before.get('domain') != 'lateral_acceleration'
       or before.get('sonata_live_torque') is not True or usable_sonata_projection(before)
       or before.get('route_scope') != scope.key() or before.get('controller_revision') != scope.controller_revision
@@ -123,7 +127,11 @@ def _lost_sonata_projection(trial, scope, cp, params):
   return _digest(before.get('baseline_values')) == _digest(lost)
 
 
-def recorded_source_contract(cp, metadata, scope, params):
+def recorded_source_contract(cp, metadata, scope, params, *, diagnostic_only=False):
+  """Diagnostic spans deliberately omit route values. They can never authorize a trial."""
+  hybrid = _hybrid_steering(cp, scope)
+  if hybrid and diagnostic_only and ('route_values' in metadata or 'route_revision' in metadata):
+    return None
   if not usable_sonata_projection(metadata):
     return None
   from openpilot.starpilot.flm.manual_coordinates import selected_manual
@@ -131,27 +139,34 @@ def recorded_source_contract(cp, metadata, scope, params):
   recorded_revision = metadata.get('route_revision', '')
   if (recorded_revision and recorded_revision != expected_revision) or (not recorded_revision and expected_revision != REVISION):
     return None
-  if metadata['route_scope'] == scope.key():
-    if (scope.controller_mode == 'sonata' and scope.controller_domain == 'torque' and metadata.get('sonata_live_torque') is True
-        and str(getattr(cp, 'carFingerprint', '')) == 'HYUNDAI_SONATA_HYBRID'):
-      # A source key alone cannot prove which fixed PID fields survived collection.
-      # Reconstruct the expected tuple from the selected configuration, not a guessed length.
-      current, _, numeric = _current_configuration(cp, params)
-      if current != scope:
-        raise ValueError('Current controller/settings changed during source comparison')
-      if (metadata.get('controller_mode') != scope.controller_mode or metadata.get('domain') != 'lateral_acceleration'
-          or metadata.get('route_revision') != expected_revision or metadata.get('cp_sha256') != scope.cp_sha256
-          or metadata.get('controller_revision') != scope.controller_revision or metadata.get('baseline_revision') != scope.baseline_revision
-          or len(numeric) < 7 or _digest(metadata.get('baseline_values')) != _digest(sonata_fixed_baseline(numeric))):
-        return None
+  same = metadata.get('route_scope') == scope.key()
+  live = metadata.get('sonata_live_torque')
+  if same and (not hybrid or diagnostic_only):
     return {'kind': 'same_recorded_scope', 'current_scope': scope.key()}
-  if not metadata['route_scope']:
+  if not metadata.get('route_scope'):
     return None
+  if hybrid and not diagnostic_only:
+    if not same and metadata.get('controller_revision') == scope.controller_revision and metadata.get('baseline_revision') == scope.baseline_revision:
+      return None  # Same controller and baseline but different vehicle settings.
+    # The flag was absent on older, full numerical records. A false, lost
+    # or non-boolean marker must never authorize a shortened PID table.
+    if (('sonata_live_torque' in metadata and live is not True)
+        or metadata.get('controller_mode') != scope.controller_mode or metadata.get('domain') != 'lateral_acceleration'
+        or metadata.get('cp_sha256') != scope.cp_sha256 or recorded_revision != expected_revision
+        or type(metadata.get('baseline_values')) not in (tuple, list)
+        or type(metadata.get('controller_revision')) is not str or type(metadata.get('baseline_revision')) is not str):
+      return None
   from openpilot.starpilot.flm.runtime_adapter_registry import baseline_revision
 
   current, descriptor, numeric = _current_configuration(cp, params)
   if current != scope:
     raise ValueError('Current controller/settings changed during source comparison')
+  if same:
+    expected = sonata_fixed_baseline(numeric) if live is True and len(numeric) >= 7 else numeric
+    if (metadata['controller_revision'] != scope.controller_revision or metadata['baseline_revision'] != scope.baseline_revision
+        or len(numeric) < 7 or _digest(metadata['baseline_values']) != _digest(expected)):
+      return None
+    return {'kind': 'same_recorded_scope', 'current_scope': scope.key()}
   revision = metadata['controller_revision']
   if type(revision) is not str or not 1 <= len(revision) <= 192:
     return None
@@ -160,13 +175,11 @@ def recorded_source_contract(cp, metadata, scope, params):
   if metadata['cp_sha256'] != scope.cp_sha256 or metadata['controller_mode'] != scope.controller_mode:
     return None
 
-  live_sonata = (metadata.get('sonata_live_torque') is True and metadata.get('domain') == 'lateral_acceleration'
-                 and scope.controller_mode == 'sonata' and scope.controller_domain == 'torque' and len(numeric) >= 7
-                 and str(getattr(cp, 'carFingerprint', '')) == 'HYUNDAI_SONATA_HYBRID')
+  live_sonata = hybrid and live is True and metadata.get('domain') == 'lateral_acceleration' and len(numeric) >= 7
   # replay_metadata groups live torque estimates by fixed PID terms. Compare like with
   # like here. The scope hash still has to match the FULL configured baseline below.
   expected = sonata_fixed_baseline(numeric) if live_sonata else numeric
-  if tuple(metadata['baseline_values']) != expected or live_sonata and _digest(metadata['baseline_values']) != _digest(expected):
+  if tuple(metadata['baseline_values']) != expected or hybrid and _digest(metadata['baseline_values']) != _digest(expected):
     return None
 
   def original_scope(cp_digest):
@@ -372,11 +385,12 @@ def _wander_curve_regression(trial, groups, scope_key):
   for source in prior:
     metadata = source.get('original_metadata', {})
     if (metadata.get('route_scope') != scope_key or metadata.get('domain') != 'lateral_acceleration'
-        or _recorded_values(metadata) != trial['previous']):
+        or 'route_values' not in metadata or 'route_revision' not in metadata or _recorded_values(metadata) != trial['previous']):
       continue
     for target in groups:
       current = target['original_metadata']
-      if (current.get('route_scope') != scope_key or _recorded_values(current) != trial['values'] or
+      if (current.get('route_scope') != scope_key or 'route_values' not in current or 'route_revision' not in current
+          or _recorded_values(current) != trial['values'] or
           any(_digest(metadata.get(k)) != _digest(current.get(k)) for k in
               ('controller_mode', 'cp_sha256', 'controller_revision', 'domain', 'baseline_values'))):
         continue
@@ -406,13 +420,30 @@ def _wander_curve_regression(trial, groups, scope_key):
 
 
 def _trial_projection_verified(metadata, scope, cp, params):
-  if (scope.controller_mode != 'sonata' or scope.controller_domain != 'torque'
-      or str(getattr(cp, 'carFingerprint', '')) != 'HYUNDAI_SONATA_HYBRID'):
+  if not _hybrid_steering(cp, scope):
     return True
   # Two truncated tuples can agree with each other. Require today's original
   # evidence to match every fixed field before a comparison or encoder check.
   return (params is not None and metadata.get('sonata_live_torque') is True
           and recorded_source_contract(cp, metadata, scope, params) is not None)
+
+
+def _prior_projection_verified(trial, scope, cp, params):
+  if not _hybrid_steering(cp, scope):
+    return True
+  prior = trial['original_metadata']
+  recorded = trial.get('assessment', {})
+  # The wheel guard was added after the transition to fixed PID fields.
+  # An unmarked older baseline cannot describe a wheel-reviewed trial.
+  if (params is None or ('sonata_live_torque' not in prior and recorded.get('wheel_review'))
+      or 'route_values' not in prior or 'route_revision' not in prior or 'vehicle_model_anchor' not in prior
+      or _recorded_values(prior) != trial['previous']):
+    return False
+  # A separately edited trial key must not sever the original wheel check.
+  identity = _digest(prior)
+  if not any(_digest(group.get('original_metadata')) == identity for key in ('groups', 'stable_groups') for group in recorded.get(key, ())):
+    return False
+  return recorded_source_contract(cp, prior, scope, params) is not None
 
 
 def assess_next_drive(trial, assessment, scope, *, trial_started=True, recorded_backlog=False, previous_segments=(), params=None):
@@ -472,7 +503,10 @@ def assess_next_drive(trial, assessment, scope, *, trial_started=True, recorded_
                   and (start_phase is None or start_phase != calibration_phase(active)))
   comparisons = []
   stable = trial['before']['training'].get('kind') == 'uncommanded_residual_v1'
-  for group in assessment.stable_groups if stable else assessment.groups:
+  groups = assessment.stable_groups if stable else assessment.groups
+  if groups and not _prior_projection_verified(trial, scope, getattr(assessment, 'cp', None), params):
+    groups = ()
+  for group in groups:
     metadata = group['original_metadata']
     # Older pending Sonata trials stored the full torque tuple. Compare only
     # within the same recorded scope and keep the original trial receipt intact.
@@ -484,11 +518,12 @@ def assess_next_drive(trial, assessment, scope, *, trial_started=True, recorded_
         and before['baseline_revision'] == metadata['baseline_revision'] and len(prior_baseline) >= 7):
       prior_baseline = sonata_fixed_baseline(prior_baseline)
     if (
-      metadata['route_scope'] != scope.key()
+      metadata.get('route_scope') != scope.key()
+      or not _trial_projection_verified(metadata, scope, getattr(assessment, 'cp', None), params)
+      or 'route_values' not in metadata or 'vehicle_model_anchor' not in metadata
       or _recorded_values(metadata) != trial['values']
       or any(metadata[key] != before[key] for key in ('cp_sha256', 'controller_mode', 'domain'))
       or _digest(metadata['baseline_values']) != _digest(prior_baseline)
-      or not _trial_projection_verified(metadata, scope, getattr(assessment, 'cp', None), params)
     ):
       continue
     anchors = (before['vehicle_model_anchor'], metadata['vehicle_model_anchor'])
@@ -1713,7 +1748,7 @@ class OffroadWorker:
       (group['original_tracking_context_sha256'], source)
       for group in assessment.diagnostic_groups for source in group.get('observed_sources', ())
       if source['metadata']['domain'] == 'lateral_acceleration'
-      and recorded_source_contract(assessment.cp, source['metadata'], scope, self.params) is not None
+      and recorded_source_contract(assessment.cp, source['metadata'], scope, self.params, diagnostic_only=True) is not None
     ]
     if (
       type(assessment) is CompletedAssessment and (
@@ -1969,8 +2004,8 @@ class OffroadWorker:
         stable = trial['before']['training'].get('kind') == 'uncommanded_residual_v1'
         for group in actual_drive.stable_groups if stable else actual_drive.groups:
           metadata = group['original_metadata']
-          if (metadata['route_scope'] != scope.key() or _recorded_values(metadata) != row['values']
-              or not _trial_projection_verified(metadata, scope, actual_drive.cp, self.params)):
+          if (metadata.get('route_scope') != scope.key() or not _trial_projection_verified(metadata, scope, actual_drive.cp, self.params)
+              or 'route_values' not in metadata or _recorded_values(metadata) != row['values']):
             continue
           for cohort in group['cohorts']:
             roles = cohort.get('qualification_roles', cohort)

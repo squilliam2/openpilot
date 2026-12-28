@@ -175,7 +175,7 @@ def _review(worker, job):
     observed = [(group['original_tracking_context_sha256'], source)
                 for group in assessment.diagnostic_groups for source in group.get('observed_sources', ())
                 if source['metadata']['domain'] == 'lateral_acceleration'
-                and recorded_source_contract(assessment.cp, source['metadata'], scope, worker.params) is not None]
+                and recorded_source_contract(assessment.cp, source['metadata'], scope, worker.params, diagnostic_only=True) is not None]
     if observed or any(group.get('observed_original_windows') for group in assessment.groups):
       selector = StableRouteSelector(assessment, worker.root, current, scope, permitted=worker.permitted)
       report['observed_profile_reports'] = observed_profile_reports(
