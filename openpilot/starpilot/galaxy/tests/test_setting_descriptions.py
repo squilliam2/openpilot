@@ -212,7 +212,8 @@ def test_tesla_wake_timing_is_visible_without_a_confirmation_dialog():
 
 
 def test_sonata_hybrid_boost_explanation_preserves_warnings_and_legacy_context():
-  for key in ("StandardPersonalityBoostStrength", "RelaxedPersonalityBoostStrength", "TrafficPersonalityBoost", "ConvergeToSetSpeed"):
+  for key in ("StandardPersonalityBoostStrength", "RelaxedPersonalityBoostStrength", "TrafficPersonalityBoost",
+              "ConvergeToSetSpeed", "FasterLeadTakeoff"):
     row = FeatureRow(key, 'Boost', 'On', available=False, reason='The setting is temporarily unavailable.')
     generic = description(row)
     hybrid = description(row, vehicle="HYUNDAI_SONATA_HYBRID")

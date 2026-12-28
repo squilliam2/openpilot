@@ -435,6 +435,10 @@ def purpose(row):
 # Saved percentages use separate scales for personality and extra clear-road help.
 # Describe the current Sonata Hybrid planner without changing the saved settings.
 _SONATA_HYBRID_BOOST = {
+  'FasterLeadTakeoff': (
+    'Lets the planner request more acceleration from a stop or when a lead moves off. ' +
+    'On the Sonata Hybrid, the low-speed limit on acceleration can keep the first few seconds unchanged. ' +
+    'Selected acceleration profiles, stop detection and vehicle limits still apply.'),
   'StandardPersonalityBoostStrength': (
     'Standard defaults to 50%. For normal boost during acceleration, 0% still allows a quarter of the Aggressive default. ' +
     'At 100%, it allows up to three quarters. At 150% and above, it can match the Aggressive default.'),

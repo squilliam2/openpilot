@@ -196,12 +196,13 @@ def test_sonata_boost_help_follows_current_car_without_changing_settings(tmp_pat
     ("relaxed", "End to End Boost Strength", "Relaxed keeps normal boost off"),
     ("traffic", "End to End Boost Strength", "limits this setting to 100%"),
     (None, "Add Extra Boost", "arrow shows sustained extra help"),
+    (None, "Faster Takeoffs", "low-speed limit on acceleration"),
   )
   initial = {}
   for section, label, text in cases:
     _, _, row = page_row(gateway, label, section)
     assert text in row["reason"]
-    initial[section] = row
+    initial[section, label] = row
   current.cp = HyundaiInterface.get_non_essential_params(HYUNDAI.HYUNDAI_SONATA)
   current.cp.openpilotLongitudinalControl = True
   for section, label, text in cases:
@@ -210,4 +211,4 @@ def test_sonata_boost_help_follows_current_car_without_changing_settings(tmp_pat
     if section == "standard":
       assert "100% matches the Aggressive default" in row["reason"]
     for key in ("value", "defaultValue", "available", "choices", "step", "minimum", "maximum"):
-      assert initial[section][key] == row[key]
+      assert initial[section, label][key] == row[key]
