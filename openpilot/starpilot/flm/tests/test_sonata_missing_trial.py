@@ -71,12 +71,13 @@ def test_only_pending_obsolete_projections_release_after_three_independent_drive
     row = fx.saved_rows(params)[fx.OWNER.key()]
     assert row['values'] == row['previous']
     outcome = cache.get(row['analysis_sha256'])
+    assert outcome['reason'] == 'trial_inconclusive_drive_limit'
     assert outcome['inconclusive_drives'] == 3 and not outcome['comparisons'] and outcome['missing_original_torque_baseline']
     assert not worker.rejected_trial_change(cache, row, {'parameter': fx.NAME, 'delta': fx.STEP})
     assert not worker.wander_ledger(cache, row)['rejected']
   history, _ = scenario([fx.QUIET] * 3, wander=wander, after=restored)
   assert [row[0] for row in history[-3:]] == ['ready_for_next_drive', 'ready_for_next_drive', 'rolled_back']
-  assert history[-1][1:] == ('trial_inconclusive_drive_limit', 0.)
+  assert history[-1][1:] == ('sonata_trial_baseline_unavailable', 0.)
 
 
 @pytest.mark.parametrize('car, old', [(HYBRID, FIXED), ('HYUNDAI_SONATA', LOST), (HYBRID, LOST[:-1]), (HYBRID, (FIELD, *FIXED))])

@@ -48,6 +48,10 @@ assert.match(FlmPage.template, /v-if="!bluetooth"[^>]*data-action="download-flm"
 assert.match(FlmPage.template, /data-action="save-last-review"/)
 assert.equal(reviewModel({ ...route, configurationState: 'ready_for_next_drive' }).tone, 'saved')
 assert.equal(reviewModel({ ...route, configurationState: 'rolled_back' }).title, 'Your previous tune was restored')
+assert.match(reviewModel({ ...route, configurationState: 'rolled_back', reason: 'sonata_trial_baseline_unavailable' }).description,
+  /missing steering settings.*restored.*review a new drive/)
+assert.match(reviewModel({ ...route, configurationState: 'rolled_back', reason: 'wheel_chatter_increased_after_drive' }).description,
+  /Wheel chatter increased.*restored/)
 assert.equal(reviewModel({ ...route, saved: true }).title, 'A configuration change was reported')
 const historical = reviewModel({ ...route, configurationState: 'ready_for_next_drive' }, true)
 assert.equal(historical.tone, 'neutral')

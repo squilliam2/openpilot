@@ -84,7 +84,8 @@ export function reviewModel(route, historical = false, updating = false) {
     next = 'The learned values are saved. The controller reports their use separately during driving.'
   }
   if (['steering_calibration_changed', 'steering_calibration_trial_expired', 'wander_reduced_after_drive',
-    'wander_not_reduced_after_drive', 'onroad_quality_guard_withdrew_map'].includes(route.reason)) {
+    'wander_not_reduced_after_drive', 'onroad_quality_guard_withdrew_map', 'wheel_chatter_increased_after_drive',
+    'sonata_trial_baseline_unavailable'].includes(route.reason)) {
     description = learningReason(route.reason)
   }
   if (route.saved && !['ready_for_next_drive', 'accepted', 'accepted_after_drive', 'retained_after_drive', 'rolled_back'].includes(route.configurationState)) {

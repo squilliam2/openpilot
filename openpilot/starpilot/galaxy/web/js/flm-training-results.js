@@ -276,6 +276,7 @@ const REASONS = {
   wander_not_reduced_after_drive: "Wandering persisted or increased on comparable straight sections. Auto Tune restored the previous tune.",
   wheel_chatter_increased_after_drive: "Wheel chatter increased on comparable straight sections. Auto Tune restored the previous tune.",
   onroad_quality_guard_withdrew_map: "The steering quality check rejected this adjustment. Auto Tune restored the previous tune.",
+  sonata_trial_baseline_unavailable: "The older trial was missing steering settings needed for comparison. Auto Tune restored your previous tune and can review a new drive.",
   trial_inconclusive_drive_limit: "Three trial drives did not establish an improvement. The prior tune was restored.",
   next_drive_observed_tracking_worse: "Comparable driving showed a steering regression, so the prior tune was restored.",
   analyzing_last_completed_drive: "Reading the completed drive.",

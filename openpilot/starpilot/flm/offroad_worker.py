@@ -2206,7 +2206,9 @@ class OffroadWorker:
         if not saved:
           raise ValueError('Next-drive outcome compare-and-swap refused')
         status = 'ready_for_next_drive' if outcome['outcome'] == 'pending' else outcome['outcome']
-        reason = outcome['reason']
+        # The ledger keeps the normal inconclusive limit so this is never
+        # blacklisted as a rejected driving change. Tell the owner why it expired.
+        reason = 'sonata_trial_baseline_unavailable' if outcome.get('missing_original_torque_baseline') else outcome['reason']
     else:
       # Freeze input-only ranking; training may select a candidate, validation may not.
       if (scope.controller_mode == 'sonata' and scope.controller_domain == 'torque'

@@ -10,7 +10,7 @@ from openpilot.starpilot.ui.onroad_customization import STOPPED_TIMER_WIDGET, de
 from openpilot.starpilot.ui.old_starpilot_route_shim import speed_limit_fallback
 
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 import math
 import time
@@ -157,6 +157,55 @@ def display_message(sm: Any, service: str, now_ns: int, *, after_frame: int = 0)
       # Account for qlog decimation during replay.
       max_age_ns = max(max_age_ns, min(1_000_000_000, int(2e9 * spec.decimation / spec.frequency)))
   return _message_at_age(sm, service, now_ns, after_frame, max_age_ns)
+
+
+@dataclass(frozen=True, slots=True)
+class _SonataStopPlan:
+  drive: tuple[int, int]
+  stop_model_ns: int
+  stop_plan_ns: int
+  release: tuple[int, int] | None = None
+  companion: tuple[int, int] | None = None
+
+
+def _sonata_stop_release(sm, cp, now_ns, drive, previous: _SonataStopPlan, car, control, selfdrive, model, radar, plan, hold) -> bool:
+  """Only name a residual slowdown when the stop just ended and neither lead is observed."""
+  try:
+    if (drive is None or drive != previous.drive or hold is None or hold.version != 1 or
+        cp.carFingerprint != 'HYUNDAI_SONATA_HYBRID' or not cp.openpilotLongitudinalControl or
+        cp.passive or cp.notCar or cp.dashcamOnly or cp.radarUnavailable or
+        plan.fcw or plan.hasLead is not False or plan.shouldStop or plan.longitudinalPlanSource != 'lead0' or
+        hold.forceStopEpisodeMonoTime or hold.forceStopHolding or hold.forceStopBraking or hold.departureAlertKind or
+        model.action.shouldStop or radar.leadOne.present is not False or radar.leadTwo.present is not False):
+      return False
+    stamps = sm.logMonoTime
+    stamp = stamps['longitudinalPlan']
+    if previous.release is not None:
+      model_ns, plan_ns = previous.release
+      if not ((model_ns == plan.modelMonoTime and plan_ns == stamp) or (model_ns < plan.modelMonoTime and plan_ns < stamp)):
+        return False
+    # The first released plan must have its own companion. Keep a neutral label on
+    # the next live plan if the UI still has exactly the last confirmed release.
+    paired = hold.modelMonoTime == plan.modelMonoTime and hold.sourcePlanMonoTime == stamp
+    if not (paired or (previous.companion == (hold.modelMonoTime, hold.sourcePlanMonoTime) and
+                       hold.modelMonoTime < plan.modelMonoTime and 0 < stamp - hold.sourcePlanMonoTime <= 100_000_000)):
+      return False
+    if not (0 < drive[1] == hold.driveStartMonoTime < previous.stop_model_ns < hold.modelMonoTime <= hold.sourcePlanMonoTime ==
+            stamps['starpilotLongitudinalPlan'] <= stamp <= now_ns and plan.modelMonoTime <= stamp and
+            0 < stamp - previous.stop_plan_ns <= 200_000_000 and now_ns - previous.stop_plan_ns <= 250_000_000 and
+            plan.modelMonoTime <= stamps['modelV2'] <= now_ns <= plan.modelMonoTime + 150_000_000 and
+            all(drive[1] < stamps[name] <= now_ns <= stamps[name] + 150_000_000
+                for name in ('radarState', 'carState', 'carControl', 'selfdriveState'))):
+      return False
+    return bool(selfdrive.enabled and selfdrive.active and not selfdrive.alertType and
+                control.enabled and control.longActive and not control.cruiseControl.override and not control.cruiseControl.resume and
+                control.actuators.longControlState == 'pid' and math.isfinite(control.actuators.accel) and control.actuators.accel < 0. and
+                car.canValid and not car.canTimeout and car.gearShifter == 'drive' and not car.standstill and
+                math.isfinite(car.vEgo) and car.vEgo > 0 and
+                not (car.brakePressed or car.gasPressed or car.regenBraking or car.steeringPressed or car.parkingBrake or car.buttonEvents or
+                     car.stockAeb or car.stockFcw or car.espActive or car.accFaulted))
+  except (AttributeError, KeyError, TypeError, ValueError, OverflowError, RuntimeError):
+    return False
 
 
 def _rolling_sonata_stop(sm, cp, now_ns, device, car, control, selfdrive, model, plan, hold) -> bool:
@@ -417,6 +466,7 @@ class RuntimeSnapshotAdapter:
     self._slowdown_since = None
     self._rolling_episode: tuple[int, int] | None = None
     self._rolling_visible = False
+    self._last_stop_plan: _SonataStopPlan | None = None
     self._slowdown_last = None
     self._drive_mode_notice = DriveModeNotice(ui_state.params)
     self._turn_notice = None
@@ -1024,6 +1074,7 @@ class RuntimeSnapshotAdapter:
             and (e2e_preview_slowdown == "Slowing" or now_ns > previous_lead[1])):
         e2e_preview_slowdown = "Lead vehicle"
         self._preview_lead = previous_lead
+    previous_stop, self._last_stop_plan = self._last_stop_plan, None
     e2e_slowdown = None
     if (e2e_mode and
         display_long_active and not longitudinal_overridden and display_plan is not None):
@@ -1039,6 +1090,11 @@ class RuntimeSnapshotAdapter:
               display_force_stop.modelMonoTime == display_plan.modelMonoTime <= display_force_stop.sourcePlanMonoTime ==
               sm.logMonoTime['longitudinalPlan'] == sm.logMonoTime['starpilotLongitudinalPlan']):
           e2e_slowdown = "Stopping"
+          if (source == 'cruise' and not display_lead and getattr(cp, 'carFingerprint', '') == 'HYUNDAI_SONATA_HYBRID' and
+              not getattr(display_plan, 'fcw', True) and display_car_valid and alert == OnroadAlert() and
+              getattr(getattr(display_radar, 'leadOne', None), 'present', True) is False and
+              getattr(getattr(display_radar, 'leadTwo', None), 'present', True) is False):
+            self._last_stop_plan = _SonataStopPlan(drive_key, display_plan.modelMonoTime, display_force_stop.sourcePlanMonoTime)
         elif source == 'cruise' and curve is not None and curve.applied and curve.controlling:
           e2e_slowdown = "Curve"
         else:
@@ -1052,6 +1108,16 @@ class RuntimeSnapshotAdapter:
     generic_target = target if e2e_slowdown == "Slowing" and not speed_limit_braking else None
     if not self._show_generic_slowdown(generic_target, now_ns) and generic_target is not None:
       e2e_slowdown = None
+    # With two empty lead slots the MPC still labels a residual request lead0.
+    # Preserve immediate feedback, without attributing it to a newly detected car.
+    if (previous_stop is not None and e2e_slowdown == "Lead vehicle" and not display_lead and alert == OnroadAlert() and
+        _sonata_stop_release(sm, cp, now_ns, drive_key, previous_stop, display_car, display_control, display_selfdrive,
+                             display_model, display_radar, display_plan, display_force_stop)):
+      e2e_slowdown = "Slowing"
+      # The newest plan may be ahead of the companion. Retain both clocks so
+      # a late pair cannot rewind a confirmed slowdown.
+      self._last_stop_plan = replace(previous_stop, release=(display_plan.modelMonoTime, sm.logMonoTime['longitudinalPlan']),
+                                     companion=(display_force_stop.modelMonoTime, display_force_stop.sourcePlanMonoTime))
     rolling_episode = None
     if e2e_slowdown == "Stopping" and alert == OnroadAlert() and _rolling_sonata_stop(
         sm, cp, now_ns, device, display_car, display_control, display_selfdrive, display_model, display_plan, display_force_stop):
