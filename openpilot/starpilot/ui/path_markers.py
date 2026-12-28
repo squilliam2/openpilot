@@ -21,6 +21,7 @@ from openpilot.system.ui.lib.text_measure import measure_text_cached
 
 E2E = log.LongitudinalPlan.LongitudinalPlanSource.e2e
 MAX_DRAW_DISTANCE = 100.0  # m
+LABEL_EDGE = MAX_DRAW_DISTANCE - 5.0  # m, only repeated number flashes just inside the lead cutoff
 STRIP_DEPTH = 0.6  # m of road a line covers
 LEAD_HALF_WIDTH = 0.9  # m, half a car's width, which is also the drawn path's
 WIDTH_CAP = 0.3  # a lead line is never wider than this share of the screen
@@ -95,6 +96,25 @@ class LeadMarker:
     self.gliding = False
     self.d_filter = FirstOrderFilter(0.0, 0.2, 1 / gui_app.target_fps, initialized=False)
     self.fade_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
+    self.label_opacity = 1.0
+    self.near_cutoff = False
+
+  def update_label(self, source, enabled: bool) -> None:
+    # Just outside the drawing limit the strip fades but the number clears
+    # immediately. Ease a full-bright reappearance only between distant,
+    # nonclosing readings. Never keep an old number or delay a closer one.
+    if (enabled and self.strip is not None and source is not None and source[0] >= LABEL_EDGE and
+        source[1].vRel is not None and float(source[1].vRel) >= 0.0):
+      if source[0] >= MAX_DRAW_DISTANCE:
+        if self.near_cutoff:
+          self.label_opacity = 0.0
+        return
+      if self.info is source[1] and self.fade_filter.x >= LEAD_OPACITY[True][0]:
+        self.near_cutoff = True
+        self.label_opacity = min(1.0, self.label_opacity + 1.0 / (LEAD_HOLD * gui_app.target_fps))
+        return
+    self.near_cutoff = False
+    self.label_opacity = 1.0
 
   def follow(self, d: float, info) -> None:
     """Glide along the path to a new car, closer ones at once and farther ones once they last; flickers are ignored."""
@@ -231,7 +251,8 @@ class PathMarkers:
       d = point.distance + RADAR_TO_CAMERA
       if path[0, 0] <= d <= path[-1, 0] and (source is None or d + 8. < source[0]):
         self._radar_strip = self._road_strip(d, -point.lateral - .85, -point.lateral + .85, cap=True, hold=False)
-    disengaged = self._visual_status() == UIStatus.DISENGAGED
+    status = self._visual_status()
+    disengaged = status == UIStatus.DISENGAGED
     calm, urgent = LEAD_OPACITY[disengaged]
 
     lead, box = self._lead, None
@@ -249,6 +270,9 @@ class PathMarkers:
     lead.fade_filter.update(calm + (urgent - calm) * urgency(float(info.dRel), info.vRel) if box is not None and info is not None else 0.0)
     if lead.fade_filter.x < 0.01:
       lead.strip = lead.box = None
+    soften_label = (self._paint and self._radar_strip is None and bool(markers.info_mode) and markers.metric is not None and
+                    status == UIStatus.ENGAGED and getattr(cp, 'carFingerprint', None) == 'HYUNDAI_SONATA_HYBRID')
+    lead.update_label(source, soften_label)
 
     self._update_stop(sm, markers, available, [] if source is None else [source[0]], disengaged)
 
@@ -333,7 +357,7 @@ class PathMarkers:
     markers = self._marker_input()
     text = format_lead_info(lead.info, markers.info_mode, markers.metric) if lead.info is not None else ""
     if text and not advisory:
-      self._draw_lead_info(lead.box, text, min(1.0, alpha / LEAD_OPACITY[True][0]), stop.box)
+      self._draw_lead_info(lead.box, text, min(lead.label_opacity, alpha / LEAD_OPACITY[True][0]), stop.box)
 
   def _draw_lead_info(self, line: rl.Rectangle, text: str, alpha: float, avoid: rl.Rectangle | None):
     """The number over a smaller unit, as large as fits the path under the lead line (LEAD_INFO_MIN to LEAD_INFO_FONT); centered

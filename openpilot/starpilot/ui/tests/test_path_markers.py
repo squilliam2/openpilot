@@ -387,3 +387,99 @@ def test_separate_sonata_advisory_does_not_replace_the_lead_or_stop(monkeypatch)
   assert renderer._radar_strip is None
   run(renderer, messages(lead(30.)))
   assert renderer._radar_strip is None
+
+
+def test_sonata_distant_label_reentry_never_retains_a_number_or_alters_the_strip(ui, monkeypatch):
+  monkeypatch.setattr(pm, 'gui_app', NS(target_fps=20))
+  monkeypatch.setattr(pm, 'draw_polygon', Mock())
+  markers = replace(SHOWN, info_mode=LeadInfoMode.SPEED, metric=True)
+  reference, hybrid = Renderer(), Renderer()
+  labels, stops = [], []
+  for renderer, fingerprint in ((reference, 'HYUNDAI_SONATA'), (hybrid, 'HYUNDAI_SONATA_HYBRID')):
+    ui.CP = NS(carFingerprint=fingerprint, passive=False)
+    draw, stop = Mock(), Mock()
+    monkeypatch.setattr(renderer, '_draw_lead_info', draw)
+    monkeypatch.setattr(renderer, '_update_stop', stop)
+    sm = messages(source=pm.E2E)
+    sm['carState'].vEgo = 24.
+    series, distances = [], []
+    for x in [96.] * 20 + [102., 101., 99., 98., 101.] + [98.] * 6:
+      sm['modelV2'].leadsV3 = [NS(prob=.9, x=[x], y=[0.], v=[26.])]
+      draw.reset_mock()
+      run(renderer, sm, markers=markers)
+      renderer._draw_markers()
+      distances.append(stop.call_args.args[3])
+      if x >= pm.MAX_DRAW_DISTANCE:
+        assert renderer._lead.info is None
+        draw.assert_not_called()
+      else:
+        draw.assert_called_once()
+        assert draw.call_args.args[1] == pm.format_lead_info(renderer._lead.info, markers.info_mode, markers.metric)
+      assert renderer._lead.strip is not None
+      series.append((renderer._lead.fade_filter.x, renderer._lead.strip.copy(), draw.call_args.args[2] if draw.called else 0.))
+    labels.append(series)
+    stops.append(distances)
+  assert stops[0] == stops[1]
+  for old, new in zip(*labels, strict=True):
+    assert old[0] == new[0]
+    np.testing.assert_array_equal(old[1], new[1])
+  assert [p[2] for p in labels[0][-11:]] == [0., 0., 1., 1., 0., 1., 1., 1., 1., 1., 1.]
+  assert [p[2] for p in labels[1][-11:]] == pytest.approx([0., 0., .2, .4, 0., .2, .4, .6, .8, 1., 1.])
+
+
+@pytest.mark.parametrize('distance,speed,status', [
+  (94., 1., UIStatus.ENGAGED), (99., -.01, UIStatus.ENGAGED), (99., None, UIStatus.ENGAGED),
+  (99., 1., UIStatus.OVERRIDE), (99., 1., UIStatus.DISENGAGED),
+])
+def test_sonata_distant_label_ramp_yields_at_once(ui, monkeypatch, distance, speed, status):
+  ui.CP = NS(carFingerprint='HYUNDAI_SONATA_HYBRID', passive=False)
+  monkeypatch.setattr(pm, 'gui_app', NS(target_fps=20))
+  renderer = Renderer()
+  labels = replace(SHOWN, info_mode=LeadInfoMode.SPEED, metric=False)
+  run(renderer, messages(lead(96., v=1.)), 20, markers=labels)
+  run(renderer, messages(lead(101., v=1.)), markers=labels)
+  run(renderer, messages(lead(96., v=1.)), markers=labels)
+  assert 0. < renderer._lead.label_opacity < 1.
+  ui.status = status
+  measurement = lead(distance - pm.RADAR_TO_CAMERA)
+  measurement.vRel = speed
+  run(renderer, messages(measurement), markers=labels)
+  assert renderer._lead.label_opacity == 1.
+  assert renderer._lead.info is measurement
+  run(renderer, messages(lead(101.)), markers=labels)
+  run(renderer, messages(), markers=labels)
+  run(renderer, messages(lead(96., v=1.)), markers=labels)
+  assert renderer._lead.label_opacity == 1.
+
+
+@pytest.mark.parametrize('change', ['closer', 'closing', 'missing', 'other_car', 'lost', 'disengaged', 'weak', 'hidden', 'no_text', 'no_units'])
+def test_distant_label_needs_a_continuous_bright_far_lead_before_the_cutoff(ui, monkeypatch, change):
+  ui.CP = NS(carFingerprint='HYUNDAI_SONATA_HYBRID', passive=False)
+  monkeypatch.setattr(pm, 'gui_app', NS(target_fps=20))
+  renderer = Renderer()
+  labels = replace(SHOWN, info_mode=LeadInfoMode.SPEED, metric=False)
+  run(renderer, messages(lead(96., v=1.)), 20, markers=labels)
+  sample = lead(96., v=1.)
+  if change == 'closer':
+    sample.dRel = 30.
+  if change == 'closing':
+    sample.vRel = -.1
+  if change == 'missing':
+    sample.vRel = None
+  if change == 'other_car':
+    ui.CP.carFingerprint = 'HYUNDAI_SONATA'
+  if change == 'lost':
+    sample.present = False
+  if change == 'disengaged':
+    ui.status = UIStatus.DISENGAGED
+  if change == 'weak':
+    renderer._lead.fade_filter.x = 0.
+  renderer._paint = change != 'hidden'
+  choices = replace(labels, metric=None) if change == 'no_units' else labels
+  run(renderer, messages(sample), markers=SHOWN if change == 'no_text' else choices)
+  renderer._paint = True
+  ui.status = UIStatus.ENGAGED
+  ui.CP.carFingerprint = 'HYUNDAI_SONATA_HYBRID'
+  run(renderer, messages(lead(101., v=1.)), markers=labels)
+  run(renderer, messages(lead(96., v=1.)), markers=labels)
+  assert renderer._lead.label_opacity == 1.
