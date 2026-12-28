@@ -25,7 +25,7 @@ from openpilot.starpilot.flm.offroad_findings import (
   POOLED_POLICY, POOLED_REFUSALS as POOLED_REFUSALS, TRACKING_ONLY, WANDER_OPEN_MPS, ZERO,
   assessment_segment_hashes, calibration_phase, pooled_agreement_proposals, recent_findings, reported_checkpoint, wander_speeds,
 )
-from openpilot.starpilot.flm.offroad_processor import analyze_latest, CompletedAssessment, _recorded_values, sonata_fixed_baseline
+from openpilot.starpilot.flm.offroad_processor import analyze_latest, CompletedAssessment, _recorded_values, sonata_fixed_baseline, usable_sonata_projection
 from openpilot.starpilot.flm.offroad_route import (
   latest_route, logger_marker, original_segment_hashes, route_inventory, source_revisions, trial_evidence_wall_ns,
   PartialRouteReceipt, RouteInputError, LOCAL_ID,
@@ -103,6 +103,8 @@ def _current_scope(cp, params):
 
 
 def recorded_source_contract(cp, metadata, scope, params):
+  if not usable_sonata_projection(metadata):
+    return None
   from openpilot.starpilot.flm.manual_coordinates import selected_manual
   expected_revision = revision_for_manual(selected_manual(cp, params))
   recorded_revision = metadata.get('route_revision', '')
@@ -431,6 +433,8 @@ def assess_next_drive(trial, assessment, scope, *, trial_started=True, recorded_
     metadata = group['original_metadata']
     # Older pending Sonata trials stored the full torque tuple. Compare only
     # within the same recorded scope and keep the original trial receipt intact.
+    if not usable_sonata_projection(before) or not usable_sonata_projection(metadata):
+      continue
     prior_baseline = before['baseline_values']
     if (metadata.get('sonata_live_torque') and not before.get('sonata_live_torque')
         and scope.controller_mode == 'sonata' and before['route_scope'] == scope.key()

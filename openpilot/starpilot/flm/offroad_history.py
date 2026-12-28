@@ -371,10 +371,13 @@ def combine(collected, inventory, history, *, root=None, permitted=lambda: True,
 
 
 def permitted_window(row, metadata, receipt):
+  from openpilot.starpilot.flm.offroad_processor import usable_sonata_projection
   if row['kind'] not in ('windows', 'stable_windows', 'baseline_tracking') or row['context'] not in metadata:
     return False
   window = _window(row)
   actual = metadata[row['context']]
+  if not usable_sonata_projection(actual):
+    return False
   comparison = dict(actual)
   comparison.pop('route_values')
   comparison.pop('route_revision')

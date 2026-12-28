@@ -3,6 +3,7 @@
 from dataclasses import asdict, dataclass, field, replace
 from bisect import bisect_left
 import hashlib
+import math
 from statistics import fmean
 
 from openpilot.starpilot.flm.offroad_analysis import analyze, MAX_WINDOWS, MAX_LONG_HYBRID_WINDOWS, cohort, _spread, MAX_COHORT_WINDOWS
@@ -36,6 +37,38 @@ def sonata_fixed_baseline(numeric):
   # runtime_adapter_registry.baseline_values records steer_max, the live torque
   # triplet, deadzone, two derived limits and then the fixed PID tables.
   return (numeric[0], numeric[4], *numeric[7:])
+
+
+def sonata_recorded_baseline(control, recorded):
+  # An original proof supplies an already compact, tagged statistics key.
+  # Replay always derives its fixed fields from the complete numeric control.
+  # Keep the tag in the independent statistics path only.
+  from openpilot.starpilot.flm.native_refinement_wire import FIELD
+
+  tracking = getattr(control, 'tracking_baseline', ())
+  numeric = getattr(control, 'baseline_values', () if tracking else recorded)
+  if (type(tracking) is not tuple or type(numeric) is not tuple or not 7 <= len(numeric) <= 32
+      or any(type(v) is not float or not math.isfinite(v) for v in numeric)
+      or recorded != (tracking or numeric)):
+    return ()
+  fixed = sonata_fixed_baseline(numeric)
+  if tracking and (getattr(control, 'native_required', False) is not True or getattr(control, 'native_allowed', False) is not True
+                   or getattr(control, 'manual', True) is not False or numeric[1] <= 0
+                   or numeric[5:7] != (-numeric[0] * numeric[1], numeric[0] * numeric[1])
+                   or tracking[0] != FIELD or len(tracking) != len(fixed) + 1
+                   or any(a is not b and (type(a) is not float or a.hex() != b.hex()) for a, b in zip(tracking[1:], fixed, strict=True))):
+    return ()
+  return fixed
+
+
+def usable_sonata_projection(metadata):
+  # Old double-projected receipts contain a string and omit fixed PID terms.
+  # Neither a cached window nor a pending trial can recover the omitted values.
+  if metadata.get('controller_mode') != 'sonata' or metadata.get('sonata_live_torque') is not True:
+    return True
+  fixed = metadata.get('baseline_values')
+  return (type(fixed) in (tuple, list) and 2 <= len(fixed) <= 27
+          and all(type(v) is float and math.isfinite(v) for v in fixed))
 
 
 def unobserved_center_windows(windows, sources, reports, observed):
@@ -478,10 +511,11 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
         and str(getattr(state['cp'], 'carFingerprint', '')) == 'HYUNDAI_SONATA_HYBRID'):
       # Group by fixed setup. The numerical replay still reads each original
       # frame's effective torque parameters and PID limits and verifies output.
-      numeric = metadata['baseline_values']
-      if len(numeric) >= 7:
-        metadata['baseline_values'] = sonata_fixed_baseline(numeric)
-        metadata['sonata_live_torque'] = True
+      fixed = sonata_recorded_baseline(control, metadata['baseline_values'])
+      if not fixed:
+        return None
+      metadata['baseline_values'] = fixed
+      metadata['sonata_live_torque'] = True
     return metadata
 
   from openpilot.starpilot.flm.sonata_calibration import PhaseCoverage, delay_at
@@ -688,6 +722,10 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
           # Exact original recorded scope/actual native baseline, not a rebound
           # live identity. Old routes without new metadata retain their old key.
           metadata = replay_metadata(control, point.domain)
+          if metadata is None:
+            counts['controller_fit_refusals'] += 1
+            run_context = None
+            continue
           comparison = dict(metadata)
           comparison.pop('route_values')
           comparison.pop('route_revision')
