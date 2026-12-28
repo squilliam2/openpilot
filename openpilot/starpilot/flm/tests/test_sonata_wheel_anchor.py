@@ -84,22 +84,31 @@ def test_duplicates_are_idempotent_even_when_they_repeat_a_flag(monkeypatch, anc
 def test_overlaps_and_contradictions_cannot_increase_wheel_evidence():
   from openpilot.starpilot.flm.offroad_worker import _independent_wheel_rows
 
-  first = (3, 100, 200, 14., .06, 'other', True, fx.COMMA)
+  first = (3, 0, 7_950_000_000, 14., .06, 'other', True, fx.COMMA)
   assert _independent_wheel_rows([first, list(first)]) == [first]
   assert not _independent_wheel_rows([first, (*first[:6], False, fx.COMMA)])
-  assert not _independent_wheel_rows([first, (3, 150, 250, *first[3:])])
-  second = (3, 201, 301, *first[3:])
+  assert not _independent_wheel_rows([first, (3, 100, 7_950_000_100, *first[3:])])
+  second = (3, 8_000_000_000, 15_950_000_000, *first[3:])
   assert _independent_wheel_rows([second, first]) == [first, second]
 
 
 @pytest.mark.parametrize('change', [
+  {2: 1}, {2: 7_900_000_000}, {2: 8_000_000_000}, {3: 29.99 * .44704}, {3: 81. * .44704}, {4: .351},
   {0: None}, {0: -1}, {1: 10.}, {2: '100'}, {3: float('nan')}, {3: '14'}, {4: None}, {4: -1}, {5: 'unknown'}, {6: 1},
 ])
 def test_malformed_cached_checks_never_supply_a_vote_or_interrupt_review(change):
   from openpilot.starpilot.flm.offroad_worker import _independent_wheel_rows
 
-  valid = (3, 100, 200, 14., .06, 'other', True, fx.COMMA)
+  valid = (3, 0, 7_950_000_000, 14., .06, 'other', True, fx.COMMA)
   damaged = [change.get(index, value) for index, value in enumerate(valid)]
   assert not _independent_wheel_rows([valid, damaged])
   assert not _independent_wheel_rows([valid[:2]])
   assert _independent_wheel_rows([valid[:-1]]) == [valid[:-1]]
+
+
+@pytest.mark.parametrize('duration, mph', [(7_900_000_001, 30.), (7_999_999_999, 80.)])
+def test_first_and_last_native_bin_edges_still_qualify(duration, mph):
+  from openpilot.starpilot.flm.offroad_worker import _independent_wheel_rows
+
+  row = (3, 0, duration, mph * .44704, .35, 'other', True, fx.COMMA)
+  assert _independent_wheel_rows([row]) == [row]
