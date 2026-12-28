@@ -83,7 +83,7 @@ export const FlmBackup = {
       <div class="gx-flm-backup-choices" role="radiogroup" aria-label="Restore section"><label><input name="flm-import-mode" type="radio" value="learned" v-model="mode" :disabled="!Object.keys(draft.learned).length || busy"> Auto Learn setup</label>
       <label><input name="flm-import-mode" type="radio" value="manual" v-model="mode" :disabled="!draft.manual.length || busy"> Manual sliders</label>
       <label><input name="flm-import-mode" type="radio" value="recovery" v-model="mode" :disabled="draft.version !== 2 || busy"> Recover as manual tune</label></div>
-      <p>Auto Learn setup restores a setup this comma already knows. On a wiped or replacement comma, choose Recover as manual tune. Recovered manual values stay locked; accepted findings can keep learning.</p>
+      <p>Auto Learn setup restores a setup this comma already knows. On a wiped or replacement comma, choose Recover as manual tune. <template v-if="draft.vehicle === 'HYUNDAI_SONATA_HYBRID' && draft.controllerMode === 'sonata'">Auto Learn can adjust the restored Sonata values.</template><template v-else>Recovered manual values stay locked. Accepted findings can keep learning.</template></p>
       <GxNotice v-if="error" tone="danger">{{ error }}</GxNotice><template #actions><button type="button" class="gx-btn gx-btn--text" :disabled="busy" @click="draft=null">Cancel</button>
       <button type="button" class="gx-btn" :disabled="busy || !parked" @click="review">Review restore</button></template></GxDialog>
     <GxDialog v-if="pending" labelledby="flm-restore-title" @close="!busy && (pending=null)"><h3 id="flm-restore-title">Restore this tune?</h3>

@@ -4,7 +4,7 @@ from dataclasses import replace
 import math
 
 from opendbc.car.gm.values import CAR as GM, is_bolt_euv_longitudinal, is_bolt_pedal_profile
-from openpilot.starpilot.conditional_mode.curve import frozen_raw_curve
+from openpilot.starpilot.conditional_mode.curve import frozen_curve_observation, frozen_raw_curve
 from openpilot.starpilot.conditional_mode.preferences import CEMOptions, decode_preferences, PreferenceError
 from openpilot.starpilot.conditional_mode.handover import SettledHorizon
 from openpilot.starpilot.conditional_mode.projection import _horizon
@@ -86,6 +86,19 @@ def dashboard_stop_sign(sm, *, now_ns: int, drive_id: int) -> bool:
                 sm['starpilotCarState'].dashboardStopSign > 0)
   except (AttributeError, KeyError, TypeError, ValueError):
     return False
+
+
+def _stop_curve_inputs(fingerprint, model, car, sm):
+  if fingerprint == 'HYUNDAI_SONATA_HYBRID':
+    from capnp.lib.capnp import _DynamicStructReader
+    from opendbc.car import structs
+    from openpilot.cereal import log
+    if (type(model) is _DynamicStructReader and model.schema == log.ModelDataV2.schema and
+        type(car) is _DynamicStructReader and car.schema == structs.CarState.schema):
+      return frozen_curve_observation(model, car.vEgo, sm['controlsState'].curvature, car.leftBlinker, car.rightBlinker)
+  geometry = road_curvature(model, car.vEgo)
+  flags = frozen_raw_curve(model, car.vEgo, sm['controlsState'].curvature, car.leftBlinker, car.rightBlinker)
+  return geometry, flags
 
 
 class EnhancedStopRuntime:
@@ -217,8 +230,7 @@ class EnhancedStopRuntime:
         return self.plan
       stamp = int(sm.logMonoTime['modelV2'])
       horizon = self.settled_horizon.step(model, _horizon(model), float(car.vEgo), stamp / 1e9)
-      curvature = road_curvature(model, car.vEgo)
-      raw_curve = frozen_raw_curve(model, car.vEgo, sm['controlsState'].curvature, car.leftBlinker, car.rightBlinker)
+      curvature, raw_curve = _stop_curve_inputs(identity[0], model, car, sm)
       lead = sm['radarState'].leadOne
       if not car.standstill:
         self.queue_blocked = False

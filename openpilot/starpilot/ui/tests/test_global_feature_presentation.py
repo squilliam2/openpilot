@@ -149,11 +149,17 @@ class TestGlobalFeaturePresentation(unittest.TestCase):
     row = next(row for row in rows if row.key == 'LaneCentering')
     request = row_change(row, 1)
     assert request is not None
-    assert request is not None
     self.assertTrue(row.available)
     self.assertTrue(owner.apply(request))
     self.assertTrue(self.params.get_bool('LaneCentering'))
     rows = owner.snapshot('lane', parked=True, system_long=True, lateral_context=True, metric=False).rows
+    self.assertEqual({row.key for row in rows if row.key in LANE_LIVE_KEYS and not row.available}, {'LaneCenteringMinSpeedMps'})
+    minimum = next(row for row in rows if row.key == 'LaneCenteringMinSpeedEnabled')
+    request = row_change(minimum, 1)
+    assert request is not None
+    self.assertTrue(owner.apply(request))
+    rows = owner.snapshot('lane', parked=True, system_long=True, lateral_context=True, metric=False).rows
+    self.assertEqual({row.key for row in rows if row.key in LANE_LIVE_KEYS}, set(LANE_LIVE_KEYS))
     self.assertTrue(all(row.available for row in rows if row.key in LANE_LIVE_KEYS))
     requests = [FeatureSettingsRequest(row.key, row.source, row.value, vehicle_fingerprint=row.vehicle_fingerprint)
                 for row in rows if row.key in LANE_LIVE_KEYS]

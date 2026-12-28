@@ -11,7 +11,11 @@ class ParkedPowerSettingsTest(settings_tests.SettingsGatewayFixture):
     from openpilot.starpilot.power.offroad_preferences import KEY, read_saved, effective
     page = self.page('power')
     self.assertIsNone(self.params.get(KEY))
-    self.assertEqual([(r['value'], r['minimum'], r['maximum'], r['step'], r['unit']) for r in page['rows'][1:]],
+    self.assertEqual([r['label'] for r in page['rows']],
+                     ['Parked Power', 'Maximum Parked Time', 'Low-Voltage Cutoff', 'Off-road in Park'])
+    park = page['rows'][3]
+    self.assertEqual((park['value'], park['choices'], park['available']), ('Off', ['Off', 'On'], True))
+    self.assertEqual([(r['value'], r['minimum'], r['maximum'], r['step'], r['unit']) for r in page['rows'][1:3]],
                      [('30', 1, 30, 1, 'h'), ('11.8', 11.8, 12.5, 0.1, 'V')])
     for index, value in ((1, 6), (2, 12.1), (0, 'Custom limits')):
       page = self.page('power')
@@ -19,6 +23,7 @@ class ParkedPowerSettingsTest(settings_tests.SettingsGatewayFixture):
       self.assertTrue(self.gateway.confirm(intent['intent'], self.session, self.generation))
     policy = effective(read_saved(self.params))
     self.assertEqual((policy.enabled, policy.delay_hours, policy.cutoff_tenths), (True, 6, 121))
+    self.assertFalse(read_saved(self.params).policy.offroad_in_park)
     page = self.page('power')
     intent = self.gateway.preview(page['view'], 1, 0, self.session, self.generation, reset_default=True)
     self.assertTrue(self.gateway.confirm(intent['intent'], self.session, self.generation))

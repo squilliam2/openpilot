@@ -14,13 +14,7 @@ class TestOffroadConfigurationPages(unittest.TestCase):
     temporary = tempfile.TemporaryDirectory()
     self.addCleanup(temporary.cleanup)
     self.params = Params(temporary.name)
-    self.params.put('LateralControllerSelection', {
-      'vehicles': {'HYUNDAI_IONIQ_6': {'brand': 'hyundai', 'mode': 'starpilot'}}, 'version': 1,
-    }, block=True)
-    self.params.put('TorqueOverrideDocument', {'schemaVersion': 1, 'vehicles': {'HYUNDAI_IONIQ_6': {
-      'basis': {'friction': 0.09000000357627869, 'latAccelFactor': 3.0, 'latAccelOffset': 0.0},
-      'factor': {'customValue': 2.1, 'mode': 'source'}, 'friction': {'customValue': None, 'mode': 'source'},
-    }}}, block=True)
+    self.configure_steering('HYUNDAI_IONIQ_6')
     self.params.put_bool('OpenpilotEnabledToggle', True, block=True)
     self.params.put_bool('AlphaLongitudinalEnabled', True, block=True)
     self.params.put_bool('ForceAutoTuneOff', True, block=True)
@@ -30,6 +24,15 @@ class TestOffroadConfigurationPages(unittest.TestCase):
     offroad = patch.object(self.context, 'offroad', return_value=True)
     self.offroad = offroad.start()
     self.addCleanup(offroad.stop)
+
+  def configure_steering(self, fingerprint):
+    self.params.put('LateralControllerSelection', {
+      'vehicles': {fingerprint: {'brand': 'hyundai', 'mode': 'starpilot'}}, 'version': 1,
+    }, block=True)
+    self.params.put('TorqueOverrideDocument', {'schemaVersion': 1, 'vehicles': {fingerprint: {
+      'basis': {'friction': 0.09000000357627869, 'latAccelFactor': 3.0, 'latAccelOffset': 0.0},
+      'factor': {'customValue': 2.1, 'mode': 'source'}, 'friction': {'customValue': None, 'mode': 'source'},
+    }}}, block=True)
 
   def page(self, name):
     return self.gateway.page(name, 'session', b'generation')
@@ -44,14 +47,23 @@ class TestOffroadConfigurationPages(unittest.TestCase):
       self.assertFalse(Path(self.params.get_param_path(key)).exists(), key)
 
   def test_every_registered_page_matches_manual_configuration_without_cache(self):
+    self.check_inventory('HYUNDAI_IONIQ_6')
+
+  def test_sonata_hybrid_saved_and_manual_configuration_without_cache(self):
+    self.configure_steering('HYUNDAI_SONATA_HYBRID')
+    self.check_inventory('HYUNDAI_SONATA_HYBRID')
+
+  def check_inventory(self, fingerprint):
     for alpha in (False, True):
       with self.subTest(alpha=alpha):
         self.params.put_bool('AlphaLongitudinalEnabled', alpha, block=True)
         self.params.put('VehicleSelection', json.loads(encode(None)), block=True)
         self.assertTrue(self.context.sample().editing_saved_vehicle)
+        self.assertEqual(self.context.sample().cp.carFingerprint, fingerprint)
         saved = {name: self.editable_inventory(self.page(name)) for name in sorted(PAGES)}
-        self.params.put('VehicleSelection', json.loads(encode('HYUNDAI_IONIQ_6')), block=True)
+        self.params.put('VehicleSelection', json.loads(encode(fingerprint)), block=True)
         self.assertFalse(self.context.sample().editing_saved_vehicle)
+        self.assertEqual(self.context.sample().cp.carFingerprint, fingerprint)
         for name in sorted(PAGES):
           with self.subTest(page=name):
             current = self.editable_inventory(self.page(name))
@@ -62,9 +74,14 @@ class TestOffroadConfigurationPages(unittest.TestCase):
               self.assertEqual([row[1] for row in expected[:2]], [False, False])
               self.assertEqual([row[1] for row in current[:2]], [True, True])
               expected = [(row[0], True, *row[2:]) for row in expected[:2]] + expected[2:]
-            if name == 'profiles':
-              # Saved configuration uses the native catalog; this preference is Galaxy-only.
-              label = 'Disengage on Accelerator Pedal'
+            if name == 'recording':
+              # Saved-vehicle editing alone cannot authorize changes to the device's recording policy.
+              labels = ('Microphone Recording', 'Cabin Camera Recording & Uploads')
+              self.assertEqual(expected, [(label, False, ('Off', 'On'), 0.0, 0.0, 0.0) for label in labels])
+              expected = [(label, True, ('Off', 'On'), 0.0, 0.0, 0.0) for label in labels]
+            if name == 'profiles' or (name == 'vehicle' and fingerprint == 'HYUNDAI_SONATA_HYBRID'):
+              # Saved configuration uses the native catalog. These preferences require Galaxy.
+              label = 'Disengage on Accelerator Pedal' if name == 'profiles' else 'Alpha Longitudinal'
               self.assertNotIn(label, [row[0] for row in expected])
               self.assertEqual([row for row in current if row[0] == label],
                                [(label, True, ('Off', 'On'), 0.0, 0.0, 0.0)])

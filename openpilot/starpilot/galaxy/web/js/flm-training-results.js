@@ -111,7 +111,8 @@ export function validSavedHistory(value) {
   return keysAre(value, ['status', 'historicalOnly', 'profiles']) && ['readable', 'unavailable'].includes(value.status) &&
     value.historicalOnly === true && Array.isArray(value.profiles) && value.profiles.length <= 8 &&
     (value.status !== 'unavailable' || value.profiles.length === 0) && value.profiles.every(row =>
-      keysAre(row, ['completedAt', 'state', 'values']) && stamp(row.completedAt) &&
+      (keysAre(row, ['completedAt', 'state', 'values']) ||
+        (keysAre(row, ['completedAt', 'state', 'values', 'sonataController']) && row.sonataController === true)) && stamp(row.completedAt) &&
       ['ready_for_next_drive', 'accepted', 'accepted_after_drive', 'retained_after_drive', 'rolled_back'].includes(row.state) &&
       Array.isArray(row.values) && row.values.length > 0 && row.values.length <= 35 &&
       new Set(row.values.map(pair => Array.isArray(pair) ? pair[0] : null)).size === row.values.length &&
@@ -231,7 +232,7 @@ export function offroadCoordinateEvidence(report, name, live = false, unit = nul
   if (saved !== undefined && saved !== 0)
     statements.push(`Auto Learn saved: ${display(saved)}${route.configurationState === 'ready_for_next_drive' ? ' for the next drive' : ''}.`)
   for (const suggestion of route?.suggestions || []) if (suggestion.parameter === name)
-    statements.push(`${route.retained || route.earlierDrive ? 'Earlier analyzed drive' : 'Previous-drive recommendation'}: ${recommendationText(suggestion, unit)}; not saved.${suggestion.reason ? ` ${learningReason(suggestion.reason)}` : ''}`)
+    statements.push(`${route.retained || route.earlierDrive ? 'Earlier analyzed drive' : 'Previous-drive recommendation'}: ${recommendationText(suggestion, unit)}; not saved.${suggestion.reason ? ` ${learningReason(suggestion.reason, report?.preference)}` : ''}`)
   if (route && !statements.length) statements.push('No recommendation from this analyzed drive for this dial.')
   return statements.join(' ')
 }
@@ -317,7 +318,12 @@ const REASONS = {
   scoring_later_matched_whole_episodes: "Comparing new steering windows with the baseline.",
   accepted_target_currently_acknowledged: "The controller acknowledged the accepted correction.",
 }
-export function learningReason(reason) {
+export function usesSonataDirections(preference, profile = null) {
+  return preference?.valid === true && preference.vehicle === 'HYUNDAI_SONATA_HYBRID' &&
+    (profile ?? preference).sonataController === true && (profile !== null || preference.controller === 'torque')
+}
+
+export function learningReason(reason, preference = null) {
   if (reason === 'waiting_for_ignition_off' || reason === 'waiting_for_vehicle_to_switch_off')
     return 'The vehicle interface still reports ignition on. Drive analysis starts after the ignition turns off.'
   if (/^waiting_for_(valid|fresh)_(deviceState|pandaStates|peripheralState)$/.test(reason))
@@ -329,6 +335,7 @@ export function learningReason(reason) {
   if (reason === 'waiting_for_shutdown_to_finish') return 'Drive analysis is waiting for shutdown to finish.'
   if (reason === 'waiting_for_vehicle_offroad' || reason === 'waiting_for_parked_permission')
     return 'Drive analysis is waiting for the vehicle to be offroad.'
+  if (reason === 'saved_tune_requires_controller_compatibility_review') return 'Your earlier tune needs a compatibility check. Review a drive with the current steering setup while parked.'
   if (reason === 'review_controller_changed') return 'This drive used a different steering controller. Findings need a drive with the current setup.'
   if (reason === 'review_steering_settings_changed') return 'This drive used different steering settings. Findings need a drive with the current setup.'
   if (reason === 'review_vehicle_changed') return 'This drive belongs to a different vehicle.'
@@ -338,7 +345,9 @@ export function learningReason(reason) {
   if (Object.hasOwn(REASONS, reason)) return REASONS[reason]
   const pattern = /^observed_(understeer|oversteer|late_turn_in|early_turn_in|unwind_too_slow|unwind_too_fast|low_speed_unwillingness|center_chatter|center_wander|notchy_mid_curve)_(left|right|center)$/.exec(reason)
   if (pattern) {
-    const [, behavior, side] = pattern
+    // Companion adjustments can address a symptom on a different side.
+    const [, behavior, observed] = pattern
+    const side = usesSonataDirections(preference) && observed !== 'center' ? (observed === 'left' ? 'right' : 'left') : observed
     return {
       understeer: `On ${side} curves, the car turned less sharply than requested.`,
       oversteer: `On ${side} curves, the car turned more sharply than requested.`,

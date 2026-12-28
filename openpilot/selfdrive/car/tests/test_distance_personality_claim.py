@@ -191,6 +191,8 @@ class TestDistancePersonalityClaim(unittest.TestCase):
     self.assertEqual((len(short.buttonEvents), len(claimed.buttonEvents)), (1, 0))
     drive = SelfdriveD.__new__(SelfdriveD)
     drive.CP = car.CarParams(openpilotLongitudinalControl=True, notCar=True)
+    # Match the real non-Volvo owner state despite bypassing SelfdriveD.__init__.
+    drive.volvo_brake_gap = drive.volvo_stop_handoff = drive.volvo_hold_timeout = drive.volvo_op_braking_flag = None
     from openpilot.starpilot.car.tesla.stock_events import StockCruiseConsumer
     drive.tesla_stock_consumer = StockCruiseConsumer(drive.CP)
     drive.low_speed_advisory = LowSpeedAdvisory()

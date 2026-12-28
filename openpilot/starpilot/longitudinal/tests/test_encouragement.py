@@ -31,6 +31,20 @@ class PlannerOptions(TypedDict, total=False):
   traffic_mode: bool | None
 
 
+def configure_sonata_dash(monkeypatch, tmp_path, seeded):
+  # An unset test path starts with empty bands. A fresh file path exercises the production seed.
+  if seeded:
+    monkeypatch.setenv('STARPILOT_DASH_SPEED_PATH', str(tmp_path / 'dash.json'))
+  else:
+    monkeypatch.delenv('STARPILOT_DASH_SPEED_PATH', raising=False)
+
+
+def sonata_selection(target_mps):
+  # Independently evaluate the 2022 Hybrid's initial cluster calibration in its linear range.
+  # The intercept is in mph. The result is the dash selection in m/s before conversion to vCruise.
+  return 1.0263 * target_mps - .407 * .44704
+
+
 def frame(tick):
   sm = Frame()
   now = NOW + tick * 50_000_000
@@ -1124,16 +1138,22 @@ def test_sonata_help_still_scales_with_the_owners_boost_strength_and_plan_ceilin
   assert (peak > 0.) is (scale > 0.)
 
 
-def test_native_planner_sonata_recovers_a_small_gap_sooner_and_stays_under_every_ceiling():
-  def run(car):
+@pytest.mark.parametrize('personality', ['relaxed', 'standard'])
+@pytest.mark.parametrize('seeded', [False, True])
+def test_native_planner_sonata_recovers_a_small_gap_sooner_and_stays_under_every_ceiling(monkeypatch, tmp_path, personality, seeded):
+  configure_sonata_dash(monkeypatch, tmp_path, seeded)
+
+  def run(car, selected_mps):
     params = HyundaiInterface.get_non_essential_params(car)
     params.openpilotLongitudinalControl = True
     planner = LongitudinalPlanner(params, init_v=20.)
+    target = planner.dash_speed.planner_target(selected_mps) if planner.dash_speed is not None else selected_mps
     outputs = []
     for tick in range(120):
       sm, now = frame(tick)
+      sm['selfdriveState'].personality = personality
       sm['carState'].vEgo, sm['carState'].aEgo = 20., 0.
-      sm['carState'].vCruise = 20.6 * 3.6  # 1.3 mph under
+      sm['carState'].vCruise = selected_mps * 3.6
       sm['modelV2'].velocity.x = [20.] * 33
       sm['modelV2'].orientationRate.z = [0.] * 33
       planner.update(sm, now_ns=now, experimental_speed_nudge=True)
@@ -1142,10 +1162,26 @@ def test_native_planner_sonata_recovers_a_small_gap_sooner_and_stays_under_every
       assert planner.encouragement.boost <= MAX_BOOST + 1e-9
       assert not planner.output_should_stop
       outputs.append(planner.output_a_target)
-    return outputs
-  tuned, other = run(HYUNDAI.HYUNDAI_SONATA_HYBRID), run(HYUNDAI.HYUNDAI_IONIQ_6)
-  assert max(other) == pytest.approx(0., abs=.02)  # 1.3 mph under is below every other car's start gap
+    return target, outputs, planner.a_cruise
+
+  # The Hybrid starts with a calibrated cluster. Compare the same planner gap on both cars.
+  selected = sonata_selection(20.6) if seeded else 20.6
+  effective, tuned, _ = run(HYUNDAI.HYUNDAI_SONATA_HYBRID, selected)
+  reference, other, _ = run(HYUNDAI.HYUNDAI_IONIQ_6, 20.6)
+  assert effective == pytest.approx(20.6, abs=1e-5)
+  assert reference == pytest.approx(effective, abs=1e-5)
+  assert max(other) == pytest.approx(0., abs=.02)
   assert tuned[-1] > .1
+
+  if not seeded:
+    return
+
+  # At the original dash selection, less than half of that speed gap remains.
+  # Recovery should reach the cruise ceiling without exceeding it.
+  target, original, ceiling = run(HYUNDAI.HYUNDAI_SONATA_HYBRID, 20.6)
+  assert target == pytest.approx((20.6 + .407 * .44704) / 1.0263, abs=1e-5)
+  assert 0. < ceiling < .1
+  assert original[-1] == pytest.approx(ceiling, abs=1e-6)
 
 
 def released(params, change, *, ticks=320, gap=4., model_accel=.02):

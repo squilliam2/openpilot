@@ -316,7 +316,7 @@ def verify_original_replay(packet, template_engine, replay_bytes):
   """
   from openpilot.starpilot.flm.controller_replay import (
     ControllerReplay,ReplayFrame,Snapshot,MAX_CHECKPOINT_NS,MAX_FRAME_GAP_NS,
-    _VM_FIELDS,_run,capture_snapshot,snapshot_from_values,restore_snapshot,
+    _VM_FIELDS,_check_replay_vehicle,_run,capture_snapshot,snapshot_from_values,restore_snapshot,
     same_float,same_final_command,unpack_primitive_snapshot)
   from openpilot.starpilot.flm.effect_trace import trace_from_dict
   from openpilot.starpilot.flm.event_controller_replay import EventControllerReplay
@@ -436,11 +436,13 @@ def verify_original_replay(packet, template_engine, replay_bytes):
     owner.actual.pid.set_limits(after[6],after[5])
     def words(ns):
       return float(ns >> 32),float(ns & 0xffffffff)
+    previous = owner.actual.native_learning_provenance
     owner.actual.native_learning_provenance = (1.,*words(proof.source_ns),*words(proof.applied_ns),
       float(proof.host),proof.dt,float(len(before)),*proof.target,*before,*after)
     if (tuple(owner.actual.native_learning_baseline) != native_anchor or
         static_values(owner.actual) != native_static or
-        not checkpoint_native_valid(owner.actual,engine.factory.cp,now_ns=frame.control_ns)):
+        not checkpoint_native_valid(owner.actual,engine.factory.cp,now_ns=frame.control_ns,previous=previous,
+                                    state_ns=controls[frame.control_ns].state_ns)):
       raise ValueError('original context native per-row receipt rejected')
     last_compact = compact
   def original_source_matches(frame):
@@ -488,6 +490,7 @@ def verify_original_replay(packet, template_engine, replay_bytes):
         # capture. No PID/gain/filter/jerk state may silently reset at a saved
         # checkpoint: require the ongoing original rerun to reach it exactly.
         values = dict(frame.inputs)
+        _check_replay_vehicle(owner.actual, owner.vm, values)
         for name in _VM_FIELDS:
           setattr(owner.vm,name,values['vm.'+name])
         ongoing = capture_snapshot(owner.actual,owner.vm)

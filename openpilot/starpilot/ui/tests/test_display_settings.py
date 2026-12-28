@@ -21,7 +21,7 @@ from openpilot.starpilot.ui.feature_settings_state import (
 from openpilot.starpilot.ui.presentation import Profile
 from openpilot.starpilot.ui.settings_state import Destination, SettingsAction, SettingsActionKind, SettingsInput, SettingsState, tile_rects
 from openpilot.starpilot.ui.shell import ShellInput, ShellMode, ShellRequest, ShellSnapshot
-from openpilot.starpilot.ui.power_owner import PowerOwner, HOURS, VOLTS
+from openpilot.starpilot.ui.power_owner import PowerOwner, HOURS, VOLTS, PARK
 from openpilot.system.ui.widgets import DialogResult
 from openpilot.starpilot.ui.tests.test_runtime_snapshot import NOW, ui_fake
 
@@ -81,7 +81,9 @@ class DisplaySettingsTests(unittest.TestCase):
           rows = session.system_snapshot().rows
           self.assertEqual(tuple(row.key for row in rows[:5]), first)
           self.assertEqual(rows[5].key, VOLTS)
-          self.assertEqual(rows[6:], maps.rows)
+          self.assertEqual(rows[6].key, PARK)
+          self.assertEqual(rows[6].choices, ("Off", "On"))
+          self.assertEqual(rows[7:], maps.rows)
           session._display_ui(FeatureUiAction("open", rows[2]))
           submenu = session.system_snapshot()
           self.assertEqual(tuple(row.key for row in submenu.rows), (MASTER, "ScreenBrightness", "ScreenBrightnessOnroad",

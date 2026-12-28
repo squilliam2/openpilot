@@ -55,6 +55,23 @@ class TestBackupAcrossUpdate(unittest.TestCase):
     preview = self.fixture.owner.preview(backup, mode, self.fixture.identity, authorized=lambda: True)
     return self.fixture.owner.confirm(preview['intent'], self.fixture.identity, authorized=lambda: True)
 
+  def test_sonata_backup_confirmation_displays_physical_sides_without_changing_keys(self):
+    for name in ('ff_gain_left', 'ff_gain_right'):
+      self.limit.accept(name, OWNER_TUNE[name])
+    backup = self.fixture.owner.export()
+    original = copy.deepcopy(backup)
+    Path(self.params.get_param_path(DOCUMENT_KEY)).unlink()
+    for mode in ('manual', 'recovery'):
+      owner = self.fixture.owner
+      preview = owner.preview(backup, mode, self.fixture.identity, authorized=lambda: True)
+      shown = {name: value for name, _, value in preview['changes']}
+      self.assertEqual(shown['Ff gain right'], OWNER_TUNE['ff_gain_left'])
+      self.assertEqual(shown['Ff gain left'], OWNER_TUNE['ff_gain_right'])
+      self.assertIn('Auto Learn can adjust', preview['question'])
+      changes = owner.pending[preview['intent']]['plan']['changes']
+      self.assertIn(['ff_gain_left', 0, OWNER_TUNE['ff_gain_left']], changes)
+      self.assertEqual(backup, original)
+
   def test_an_accepted_findings_tune_restores_exactly_after_an_update(self):
     for name, value in OWNER_TUNE.items():
       if value:

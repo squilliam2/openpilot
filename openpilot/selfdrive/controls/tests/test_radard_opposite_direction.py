@@ -90,3 +90,4 @@ def test_main_turns_the_guard_on_only_for_the_sonata_hybrid(cp, expected):
     with pytest.raises(StopIteration):
       radard.main()
   assert instances[0].opposite_direction_guard is expected
+  assert instances[0].sonata_fusion_log is expected

@@ -1368,7 +1368,7 @@ struct StarPilotLateralState::SonataSteering {
   class Pipeline;
 
   struct _capnpPrivate {
-    CAPNP_DECLARE_STRUCT_HEADER(a266763e8862976f, 18, 0)
+    CAPNP_DECLARE_STRUCT_HEADER(a266763e8862976f, 23, 0)
     #if !CAPNP_LITE
     static constexpr ::capnp::_::RawBrandedSchema const* brand() { return &schema->defaultBrand; }
     #endif  // !CAPNP_LITE
@@ -9902,6 +9902,18 @@ public:
 
   inline  ::uint64_t getLongitudinalPlanMonoTime() const;
 
+  inline  ::uint8_t getAuthorityDetailVersion() const;
+
+  inline  ::uint64_t getAuthoritySampleMonoTime() const;
+
+  inline  ::uint64_t getSelfdriveStateMonoTime() const;
+
+  inline  ::uint64_t getOnroadEventsMonoTime() const;
+
+  inline  ::uint64_t getAolAxisStateMonoTime() const;
+
+  inline  ::uint64_t getAolSafetyWireMonoTime() const;
+
 private:
   ::capnp::_::StructReader _reader;
   template <typename, ::capnp::Kind>
@@ -10055,6 +10067,24 @@ public:
 
   inline  ::uint64_t getLongitudinalPlanMonoTime();
   inline void setLongitudinalPlanMonoTime( ::uint64_t value);
+
+  inline  ::uint8_t getAuthorityDetailVersion();
+  inline void setAuthorityDetailVersion( ::uint8_t value);
+
+  inline  ::uint64_t getAuthoritySampleMonoTime();
+  inline void setAuthoritySampleMonoTime( ::uint64_t value);
+
+  inline  ::uint64_t getSelfdriveStateMonoTime();
+  inline void setSelfdriveStateMonoTime( ::uint64_t value);
+
+  inline  ::uint64_t getOnroadEventsMonoTime();
+  inline void setOnroadEventsMonoTime( ::uint64_t value);
+
+  inline  ::uint64_t getAolAxisStateMonoTime();
+  inline void setAolAxisStateMonoTime( ::uint64_t value);
+
+  inline  ::uint64_t getAolSafetyWireMonoTime();
+  inline void setAolSafetyWireMonoTime( ::uint64_t value);
 
 private:
   ::capnp::_::StructBuilder _builder;
@@ -29833,6 +29863,90 @@ inline  ::uint64_t StarPilotLateralState::SonataSteering::Builder::getLongitudin
 inline void StarPilotLateralState::SonataSteering::Builder::setLongitudinalPlanMonoTime( ::uint64_t value) {
   _builder.setDataField< ::uint64_t>(
       ::capnp::bounded<17>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint8_t StarPilotLateralState::SonataSteering::Reader::getAuthorityDetailVersion() const {
+  return _reader.getDataField< ::uint8_t>(
+      ::capnp::bounded<123>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint8_t StarPilotLateralState::SonataSteering::Builder::getAuthorityDetailVersion() {
+  return _builder.getDataField< ::uint8_t>(
+      ::capnp::bounded<123>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::SonataSteering::Builder::setAuthorityDetailVersion( ::uint8_t value) {
+  _builder.setDataField< ::uint8_t>(
+      ::capnp::bounded<123>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint64_t StarPilotLateralState::SonataSteering::Reader::getAuthoritySampleMonoTime() const {
+  return _reader.getDataField< ::uint64_t>(
+      ::capnp::bounded<18>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint64_t StarPilotLateralState::SonataSteering::Builder::getAuthoritySampleMonoTime() {
+  return _builder.getDataField< ::uint64_t>(
+      ::capnp::bounded<18>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::SonataSteering::Builder::setAuthoritySampleMonoTime( ::uint64_t value) {
+  _builder.setDataField< ::uint64_t>(
+      ::capnp::bounded<18>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint64_t StarPilotLateralState::SonataSteering::Reader::getSelfdriveStateMonoTime() const {
+  return _reader.getDataField< ::uint64_t>(
+      ::capnp::bounded<19>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint64_t StarPilotLateralState::SonataSteering::Builder::getSelfdriveStateMonoTime() {
+  return _builder.getDataField< ::uint64_t>(
+      ::capnp::bounded<19>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::SonataSteering::Builder::setSelfdriveStateMonoTime( ::uint64_t value) {
+  _builder.setDataField< ::uint64_t>(
+      ::capnp::bounded<19>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint64_t StarPilotLateralState::SonataSteering::Reader::getOnroadEventsMonoTime() const {
+  return _reader.getDataField< ::uint64_t>(
+      ::capnp::bounded<20>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint64_t StarPilotLateralState::SonataSteering::Builder::getOnroadEventsMonoTime() {
+  return _builder.getDataField< ::uint64_t>(
+      ::capnp::bounded<20>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::SonataSteering::Builder::setOnroadEventsMonoTime( ::uint64_t value) {
+  _builder.setDataField< ::uint64_t>(
+      ::capnp::bounded<20>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint64_t StarPilotLateralState::SonataSteering::Reader::getAolAxisStateMonoTime() const {
+  return _reader.getDataField< ::uint64_t>(
+      ::capnp::bounded<21>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint64_t StarPilotLateralState::SonataSteering::Builder::getAolAxisStateMonoTime() {
+  return _builder.getDataField< ::uint64_t>(
+      ::capnp::bounded<21>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::SonataSteering::Builder::setAolAxisStateMonoTime( ::uint64_t value) {
+  _builder.setDataField< ::uint64_t>(
+      ::capnp::bounded<21>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint64_t StarPilotLateralState::SonataSteering::Reader::getAolSafetyWireMonoTime() const {
+  return _reader.getDataField< ::uint64_t>(
+      ::capnp::bounded<22>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint64_t StarPilotLateralState::SonataSteering::Builder::getAolSafetyWireMonoTime() {
+  return _builder.getDataField< ::uint64_t>(
+      ::capnp::bounded<22>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::SonataSteering::Builder::setAolSafetyWireMonoTime( ::uint64_t value) {
+  _builder.setDataField< ::uint64_t>(
+      ::capnp::bounded<22>() * ::capnp::ELEMENTS, value);
 }
 
 inline  ::uint16_t StarPilotLateralState::TorqueTuning::Reader::getVersion() const {

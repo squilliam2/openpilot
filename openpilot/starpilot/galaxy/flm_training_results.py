@@ -14,10 +14,12 @@ class FlmTrainingResults:
       self.path = None
 
   def snapshot(self):
-    result = read_report(self.path, now_ns=self.clock()) if self.path is not None else {
+    preference = self.preference() if self.params is not None else None
+    vehicle = preference.get('vehicle') if preference and preference.get('valid') else None
+    result = read_report(self.path, now_ns=self.clock(), expected_vehicle=vehicle) if self.path is not None else {
       "version": 1, "current": None, "history": []}
-    if self.params is not None:
-      result['preference'] = self.preference()
+    if preference is not None:
+      result['preference'] = preference
       from openpilot.starpilot.galaxy.flm_saved_settings import snapshot
 
       result['savedHistory'] = snapshot(self.params, result['preference'])
@@ -50,12 +52,24 @@ class FlmTrainingResults:
         choice = read_preference(self.params, cp, preference_snapshot=snapshots[KEY], legacy_snapshot=snapshots[LEGACY_KEY])
         vehicle, not_car = str(cp.carFingerprint), bool(cp.notCar)
         controller = steering_controller(cp)
+        # Direction labels describe the selected policy. Controller family alone
+        # cannot distinguish the Sonata controller from this car's other modes.
+        direction = {}
+        if controller == 'torque' and vehicle == 'HYUNDAI_SONATA_HYBRID':
+          from openpilot.starpilot.lateral.controller_selection import (
+            ControllerMode, DOCUMENT_KEY, MAX_DOCUMENT_BYTES, selection_from_bytes,
+          )
+          raw_mode, ok = read_saved(self.params, DOCUMENT_KEY, MAX_DOCUMENT_BYTES)
+          selected = selection_from_bytes(cp, raw_mode)
+          if (ok and selected.source != 'invalid' and selected.mode == ControllerMode.SONATA and
+              (raw_mode, ok) == read_saved(self.params, DOCUMENT_KEY, MAX_DOCUMENT_BYTES)):
+            direction['sonataController'] = True
       # A mode, vehicle or preference change invalidates this read as a whole.
       if (not_car or not choice.valid or offroad != read_saved(self.params, 'IsOffroad', 1) or
           any(snapshot != read_saved(self.params, name, 1024 * 1024 if name == key else MAX_BYTES if name == KEY else 1)
               for name, snapshot in snapshots.items())):
         return {**unknown, 'parked': parked}
-      return {'version': 1, 'valid': True, 'enabled': choice.enabled, 'parked': parked, 'vehicle': vehicle, 'controller': controller}
+      return {'version': 1, 'valid': True, 'enabled': choice.enabled, 'parked': parked, 'vehicle': vehicle, 'controller': controller, **direction}
     except (OSError, RuntimeError, AttributeError, TypeError, ValueError, OverflowError, KjException):
       return unknown
 

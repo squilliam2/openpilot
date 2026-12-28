@@ -12,6 +12,7 @@ from openpilot.starpilot.lateral.tests.test_sonata_road_law import controller, d
 from openpilot.starpilot.longitudinal.enhanced_stop import StopPlan
 from openpilot.starpilot.longitudinal.sonata_approach import SonataApproach
 from openpilot.starpilot.longitudinal.tests.test_sonata_approach import sample, step
+from openpilot.starpilot.longitudinal.tests.test_encouragement import configure_sonata_dash
 from openpilot.starpilot.longitudinal.tests.test_sonata_hybrid_traffic import override_frame, sonata
 from openpilot.starpilot.longitudinal.tests.test_sonata_radar_clock import publish
 from openpilot.starpilot.sonata_diagnostics import approach_snapshot, write_approach, write_steering
@@ -165,10 +166,12 @@ def test_raw_rejection_does_not_look_like_a_missing_or_reused_scan():
       assert out.rawStage == 'noCandidate'
 
 
-def test_handoff_tracks_only_the_current_override_and_expires():
+@pytest.mark.parametrize('seeded', [False, True])
+def test_handoff_tracks_only_the_current_override_and_expires(monkeypatch, tmp_path, seeded):
+  configure_sonata_dash(monkeypatch, tmp_path, seeded)
   planner = LongitudinalPlanner(sonata(), init_v=20.)
   for i in range(14):
-    sm, now = override_frame(i, gas=i == 0)
+    sm, now = override_frame(i, gas=i == 0, seeded=seeded)
     if i == 0:
       press = now
     planner.update(sm, now_ns=now, drive_id=1, experimental_speed_nudge=True)
@@ -259,3 +262,40 @@ def test_solver_reset_preserves_only_current_failure_evidence():
       assert not mpc.v_solution.any() and not mpc.j_solution.any()
   mpc.reset()
   assert mpc.failed_solve is None
+
+
+@pytest.mark.parametrize('sample, expected', [(12, 12), (0, 0), (-1, 0), (True, 0), (None, 0), (13.5, 0), (15, 0)])
+def test_sonata_authority_times_are_optional_observations(sample, expected):
+  stamps = {'carState': 9, 'modelV2': 7, 'selfdriveState': 11, 'onroadEvents': 10, 'aolAxisState': 8, 'aolSafetyWire': 6}
+  ctx = NS(LaC=NS(sonata_terms=None), lane_damping=None, sm=NS(logMonoTime=stamps),
+           sonata_inputs=(0., .25, False, False, True), sonata_turn=(False,) * 8, sonata_axis_sample_ns=sample)
+  event = messaging.new_message('starpilotLateralState')
+  write_steering(event.starpilotLateralState, ctx, 14, 15, False)
+  r = messaging.log_from_bytes(event.to_bytes()).starpilotLateralState.sonataSteering
+  assert (r.version, r.steeringDetailVersion, r.authorityDetailVersion) == (1, 1, 1)
+  assert not r.active and r.safetyLimited and not r.outputCurrent
+  assert (r.controlsStateMonoTime, r.carControlMonoTime, r.carStateMonoTime, r.modelMonoTime) == (14, 15, 9, 7)
+  assert (r.selfdriveStateMonoTime, r.onroadEventsMonoTime) == (11, 10)
+  assert r.authoritySampleMonoTime == expected
+  assert (r.aolAxisStateMonoTime, r.aolSafetyWireMonoTime) == ((8, 6) if expected else (0, 0))
+
+
+def test_sonata_invalid_source_times_cannot_appear_current_or_erase_steering_evidence():
+  class Partial(dict):
+    def get(self, key, default=None):
+      if key == 'aolSafetyWire':
+        raise ValueError('unavailable')
+      return super().get(key, default)
+
+  stamps = {'carState': 12, 'modelV2': 9, 'onroadEvents': -1, 'selfdriveState': True, 'aolAxisState': 15}
+  ctx = NS(LaC=NS(sonata_terms=None), lane_damping=None, sm=NS(logMonoTime=stamps),
+           sonata_inputs=(0., .25, True, True, False), sonata_turn=(False,) * 8, sonata_axis_sample_ns=13)
+  for source in (stamps, Partial(stamps)):
+    ctx.sm.logMonoTime = source
+    event = messaging.new_message('starpilotLateralState')
+    write_steering(event.starpilotLateralState, ctx, 14, 15, True)
+    r = messaging.log_from_bytes(event.to_bytes()).starpilotLateralState.sonataSteering
+    assert r.version == r.steeringDetailVersion == 1 and r.curvatureLimited and r.active and r.outputCurrent
+    assert r.authorityDetailVersion == (0 if isinstance(source, Partial) else 1)
+    assert (r.carStateMonoTime, r.modelMonoTime) == (12, 9)
+    assert not (r.onroadEventsMonoTime or r.selfdriveStateMonoTime or r.aolAxisStateMonoTime or r.aolSafetyWireMonoTime)

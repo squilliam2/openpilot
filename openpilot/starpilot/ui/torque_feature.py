@@ -17,6 +17,16 @@ from openpilot.starpilot.ui.feature_settings_state import FeatureRow, FeatureSet
 TORQUE_NUMBERS = LEGACY_KEYS
 
 
+def display_surface_coordinate(name, vehicle, sonata):
+  """Only change visible text. Controller keys and values stay paired."""
+  if sonata and vehicle == "HYUNDAI_SONATA_HYBRID" and name.endswith(("_left", "_right")):
+    from openpilot.starpilot.flm.canonical_surface_adapter import NAMES
+    other = name.removesuffix("_left") + "_right" if name.endswith("_left") else name.removesuffix("_right") + "_left"
+    if name in NAMES and other in NAMES:
+      return other
+  return name
+
+
 def valid_torque_step(row: FeatureRow, value: float) -> bool:
   if row.key not in ("torque:factor:value", "torque:friction:value") or not row.capability:
     return False
@@ -82,6 +92,8 @@ class TorqueFeature:
       common = {"source": raw, "capability": capability, "related_source": token,
         "dependencies": self._dependents(SELECTION_KEY, *TORQUE_NUMBERS, "ForceAutoTuneOff")}
       seeds = current is not None and len(current) > 1 and current[1] == 'sonata'
+      # A disabled row after a controller switch still shows its stored value.
+      display_sonata = saved.seeds_auto_tune if saved is not None else seeds
       reason = ("Parked only. Saved for the next drive; zero restores this stage's original baseline. " +
                 ("Sonata controller: your value is where Auto Learn starts, and Auto Learn may keep moving it either way."
                  if seeds else "Only changed settings are locked; the other settings continue Auto Learn.")) if matches else (
@@ -89,8 +101,11 @@ class TorqueFeature:
       rows = []
       for name in NAMES:
         low, high = coordinate_bounds(name)
-        rows.append(FeatureRow("torque:surface:" + name, name.replace("_", " ").capitalize(),
-          f"{100 * values[name]:.4f}", step=.25, minimum=100 * low, maximum=100 * high, unit="%",
+        # This controller names a positive lateral setpoint "left". The wheel command
+        # has the opposite sign. Keep the original calibration key and value together.
+        display = display_surface_coordinate(name, capability[0], display_sonata)
+        rows.append(FeatureRow("torque:surface:" + name, display.replace("_", " ").capitalize(),
+          f"{100 * values[name]:.4f}", display_coordinate=display if display != name else "", step=.25, minimum=100 * low, maximum=100 * high, unit="%",
           available=allowed and matches,
           reason='Change confirmed. Eligible for Auto Learn.' if name in accepted and matches else reason,
           accepted_finding_value=values[name] if name in accepted else None,

@@ -23,7 +23,9 @@ with patch.object(Params, "__init__", lambda self, d="": _original_params_init(s
 from openpilot.starpilot.ui.device_state import DeviceAction, DeviceRequest
 from openpilot.starpilot.ui.feature_settings import FeatureSettingsView
 from openpilot.starpilot.ui.presentation import BitmapFonts, Profile
-from openpilot.starpilot.ui.feature_settings_state import FEATURE_ROW_HEIGHT, FEATURE_ROW_TOP, FeaturePage, FeatureUiAction
+from openpilot.starpilot.ui.feature_settings_state import (
+  FEATURE_ROW_HEIGHT, FEATURE_ROW_TOP, FeaturePage, FeatureUiAction, feature_footer_buttons, feature_page_rows, feature_row_top,
+)
 from openpilot.starpilot.ui.toggles_state import ToggleRequest, ToggleKey
 from openpilot.starpilot.ui.settings_state import Destination, SettingsAction, SettingsActionKind, tile_rects
 from openpilot.starpilot.ui.shell import ShellInput, ShellMode, ShellRequest, ShellView
@@ -349,7 +351,15 @@ class TestRuntimePanelActions(unittest.TestCase):
          patch.object(runtime_app.gui_app, "push_widget") as pushed:
       shown = session.snapshot(ShellMode.SETTINGS).features
       index = next(index for index, row in enumerate(shown.rows) if row.key == "LongPitch")
-      y = FEATURE_ROW_TOP + index * FEATURE_ROW_HEIGHT + FEATURE_ROW_HEIGHT / 2
+      while index >= shown.scroll + feature_page_rows(shown):
+        previous = shown.scroll
+        x, top, width, height = feature_footer_buttons(shown)[1]
+        self._settings_tap(session, x + width / 2, top + height / 2)
+        shown = session.snapshot(ShellMode.SETTINGS).features
+        self.assertGreater(shown.scroll, previous)
+      self.assertGreaterEqual(index, shown.scroll)
+      self.assertEqual(shown.rows[index].key, "LongPitch")
+      y = feature_row_top(shown) + (index - shown.scroll + .5) * FEATURE_ROW_HEIGHT
       self._settings_tap(session, 2000, y)
       self.assertFalse(self.ui.params.get_bool("LongPitch"))
       pushed.call_args.args[0].callback(DialogResult.CONFIRM)

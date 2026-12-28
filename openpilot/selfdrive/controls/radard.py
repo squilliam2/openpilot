@@ -307,7 +307,8 @@ class RadarD:
   def __init__(self, delay: float = 0.0, *, adjacent_enabled: bool = False, radar_available: bool = False,
                clock_pair_fn=None, honda_bosch_a_radar: bool = False, use_voacc: bool = False,
                path_aware_low_speed: bool = False, ford_raw_radar: bool = False, ford_raw_lead: bool = True,
-               tesla_preap_radar: bool = False, far_lead_scale: float = 0., opposite_direction_guard: bool = False):
+               tesla_preap_radar: bool = False, far_lead_scale: float = 0., opposite_direction_guard: bool = False,
+               sonata_fusion_log: bool = False):
     self.far_lead = None
     if far_lead_scale and not use_voacc and radar_available:
       from openpilot.starpilot.longitudinal.far_lead import FarLead
@@ -342,6 +343,7 @@ class RadarD:
 
     self.ready = False
     self.adjacent_enabled = adjacent_enabled
+    self.sonata_fusion_log = sonata_fusion_log
     self.adjacent_radar_available = radar_available
     self.adjacent_clock_pair_fn = clock_pair_fn or _clock_pair
     self.adjacent_session = secrets.token_hex(16)
@@ -509,6 +511,15 @@ class RadarD:
       self.far_lead.update(sm, self.tracks, self.radar_state, self.radar_state_valid, _clock_pair(), RADAR_TO_CAMERA)
     if self.adjacent_enabled:
       self._qualified_adjacent(sm, rr)
+      if self.sonata_fusion_log and self.radar_state_valid and not self.adjacent_sources[1]:
+        # A rejected clock pair leaves adjacent evidence unknown. Keep only the
+        # already-consumed input timestamps for replay, never an observation.
+        try:
+          sources = (sm.logMonoTime['radarTracks'], sm.logMonoTime['modelV2'], sm.logMonoTime['carState'], model.timestampEof)
+          if all(type(t) is int and 0 < t < 1 << 64 for t in sources):
+            self.adjacent_sources = sources
+        except (AttributeError, KeyError, TypeError, capnp.KjException):
+          pass
 
   def publish(self, pm: messaging.PubMaster):
     assert self.radar_state is not None
@@ -574,11 +585,12 @@ def main() -> None:
   from openpilot.starpilot.car.tesla.preap_radard import is_preap_radar
   honda_bosch_a = CP.brand == "honda" and CP.carFingerprint in VERIFIED_BOSCH_A_CARS and not CP.radarUnavailable
   from openpilot.starpilot.longitudinal.far_lead import selected as far_lead_selected
+  is_sonata = sonata_hybrid(CP)
   RD = RadarD(CP.radarDelay, far_lead_scale=far_lead_selected(params, CP), adjacent_enabled=adjacent_enabled, radar_available=not CP.radarUnavailable,
               honda_bosch_a_radar=honda_bosch_a, use_voacc=voacc_selected(params, CP),
               path_aware_low_speed=corolla_eligible(CP), ford_raw_radar=CP.brand == "ford" and raw_radar_enabled(CP),
               ford_raw_lead=CP.brand == "ford" and raw_radar_lead_enabled(CP), tesla_preap_radar=is_preap_radar(CP),
-              opposite_direction_guard=sonata_hybrid(CP))
+              opposite_direction_guard=is_sonata, sonata_fusion_log=is_sonata)
   set_core_affinity([3, 5])
 
   while 1:

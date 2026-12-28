@@ -82,7 +82,7 @@ def _report_current(value, age_ns):
           **tracking_objects(value, fresh=fresh)}
 
 
-def read_report(path, *, now_ns):
+def read_report(path, *, now_ns, expected_vehicle=None):
   empty = {'version': 1, 'current': None, 'history': []}
   try:
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -104,6 +104,10 @@ def read_report(path, *, now_ns):
         report['version'] != 1 or type(now_ns) is not int or type(stamp) is not int or not 0 < stamp <= now_ns or
         not _report_text(report.get('vehicle')) or not _report_text(report.get('session'))):
       raise ValueError('report fields')
+    # Match before stripping private report identifiers. Startup can publish
+    # progress before a vehicle is identified, with an empty fingerprint.
+    if expected_vehicle and report['vehicle'] and report['vehicle'] != expected_vehicle:
+      return empty
     history = report.get('history')
     if type(history) is not list or len(history) > 20:
       raise ValueError('history telemetry')

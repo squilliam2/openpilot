@@ -39,7 +39,12 @@ _ROOT_FIELDS = (
   'native_learning_provenance',
 )
 _TUNE_FIELDS = ('latAccelFactor', 'latAccelOffset', 'friction', 'steeringAngleDeadzoneDeg')
-_VM_FIELDS = ('m', 'j', 'l', 'aF', 'aR', 'chi', 'cF_orig', 'cR_orig', 'cF', 'cR', 'sR')
+_VM_CONSTANTS = ('m', 'j', 'l', 'aF', 'aR', 'chi', 'cF_orig', 'cR_orig')
+_VM_DYNAMIC = ('cF', 'cR', 'sR')
+_VM_FIELDS = _VM_CONSTANTS + _VM_DYNAMIC
+_FIXED_VM_KEYS = tuple('vm.' + name for name in _VM_CONSTANTS)
+_DYNAMIC_VM_KEYS = tuple('vm.' + name for name in _VM_DYNAMIC)
+_FLOAT32_MAX = float.fromhex('0x1.fffffep+127')
 _CS_FIELDS = ('vEgo', 'steeringAngleDeg', 'steeringRateDeg', 'steeringPressed', 'standstill', 'steerFaultTemporary', 'steerFaultPermanent')
 
 
@@ -175,8 +180,100 @@ def _decode(values, path, old=None):
   return bool(value) if isinstance(old, bool) else int(value) if isinstance(old, int) and value.is_integer() else value
 
 
+def _check_sonata_calibration(values):
+  """Require a single stiffness multiplier, as in controlsd and VehicleModel.update_params."""
+  for key in _DYNAMIC_VM_KEYS:
+    value = values.get(key)
+    if type(value) not in (float, int) or not math.isfinite(value) or value <= 0.:
+      raise ValueError('invalid Sonata Hybrid vehicle parameters')
+  front, rear = values['vm.cF_orig'], values['vm.cR_orig']
+  # vehicleParameters carries both inputs as Float32. Compare products so the
+  # highest valid factor remains accepted on both axles despite rounding.
+  if (front <= 0. or rear <= 0. or not .1 <= values['vm.sR'] <= _FLOAT32_MAX or
+      not .1 * front <= values['vm.cF'] <= _FLOAT32_MAX * front or not .1 * rear <= values['vm.cR'] <= _FLOAT32_MAX * rear):
+    raise ValueError('invalid Sonata Hybrid vehicle parameters')
+  # Allow round-off from multiplying and then dividing either axle by its factory stiffness.
+  front_factor, rear_factor = values['vm.cF'] / front, values['vm.cR'] / rear
+  if not (math.isfinite(front_factor) and math.isfinite(rear_factor) and math.isclose(front_factor, rear_factor, rel_tol=1e-14, abs_tol=0.)):
+    raise ValueError('inconsistent Sonata Hybrid vehicle parameters')
+
+
+def _check_sonata_state(reference, values):
+  """Validate the exact selected Sonata state before decoding any assignment.
+
+  Flattening the baseline loses the distinction between a gain and a breakpoint.
+  Only the wheel history and the optional native receipt have variable lengths.
+  """
+  expected = dict(reference.values)
+  # These scalar fields are initialized or cleared over the course of a drive.
+  for path in ('policy.output_filter', 'policy.follow_curvature', 'policy.reversals.last_curvature',
+               'turn_assist.last_angle', 'turn_assist.forecast_frame'):
+    if path in expected or path + '.none' in expected:
+      expected.pop(path, None)
+      expected.pop(path + '.none', None)
+      expected[path + '.none' if path + '.none' in values else path] = None
+
+  # The expected-acceleration filter is created on engagement with the same
+  # timing as the jerk filter. A reset clears it without changing that timing.
+  prefix = 'policy.expected_filter.'
+  for key in tuple(expected):
+    if key.startswith(prefix):
+      del expected[key]
+  if prefix + 'none' in values:
+    expected[prefix + 'none'] = 1.
+  else:
+    for field in ('dt', 'alpha', 'initialized', 'x'):
+      expected[prefix + field] = expected['policy.jerk_filter.' + field]
+
+  for path in ('policy.wheel', 'controller.native_learning_provenance'):
+    length = path + '.length'
+    if length not in expected:
+      continue
+    n = values.get(length, -1.)
+    if path == 'policy.wheel':
+      valid = 0 <= n <= expected[path + '.maxlen']
+    else:
+      valid = n in (0., 11. + 2. * expected['controller.native_learning_baseline.length'])
+    if not valid or int(n) != n:
+      raise ValueError('invalid Sonata checkpoint history length')
+    for i in range(int(expected[length])):
+      del expected[path + '.' + str(i)]
+    expected[length] = n
+    for i in range(int(n)):
+      expected[path + '.' + str(i)] = None
+
+  # Keep the constructor's baseline independent of the incoming torque values.
+  # Gain tables, their container markers and time constants are also fixed.
+  # Mutable torque parameters remain receipt-checked.
+  fixed = ('controller.native_learning_baseline.', 'pid._k_', 'pid.i_dt', 'controller.sat_limit', 'controller.sat_check_min_speed', 'controller.steer_max',
+           'controller.steering_angle_deadzone_deg', 'tune.steeringAngleDeadzoneDeg', 'controller.hkg_canfd_torque',
+           'controller.lookahead_frames', 'controller.lat_accel_request_buffer_len', 'policy.buffer_len', 'policy.low_speed_reset_threshold',
+           'turn_assist.minimum_speed', 'turn_assist.toyota')
+  if expected.keys() != values.keys():
+    raise ValueError('Sonata Hybrid checkpoint changed fixed gains or timing or state shape')
+  for key, value in values.items():
+    if (key.startswith(fixed) or key.endswith(('.kind', '.length', '.maxlen', '.dt', '.alpha')) or
+        key in _FIXED_VM_KEYS) and value != expected[key]:
+      raise ValueError('Sonata Hybrid checkpoint changed fixed gains or timing')
+    if key.endswith('.none') and value != 1.:
+      raise ValueError('invalid Sonata checkpoint marker')
+    if (key.endswith('.initialized') or key in ('policy.previous_pressed', 'policy.request_initialized', 'policy.predictor_receiving_torque',
+                                                'turn_assist.toyota', 'turn_assist.winding')) and value not in (0., 1.):
+      raise ValueError('invalid Sonata checkpoint flag')
+    if key.startswith('tune.'):
+      try:
+        exact = struct.unpack('!f', struct.pack('!f', value))[0]
+      except OverflowError as exc:
+        raise ValueError('invalid Sonata Float32 checkpoint') from exc
+      if exact != value:
+        raise ValueError('invalid Sonata Float32 checkpoint')
+  if 'vm.sR' in expected:
+    _check_sonata_calibration(values)
+
+
 def restore_snapshot(controller, vm, snapshot):
   from openpilot.selfdrive.controls.lib.latcontrol_pid import LatControlPID
+  from openpilot.starpilot.lateral.controller_selection import SONATA_POLICY
 
   if type(controller) is LatControlPID:
     from openpilot.starpilot.flm.pid_controller_replay import restore_pid_snapshot
@@ -188,24 +285,43 @@ def restore_snapshot(controller, vm, snapshot):
   # Comparing canonical paths rejects dropped filters, unknown fields, and schema
   # drift before restoring. Container sizes may legitimately change PID curves.
   policy = None if controller.starpilot_extension is None else controller.starpilot_extension.policy
+  reference = capture_snapshot(controller, vm)
+  sonata = getattr(controller, 'controller_policy', None) == SONATA_POLICY
+  if sonata:
+    if len(values) != len(snapshot.values) or len(values) > MAX_SNAPSHOT_VALUES or any(not math.isfinite(v) for v in values.values()):
+      raise ValueError('Sonata Hybrid checkpoint changed fixed gains or timing or state shape')
+    _check_sonata_state(reference, values)
+  # The Sonata path check validates every leaf, including each indexed value.
+  # Other controllers use a shape-only comparison that permits changing PID rows.
+  expected = None if sonata else {key for key, _ in reference.values if not any(piece.isdigit() for piece in key.split('.'))}
+  pending = []
+  restored_filter = None
   if policy is not None and hasattr(policy, 'predictor'):
     from openpilot.starpilot.lateral.sonata_shaping import ResponsePredictor, PREDICTOR_MAX_DELAY_FRAMES
     if type(policy.predictor) is ResponsePredictor:
       if values.get('policy.predictor.history.length') != PREDICTOR_MAX_DELAY_FRAMES or values.get('policy.predictor.history.kind') != 1:
         raise ValueError('invalid Sonata predictor history')
-      # The expected-acceleration filter is created on first engagement and cleared on reset.
+      # A checkpoint may cross engagement or reset. Validate the destination
+      # shape without mutating a live replay object on a rejected checkpoint.
       if 'policy.expected_filter.none' in values:
-        policy.expected_filter = None
+        if expected is not None:
+          expected = {key for key in expected if not key.startswith('policy.expected_filter.')}
+          expected.add('policy.expected_filter.none')
       elif policy.expected_filter is None:
-        policy.expected_filter = type(policy.jerk_filter)(0., 1., policy.dt)
-  reference = capture_snapshot(controller, vm)
-  expected = {key for key, _ in reference.values if not any(piece.isdigit() for piece in key.split('.'))}
-  actual = {key for key in values if not any(piece.isdigit() for piece in key.split('.'))}
-  # Optional previous_feedforward changes None -> scalar during normal operation.
-  expected = {key.removesuffix('.none') for key in expected}
-  actual = {key.removesuffix('.none') for key in actual}
-  if expected != actual:
-    raise ValueError('incomplete or foreign state checkpoint')
+        restored_filter = type(policy.jerk_filter)(0., 1., policy.dt)
+        if expected is not None:
+          fields = []
+          _object(fields, 'policy.expected_filter', restored_filter)
+          expected.remove('policy.expected_filter.none')
+          expected.update(key for key, _ in fields)
+        pending.append((policy, 'expected_filter', restored_filter))
+  if expected is not None:
+    actual = {key for key in values if not any(piece.isdigit() for piece in key.split('.'))}
+    # Optional previous_feedforward changes None -> scalar during normal operation.
+    expected = {key.removesuffix('.none') for key in expected}
+    actual = {key.removesuffix('.none') for key in actual}
+    if expected != actual:
+      raise ValueError('incomplete or foreign state checkpoint')
   roots = {
     'controller': controller,
     'pid': controller.pid,
@@ -217,16 +333,24 @@ def restore_snapshot(controller, vm, snapshot):
   top = set()
   for key in values:
     bits = key.split('.')
+    if sonata and bits[-1].isdigit():
+      # _decode visits every indexed member through the validated container.
+      continue
     index = next((i for i, bit in enumerate(bits) if bit.isdigit() or bit in ('kind', 'length', 'maxlen', 'none')), len(bits))
     top.add('.'.join(bits[:index]))
   for path in top:
     bits = path.split('.')
     obj = roots[bits[0]]
     for bit in bits[1:-1]:
-      obj = getattr(obj, bit)
+      if obj is policy and bit == 'expected_filter' and restored_filter is not None:
+        obj = restored_filter
+      else:
+        obj = getattr(obj, bit)
     name = bits[-1]
     old = getattr(obj, name)
-    setattr(obj, name, _decode(values, path, old))
+    pending.append((obj, name, _decode(values, path, old)))
+  for obj, name, value in pending:
+    setattr(obj, name, value)
 
 
 def frame_input(cs, vm, params, *, active, safety_limited, desired_curvature, curvature_limited, lat_delay, capture_turn_signals=False):
@@ -491,6 +615,17 @@ def _replay_car_state(inputs, values, prepared):
   return _car_state(values)
 
 
+def _check_replay_vehicle(controller, vm, values):
+  from openpilot.starpilot.lateral.controller_selection import SONATA_POLICY
+
+  if getattr(controller, 'controller_policy', None) == SONATA_POLICY:
+    for name in _VM_CONSTANTS:
+      value = values.get('vm.' + name)
+      if type(value) not in (float, int) or value != getattr(vm, name):
+        raise ValueError('Sonata Hybrid frame changed fixed vehicle parameters')
+    _check_sonata_calibration(values)
+
+
 def _run(
   controller, vm, inputs, objective, coordinates, torque_values=(), centre=None, actual_stage_residual=None, effect_trial=None, _prepared_car_state=None
 ):
@@ -504,6 +639,7 @@ def _run(
     kwargs = {} if _prepared_car_state is None else {'_prepared_car_state': _prepared_car_state}
     return run_pid(controller, vm, inputs, effect_trial=effect_trial, **kwargs)
   values = dict(inputs)
+  _check_replay_vehicle(controller, vm, values)
   if torque_values:
     tune = dict(torque_values)
     if set(tune) != {'effective_factor', 'offset', 'friction', 'pid_pos_limit', 'pid_neg_limit'}:

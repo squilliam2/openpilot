@@ -95,6 +95,34 @@ class AdjacentRadarTransportTest(unittest.TestCase):
     self.assertFalse(event.starpilotRadarState.leadRight.status)
     self.assertLess(wire.observedMonoTime, wire.validUntilMonoTime)
 
+  def test_sonata_clock_barrier_never_reuses_a_previous_input(self):
+    radar = RadarD(adjacent_enabled=True, radar_available=True, sonata_fusion_log=True, clock_pair_fn=lambda: None)
+    publisher = Captured()
+    for available in (True, False):
+      source = Sources(MONO)
+      if not available:
+        source.logMonoTime['carState'] = 0
+      radar.update(source, source['radarTracks'])
+      radar.publish(publisher)
+      event = publisher.messages['starpilotRadarState']
+      wire = event.starpilotRadarState.qualifiedAdjacent
+      self.assertFalse(event.valid)
+      self.assertEqual(wire.status, 'unknown')
+      expected = (MONO, MONO, MONO, BOOT) if available else (0, 0, 0, 0)
+      self.assertEqual((wire.radarTracksMonoTime, wire.modelMonoTime, wire.carStateMonoTime, wire.cameraEofBootTime), expected)
+      self.assertEqual((wire.observedMonoTime, wire.validUntilMonoTime), (0, 0))
+
+  def test_other_cars_leave_clock_barrier_empty(self):
+    radar = RadarD(adjacent_enabled=True, radar_available=True, clock_pair_fn=lambda: None)
+    publisher = Captured()
+    source = Sources(MONO)
+    radar.update(source, source['radarTracks'])
+    radar.publish(publisher)
+    event = publisher.messages['starpilotRadarState']
+    wire = event.starpilotRadarState.qualifiedAdjacent
+    self.assertFalse(event.valid)
+    self.assertEqual((wire.radarTracksMonoTime, wire.modelMonoTime, wire.carStateMonoTime), (0, 0, 0))
+
   def test_known_clear_requires_current_valid_scan(self):
     samples = pairs(10_000_000, 30_000_000, 50_000_000, 70_000_000)
     radar = RadarD(adjacent_enabled=True, radar_available=True, clock_pair_fn=lambda: next(samples))
@@ -180,7 +208,7 @@ class AdjacentRadarTransportTest(unittest.TestCase):
     def forbidden_clock():
       raise AssertionError('adjacent clocks must not be sampled when feature is off')
 
-    radar = RadarD(radar_available=True, clock_pair_fn=forbidden_clock)
+    radar = RadarD(radar_available=True, sonata_fusion_log=True, clock_pair_fn=forbidden_clock)
     source = Sources(MONO + 25_000_000, points=((17, 25.0, 3.0, -7.0),))
     radar.update(source, source['radarTracks'])
     publisher = Captured()

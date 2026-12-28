@@ -28,19 +28,30 @@ def _finite(value: object, *, low: float, high: float) -> float | None:
 
 def frozen_raw_curve(model: object, speed_mps: float, curvature: float, left_blinker: bool, right_blinker: bool) -> tuple[bool, bool] | None:
   """Return (predicted road curve, measured curve), before CEM filtering."""
+  return _curve_reading(model, speed_mps, curvature, left_blinker, right_blinker, include_geometry=False)[1]
+
+
+def frozen_curve_observation(model: object, speed_mps: float, curvature: float, left_blinker: bool, right_blinker: bool
+                             ) -> tuple[tuple[float, float] | None, tuple[bool, bool] | None]:
+  """Read geometry and the curve predicate from a single immutable model packet."""
+  return _curve_reading(model, speed_mps, curvature, left_blinker, right_blinker, include_geometry=True)
+
+
+def _curve_reading(model: object, speed_mps: float, curvature: float, left_blinker: bool, right_blinker: bool, *, include_geometry: bool
+                   ) -> tuple[tuple[float, float] | None, tuple[bool, bool] | None]:
   speed = _finite(speed_mps, low=0.0, high=80.0)
   measured = _finite(curvature, low=-1.0, high=1.0)
   if speed is None or measured is None or type(left_blinker) is not bool or type(right_blinker) is not bool:
-    return None
+    return (frozen_road_curvature(model, speed_mps) if include_geometry else None), None
   road = frozen_road_curvature(model, speed)
   if road is None:
-    return None
+    return None, None
   road_curvature, _ = road
   # Algebraically equivalent to sqrt(1 / abs(curvature)) < vEgo,
   # including the zero-curvature false case without division by zero.
   predicted = speed > CRUISING_SPEED_MPS and abs(road_curvature) * speed * speed > 1.0 and not (left_blinker or right_blinker)
   driving = abs(speed * speed * measured) >= MIN_LATERAL_ACCEL_MPS2
-  return predicted, driving
+  return road, (predicted, driving)
 
 
 def _filter_time_no_traffic(speed_mps: float) -> float:

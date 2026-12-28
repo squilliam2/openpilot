@@ -8,7 +8,7 @@ from opendbc.car.hyundai.values import CAR
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
 from openpilot.selfdrive.controls.radard import KalmanParams, Track
 from openpilot.starpilot.longitudinal.lead_approach import LeadApproach, project
-from openpilot.starpilot.longitudinal.tests.test_encouragement import frame
+from openpilot.starpilot.longitudinal.tests.test_encouragement import configure_sonata_dash, frame, sonata_selection
 from openpilot.starpilot.longitudinal.tests.test_lead_approach import KEY, NOW, sample
 
 
@@ -102,33 +102,47 @@ def test_planner_help_then_cut_in(monkeypatch, personality, demand):
 
 
 @pytest.mark.parametrize(('start', 'closing'), [(26., -2.), (12., -2.)])
-def test_planner_cut_in_with_help_at_its_ceiling(monkeypatch, start, closing):
-  """Help is at its ceiling on a clear road (9 mph under) when a car in the next lane moves over 26 m ahead, 2 m/s
-  slower (route 38 58:03), or 12 m ahead. Since Dec 20 nothing holds the help while that car is still in the next lane
-  (owner: "ignore the cars in the next lane"), so the cut-in itself must end it: the help is gone in its first frame,
-  from then on the plan never asks for more than when help drops at once, and it brakes within half a second (vEgo is
-  held here, so the speed carried in is only in the planner's state)."""
+@pytest.mark.parametrize('seeded, same_target', [(False, True), (True, True), (True, False)])
+@pytest.mark.parametrize('range_dt', [.1, .05])
+def test_planner_cut_in_with_help_at_its_ceiling(monkeypatch, tmp_path, start, closing, seeded, same_target, range_dt):
+  """Synthetic Relaxed cut-in at fixed ego speed, with assistance at its ceiling.
+
+  The lead appears either 26 m or 12 m ahead. Acceleration help must clear
+  immediately and stay off. The braking times here are planner targets for
+  this fixture, not measurements of a recorded event or the car's response.
+  """
   import openpilot.starpilot.longitudinal.encouragement as E
+  configure_sonata_dash(monkeypatch, tmp_path, seeded)
   rate = E.HELP_RELEASE_RATE
   candidate, reference = [LongitudinalPlanner(sonata(), init_v=20.) for _ in range(2)]
+  selected = sonata_selection(24.) if seeded and same_target else 24.
+  effective = candidate.dash_speed.planner_target(selected)
+  assert effective == pytest.approx(24. if same_target else (24. + .407 * .44704) / 1.0263, abs=1e-5)
   outputs = []
   first = 126
   for i in range(first + 34):
     sm, now = road(i)
-    sm['carState'].vCruise = 24. * 3.6  # 9 mph under: help builds to its ceiling
+    sm['carState'].vCruise = selected * 3.6
     sm['modelV2'].action.desiredAcceleration = .05
     if i >= first:
-      cut_in(sm, start + .1 * closing * (i - first), closing, 9)
+      # The original stress test closes twice as fast as reported. Also run at the actual 50 ms frame spacing.
+      cut_in(sm, start + range_dt * closing * (i - first), closing, 9)
     for planner, release in ((candidate, rate), (reference, 0.)):
       monkeypatch.setattr(E, 'HELP_RELEASE_RATE', release)
       planner.update(sm, now_ns=now, drive_id=1, experimental_speed_nudge=True)
       assert planner.mpc.solution_status == 0
+    if i >= first:
+      assert candidate.encouragement.boost == 0.
     outputs.append((candidate.output_a_target, reference.output_a_target))
   assert outputs[first - 1][0] > .6  # help had built
   assert outputs[first][0] == pytest.approx(.05) == outputs[first][1]  # the model's own request, in the first frame
-  assert candidate.encouragement.boost == 0.
   assert all(c <= r + 1e-6 for c, r in outputs[first:])
-  assert min(c for c, _ in outputs[first:first + 10]) < -.5
+  # Keep the original 450 ms bound at the same 4 m/s effective deficit and original lead trajectory.
+  if same_target and range_dt == .1:
+    assert min(c for c, _ in outputs[first:first + 10]) < -.5
+  # A 24 m/s dash selection has a smaller gap. Test both lead trajectories through 500 ms, including the endpoint.
+  assert min(c for c, _ in outputs[first:first + 7]) < 0.
+  assert min(c for c, _ in outputs[first:first + 11]) < -.5
 
 
 def approach():
@@ -188,10 +202,12 @@ def test_sonata_pedal_release_rechecks_limits_and_restarts_timing(monkeypatch, l
   assert records[-1]['early'] == 9.  # no part in it yet
 
 
-def override_frame(i, *, gas, speed=20., target=20.25):
+def override_frame(i, *, gas, speed=20., target=20.25, seeded=False):
   sm, now = road(i)
   cs = sm['carState']
-  cs.vEgo, cs.aEgo, cs.gasPressed, cs.vCruise = speed, -.48, gas, target * 3.6
+  # Handoff eligibility compares against the calibrated planner target. Preserve a raw cluster case as well.
+  selection = sonata_selection(target) if seeded else target
+  cs.vEgo, cs.aEgo, cs.gasPressed, cs.vCruise = speed, -.48, gas, selection * 3.6
   sm['controlsState'].longControlState = 'off' if gas else 'pid'
   sm['carControl'].longActive = not gas
   sm['carControl'].orientationNED = [0., -.02, 0.]
@@ -200,12 +216,25 @@ def override_frame(i, *, gas, speed=20., target=20.25):
   return sm, now
 
 
-def test_sonata_clear_handoff_keeps_cruise_state_and_leaves_positive_requests_alone():
+def test_sonata_cluster_correction_cancels_handoff_above_planner_target(monkeypatch, tmp_path):
+  configure_sonata_dash(monkeypatch, tmp_path, True)
+  planner = LongitudinalPlanner(sonata(), init_v=20.)
+  for i in range(14):
+    sm, now = override_frame(i, gas=i == 0, target=20.25)
+    planner.update(sm, now_ns=now, drive_id=1, experimental_speed_nudge=True)
+    assert planner.dash_speed.planner_target(sm['carState'].vCruise / 3.6) < sm['carState'].vEgo
+    assert planner.sonata_override_ns is None
+    assert planner.output_a_target <= planner.a_cruise + 1e-6
+
+
+@pytest.mark.parametrize('seeded', [False, True])
+def test_sonata_clear_handoff_keeps_cruise_state_and_leaves_positive_requests_alone(monkeypatch, tmp_path, seeded):
   from openpilot.selfdrive.controls.lib.longitudinal_planner import get_coast_accel
 
+  configure_sonata_dash(monkeypatch, tmp_path, seeded)
   planner = LongitudinalPlanner(sonata(), init_v=20.)
   for i in range(24):
-    sm, now = override_frame(i, gas=i == 0)
+    sm, now = override_frame(i, gas=i == 0, seeded=seeded)
     planner.update(sm, now_ns=now, drive_id=1, experimental_speed_nudge=True)
     if i < 3:
       assert planner.a_cruise < -.35
@@ -217,13 +246,15 @@ def test_sonata_clear_handoff_keeps_cruise_state_and_leaves_positive_requests_al
 
 @pytest.mark.parametrize('case', ['over', 'signal', 'lane_change', 'brake', 'model', 'stop', 'radar', 'uncertain', 'stale',
                                   'gap', 'missed_frames', 'drive', 'fault', 'decel', 'road_grade', 'invalid', 'low_speed'])
-def test_handoff_cancels_on_first_constrained_tick(case):
+@pytest.mark.parametrize('seeded', [False, True])
+def test_handoff_cancels_on_first_constrained_tick(case, monkeypatch, tmp_path, seeded):
+  configure_sonata_dash(monkeypatch, tmp_path, seeded)
   planner = LongitudinalPlanner(sonata(), init_v=20.)
-  sm, now = override_frame(0, gas=True)
+  sm, now = override_frame(0, gas=True, seeded=seeded)
   planner.update(sm, now_ns=now, drive_id=1, experimental_speed_nudge=True)
   assert planner.sonata_override_ns == now
   sm, now = override_frame({'gap': 12, 'missed_frames': 4}.get(case, 1), gas=False,
-                           target=19. if case == 'over' else 20.25, speed=13. if case == 'low_speed' else 20.)
+                           target=19. if case == 'over' else 20.25, speed=13. if case == 'low_speed' else 20., seeded=seeded)
   if case == 'signal':
     sm['carState'].rightBlinker = True
   if case == 'lane_change':

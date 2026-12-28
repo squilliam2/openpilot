@@ -150,5 +150,15 @@ def write_steering(state, owner, controls_ns, command_ns, active):
         out.planLeadBeforeGuard = float(lane.weight * lane.lead)
         out.plannedLateralSpeed = float(lane.planned_speed)
     out.steeringDetailVersion = 1
+    # All control and publication decisions have finished. Keep these source
+    # stamps independent of actuator authority and commit the marker last.
+    axis_sample = getattr(owner, 'sonata_axis_sample_ns', 0)
+    out.authoritySampleMonoTime = axis_sample if type(axis_sample) is int and 0 < axis_sample <= controls_ns else 0
+    out.selfdriveStateMonoTime = _stamp(stamps, 'selfdriveState', controls_ns)
+    out.onroadEventsMonoTime = _stamp(stamps, 'onroadEvents', controls_ns)
+    if out.authoritySampleMonoTime:
+      out.aolAxisStateMonoTime = _stamp(stamps, 'aolAxisState', controls_ns)
+      out.aolSafetyWireMonoTime = _stamp(stamps, 'aolSafetyWire', controls_ns)
+    out.authorityDetailVersion = 1
   except Exception:
     return

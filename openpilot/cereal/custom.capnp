@@ -1083,6 +1083,14 @@ struct StarPilotLateralState @0xc2243c65e0340384 {
     assistReady @39 :Bool;
     rolling @40 :Bool;
     longitudinalPlanMonoTime @41 :UInt64;
+    # Controlsd's own subscription snapshot. A timestamp identifies an input,
+    # not an authorization. Zero means unavailable, including on older recordings.
+    authorityDetailVersion @42 :UInt8;
+    authoritySampleMonoTime @43 :UInt64; # Instant passed to the paired axis and native checks. Zero outside AOL.
+    selfdriveStateMonoTime @44 :UInt64;
+    onroadEventsMonoTime @45 :UInt64;
+    aolAxisStateMonoTime @46 :UInt64;
+    aolSafetyWireMonoTime @47 :UInt64;
   }
 
   struct TorqueTuning {

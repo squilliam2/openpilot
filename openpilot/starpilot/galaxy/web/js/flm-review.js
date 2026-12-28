@@ -1,4 +1,4 @@
-import { FRICTION_NAMES, SURFACE_GROUPS, SURFACE_NAMES, isConsistentSuggestion, learningReason } from './flm-training-results.js'
+import { FRICTION_NAMES, SURFACE_GROUPS, SURFACE_NAMES, isConsistentSuggestion, learningReason, usesSonataDirections } from './flm-training-results.js'
 
 export function dialPercent(value) {
   if (!Number.isFinite(value)) return 'Not reported'
@@ -162,6 +162,28 @@ export function ideaValue(row) {
   return `${dialPercent(row.baseline)} → ${dialPercent(row.target)}`
 }
 
+
+// This mapping is for display text only. All reads, writes and review identities
+// continue to use the original coordinate, including historical reports.
+function opposite(name) {
+  return name.endsWith('_left') ? name.slice(0, -5) + '_right' :
+    name.endsWith('_right') ? name.slice(0, -6) + '_left' : name
+}
+
+export function displayCoordinate(name, preference, profile = null) {
+  if (!usesSonataDirections(preference, profile) || !SURFACE_NAMES.includes(name)) return name
+  const other = opposite(name)
+  return SURFACE_NAMES.includes(other) ? other : name
+}
+
+// Manual settings and training results are polled independently. Only the
+// settings snapshot that supplies this dial can identify its physical side.
+export function manualDisplayCoordinate(row) {
+  const name = row.coordinate
+  if (!SURFACE_NAMES.includes(name)) return name
+  const other = opposite(name)
+  return row.displayCoordinate === other && SURFACE_NAMES.includes(other) ? other : name
+}
 
 export function ideaHeading(name) {
   const labels = {

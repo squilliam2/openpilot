@@ -411,12 +411,24 @@ class FlmBackup:
         self.pending.pop(next(iter(self.pending)))
       intent = secrets.token_urlsafe(24)
       self.pending[intent] = {'backup': backup, 'mode': mode, 'identity': identity, 'expires': self.clock() + 90, 'plan': plan}
-    return {'intent': intent, 'mode': mode, 'changes': plan['changes'], 'count': len(plan['changes']),
-            'question': ('Replace the expanded Sonata profile with this backup? The original is archived locally. Auto Learn can adjust the restored values.'
-                         if plan.get('expanded') else 'Restore this Sonata tune? Auto Learn can adjust the restored values.') if plan.get('sonata') else
-                        'Recover these values as your manual tune? Auto Learn pauses until you reset the manual tune.' if mode == 'recovery' else
-                        'Restore these manual slider values? Changed values stay locked; other settings can learn.' if mode == 'manual' else
-                        'Restore this locally verified Auto Learn setup? Current use is still confirmed by the controller while driving.'}
+    # Only the review copy is presented in the driver's physical directions.
+    # Confirmation compares the original plan, with the serialized keys intact.
+    sonata = backup['vehicle'] == 'HYUNDAI_SONATA_HYBRID' and backup['controllerMode'] == 'sonata'
+    changes = plan['changes']
+    if sonata and plan['mode'] in ('recovery', 'learned'):
+      from openpilot.starpilot.ui.torque_feature import display_surface_coordinate
+      changes = [[display_surface_coordinate(name, backup['vehicle'], sonata).replace('_', ' ').capitalize() if name in NAMES else name,
+                  old, new] for name, old, new in changes]
+    if plan.get('sonata') or (sonata and mode == 'manual'):
+      question = ('Replace the expanded Sonata profile with this backup? The original is archived locally. Auto Learn can adjust the restored values.'
+                  if plan.get('expanded') else 'Restore this Sonata tune? Auto Learn can adjust the restored values.')
+    elif mode == 'recovery':
+      question = 'Recover these values as your manual tune? Auto Learn pauses until you reset the manual tune.'
+    elif mode == 'manual':
+      question = 'Restore these manual slider values? Changed values stay locked. Other settings can learn.'
+    else:
+      question = 'Restore this locally verified Auto Learn setup? Current use is still confirmed by the controller while driving.'
+    return {'intent': intent, 'mode': mode, 'changes': changes, 'count': len(changes), 'question': question}
 
   def confirm(self, intent, identity, *, authorized):
     with self.lock:

@@ -93,6 +93,7 @@ function report() {
     value.savedHistory = { status: 'readable', historicalOnly: true, profiles: [{ completedAt: 1794777785171,
       state: 'ready_for_next_drive', values: [['friction_threshold_mid', .0036], ['friction_threshold_fast', .0048], ['friction_threshold_highway', .0048]] }] }
     value.current.details['Saved route adjustment count'] = null
+    if (scenario === 'earlier-saved') value.savedHistory.profiles[0].sonataController = true
     if (scenario === 'earlier-saved-no-report') value.current = null
   }
   if (scenario === 'blocked-finding' || scenario === 'capped-finding') {
@@ -128,6 +129,13 @@ function report() {
     if (freshReports.length) freshOverride = freshReports.shift()
     if (freshOverride !== null) { value.current.fresh = freshOverride;value.current.ageSeconds = freshOverride ? 0 : 5 }
   }
+  if (scenario === 'sonata-directions') {
+    value.vehicle = value.preference.vehicle = 'HYUNDAI_SONATA_HYBRID'
+    value.preference.sonataController = true
+    value.current.details['Recorded coordinate recommendations'] = [
+      ['ff_gain_left', 0, .01, 10, 'observed_understeer_left'], ['ff_gain_right', 0, -.01, 12, 'observed_oversteer_right'],
+    ]
+  }
   lastReportFresh = value.current?.fresh === true
   assert.equal(validTrainingResults(value), scenario !== 'analysis-reading-optional-detail',
     'Only the optional-detail fixture should fail strict report validation')
@@ -136,6 +144,8 @@ function report() {
 function settings() {
   return { page: 'tuning', title: 'Manual tuning', view: 'declared-ui-view', parked,
     rows: [...SURFACE_NAMES.map(coordinate => ({ coordinate, label: coordinate,
+      ...(scenario === 'sonata-directions' && coordinate.startsWith('ff_gain_') ?
+        { displayCoordinate: coordinate === 'ff_gain_left' ? 'ff_gain_right' : 'ff_gain_left' } : {}),
       // This highlighted dial uses the published help; other fixture rows stay generic.
       reason: coordinate === 'highway_center_taper_max' ? 'Adds straight-ahead softening at highway speeds. Higher softens small corrections more; lower keeps more steering response. This changes steering feel, not your target position in the lane. Parked only. Manual overrides lock only the changed setting.' :
         'Shapes small steering corrections at this stage. Higher and lower values change the controller response. Parked only. Manual overrides lock only the changed setting.',
@@ -447,6 +457,7 @@ try {
       await click('#tuner-tab-tune')
       assert(await execute('return window.flm.earlierSaved[0].values.length===3 && window.flm.review.saved.length===0 && !window.flm.currentApplied'))
       assert(await execute('const e=document.querySelector(".gx-tuner__saved-list");return e.textContent.includes("Earlier saved setup")&&e.textContent.includes("0.36%")&&e.textContent.includes("0.48%")&&!e.textContent.includes("No saved adjustments reported")'))
+      assert.equal(await execute('return document.querySelector(".gx-tuner__saved-list").textContent.includes("Auto Tune checks compatibility")'), name === 'earlier-saved')
       assert.equal(await execute('return window.flm.review.count'), name === 'earlier-saved' ? 5 : 0, 'Displaying saved history must preserve the current suggestion count')
       await click('.gx-tuner__saved-list summary');await layout(name);await capture(name+'-history')
       assert.equal(requests.length, writes, 'Reviewing saved history must never write or reactivate a tune')
@@ -538,14 +549,14 @@ try {
   await capture('activity-keyboard-focus')
   await click('#tuner-tab-tune');await until(() => execute('return !!window.flm.manualState.data'))
   await execute('return window.flm.reviewManualReset(30,1)')
-  assert(await execute('return !!document.querySelector("[role=dialog]")'))
+  assert(await execute('return !!document.querySelector("dialog[role=alertdialog][aria-labelledby=manual-tune-confirm-title]")'))
   await capture('reset-review')
-  assert(await execute('return document.querySelector("[role=dialog]").contains(document.activeElement)'))
+  assert(await execute('return document.querySelector("dialog[role=alertdialog][aria-labelledby=manual-tune-confirm-title]").contains(document.activeElement)'))
   await command(`/session/${session}/actions`, { actions: [{ type: 'key', id: 'keyboard', actions: [{ type: 'keyDown', value: '\uE00C' }, { type: 'keyUp', value: '\uE00C' }] }] })
-  assert.equal(await execute('return !!document.querySelector("[role=dialog]")'), false)
+  assert.equal(await execute('return !!document.querySelector("dialog[role=alertdialog][aria-labelledby=manual-tune-confirm-title]")'), false)
   assert.equal(manual.highway_center_taper_max, .5, 'Escape cancels reset without saving')
   await execute('return window.flm.reviewManualReset(30,1)')
-  await click('[role=dialog] .gx-dialog__actions>button:last-child');await until(() => Object.values(manual).every(value => value === 0));await until(() => execute('return window.flm.manualState.status==="ready" && window.flm.manualState.data.rows.filter(row=>row.coordinate).every(row=>Number(row.value)===0)'))
+  await click('dialog[role=alertdialog][aria-labelledby=manual-tune-confirm-title] .gx-dialog__actions>button:last-child');await until(() => Object.values(manual).every(value => value === 0));await until(() => execute('return window.flm.manualState.status==="ready" && window.flm.manualState.data.rows.filter(row=>row.coordinate).every(row=>Number(row.value)===0)'))
   saveError = true;await execute('return window.flm.saveManual(arguments[0],.5)', targetIndex)
   assert(await execute('return !!window.flm.manualState.error && window.flm.manualErrorText.includes("Could not confirm this change was saved")'))
   assert(Object.values(manual).every(value => value === 0))
@@ -817,6 +828,25 @@ try {
   assert(!JSON.stringify(last).includes('declared-ui-drive'))
   assert(!JSON.stringify(last).includes('a'.repeat(64)))
   assert.equal(requests.length, beforeRolling + 1, 'Diagnostics and snapshot downloads never change settings')
+  await change('sonata-directions');await click('#tuner-tab-tune')
+  await until(() => execute('return window.flm.manualState.status==="ready" && window.flm.manualState.data?.parked===true'))
+  await execute('return window.flm.reviewSetting("ff_gain_left")')
+  assert.match(await execute('return document.querySelector("#tuner-dial-ff_gain_left").textContent'), /Right steering gain/)
+  assert.match(await execute('return document.querySelector("#tuner-dial-ff_gain_right").textContent'), /Left steering gain/)
+  assert.match(await execute('return document.querySelector("#tuner-dial-ff_gain_left .gx-tuner__dial-idea").textContent'), /On right curves, the car turned less sharply/)
+  assert.match(await execute('return document.querySelector("#tuner-dial-ff_gain_right .gx-tuner__dial-idea").textContent'), /On left curves, the car turned more sharply/)
+  const rightBefore = manual.ff_gain_right
+  await execute('const e=document.querySelector("#tuner-dial-ff_gain_left input");e.value="0.75";e.dispatchEvent(new Event("input",{bubbles:true}));e.dispatchEvent(new Event("change",{bubbles:true}))')
+  await until(() => manual.ff_gain_left === .75)
+  await until(() => execute('return window.flm.manualReadbackText.includes("Right steering gain")'))
+  assert.equal(manual.ff_gain_right, rightBefore, 'The right steering dial writes only its original calibration coordinate')
+  assert.equal(requests.at(-1).path, '/api/settings/confirm')
+  checks.push('sonata/directional-label/unchanged-coordinate')
+  const beforeSwitch = requests.length
+  await execute('window.flm.findingDraft={parameter:"ff_gain_left",target:.01};window.flm.acceptedFindings=[window.flm.findingDraft];window.flm.findingNotice="Old saved setting"')
+  await change('ideas')
+  assert(await execute('return !window.flm.findingDraft && window.flm.acceptedFindings.length===0 && !window.flm.findingNotice'))
+  assert.equal(requests.length, beforeSwitch, 'Changing controllers must discard the stale draft without writing it')
   assert.deepEqual(errors, [])
   console.log(`Real Chromium FLM UI: ${checks.length} responsive/theme/state checks, 5 findings/7 destinations, parked save/reset, driving lockout, errors and retained evidence passed`)
 } catch (error) {

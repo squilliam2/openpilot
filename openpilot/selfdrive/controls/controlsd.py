@@ -4,7 +4,10 @@ import math
 import importlib
 import os
 import time
+from dataclasses import dataclass, fields
 from numbers import Number
+
+from capnp.lib.capnp import _DynamicStructReader
 
 from openpilot.cereal import log
 from opendbc.car.structs import car
@@ -13,7 +16,7 @@ from openpilot.common.constants import CV
 from openpilot.common.hardware import HARDWARE
 from openpilot.common.params import Params
 from openpilot.common.realtime import config_realtime_process, DT_CTRL, Priority, Ratekeeper, set_core_affinity
-from openpilot.selfdrive.controls.lib.cycle_timing import ControlCycleTiming, PUBLISH_PHASES
+from openpilot.selfdrive.controls.lib.cycle_timing import ControlCycleTiming, PUBLISH_PHASES, SonataCyclePressure
 from openpilot.common.swaglog import cloudlog
 
 from opendbc.car.car_helpers import interfaces
@@ -157,6 +160,41 @@ def _ioniq6_highway_damping(cp, mode: ControllerMode) -> bool:
   return (cp.carFingerprint == HYUNDAI_CAR.HYUNDAI_IONIQ_6 and mode == ControllerMode.STARPILOT and
           cp.openpilotLongitudinalControl and not cp.pcmCruise and cp.steerControlType == car.CarParams.SteerControlType.torque and
           bool(cp.flags & HyundaiFlags.CANFD_LKA_STEER_MSG))
+
+
+@dataclass(frozen=True, slots=True)
+class _SonataTorqueInputs:
+  """Read-only view for one active Sonata Hybrid lateral update and its matching telemetry."""
+  _reader: object
+  vEgo: float
+  steeringAngleDeg: float
+  steeringPressed: bool
+  steeringTorque: float
+  canValid: bool
+  canTimeout: bool
+  steerFaultTemporary: bool
+  steerFaultPermanent: bool
+  leftBlinker: bool
+  rightBlinker: bool
+  standstill: bool
+  brakePressed: bool
+  gearShifter: object
+  steeringRateDeg: float
+
+  @classmethod
+  def capture(cls, reader):
+    # Key on the exact schema before using field descriptors. Leave builders
+    # and adapters alone so edits and any custom property logic remain visible.
+    if type(reader) is not _DynamicStructReader or reader.schema != car.CarState.schema:
+      return reader
+    return cls(reader, *(reader._get_by_field(field) for field in _SONATA_FIELDS))
+
+  def __getattr__(self, name):
+    return getattr(self._reader, name)
+
+
+# Cache schema metadata only. All values are read anew from this tick's carState.
+_SONATA_FIELDS = tuple(car.CarState.schema.fields[f.name] for f in fields(_SonataTorqueInputs) if f.name != '_reader')
 
 
 class Controls:
@@ -506,6 +544,7 @@ class Controls:
     CC.latActive = ordinary_lateral_requested(self.sm['selfdriveState'].active, CS, self.CP)
     CC.longActive = CC.enabled and not any(e.overrideLongitudinal for e in self.sm['onroadEvents']) and self.CP.openpilotLongitudinalControl
     CC.longActive = self.longitudinal_inputs.qualify_active(CC.longActive)
+    axis_sample_ns = 0
     if self.aol_replay:
       now_ns = int(self.sm.logMonoTime['carState']) if replay else time.monotonic_ns()
       if late_gm_refresh:
@@ -521,6 +560,7 @@ class Controls:
           steer_angle_without_offset = math.radians(CS.steeringAngleDeg - lp.angleOffsetDeg)
           self.curvature = -self.VM.calc_curvature(steer_angle_without_offset, CS.vEgo, lp.roll)
           now_ns = time.monotonic_ns()
+      axis_sample_ns = now_ns
       axis = current_axis(self.sm, now_ns=now_ns)
       native = current_native(self.sm, self.CP, now_ns=now_ns, axis_session_id=str(axis.sessionId) if axis is not None else None)
       self.flm_native_witness = native
@@ -720,6 +760,11 @@ class Controls:
 
     if cycle_timing is not None:
       cycle_timing.mark()
+
+    if getattr(self, 'sonata_controller', False) and CC.latActive:
+      # Only after the last possible refresh and both authority decisions.
+      CS = _SonataTorqueInputs.capture(CS)
+
     # Steering PID loop and lateral MPC
     model_action = model_v2.action
     model_checks_ok = self.sm.all_checks(['modelV2'])
@@ -931,6 +976,7 @@ class Controls:
       output_is_current = self.sm.valid['carOutput'] and self.sm.alive['carOutput'] and 0 <= lane_policy_now_ns - stamp <= 50_000_000 and stamp > 0
       self.LaC.reported_steering_torque = self.sm['carOutput'].actuatorsOutput.torque if output_is_current else None
       self.LaC.sonata_terms = None
+      self.sonata_axis_sample_ns = axis_sample_ns
       self.sonata_inputs = (before_damping, lat_delay, output_is_current, curvature_limited, self.steer_limited_by_safety)
       self.sonata_turn = (turn_preference, automatic_turn, unlocked, turn_wanted, turn_ready, turn_admitted, assist_ready, rolling)
     automatic = getattr(self, 'global_learning', None)
@@ -1359,6 +1405,8 @@ class Controls:
     next_overrun_log_ns = 0
     self.control_cycle_timing = ControlCycleTiming()
     self.publish_cycle_timing = ControlCycleTiming(phases=PUBLISH_PHASES)
+    fingerprint = getattr(getattr(self, 'CP', None), 'carFingerprint', None)
+    pressure = SonataCyclePressure() if fingerprint == HYUNDAI_CAR.HYUNDAI_SONATA_HYBRID else None
     while True:
       started, cpu_started = time.monotonic_ns(), time.thread_time_ns()
       self.update()
@@ -1383,6 +1431,11 @@ class Controls:
           publish_phases_complete=self.publish_cycle_timing.complete,
           error=True,
         )
+      if pressure is not None:
+        try:
+          pressure.observe(started, cpu_started, updated, published, self.control_cycle_timing, self.publish_cycle_timing, cloudlog.event)
+        except Exception:
+          pressure = None
       rk.monitor_time()
 
 

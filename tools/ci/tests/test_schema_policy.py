@@ -273,7 +273,9 @@ class SchemaPolicyTest(unittest.TestCase):
     original = b'forceStopHolding @4 :Bool;'
     self.assertIn(original, self.schemas[path])
     appended = self.schemas.copy()
-    appended[path] = appended[path].replace(original, original + b'\n  futureStatus @10 :UInt32;')
+    root = self.schemas[path].split(b'struct StarPilotLongitudinalPlan @', 1)[1].split(b'\n}', 1)[0]
+    next_slot = 1 + max(map(int, re.findall(rb'^  \w+ @(\d+) :', root, re.MULTILINE)))
+    appended[path] = appended[path].replace(original, original + b'\n  futureStatus @%d :UInt32;' % next_slot)
     self.assertEqual(validate(appended, self.policy, self.sync), [])
     for replacement in (b'', b'forceStopHolding @5 :Bool;', b'forceStopHolding @4 :UInt32;',
                         b'changedHold @4 :Bool;'):

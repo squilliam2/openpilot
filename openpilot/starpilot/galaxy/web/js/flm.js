@@ -11,7 +11,7 @@ import { FlmBackup } from './flm-backup.js'
 import { PlotGraph, PlotsPage, chartGeometry } from "./plots.js"
 import { trainingReportForDisplay, readable, detailText, surfaceRows, coordinateText, trackingView, measurementText, validTrackingValues, trackingPlotView, sourceSeconds, validLearningPreference, SURFACE_GROUPS, tunerStatus, learningReason, sourceCaptureCounts, historyTitle, offroadView, FRICTION_NAMES, offroadCoordinateEvidence, recommendationText } from "./flm-training-results.js"
 
-import { reviewModel, dialPercent, ideaStatus, ideaExplanation, ideaValue, ideaHeading, curvePointLabel, ideaDetails, coordinateStatus } from "./flm-review.js"
+import { reviewModel, displayCoordinate, manualDisplayCoordinate, dialPercent, ideaStatus, ideaExplanation, ideaValue, ideaHeading, curvePointLabel, ideaDetails, coordinateStatus } from "./flm-review.js"
 import { parkedAnalysisProgress, UNSUPPORTED_TRAINING_REPORT } from './flm-training-results.js'
 
 const VIEWS = ["overview", "tune", "activity", "plots"]
@@ -112,11 +112,12 @@ export const FlmPage = {
         const status = coordinateStatus(row)
         if (!status) return []
         const value = row.coordinateLocked ? Number(row.value) / 100 : row.acceptedFindingValue
-        return [{ parameter: row.coordinate, value, locked: row.coordinateLocked === true, status }]
+        return [{ parameter: row.coordinate, label: this.manualLabel(row), value, locked: row.coordinateLocked === true, status }]
       })
       const automatic = this.review.saved.filter(row => !own.some(setting => setting.parameter === row.parameter && setting.locked))
       // Accepting a finding also copies the existing learned values into the saved manual document.
-      const personal = own.filter(row => !automatic.some(saved => saved.parameter === row.parameter && saved.value === row.value))
+      const personal = own.filter(row => !automatic.some(saved => saved.parameter === row.parameter &&
+        saved.value === row.value && row.label === this.parameterLabel(saved.parameter)))
       return { automatic, personal }
     },
     manualActions() { return (this.manualState.data?.rows || []).map((row, index) => ({ row, index })).filter(({ row }) => row.confirm) },
@@ -126,9 +127,9 @@ export const FlmPage = {
       if (this.manualWrite?.status !== 'checked') return ''
       const { requests, values } = this.manualWrite
       if (requests.length === 1) {
-        const [name, target, unit] = requests[0], value = values[0]
-        return value === target ? `${this.parameterLabel(name)}: saved value confirmed at ${value}${unit || ''}.` :
-          `${this.parameterLabel(name)}: the saved value is ${value}${unit || ''}. The requested ${target}${unit || ''} is not the current saved value.`
+        const [, target, unit, label] = requests[0], value = values[0]
+        return value === target ? `${label}: saved value confirmed at ${value}${unit || ''}.` :
+          `${label}: the saved value is ${value}${unit || ''}. The requested ${target}${unit || ''} is not the current saved value.`
       }
       return values.every((value, i) => value === requests[i][1]) ? 'Reset confirmed: your manual overrides are cleared.' :
         'Saved values checked. Some manual overrides are still set; the reset is not confirmed.'
@@ -288,6 +289,7 @@ export const FlmPage = {
       this.poller?.stop()
       try {
         await this.freshFinding(draft)
+        if (!this.findingDraft) throw new Error('The steering setup changed. Review the finding again.')
         this.findingPhase = 'saving'
         const result = await requestJson('./api/settings/flm-finding/accept', { request: { method: 'POST',
           headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draft) } })
@@ -325,30 +327,57 @@ export const FlmPage = {
       throw new Error('A fresh device report is not available yet. Your tune has not changed. Try again when the connection is ready.')
     },
     waitFindingRefresh() { return new Promise(resolve => setTimeout(resolve, 1000)) },
-    backupRestored() { this.manualWrite = null;this.manualResetRequested = false;this.manualFeed?.load('tuning');return this.load() },
-    dialPercent, ideaStatus, ideaValue, ideaHeading, curvePointLabel, ideaDetails, readable, detailText, coordinateText, measurementText, sourceSeconds, learningReason, historyTitle, recommendationText,
+    clearFindingReview() {
+      this.acceptedFindings = []
+      this.findingDraft = null
+      this.findingNotice = ''
+    },
+    backupRestored() {
+      this.clearFindingReview()
+      this.manualWrite = null
+      this.manualResetRequested = false
+      this.manualFeed?.load('tuning')
+      return this.load()
+    },
+    dialPercent, ideaStatus, ideaValue, curvePointLabel, ideaDetails, readable, detailText, coordinateText, measurementText, sourceSeconds, learningReason, historyTitle, recommendationText,
     findingAccepted(idea) {
-      return !idea.blockedByLimit && (this.acceptedFindings.some(row => row.parameter === idea.parameter && row.target === idea.target &&
-        row.assessment === (idea.assessment || this.current?.details?.['Offroad assessment hash'])) ||
-        this.manualState.data?.rows?.some(row => row.coordinate === idea.parameter && row.acceptedFindingValue === idea.target))
+      if (idea.blockedByLimit || !Number.isFinite(idea.target)) return false
+      const saved = this.manualState.data?.rows?.find(row => row.coordinate === idea.parameter)
+      if (saved && (saved.learningEligible === false || manualDisplayCoordinate(saved) !== displayCoordinate(idea.parameter, this.preference))) return false
+      return saved?.acceptedFindingValue === idea.target || this.acceptedFindings.some(row =>
+        row.parameter === idea.parameter && row.target === idea.target &&
+        row.assessment === (idea.assessment || this.current?.details?.['Offroad assessment hash']))
     },
     ideaExplanation(idea) { return this.findingAccepted(idea) ? 'This value is saved for your next drive. Auto Learn can keep refining it.' :
-      idea.reason?.startsWith('observed_') ? learningReason(idea.reason) : ideaExplanation(idea) },
+      idea.reason?.startsWith('observed_') ? learningReason(idea.reason, this.preference) : ideaExplanation(idea) },
     manualEvidence(name, unit) { return offroadCoordinateEvidence(this.report, name, this.live, unit) },
     beginManualWrite(requests) {
       const valid = requests.filter(([name, value]) => typeof name === 'string' && Number.isFinite(value))
       this.acceptedFindings = this.acceptedFindings.filter(row => !valid.some(([coordinate]) => coordinate === row.parameter))
-      this.manualWrite = valid.length ? { requests: valid, status: 'saving', values: null } : null
+      const labeled = valid.map(([name, value, unit]) => {
+        const row = this.manualState.data?.rows?.find(item => item.coordinate === name)
+        return [name, value, unit, this.manualLabel(row || { coordinate: name })]
+      })
+      this.manualWrite = labeled.length ? { requests: labeled, status: 'saving', values: null } : null
     },
     publishManual(update) {
       const previous = this.manualState.data
       if (this.manualWrite?.status === 'saving' && update.error) this.manualWrite.status = 'unconfirmed'
       Object.assign(this.manualState, update)
-      if (this.manualWrite && ['saving', 'unconfirmed', 'checked'].includes(this.manualWrite.status) && update.status === 'ready' &&
-          !update.error && update.data && update.data !== previous) {
-        const values = this.manualWrite.requests.map(([name, , unit]) => {
+      if (update.status !== 'ready' || update.error || !update.data || update.data === previous) return
+      // A fresh settings read supersedes an earlier save response, including a
+      // reset or a different value saved from a second Galaxy session.
+      const current = this.acceptedFindings.filter(finding => {
+        const row = update.data.rows?.find(item => item.coordinate === finding.parameter)
+        return row && row.acceptedFindingValue === finding.target && row.learningEligible !== false &&
+          manualDisplayCoordinate(row) === displayCoordinate(finding.parameter, this.preference)
+      })
+      if (current.length !== this.acceptedFindings.length) this.findingNotice = ''
+      this.acceptedFindings = current
+      if (this.manualWrite && ['saving', 'unconfirmed', 'checked'].includes(this.manualWrite.status)) {
+        const values = this.manualWrite.requests.map(([name, , unit, label]) => {
           const row = update.data.rows?.find(row => row.coordinate === name)
-          return row && (row.unit || '') === (unit || '') && row.value !== null && row.value !== undefined && row.value !== '' && Number.isFinite(Number(row.value)) ? Number(row.value) : null
+          return row && this.manualLabel(row) === label && (row.unit || '') === (unit || '') && row.value !== null && row.value !== undefined && row.value !== '' && Number.isFinite(Number(row.value)) ? Number(row.value) : null
         })
         this.manualWrite = { ...this.manualWrite, status: values.every(value => value !== null) ? 'checked' : 'unconfirmed', values }
       }
@@ -361,7 +390,11 @@ export const FlmPage = {
 
     detailLabel(key) { return ['Fit attempts', 'Fit results', 'Fit in progress', 'Submitted fit jobs (reporter lifetime)'].includes(key) ? 'Legacy fitter · ' + key : readable(key) },
     amount(value) { return value === null || value === undefined ? "—" : value.toLocaleString() },
-    parameterLabel(name) { return PARAMETER_LABELS[name] || readable(name) },
+    ideaHeading(name) { return ideaHeading(displayCoordinate(name, this.preference)) },
+    manualLabel(row) { return PARAMETER_LABELS[manualDisplayCoordinate(row)] || row.label || readable(row.coordinate) },
+    parameterLabel(name, profile = null) {
+      return PARAMETER_LABELS[displayCoordinate(name, this.preference, profile)] || readable(name)
+    },
     groupChanges(group) {
       if (this.offroad) {
         const saved = this.review.saved.filter(row => group.names.includes(row.parameter)).length
@@ -429,7 +462,13 @@ export const FlmPage = {
       if (!this.manualState.pending) this.manualResetRequested = false
     },
     cancelManualReset() { this.manualResetRequested = false; this.manualFeed.cancel() },
-    async confirmManualReset() { this.beginManualWrite((this.manualState.data?.rows || []).filter(row => row.coordinate && !FRICTION_NAMES.includes(row.coordinate)).map(row => [row.coordinate, 0, row.unit])); await this.manualFeed.confirm(); this.manualResetRequested = false },
+    async confirmManualReset() {
+      this.clearFindingReview()
+      const rows = this.manualState.data?.rows || []
+      this.beginManualWrite(rows.filter(row => row.coordinate && !FRICTION_NAMES.includes(row.coordinate)).map(row => [row.coordinate, 0, row.unit]))
+      await this.manualFeed.confirm()
+      this.manualResetRequested = false
+    },
     async saveManual(index, value) {
       const row = this.manualState.data?.rows?.[index]
       if (this.view !== "tune" || !this.manualFeed?.active || this.manualBusy || this.manualState.error ||
@@ -462,7 +501,11 @@ export const FlmPage = {
         const display = trainingReportForDisplay(result)
         if (!display) throw new Error(UNSUPPORTED_TRAINING_REPORT)
         const value = display.report
-        if (this.report?.vehicle !== value.vehicle) this.acceptedFindings = []
+        if (this.report?.vehicle !== value.vehicle || this.preference?.vehicle !== value.preference?.vehicle ||
+            this.preference?.controller !== value.preference?.controller ||
+            this.preference?.sonataController !== value.preference?.sonataController) {
+          this.clearFindingReview()
+        }
         this.reportDetailsOmitted = display.omittedDetails; this.reportOmitted = display.omitted
         this.report = value; this.error = ""; this.receivedAt = this.now = Date.now()
         this.receivedReportAt = new Date(this.receivedAt).toISOString()
@@ -589,23 +632,24 @@ export const FlmPage = {
           </template>
           <template v-else-if="!review.saved.length && earlierSaved.length">
             <span class="gx-tuner__badge gx-pill" data-tone="neutral">Earlier saved setup</span>
+            <p v-if="earlierSaved[0].sonataController === true" class="gx-tuner__caption">These are historical values. After an update, Auto Tune checks compatibility before applying a saved setup. Review a drive with the current controller while parked.</p>
             <div v-for="[name, value] in earlierSaved[0].values" :key="name">
-              <span>{{ parameterLabel(name) }}</span><span class="gx-tuner__saved-value"><strong>{{ dialPercent(value) }}</strong><small>Default 0%</small></span>
+              <span>{{ parameterLabel(name, earlierSaved[0]) }}</span><span class="gx-tuner__saved-value"><strong>{{ dialPercent(value) }}</strong><small>Default 0%</small></span>
             </div>
           </template>
           <p v-else>{{ report?.savedHistory?.status === 'unavailable' ? 'Saved settings are temporarily unavailable.' : savedSummary === 'Saved state not confirmed' ? 'Saved state not confirmed.' : review.saved.length || acceptedCount === null ? 'No automatic save is shown here.' : 'No saved adjustments reported.' }}</p>
           <template v-if="savedSettings.personal.length">
             <h4>Your changes</h4>
             <div v-for="row in savedSettings.personal" :key="row.parameter" :data-saved-coordinate="row.parameter">
-              <span>{{ parameterLabel(row.parameter) }}<small>{{ row.status.label }} · {{ row.status.learning }}</small></span>
+              <span>{{ row.label }}<small>{{ row.status.label }} · {{ row.status.learning }}</small></span>
               <span class="gx-tuner__saved-value"><strong>{{ dialPercent(row.value) }}</strong><small>Default 0%</small></span>
             </div>
           </template>
-          <details v-if="earlierSaved.length" class="gx-tuner__disclosure gx-disclosure"><summary>Saved setup history</summary><section v-for="(profile, index) in earlierSaved" :key="index"><p>{{ profile.state === 'rolled_back' ? 'Restored setup' : 'Saved setup' }} · Drive completed {{ new Date(profile.completedAt).toLocaleString() }}</p><dl class="gx-tuner__exact-values"><template v-for="[name, value] in profile.values" :key="name"><dt>{{ parameterLabel(name) }}</dt><dd>{{ dialPercent(value) }}</dd></template></dl></section></details>
+          <details v-if="earlierSaved.length" class="gx-tuner__disclosure gx-disclosure"><summary>Saved setup history</summary><section v-for="(profile, index) in earlierSaved" :key="index"><p>{{ profile.state === 'rolled_back' ? 'Restored setup' : 'Saved setup' }} · Drive completed {{ new Date(profile.completedAt).toLocaleString() }}</p><dl class="gx-tuner__exact-values"><template v-for="[name, value] in profile.values" :key="name"><dt>{{ parameterLabel(name, profile) }}</dt><dd>{{ dialPercent(value) }}</dd></template></dl></section></details>
         </section>
         <section v-if="offroad" class="gx-card gx-tuner__findings" :class="{ 'gx-tuner__findings--paired': review.manualGroups.length === 1 && review.curve.length > 0 }" aria-labelledby="tuner-suggestions-title"><div class="gx-tuner__section-heading"><div><p class="gx-tuner__eyebrow">SUGGESTIONS FROM RECENT DRIVING</p><h3 id="tuner-suggestions-title">{{ review.available ? 'Suggestions · needs more evidence' : review.count ? 'Drive findings' : 'No new suggestions' }}</h3><p v-if="review.findings.some(idea => findingAccepted(idea))">Accepted findings stay eligible for Auto Learn. Review the other suggested values below.</p><p v-else-if="review.count">These suggestions are not saved. Auto Learn needs more evidence before saving them automatically.</p><p v-else>No additional suggestions were reported for this drive.</p></div><span class="gx-tuner__badge gx-pill" :data-tone="review.count ? 'review' : 'neutral'">{{ review.count ? 'Review only' : 'No new change' }}</span></div>
           <p v-if="review.count" class="gx-tuner__caption">{{ review.manual.length }} steering {{ review.manual.length === 1 ? 'finding' : 'findings' }} · {{ review.curve.length }} speed-range {{ review.curve.length === 1 ? 'finding' : 'findings' }}<template v-if="review.other.length"> · {{ review.other.length }} earlier grouped findings</template>. Viewing an idea does not change your tune.</p>
-          <div v-if="review.manual.length" class="gx-tuner__idea-grid"><template v-for="area in review.manualGroups" :key="area.id"><template v-if="area.findings.length === 1"><article v-for="idea in area.findings" :key="idea.parameter" class="gx-tuner__idea" :data-coordinate="idea.parameter"><h4>{{ ideaHeading(idea.parameter) }}</h4><span class="gx-tuner__badge gx-pill" data-tone="review">{{ findingAccepted(idea) ? 'Accepted for next drive' : idea.blockedByLimit ? ideaStatus(idea) : idea.target === null ? 'Conflicting findings' : 'Not saved' }}</span><p>{{ ideaExplanation(idea) }}</p><button v-if="!idea.blockedByLimit" type="button" class="gx-btn" :disabled="!canReviewFindings || findingBusy || findingAccepted(idea)" @click="reviewFinding(idea)" data-action="accept-finding">{{ findingAccepted(idea) ? 'Accepted · Auto Learn on' : 'Accept finding' }}</button><button type="button" class="gx-btn gx-btn--tonal" @click="reviewSetting(idea.parameter)">View setting<i class="bi bi-arrow-right" aria-hidden="true"></i></button><details class="gx-tuner__disclosure gx-disclosure"><summary>Evidence &amp; exact values</summary><p>{{ parameterLabel(idea.parameter) }}. {{ ideaHelp(idea.parameter) }}</p><dl class="gx-tuner__exact-values"><template v-for="value in ideaDetails(idea)" :key="value.label"><dt>{{ value.label }}</dt><dd>{{ value.value }}</dd></template></dl><p v-if="idea.windows">{{ amount(idea.windows) }} recorded windows.</p><p>{{ learningReason(idea.reason) }}</p></details></article></template><article v-else class="gx-tuner__idea"><span class="gx-tuner__badge gx-pill" data-tone="review">{{ area.findings.length }} steering findings</span><h4>{{ area.label }}</h4><p>Review the findings for each setting below.</p><details class="gx-tuner__disclosure gx-disclosure"><summary>Review {{ area.findings.length }} findings</summary><section v-for="idea in area.findings" :key="idea.parameter" class="gx-tuner__grouped-idea" :data-coordinate="idea.parameter"><h4>{{ parameterLabel(idea.parameter) }}</h4><p>{{ ideaExplanation(idea) }}</p><span class="gx-tuner__badge gx-pill" data-tone="review">{{ findingAccepted(idea) ? 'Accepted for next drive' : ideaStatus(idea) }}</span><button v-if="!idea.blockedByLimit" type="button" class="gx-btn" :disabled="!canReviewFindings || findingBusy || findingAccepted(idea)" @click="reviewFinding(idea)" data-action="accept-finding">{{ findingAccepted(idea) ? 'Accepted · Auto Learn on' : 'Accept finding' }}</button><button type="button" class="gx-btn gx-btn--tonal" @click="reviewSetting(idea.parameter)">View setting</button><details><summary>Evidence &amp; exact values</summary><p>{{ ideaHelp(idea.parameter) }}</p><dl class="gx-tuner__exact-values"><template v-for="value in ideaDetails(idea)" :key="value.label"><dt>{{ value.label }}</dt><dd>{{ value.value }}</dd></template></dl><p v-if="idea.windows">{{ amount(idea.windows) }} recorded windows. {{ learningReason(idea.reason) }}</p></details></section></details></article></template></div>
+          <div v-if="review.manual.length" class="gx-tuner__idea-grid"><template v-for="area in review.manualGroups" :key="area.id"><template v-if="area.findings.length === 1"><article v-for="idea in area.findings" :key="idea.parameter" class="gx-tuner__idea" :data-coordinate="idea.parameter"><h4>{{ ideaHeading(idea.parameter) }}</h4><span class="gx-tuner__badge gx-pill" data-tone="review">{{ findingAccepted(idea) ? 'Accepted for next drive' : idea.blockedByLimit ? ideaStatus(idea) : idea.target === null ? 'Conflicting findings' : 'Not saved' }}</span><p>{{ ideaExplanation(idea) }}</p><button v-if="!idea.blockedByLimit" type="button" class="gx-btn" :disabled="!canReviewFindings || findingBusy || findingAccepted(idea)" @click="reviewFinding(idea)" data-action="accept-finding">{{ findingAccepted(idea) ? 'Accepted · Auto Learn on' : 'Accept finding' }}</button><button type="button" class="gx-btn gx-btn--tonal" @click="reviewSetting(idea.parameter)">View setting<i class="bi bi-arrow-right" aria-hidden="true"></i></button><details class="gx-tuner__disclosure gx-disclosure"><summary>Evidence &amp; exact values</summary><p>{{ parameterLabel(idea.parameter) }}. {{ ideaHelp(idea.parameter) }}</p><dl class="gx-tuner__exact-values"><template v-for="value in ideaDetails(idea)" :key="value.label"><dt>{{ value.label }}</dt><dd>{{ value.value }}</dd></template></dl><p v-if="idea.windows">{{ amount(idea.windows) }} recorded windows.</p><p>{{ learningReason(idea.reason, preference) }}</p></details></article></template><article v-else class="gx-tuner__idea"><span class="gx-tuner__badge gx-pill" data-tone="review">{{ area.findings.length }} steering findings</span><h4>{{ area.label }}</h4><p>Review the findings for each setting below.</p><details class="gx-tuner__disclosure gx-disclosure"><summary>Review {{ area.findings.length }} findings</summary><section v-for="idea in area.findings" :key="idea.parameter" class="gx-tuner__grouped-idea" :data-coordinate="idea.parameter"><h4>{{ parameterLabel(idea.parameter) }}</h4><p>{{ ideaExplanation(idea) }}</p><span class="gx-tuner__badge gx-pill" data-tone="review">{{ findingAccepted(idea) ? 'Accepted for next drive' : ideaStatus(idea) }}</span><button v-if="!idea.blockedByLimit" type="button" class="gx-btn" :disabled="!canReviewFindings || findingBusy || findingAccepted(idea)" @click="reviewFinding(idea)" data-action="accept-finding">{{ findingAccepted(idea) ? 'Accepted · Auto Learn on' : 'Accept finding' }}</button><button type="button" class="gx-btn gx-btn--tonal" @click="reviewSetting(idea.parameter)">View setting</button><details><summary>Evidence &amp; exact values</summary><p>{{ ideaHelp(idea.parameter) }}</p><dl class="gx-tuner__exact-values"><template v-for="value in ideaDetails(idea)" :key="value.label"><dt>{{ value.label }}</dt><dd>{{ value.value }}</dd></template></dl><p v-if="idea.windows">{{ amount(idea.windows) }} recorded windows. {{ learningReason(idea.reason, preference) }}</p></details></section></details></article></template></div>
           <article v-if="review.curve.length" class="gx-tuner__idea gx-tuner__curve-summary"><span class="gx-tuner__badge gx-pill" data-tone="review">{{ review.curve.length }} speed-range findings · suggested changes</span><h4>Small steering corrections at different speeds</h4><p>Auto Learn manages this curve; your manual sliders are separate.</p><button type="button" class="gx-btn gx-btn--tonal" @click="reviewSetting(review.curve[0].parameter)">Review speed settings<i class="bi bi-arrow-right" aria-hidden="true"></i></button><details class="gx-tuner__disclosure gx-disclosure"><summary>See all {{ review.curve.length }} findings</summary><div v-for="idea in review.curve" :key="idea.parameter" class="gx-tuner__curve-point" :data-coordinate="idea.parameter"><span>{{ curvePointLabel(idea.parameter) }}</span><small>{{ findingAccepted(idea) ? 'Accepted for next drive' : ideaStatus(idea) }}</small><p v-if="idea.reason === 'center_wander_unverified_tune'">{{ ideaExplanation(idea) }}</p><button v-if="!idea.blockedByLimit" type="button" class="gx-btn" :disabled="!canReviewFindings || findingBusy || findingAccepted(idea)" @click="reviewFinding(idea)" data-action="accept-finding">{{ findingAccepted(idea) ? 'Accepted · Auto Learn on' : 'Accept finding' }}</button><dl class="gx-tuner__exact-values"><template v-for="value in ideaDetails(idea)" :key="value.label"><dt>{{ value.label }}</dt><dd>{{ value.value }}</dd></template></dl></div></details></article>
           <details v-if="review.other.length" id="tuner-earlier-findings" class="gx-tuner__disclosure gx-disclosure"><summary>{{ review.other.length }} earlier grouped findings</summary><p>This older report does not identify a single dial or absolute target for these findings. They are not changes to apply.</p><p v-for="(idea, index) in review.other" :key="index">{{ readable(idea.parameter) }} · {{ recommendationText(idea) }} · {{ amount(idea.windows) }} recorded windows.</p></details>
         </section>
@@ -619,11 +663,11 @@ export const FlmPage = {
               <p v-else-if="!manualRows.length" class="gx-tuner__caption">{{ manualState.data.rows[0]?.reason || 'Manual tuning is unavailable for this controller.' }}</p>
               <article v-for="{ row, index } in manualRows" :key="row.coordinate" :id="'tuner-dial-' + row.coordinate" tabindex="-1" class="gx-tuner__dial" :class="{ 'has-ideas': dialIdeas(row.coordinate).length }"><div class="gx-tuner__dial-status"><span class="gx-tuner__badge gx-pill" :data-tone="dialIdeas(row.coordinate).length ? 'review' : coordinateStatus(row)?.tone || 'neutral'">{{ dialIdeas(row.coordinate).length ? 'Drive finding' : coordinateStatus(row)?.label || 'Manual setting' }}</span><small v-if="dialSummary(row)">{{ dialSummary(row) }}</small></div>
                 <div v-for="idea in dialIdeas(row.coordinate)" :key="idea.parameter" class="gx-tuner__dial-idea"><strong>{{ findingAccepted(idea) ? 'Accepted for next drive' : ideaStatus(idea) }}</strong><p>{{ ideaExplanation(idea) }}</p><details class="gx-tuner__disclosure gx-disclosure"><summary>Recorded values</summary><dl class="gx-tuner__exact-values"><template v-for="value in ideaDetails(idea)" :key="value.label"><dt>{{ value.label }}</dt><dd>{{ value.value }}</dd></template></dl><p>Your manual value below is separate.</p></details></div>
-                <GalaxySettingRow :row="{ ...row, label: parameterLabel(row.coordinate) }" :compact="true" :index="index" :busy="manualBusy" :disabled="!!manualState.error" :save-value="saveManual" @reset-default="resetManualDefault" />
+                <GalaxySettingRow :row="{ ...row, label: manualLabel(row) }" :compact="true" :index="index" :busy="manualBusy" :disabled="!!manualState.error" :save-value="saveManual" @reset-default="resetManualDefault" />
               </article>
               <GalaxySettingRow v-for="{ row, index } in manualActions" :key="index" :row="row" :index="index" :busy="manualBusy" :disabled="!!manualState.error" :save-value="saveManual" @review="reviewManualReset" />
             </section>
-            <section v-if="group === 'friction'" class="gx-tuner__curve"><p class="gx-tuner__manual-note">Auto Learn manages this curve automatically. Reviewing these values does not change them, and there are no manual sliders here.</p><article v-for="point in frictionRows" :key="point.name" class="gx-tuner__curve-point" :class="{ 'has-ideas': point.ideas.length }" :data-coordinate="point.name"><h4>{{ curvePointLabel(point.name) }}</h4><span v-if="point.saved !== null" class="gx-tuner__badge gx-pill" data-tone="saved">Saved {{ dialPercent(point.saved) }}</span><span v-else class="gx-tuner__caption">No saved value reported</span><template v-for="idea in point.ideas" :key="idea.parameter"><span class="gx-tuner__badge gx-pill" data-tone="review">{{ findingAccepted(idea) ? 'Accepted for next drive' : ideaStatus(idea) }}</span><p>{{ ideaExplanation(idea) }}</p><details class="gx-tuner__disclosure gx-disclosure"><summary>Evidence &amp; exact values</summary><p>{{ parameterLabel(idea.parameter) }}. {{ ideaExplanation(idea) }}</p><dl class="gx-tuner__exact-values"><template v-for="value in ideaDetails(idea)" :key="value.label"><dt>{{ value.label }}</dt><dd>{{ value.value }}</dd></template></dl><p v-if="idea.windows">{{ amount(idea.windows) }} recorded windows. {{ learningReason(idea.reason) }}</p></details></template><small v-if="!point.ideas.length">No new finding from this drive</small></article></section>
+            <section v-if="group === 'friction'" class="gx-tuner__curve"><p class="gx-tuner__manual-note">Auto Learn manages this curve automatically. Reviewing these values does not change them, and there are no manual sliders here.</p><article v-for="point in frictionRows" :key="point.name" class="gx-tuner__curve-point" :class="{ 'has-ideas': point.ideas.length }" :data-coordinate="point.name"><h4>{{ curvePointLabel(point.name) }}</h4><span v-if="point.saved !== null" class="gx-tuner__badge gx-pill" data-tone="saved">Saved {{ dialPercent(point.saved) }}</span><span v-else class="gx-tuner__caption">No saved value reported</span><template v-for="idea in point.ideas" :key="idea.parameter"><span class="gx-tuner__badge gx-pill" data-tone="review">{{ findingAccepted(idea) ? 'Accepted for next drive' : ideaStatus(idea) }}</span><p>{{ ideaExplanation(idea) }}</p><details class="gx-tuner__disclosure gx-disclosure"><summary>Evidence &amp; exact values</summary><p>{{ parameterLabel(idea.parameter) }}. {{ ideaExplanation(idea) }}</p><dl class="gx-tuner__exact-values"><template v-for="value in ideaDetails(idea)" :key="value.label"><dt>{{ value.label }}</dt><dd>{{ value.value }}</dd></template></dl><p v-if="idea.windows">{{ amount(idea.windows) }} recorded windows. {{ learningReason(idea.reason, preference) }}</p></details></template><small v-if="!point.ideas.length">No new finding from this drive</small></article></section>
             <details v-if="group !== 'friction'" class="gx-tuner__disclosure gx-tuner__all-values gx-disclosure">            <summary>All saved &amp; applied values</summary><p class="gx-tuner__caption">These reported results are separate from your manual settings.</p>
             <div class="gx-tuner__parameter-head" aria-hidden="true"><span>Parameter</span><span>{{ offroad ? 'Saved' : trackingValues ? 'Accepted' : 'Proposal' }}</span><span>{{ offroad ? 'Recommendation · not saved' : 'Trial' }}</span><span>Applied now</span></div>
             <div v-for="row in groupRows" :key="row.name" class="gx-tuner__parameter"><div><h4>{{ parameterLabel(row.name) }}</h4><small v-if="!row.pidSupported">Torque only · PID unsupported</small></div><div><span class="gx-tuner__mobile-label">{{ offroad ? 'Saved' : trackingValues ? 'Accepted' : 'Proposal' }}</span><strong>{{ coordinateText(offroad ? row.saved : trackingValues ? row.accepted : row.learned) }}</strong></div><div><span class="gx-tuner__mobile-label">{{ offroad ? 'Recommendation · not saved' : 'Trial' }}</span><template v-if="offroad"><strong v-for="(suggestion, index) in row.recommendations" :key="index">{{ recommendationText(suggestion) }}</strong><strong v-if="!row.recommendations.length">None reported</strong></template><strong v-else :class="{ 'gx-tuner__pending': row.pending !== null && row.pending !== row.accepted }">{{ coordinateText(row.pending) }}</strong></div><div><span class="gx-tuner__mobile-label">Applied now</span><strong :class="{ 'gx-tuner__applied': row.applied !== null && row.applied !== 0 }">{{ coordinateText(row.applied) }}</strong></div></div>

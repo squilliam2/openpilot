@@ -2,27 +2,40 @@ from unittest.mock import patch
 
 import pytest
 
-from opendbc.car import disable_ecu as generic_disable
+from opendbc.car import disable_ecu as generic_disable, structs
 from opendbc.car.hyundai.ecu_startup import Outcome
 from opendbc.car.hyundai.ev6_startup import EV6Startup
 from opendbc.car.hyundai.g90_startup import G90Startup
 from opendbc.car.hyundai.gv70_startup import GV70Startup
 from opendbc.car.hyundai.legacy_long_startup import LegacyLongStartup
-from opendbc.car.hyundai.values import HyundaiSafetyFlags
+from opendbc.car.hyundai.ordinary_classic_startup import OrdinaryClassicStartup
+from opendbc.car.hyundai.values import CAR, HyundaiSafetyFlags
 
 
-OWNERS = (G90Startup, LegacyLongStartup, EV6Startup, GV70Startup)
+OWNERS = {
+  G90Startup: CAR.GENESIS_G90,
+  LegacyLongStartup: CAR.GENESIS_G70,
+  EV6Startup: CAR.KIA_EV6,
+  GV70Startup: CAR.GENESIS_GV70_ELECTRIFIED_1ST_GEN,
+  OrdinaryClassicStartup: CAR.HYUNDAI_SONATA_HYBRID,
+}
 RESPONSES = (None, b'\x68\x03', b'\x7f\x28\x12', b'\x7f\x28\x13', b'\x7f\x28\x22',
              b'\x7f\x28\x31', b'\x7f\x28\x33', b'\x68\x01', b'\x7f', 'exception')
+
+
+def _owner(owner_type):
+  # The shared session timing check reads the vehicle identity inside its retry loop.
+  owner = object.__new__(owner_type)
+  owner.cp = structs.CarParams.new_message(carFingerprint=OWNERS[owner_type])
+  owner.address, owner.bus = (0x730, 1) if owner_type in (EV6Startup, GV70Startup) else (0x7d0, 0)
+  owner.session_attempted = owner.disable_attempted = False
+  return owner
 
 
 @pytest.mark.parametrize('owner_type', OWNERS)
 @pytest.mark.parametrize('response', RESPONSES)
 def test_inherited_disable_observes_response_before_acceptance(owner_type, response):
-  owner = object.__new__(owner_type)
-  owner.address = 0x7d0 if owner_type in (G90Startup, LegacyLongStartup) else 0x730
-  owner.bus = 0 if owner.address == 0x7d0 else 1
-  owner.session_attempted = owner.disable_attempted = False
+  owner = _owner(owner_type)
   sent, observations = [], []
   owner.callbacks = (lambda **kwargs: [], sent.extend)
 
@@ -57,12 +70,12 @@ def test_inherited_disable_observes_response_before_acceptance(owner_type, respo
 def test_g90_explicit_rejection_cannot_publish_longitudinal(restore_verified):
   import time
   from opendbc.can import CANPacker
-  from opendbc.car import Bus, gen_empty_fingerprint, structs, car_helpers
+  from opendbc.car import Bus, gen_empty_fingerprint, car_helpers
   from opendbc.car.can_definitions import CanData
   from opendbc.car.hyundai import g90_startup
   from opendbc.car.hyundai.interface import CarInterface
   from opendbc.car.hyundai.ioniq6_handoff import TimestampedCanPacket
-  from opendbc.car.hyundai.values import CAR, DBC
+  from opendbc.car.hyundai.values import DBC
   from openpilot.starpilot.vehicle_startup import VehicleStartupOwner
 
   holder = VehicleStartupOwner()
@@ -127,10 +140,7 @@ def test_real_isotp_response_reaches_shared_owner(owner_type, response):
   from opendbc.car.can_definitions import CanData
   from opendbc.car.isotp_parallel_query import IsoTpParallelQuery
 
-  owner = object.__new__(owner_type)
-  owner.address = 0x7d0 if owner_type in (G90Startup, LegacyLongStartup) else 0x730
-  owner.bus = 0 if owner.address == 0x7d0 else 1
-  owner.session_attempted = owner.disable_attempted = False
+  owner = _owner(owner_type)
   pending, sent = [], []
 
   def recv(wait_for_one=False):
@@ -164,9 +174,7 @@ def test_real_isotp_response_reaches_shared_owner(owner_type, response):
 
 @pytest.mark.parametrize('owner_type', OWNERS)
 def test_session_timeout_never_sends_communication_control(owner_type):
-  owner = object.__new__(owner_type)
-  owner.address, owner.bus = 0x7d0, 0
-  owner.session_attempted = owner.disable_attempted = False
+  owner = _owner(owner_type)
   sent, observations = [], []
   owner.callbacks = (lambda **kwargs: [], sent.extend)
 

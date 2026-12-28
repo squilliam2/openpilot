@@ -32,11 +32,15 @@ def snapshot(params, preference):
       if row['scope']['cp_sha256'] != identity:
         continue
       values = [[name, value] for name, value in row['values'].items() if value != 0]
-      marker = (row['completed_wall_ns'], row['state'], tuple(tuple(pair) for pair in values))
+      sonata = preference['vehicle'] == 'HYUNDAI_SONATA_HYBRID' and row['scope']['controller_mode'] == 'sonata'
+      marker = (row['completed_wall_ns'], row['state'], sonata, tuple(tuple(pair) for pair in values))
       if not values or marker in seen:
         continue
       seen.add(marker)
-      profiles.append({'completedAt': row['completed_wall_ns'] // 1_000_000, 'state': row['state'], 'values': values})
+      profile = {'completedAt': row['completed_wall_ns'] // 1_000_000, 'state': row['state'], 'values': values}
+      if sonata:
+        profile['sonataController'] = True
+      profiles.append(profile)
     if (read_saved(params, key, 1024 * 1024) != (cp_raw, cp_readable)
         or read_saved(params, KEY, MAX_BYTES) != (raw, readable)):
       return result

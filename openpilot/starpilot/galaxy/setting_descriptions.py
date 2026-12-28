@@ -412,7 +412,7 @@ def purpose(row):
   if key.startswith('torque:surface:'):
     return ('Removes the thirty manual steering overrides while keeping saved Auto Learn history.'
             if key == 'torque:surface:reset' else
-            FLM_DESCRIPTIONS.get(key.removeprefix('torque:surface:')))
+            FLM_DESCRIPTIONS.get(getattr(row, 'display_coordinate', '') or key.removeprefix('torque:surface:')))
   if key.startswith('torque:'):
     field = key.split(':')[1]
     return {'factor': 'Sets the lateral-acceleration-to-torque conversion for compatible steering controllers.',
