@@ -180,7 +180,10 @@ class LongitudinalPlanner:
     self.action_delay_override = tuning.get("delay")
     self.stop_speed = tuning.get("stop_speed", .3)
     self.max_accel_override = tuning.get("max_accel")
-    self.mpc = LongitudinalMpc(dt=dt)
+    # Sonata Hybrid publishes the failed solve separately. Never copy an invalid
+    # iterate into its previous solution buffers on the way to resetting the MPC.
+    sonata_diagnostics = early_lead_eligible(CP)
+    self.mpc = LongitudinalMpc(dt=dt, isolate_failed_iterate=sonata_diagnostics)
     self.model_lead_history = ModelLeadHistory()
     self.fcw = False
     self.dt = dt
@@ -197,7 +200,7 @@ class LongitudinalPlanner:
     self.excess_personality_boost = 0.0
     self.encouragement = Encouragement()
     self.lead_transition = LeadTransition() if lead_transition_eligible(CP) else None
-    self.early_lead_braking = EarlyLeadBraking() if early_lead_eligible(CP) else None
+    self.early_lead_braking = EarlyLeadBraking() if sonata_diagnostics else None
     self.sonata_approach = SonataApproach() if self.early_lead_braking is not None else None
     self.plan_drive_id = 0
     self.sonata_radar_input = (0, 0)

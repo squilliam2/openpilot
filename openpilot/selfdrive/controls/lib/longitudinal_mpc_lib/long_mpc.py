@@ -456,7 +456,8 @@ class FailedSolve:
 
 
 class LongitudinalMpc:
-  def __init__(self, dt=DT_MDL):
+  def __init__(self, dt=DT_MDL, *, isolate_failed_iterate: bool = False):
+    self.isolate_failed_iterate = isolate_failed_iterate
     self.dt = dt
     self.solver = AcadosOcpSolverCython(MODEL_NAME, ACADOS_SOLVER_TYPE, N)
     self.reset()
@@ -643,30 +644,37 @@ class LongitudinalMpc:
     self.solver.constraints_set(0, "lbx", self.x0)
     self.solver.constraints_set(0, "ubx", self.x0)
 
+    previous_failure = self.failed_solve
     self.failed_solve = None
     self.solution_status = self.solver.solve()
     self.solve_time = float(self.solver.get_stats('time_tot')[0])
 
-    for i in range(N+1):
-      self.x_sol[i] = self.solver.get(i, 'x')
-    for i in range(N):
-      self.u_sol[i] = self.solver.get(i, 'u')
-
-    self.v_solution = self.x_sol[:,1]
-    self.a_solution = self.x_sol[:,2]
-    self.j_solution = self.u_sol[:,0]
-
-    self.a_prev = np.interp(T_IDXS + self.dt, T_IDXS, self.a_solution)
-
     status = self.solution_status
-    t = time.monotonic()
-    if self.solution_status != 0:
-      if t > self.last_cloudlog_t + 5.0:
-        self.last_cloudlog_t = t
-        cloudlog.warning(f"Long mpc reset, solution_status: {self.solution_status}")
-      # Preserve diagnostic evidence only. Failed trajectories and controller state still reset.
+    if status == 0 or not self.isolate_failed_iterate:
+      for i in range(N+1):
+        self.x_sol[i] = self.solver.get(i, 'x')
+      for i in range(N):
+        self.u_sol[i] = self.solver.get(i, 'u')
+
+      self.v_solution = self.x_sol[:,1]
+      self.a_solution = self.x_sol[:,2]
+      self.j_solution = self.u_sol[:,0]
+
+      self.a_prev = np.interp(T_IDXS + self.dt, T_IDXS, self.a_solution)
+
+    if status != 0:
+      t = time.monotonic()
+      last_warning = self.last_cloudlog_t
+      # Only a continuing fault with the same code is a duplicate. A good solve
+      # or an explicit reset ends the episode. Keep per-plan evidence on every failure.
+      if (t > last_warning + 5.0 or
+          (self.isolate_failed_iterate and (previous_failure is None or previous_failure.status != status))):
+        last_warning = t
+        cloudlog.warning(f"Long mpc reset, solution_status: {status}")
       failure = FailedSolve(status, float(self.params[0, 4]), self.solve_time)
       self.reset()
+      if self.isolate_failed_iterate:
+        self.last_cloudlog_t = last_warning
       self.failed_solve = failure
     return status
 
