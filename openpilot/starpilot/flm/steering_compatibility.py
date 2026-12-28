@@ -62,7 +62,7 @@ _HYUNDAI_AFTER_HOLD = 'f78d3e80a881fea40c3b2783de508cfc73cc7a2f0602b57ec59709f93
 
 # Only this exact source set has been reviewed against the classic-CAN
 # Sonata Hybrid torque controller. The changed branches select the EV6,
-# Ioniq 5, Sorento and blended Palisade. Keep every other mode distinct.
+# Ioniq 5, Sorento, Carnival HEV and blended Palisade. Keep every other mode distinct.
 # The controller entry also accounts for the SCC12 hold change above.
 _SONATA_UNRELATED = {
   'openpilot/starpilot/lateral/hkg_vehicle_policy.py': (
@@ -92,6 +92,10 @@ _SONATA_UNRELATED = {
   'opendbc_repo/opendbc/car/hyundai/values.py': (
     '4ff76bc0ec3077653799cb4d2e89a88eb989aa18e276ec236927cba0124e4f13',
     '64fd779b3a939237627819752e451fb8c30573748f8f49b9fe3743847d8dbfa2',
+  ),
+  'opendbc_repo/opendbc/car/hyundai/generic_hda2_startup.py': (
+    '388e4725dba51e0e46f6eb09bc2a6e69bc141768e0089dc0d15b6b55052a22a5',
+    '85f5a553130ee7716029f496c33d757a79614152e0d4277f0cbc2e2127dca472',
   ),
   'opendbc_repo/opendbc/safety/modes/hyundai.h': (
     '6ec995b94bfa7e1d391c57d71ca9284a96d117700ea2f808eb6ba657cd6fd9e1',
