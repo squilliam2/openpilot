@@ -12,9 +12,11 @@ POLICY = 'recorded_model_matched_rate_margin_v3'
 FAMILIES = ('small', 'big')
 MAX_PLAN_GAP_NS = 150_000_000  # three 20 Hz periods, including jitter
 # modeld's own load receipt names the driving model exactly: '<variant>:<model id>:<artifact sha256 prefix>'.
-# Only checks with such an identity compare. Jetlink's big model has no recorded identity: while it drives,
-# modeld publishes 'identity unavailable', and Jetlink's hello line names the server's engine before the pick.
+# A server hello and the dashboard pick do not identify the model that ran. Newer modeld versions
+# publish the actual remote artifact after handover. Keep it distinct from onboard and Chestnut loads.
 IDENTITY = re.compile(r'(?:small|chestnut):[A-Za-z0-9._-]{1,64}:[0-9a-f]{16}')
+JETLINK_IDENTITY = re.compile(r'jetlink:[0-9a-f]{64}')
+JETLINK_POLICY = 'recorded_jetlink_matched_rate_margin_v1'
 RECEIPT_STALE_NS = 10_000_000_000  # modeld republishes its receipt every 5 s
 RECEIPT_MARKERS = ('"modeld.loaded', '"modeld.identity-unavailable"', '"modeld init"', '"jetlinkHandover"')  # skip other log lines unparsed
 # The chatter rate belongs to the drive, its roads and the driving model as well as the tune. With the same code
@@ -67,6 +69,23 @@ def model_receipt(raw):
   return False
 
 
+def wheel_jetlink_receipt(raw, stamp, valid):
+  """Separate segment-local record for the Hybrid wheel veto. Never seed a fitting context with it."""
+  if len(raw) > 8192:
+    return None  # An oversized message could conceal a restart or interruption.
+  if not any(marker in raw for marker in RECEIPT_MARKERS):
+    return False
+  if not valid or '"modeld.loaded_jetlink"' not in raw:
+    return None
+  from openpilot.starpilot.models.receipt import logged_jetlink_load, recorded_jetlink_message
+
+  load = logged_jetlink_load(raw)
+  # Only modeld's actual heartbeat encoding. Ambiguous, invalid and future events break continuity.
+  if load is None or load.loaded_mono_ns > stamp or recorded_jetlink_message(load) != raw:
+    return None
+  return load
+
+
 def driving_model(stamps, bigs, first, last):
   """'big' or 'small' when one driving model family produced every recorded plan in a check, else None."""
   lo, hi = bisect_left(stamps, first), bisect_right(stamps, last)
@@ -100,9 +119,42 @@ def check_model(plans, receipts, first, last):
   return identity
 
 
+def wheel_model(plans, receipts, jetlink, first, last):
+  """Refine only anonymous big-model rows, with a matching heartbeat before and during the check."""
+  model = check_model(plans, receipts, first, last)
+  if model != 'big' or not jetlink:
+    return model
+  # A publication is evidence from its log time forward. Never backfill from a later claim.
+  # Require two distinct records of the same load, including its start time. A reset or even a
+  # reload of the same artifact inside a check must not bridge the two sessions.
+  at = bisect_right(jetlink, first, key=lambda x: x[0]) - 1
+  end = bisect_right(jetlink, last, key=lambda x: x[0])
+  if at < 0 or end <= at + 1:
+    return model
+  stamp, load = jetlink[at]
+  if (load is None or (at and jetlink[at - 1][0] == stamp) or first - stamp > RECEIPT_STALE_NS
+      or last - jetlink[end - 1][0] > RECEIPT_STALE_NS or driving_model(*plans, stamp, last) != 'big'):
+    return model
+  # Even two matching heartbeats cannot revive a load superseded earlier in this section.
+  if any(published >= load.loaded_mono_ns and earlier != load for published, earlier in jetlink[:at]):
+    return model
+  for i in range(at + 1, end):
+    if jetlink[i][1] != load or not 0 < jetlink[i][0] - jetlink[i - 1][0] <= RECEIPT_STALE_NS:
+      return model
+  return f'jetlink:{load.sha256}'
+
+
 def _model(row):
   # Rows saved before the driving model was recorded have seven fields. Only a recorded identity compares.
   return row[7] if len(row) > 7 and type(row[7]) is str and IDENTITY.fullmatch(row[7]) else None
+
+
+def _jetlink_model(row):
+  return row[7] if len(row) == 8 and type(row[7]) is str and JETLINK_IDENTITY.fullmatch(row[7]) else None
+
+
+def big_family(row):
+  return len(row) == 8 and (row[7] == 'big' or _jetlink_model(row) is not None)
 
 
 def training_support(rows, name, zone, group, cohort, route, band):
@@ -141,7 +193,7 @@ def training_support(rows, name, zone, group, cohort, route, band):
   return len(support)
 
 
-def _cells(rows, name, zone):
+def _cells(rows, name, zone, *, remote=False):
   """Affected checks counted per one-minute segment, per recorded model and per stratum of one model.
 
   A stratum is one recorded driving model, speed band, speed-change class and steering demand. Braking,
@@ -151,7 +203,7 @@ def _cells(rows, name, zone):
   strata = defaultdict(lambda: defaultdict(lambda: [0, 0]))
   for row in rows:
     segment, _, _, speed, demand, change, flag = row[:7]
-    model = _model(row)
+    model = _jetlink_model(row) if remote else _model(row)
     if model is None or not affected(name, zone, speed, demand):
       continue
     mph = speed / .44704
@@ -207,13 +259,13 @@ def _rise(old, new, minutes, totals=None):
   return rise / weight, rise / weight - _t95(variance * variance / spread) * math.sqrt(variance) / weight
 
 
-def compare(before, after, name, zone):
+def _compare(before, after, name, zone, *, remote=False):
   """One predeclared comparison of a recorded model's flag rate before and with the trial (see the module notes).
 
   Checks never compare across driving models, so a complete model switch leaves nothing to compare and cannot
   veto a trial. A drop is never a veto, and a veto only ever restores the previous tune.
   """
-  (models0, strata0), (models1, strata1) = _cells(before, name, zone), _cells(after, name, zone)
+  (models0, strata0), (models1, strata1) = _cells(before, name, zone, remote=remote), _cells(after, name, zone, remote=remote)
   shared = sorted(models0.keys() & models1.keys())
   whole = _rise(models0, models1, MIN_MINUTES)
   checks = tuple({model: sum(n for n, _ in side[model].values()) for model in shared} for side in (models0, models1))
@@ -239,3 +291,35 @@ def compare(before, after, name, zone):
   return {'policy': POLICY, **totals, 'rise': round(whole[0], 4) if whole else None, 'lower_bound': round(whole[1], 4) if whole else None,
           'matched_rise': round(matched[0], 4) if matched else None, 'matched_lower_bound': round(matched[1], 4) if matched else None,
           'margin': MARGIN, 'verdict': verdict, 'reject': verdict == VETO}
+
+
+def compare(before, after, name, zone, *, include_jetlink=False):
+  """Keep every supported original comparison. Never dilute a veto or mix backends.
+
+  When the existing test lacks minutes, try the same two bounds on one independently supported
+  Jetlink model. Pick by common exposure alone, before looking at any flag rates. No pooling of
+  digests, repeated testing for a favorable verdict, or credit toward accepting a trial.
+  """
+  original = _compare(before, after, name, zone)
+  if not include_jetlink or original['verdict'] != TOO_FEW_MINUTES:
+    return original
+
+  def remote_rows(rows):
+    groups = defaultdict(list)
+    for row in rows:
+      identity = _jetlink_model(row)
+      if identity is not None and affected(name, zone, row[3], row[4]):
+        groups[identity].append(row)
+    return groups
+
+  prior, current = remote_rows(before), remote_rows(after)
+  shared = prior.keys() & current.keys()
+  if not shared:
+    return original
+
+  def minutes(identity):
+    return min(len({row[0] for row in side[identity]}) for side in (prior, current))
+
+  identity = min(shared, key=lambda key: (-minutes(key), key))
+  result = _compare(prior[identity], current[identity], name, zone, remote=True)
+  return dict(result, policy=JETLINK_POLICY)

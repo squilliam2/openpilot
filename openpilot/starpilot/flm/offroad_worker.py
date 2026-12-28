@@ -1188,8 +1188,13 @@ def _independent_wheel_rows(rows):
   for row in ordered:
     segment, start = row[:2]
     if checked and segment == checked[-1][0] and start <= checked[-1][2]:
-      if tuple(row) != tuple(checked[-1]):
-        return ()
+      previous = checked[-1]
+      if tuple(row) != tuple(previous):
+        # Two copies of one physical check may have different Jetlink provenance. Keep only
+        # their common anonymous family, just as an older recorder would have done.
+        if tuple(row[:7]) != tuple(previous[:7]) or not all(wheel_review.big_family(r) for r in (row, previous)):
+          return ()
+        checked[-1] = (*row[:7], 'big')
       continue
     checked.append(row)
   return checked
@@ -1277,7 +1282,8 @@ def wheel_trial_outcome(trial, outcome, report, scope, *, actual_drive):
     after = _matched_wheel_rows(trial, outcome, report, scope, actual_drive)
   if not before or not after:
     return outcome
-  if _hybrid_steering(actual_drive.cp, scope):
+  hybrid = _hybrid_steering(actual_drive.cp, scope)
+  if hybrid:
     clean = _independent_wheel_rows(before), _independent_wheel_rows(after)
     if not all(clean):
       # Keep unsupported model comparisons optional, including older seven-field histories.
@@ -1290,7 +1296,7 @@ def wheel_trial_outcome(trial, outcome, report, scope, *, actual_drive):
       diagnostic = wheel_review.compare(*usable, name, zone)
       return dict(outcome, outcome='rolled_back', reason=WHEEL_INCOMPLETE, intact_minute_diagnostic=diagnostic)
     before, after = clean
-  comparison = wheel_review.compare(before, after, name, zone)
+  comparison = wheel_review.compare(before, after, name, zone, include_jetlink=hybrid)
   if comparison['reject']:
     outcome = dict(outcome, outcome='rolled_back', reason=WHEEL_VETO)
   return dict(outcome, wheel_comparison=comparison)

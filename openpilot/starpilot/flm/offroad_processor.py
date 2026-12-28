@@ -542,9 +542,10 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
     # Which driving model planned each moment (drivingModelData.big: the big model, e.g. Jetlink) and
     # modeld's recorded identity of it (its load receipt, republished every 5 s; the last one carries over
     # from the previous segment). Chatter checks compare only within one recorded model; never a tuning input.
-    from openpilot.starpilot.flm.sonata_wheel_review import check_model, model_receipt
+    from openpilot.starpilot.flm.sonata_wheel_review import model_receipt, wheel_jetlink_receipt, wheel_model
 
     plans = []
+    jetlink = []  # Segment-local only, even across complete sections.
     receipts = [state['model_receipt']] if 'model_receipt' in state else []
     sonata = str(getattr(state['cp'], 'carFingerprint', '')) == 'HYUNDAI_SONATA_HYBRID'
     rows = {}
@@ -610,8 +611,11 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
       elif kind == 'drivingModelData':
         plans.append((int(event.logMonoTime), bool(event.drivingModelData.big) if event.valid else None))
       elif kind == 'logMessage':
-        if event.valid and (identity := model_receipt(str(event.logMessage))) is not False:
-          receipts.append((int(event.logMonoTime), identity))
+        raw, stamp = str(event.logMessage), int(event.logMonoTime)
+        if event.valid and (identity := model_receipt(raw)) is not False:
+          receipts.append((stamp, identity))
+        if sonata and (remote := wheel_jetlink_receipt(raw, stamp, event.valid)) is not False:
+          jetlink.append((stamp, remote))
       elif kind == 'starpilotCarState':
         if event.valid and event.starpilotCarState.appliedEvidence.version == 1:
           applied_count += 1
@@ -676,6 +680,7 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
     plans.sort(key=lambda plan: plan[0])
     plans = [t for t, _ in plans], [big for _, big in plans]
     receipts.sort(key=lambda receipt: receipt[0])
+    jetlink.sort(key=lambda receipt: receipt[0])
     if receipts:
       state['model_receipt'] = receipts[-1]
     receipts = [t for t, _ in receipts], [identity for _, identity in receipts]
@@ -705,7 +710,7 @@ def collect_route_inputs(root, route, *, permitted, walker=None, isolate_segment
           from openpilot.starpilot.flm.sonata_chatter import add_counts
 
           add_counts(counts, points, eligible, steering, spans=spans)
-          spans = [(*span, check_model(plans, receipts, *span[:2])) for span in spans]
+          spans = [(*span, wheel_model(plans, receipts, jetlink, *span[:2])) for span in spans]
         for point in points:
           if point.mono_ns not in eligible:
             run_context = None
