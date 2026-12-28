@@ -191,9 +191,16 @@ def test_fixed_projection_matches_only_the_original_same_law_contract(monkeypatc
   assert contract['kind'] == 'original_inputs_require_current_controller_native_requalification_v1'
   assert contract['stored_tune_migrated'] is False
   assert contract['original_numeric_baseline'] == numeric
+  current = dict(metadata, route_scope=owner.key(), controller_revision=owner.controller_revision, baseline_revision=owner.baseline_revision)
+  assert worker.recorded_source_contract(cp, current, owner, None)['kind'] == 'same_recorded_scope'
+  for changed in ({'cp_sha256': '0'*64}, {'route_revision': ''}, {'domain': 'steering_angle'}, {'controller_mode': 'native'},
+                  {'controller_revision': 'wrong'}, {'baseline_revision': 'c'*64}, {'baseline_values': fixed[:2]},
+                  {'baseline_values': (*fixed, .5)}, {'baseline_values': (fixed[0], -0., *fixed[2:])}):
+    assert worker.recorded_source_contract(cp, current | changed, owner, None) is None
   for i in range(len(fixed)):
     altered = (*fixed[:i], fixed[i] + .125, *fixed[i+1:])
     assert worker.recorded_source_contract(cp, dict(metadata, baseline_values=altered), owner, None) is None
+    assert worker.recorded_source_contract(cp, dict(current, baseline_values=altered), owner, None) is None
   for changed in ({'route_scope': 'c' * 64}, {'controller_revision': 'other:sonata-' + '3' * 16}, {'sonata_live_torque': False},
                   {'baseline_revision': 'c' * 64}, {'baseline_values': sample.tracking_baseline}, {'baseline_values': ()}):
     assert worker.recorded_source_contract(cp, metadata | changed, owner, None) is None

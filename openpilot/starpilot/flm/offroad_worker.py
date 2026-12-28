@@ -102,6 +102,27 @@ def _current_scope(cp, params):
   return _current_configuration(cp, params)[0]
 
 
+def _lost_sonata_projection(trial, scope, cp, params):
+  """Recognize only the old double projection, without granting it a replacement baseline."""
+  from openpilot.starpilot.flm.native_refinement_wire import FIELD
+
+  before = trial['original_metadata']
+  if (scope.controller_mode != 'sonata' or scope.controller_domain != 'torque'
+      or str(getattr(cp, 'carFingerprint', '')) != 'HYUNDAI_SONATA_HYBRID'
+      or before.get('controller_mode') != 'sonata' or before.get('domain') != 'lateral_acceleration'
+      or before.get('sonata_live_torque') is not True or usable_sonata_projection(before)
+      or before.get('route_scope') != scope.key() or before.get('controller_revision') != scope.controller_revision
+      or before.get('baseline_revision') != scope.baseline_revision or before.get('cp_sha256') != scope.cp_sha256):
+    return False
+  current, _, numeric = _current_configuration(cp, params)
+  if current != scope:
+    raise ValueError('Controller/settings changed during pending trial review')
+  if len(numeric) < 11:
+    return False
+  lost = sonata_fixed_baseline((FIELD, *sonata_fixed_baseline(numeric)))
+  return _digest(before.get('baseline_values')) == _digest(lost)
+
+
 def recorded_source_contract(cp, metadata, scope, params):
   if not usable_sonata_projection(metadata):
     return None
@@ -111,6 +132,18 @@ def recorded_source_contract(cp, metadata, scope, params):
   if (recorded_revision and recorded_revision != expected_revision) or (not recorded_revision and expected_revision != REVISION):
     return None
   if metadata['route_scope'] == scope.key():
+    if (scope.controller_mode == 'sonata' and scope.controller_domain == 'torque' and metadata.get('sonata_live_torque') is True
+        and str(getattr(cp, 'carFingerprint', '')) == 'HYUNDAI_SONATA_HYBRID'):
+      # A source key alone cannot prove which fixed PID fields survived collection.
+      # Reconstruct the expected tuple from the selected configuration, not a guessed length.
+      current, _, numeric = _current_configuration(cp, params)
+      if current != scope:
+        raise ValueError('Current controller/settings changed during source comparison')
+      if (metadata.get('controller_mode') != scope.controller_mode or metadata.get('domain') != 'lateral_acceleration'
+          or metadata.get('route_revision') != expected_revision or metadata.get('cp_sha256') != scope.cp_sha256
+          or metadata.get('controller_revision') != scope.controller_revision or metadata.get('baseline_revision') != scope.baseline_revision
+          or len(numeric) < 7 or _digest(metadata.get('baseline_values')) != _digest(sonata_fixed_baseline(numeric))):
+        return None
     return {'kind': 'same_recorded_scope', 'current_scope': scope.key()}
   if not metadata['route_scope']:
     return None
@@ -133,7 +166,7 @@ def recorded_source_contract(cp, metadata, scope, params):
   # replay_metadata groups live torque estimates by fixed PID terms. Compare like with
   # like here. The scope hash still has to match the FULL configured baseline below.
   expected = sonata_fixed_baseline(numeric) if live_sonata else numeric
-  if tuple(metadata['baseline_values']) != expected:
+  if tuple(metadata['baseline_values']) != expected or live_sonata and _digest(metadata['baseline_values']) != _digest(expected):
     return None
 
   def original_scope(cp_digest):
@@ -372,7 +405,17 @@ def _wander_curve_regression(trial, groups, scope_key):
   return None
 
 
-def assess_next_drive(trial, assessment, scope, *, trial_started=True, recorded_backlog=False, previous_segments=()):
+def _trial_projection_verified(metadata, scope, cp, params):
+  if (scope.controller_mode != 'sonata' or scope.controller_domain != 'torque'
+      or str(getattr(cp, 'carFingerprint', '')) != 'HYUNDAI_SONATA_HYBRID'):
+    return True
+  # Two truncated tuples can agree with each other. Require today's original
+  # evidence to match every fixed field before a comparison or encoder check.
+  return (params is not None and metadata.get('sonata_live_torque') is True
+          and recorded_source_contract(cp, metadata, scope, params) is not None)
+
+
+def assess_next_drive(trial, assessment, scope, *, trial_started=True, recorded_backlog=False, previous_segments=(), params=None):
   """Compare independently held-out actual observations; no raw-RMS reward."""
   partial = type(getattr(assessment, 'receipt', None)) is PartialRouteReceipt
   if partial and not assessment.receipt.truncated_tail:
@@ -415,7 +458,7 @@ def assess_next_drive(trial, assessment, scope, *, trial_started=True, recorded_
     # Narrowing to one phase must never erase a rollback that the original
     # mixed drive would have triggered. A whole-drive check cannot grant credit.
     original = assess_next_drive(trial, whole, scope, trial_started=trial_started, recorded_backlog=recorded_backlog,
-                                 previous_segments=previous_segments)
+                                 previous_segments=previous_segments, params=params)
     if original['outcome'] == 'rolled_back':
       return original
   before = trial['original_metadata']
@@ -445,6 +488,7 @@ def assess_next_drive(trial, assessment, scope, *, trial_started=True, recorded_
       or _recorded_values(metadata) != trial['values']
       or any(metadata[key] != before[key] for key in ('cp_sha256', 'controller_mode', 'domain'))
       or _digest(metadata['baseline_values']) != _digest(prior_baseline)
+      or not _trial_projection_verified(metadata, scope, getattr(assessment, 'cp', None), params)
     ):
       continue
     anchors = (before['vehicle_model_anchor'], metadata['vehicle_model_anchor'])
@@ -594,8 +638,9 @@ def wander_ledger(cache, row):
     # Older timeout receipts predate the distinction when no cohort matched.
     if (result.get('reason') == 'steering_calibration_trial_expired' or (
         result.get('reason') == 'trial_inconclusive_drive_limit' and not result.get('comparisons')
-        and calibration_phase(trial.get('assessment', {}).get('steering_calibration')) !=
-            calibration_phase(result.get('assessment', {}).get('steering_calibration')))):
+        and (result.get('missing_original_torque_baseline') is True
+             or calibration_phase(trial.get('assessment', {}).get('steering_calibration')) !=
+                calibration_phase(result.get('assessment', {}).get('steering_calibration'))))):
       return ledger
     # The vote that led here is not repeated while the tune stays exactly as it is now.
     vote = [tag['parameter'], 1 if trial['delta'] > 0 else -1, _digest(sorted(row['values'].items()))]
@@ -1829,7 +1874,7 @@ class OffroadWorker:
     if row is not None and row['state'] == 'retained_after_drive':
       retained_comparison = assess_next_drive(
         trial_document(self.cache, row['analysis_sha256']), actual_drive, scope, recorded_backlog=route != latest,
-        previous_segments=trial_segment_history(self.cache, row['analysis_sha256']),
+        previous_segments=trial_segment_history(self.cache, row['analysis_sha256']), params=self.params,
       )
     def configure_trial(group, cohort, proposal, checked, independent_checks, wander=None):
       """Save a qualified bounded change as the next-drive trial (shared by every automatic path)."""
@@ -1923,7 +1968,9 @@ class OffroadWorker:
       if not quality_withdrawn(actual_drive, scope, row['values']):
         stable = trial['before']['training'].get('kind') == 'uncommanded_residual_v1'
         for group in actual_drive.stable_groups if stable else actual_drive.groups:
-          if group['original_metadata']['route_scope'] != scope.key() or _recorded_values(group['original_metadata']) != row['values']:
+          metadata = group['original_metadata']
+          if (metadata['route_scope'] != scope.key() or _recorded_values(metadata) != row['values']
+              or not _trial_projection_verified(metadata, scope, actual_drive.cp, self.params)):
             continue
           for cohort in group['cohorts']:
             roles = cohort.get('qualification_roles', cohort)
@@ -1959,7 +2006,7 @@ class OffroadWorker:
       segments, history_complete = trial_source_history(self.cache, row['analysis_sha256'])
       outcome = (retained_comparison if retained_comparison is not None else
                  assess_next_drive(trial, actual_drive, scope, trial_started=started, recorded_backlog=route != latest,
-                                   previous_segments=segments))
+                                   previous_segments=segments, params=self.params))
       history_limited = not history_complete and outcome['outcome'] != 'rolled_back' and outcome.get('counts_as_new_drive', True)
       if history_limited:
         outcome = dict(outcome, outcome='pending', reason='trial_source_history_capacity_reached', counts_as_new_drive=False)
@@ -1976,6 +2023,12 @@ class OffroadWorker:
             outcome = dict(outcome, outcome='rolled_back', reason='steering_calibration_trial_expired')
         else:
           attempts = min(attempts + 1, 2**53 - 1)
+          # An unaccepted pre-fix trial with discarded controller fields cannot
+          # be confirmed by more trips. Use the same bounded inconclusive limit,
+          # recovering just the last confirmed values without blacklisting a retry.
+          if (attempts >= WANDER_PENDING_DRIVES and row['state'] == 'ready_for_next_drive'
+              and not outcome['comparisons'] and _lost_sonata_projection(trial, scope, assessment.cp, self.params)):
+            outcome = dict(outcome, outcome='rolled_back', reason='trial_inconclusive_drive_limit', missing_original_torque_baseline=True)
       if outcome['outcome'] == 'accepted_after_drive' and (not observed_checks or not all(r['qualified'] for r in observed_checks)):
         outcome = {
           'outcome': 'rolled_back',
