@@ -1167,7 +1167,62 @@ def prefer_wheel_trials(choices, report, current, scope):
       choices[index] = choice
 
 
-def wheel_trial_outcome(trial, outcome, report, scope):
+def _independent_wheel_rows(rows):
+  """Count a repeated observation only once. No credit for contradictory or overlapping evidence."""
+  ordered = sorted(rows, key=lambda row: (row[0], row[1], row[2]))
+  checked = []
+  for row in ordered:
+    segment, start, end = row[:3]
+    if start >= end:
+      return ()
+    if checked and segment == checked[-1][0] and start <= checked[-1][2]:
+      if tuple(row) != tuple(checked[-1]):
+        return ()
+      continue
+    checked.append(row)
+  return checked
+
+
+def _matched_wheel_rows(trial, outcome, report, scope, actual_drive):
+  """Join a single re-estimated vehicle model to the independently checked trial, for veto only."""
+  from openpilot.starpilot.flm.runtime_adapter_registry import vm_regime
+
+  if (not _hybrid_steering(actual_drive.cp, scope)
+      or any(len({_digest(g['metadata']) for g in source['wheel_review']}) != 1 for source in (trial['assessment'], report))
+      or actual_drive.receipt.route_id != report['route']['route_id'] or len(outcome['comparisons']) != 1):
+    return ()
+  # Use today's independently evaluated group, never a pooled or merely nearby
+  # wheel record. Each drive must still match its own complete original metadata.
+  stable = trial['before']['training'].get('kind') == 'uncommanded_residual_v1'
+  groups = actual_drive.stable_groups if stable else actual_drive.groups
+  key = outcome['comparisons'][0]['original_context_sha256']
+  matched = [group['original_metadata'] for group in groups if group['original_context_sha256'] == key]
+  if len(matched) != 1:
+    return ()
+  prior, current = trial['original_metadata'], matched[0]
+
+  def fixed(source):
+    return _digest({k: v for k, v in source.items() if k not in ('route_values', 'vehicle_model_anchor')})
+
+  if fixed(prior) != fixed(current) or _recorded_values(current) != trial['values']:
+    return ()
+  for receipt, source in ((trial['assessment'], prior), (report, current)):
+    identity = _digest(source)
+    if not any(_digest(g.get('original_metadata')) == identity for role in ('groups', 'stable_groups') for g in receipt.get(role, ())):
+      return ()
+  # Control geometry drifts with the learned steer ratio and corner stiffness.
+  # Require the existing learning boundary in both directions. Never chain anchors.
+  old, new = prior['vehicle_model_anchor'], current['vehicle_model_anchor']
+  if not all(type(a) in (list, tuple) and len(a) == 3 and all(type(x) is float and math.isfinite(x) and x > 0 for x in a) for a in (old, new)):
+    return ()
+  for values, reference in ((new, old), (old, new)):
+    point = dict(zip(('vm.sR', 'vm.cF', 'vm.cR'), values, strict=True))
+    if vm_regime(point, reference) != reference:
+      return ()
+  return _wheel_rows(report, current, trial['values'], scope)
+
+
+def wheel_trial_outcome(trial, outcome, report, scope, *, actual_drive):
   """A physical regression can veto a favorable comparison, never grant acceptance.
 
   Only a rise beyond the spread between ordinary drives, on one recorded driving model, both in its whole rate
@@ -1190,6 +1245,10 @@ def wheel_trial_outcome(trial, outcome, report, scope):
   metadata = trial['original_metadata']
   before = _wheel_rows(prior, metadata, trial['previous'], scope)
   after = _wheel_rows(report, metadata, trial['values'], scope)
+  if before and not after:
+    after = _matched_wheel_rows(trial, outcome, report, scope, actual_drive)
+  if _hybrid_steering(actual_drive.cp, scope):
+    before, after = _independent_wheel_rows(before), _independent_wheel_rows(after)
   if not before or not after:
     return outcome
   comparison = wheel_review.compare(before, after, name, zone)
@@ -1694,14 +1753,21 @@ class OffroadWorker:
       self.pending_failure_data = None
       return result  # No fit, persistent evidence, trial resolution, profile load or Params write.
 
+    def proposal_source(metadata):
+      if ('route_values' not in metadata or 'route_revision' not in metadata
+          or _recorded_values(metadata) != current or metadata['controller_mode'] != scope.controller_mode):
+        return None
+      # Require the same generation of receipt as the eventual trial review.
+      if (_hybrid_steering(assessment.cp, scope) and report.get('wheel_review') and metadata.get('sonata_live_torque') is not True):
+        return None
+      return recorded_source_contract(assessment.cp, metadata, scope, self.params)
+
     choices = []
     center_guards = []
     wheel_fits = []
     for group in assessment.groups:
       metadata = group['original_metadata']
-      if _recorded_values(metadata) != current or metadata['controller_mode'] != scope.controller_mode:
-        continue
-      contract = recorded_source_contract(assessment.cp, metadata, scope, self.params)
+      contract = proposal_source(metadata)
       if contract is None:
         continue
       report.setdefault('original_source_requalification', []).append(contract)
@@ -1803,9 +1869,7 @@ class OffroadWorker:
       report['stable_profile_reports'] = []
       for group in assessment.stable_groups:
         metadata = group['original_metadata']
-        if _recorded_values(metadata) != current or metadata['controller_mode'] != scope.controller_mode:
-          continue
-        contract = recorded_source_contract(assessment.cp, metadata, scope, self.params)
+        contract = proposal_source(metadata)
         if contract is None:
           continue
         report.setdefault('original_source_requalification', []).append(contract)
@@ -1827,9 +1891,7 @@ class OffroadWorker:
       report['short_turn_profile_reports'] = []
       for group in short_groups:
         metadata = group['original_metadata']
-        if _recorded_values(metadata) != current or metadata['controller_mode'] != scope.controller_mode:
-          continue
-        contract = recorded_source_contract(assessment.cp, metadata, scope, self.params)
+        contract = proposal_source(metadata)
         if contract is None:
           continue
         for cohort in group['cohorts']:
@@ -2092,7 +2154,7 @@ class OffroadWorker:
         if neutral_drives == 2:
           outcome = dict(outcome, outcome='retained_after_drive', reason='independent_actual_tracking_stable')
       if started and counts_as_new_drive and history_complete:
-        outcome = wheel_trial_outcome(trial, outcome, report, scope)
+        outcome = wheel_trial_outcome(trial, outcome, report, scope, actual_drive=actual_drive)
         if 'wheel_comparison' in outcome:
           comparison = outcome['wheel_comparison']
           report['wheel_comparison'] = comparison

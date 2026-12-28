@@ -114,7 +114,7 @@ def test_equal_short_or_altered_trial_metadata_cannot_replace_the_registered_con
   assert history[1][0] == ('accepted_after_drive' if projected == FIXED else 'ready_for_next_drive')
 
 
-def recorded_hybrid(steps, *, change_prior=None, change_proposal=None, after=None):
+def recorded_hybrid(steps, *, change_prior=None, change_proposal=None, after=None, decisions=None):
   """Drive real parked state transitions. Only the recorded observations and encoder results are fixtures."""
   original = fx.assessment
   put = AssessmentCache.put
@@ -123,6 +123,8 @@ def recorded_hybrid(steps, *, change_prior=None, change_proposal=None, after=Non
     observation.cp.carFingerprint = HYBRID
     source = observation.groups[0]['original_metadata']
     source['baseline_values'] = FIXED
+    if 'anchor' in steps[index - 1]:
+      source['vehicle_model_anchor'] = list(steps[index - 1]['anchor'])
     if change_proposal is not None:
       change_proposal(source)
     return observation
@@ -137,7 +139,7 @@ def recorded_hybrid(steps, *, change_prior=None, change_proposal=None, after=Non
   descriptor = ControllerDescriptor('torque', 'sonata', 'policy', fx.OWNER.controller_revision, 'stage', fx.OWNER.cp_sha256, 'conversion', True)
   with patch.object(AssessmentCache, 'put', store), patch.object(fx, 'assessment', build), \
        patch.object(worker, '_current_configuration', return_value=(fx.OWNER, descriptor, NUMERIC)):
-    return fx.run(steps, after=after)[0]
+    return fx.run(steps, after=after, decisions=decisions)[0]
 
 
 @pytest.mark.parametrize('marker', (None, 1, False, 'yes'))
@@ -180,3 +182,11 @@ def test_only_exact_older_full_baseline_qualifies_as_original_source(baseline):
     source['baseline_values'] = baseline
   history = recorded_hybrid([dict(fx.QUIET, ordinary_center=True, turn_feasible=True)], change_proposal=legacy)
   assert (history[0][0] == 'ready_for_next_drive') is (baseline == NUMERIC)
+
+
+def test_legacy_full_tuple_cannot_open_a_trial_with_a_later_wheel_receipt():
+  def legacy(source):
+    source.pop('sonata_live_torque')
+    source['baseline_values'] = NUMERIC
+  history = recorded_hybrid([dict(fx.QUIET, ordinary_center=True, turn_feasible=True, wheel=0)], change_proposal=legacy)
+  assert history[0][0] == 'collecting'
