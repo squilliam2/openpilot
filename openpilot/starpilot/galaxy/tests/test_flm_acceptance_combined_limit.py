@@ -1,6 +1,7 @@
 """A finding refused by StarPilot's combined 25% check says what to do and changes nothing (besttest)."""
 from dataclasses import replace
 import unittest
+from unittest.mock import patch
 
 from opendbc.car.hyundai.interface import CarInterface
 from opendbc.car.hyundai.values import CAR
@@ -21,24 +22,45 @@ class TestCombinedLimitAcceptance(unittest.TestCase):
     self.addCleanup(self.base.doCleanups)
     # No automatic tune: accepted findings build on each other in the saved steering settings, as on the car.
     self.base.params.remove(KEY)
+    self.wall = 1_800_000_000_000_000_000
 
   def values(self):
     selected = selected_manual(self.base.cp, self.base.params)
     return dict.fromkeys(ROUTE_NAMES, 0.0) | ({} if selected is None else dict(selected.values))
 
+  def next_review(self):
+    # A second change to the same setting requires another original drive.
+    b = self.base
+    self.wall += 10_000_000_000
+    b.source = f'{self.wall:064x}'
+    route = {'cp_sha256': car_params_digest(b.cp), 'source_sha256': b.source,
+             'original_start_ns': 1, 'original_end_ns': 3_000_000_001, 'completed_wall_ns': self.wall}
+    b.assessment = b.cache.put({'kind': 'completed_assessment', 'assessment': {'route': route, 'recommendation_policy': 'recorded_baseline_v2'}})
+    b.report['current']['details'].update({'Offroad assessment hash': b.assessment, 'Original completed route hash': b.source})
+
   def accept(self, name, target):
     self.base.report['current']['details']['Recorded coordinate recommendations'] = [
       [name, self.values()[name], target, 3, 'partial_drive_provisional_only']]
-    return self.base.accept(name, target)
+    with patch('openpilot.starpilot.galaxy.flm_acceptance.time.time_ns', return_value=self.wall):
+      return self.base.accept(name, target)
 
   def build_left_side(self):
+    self.next_review()
     self.accept('ff_gain_left', .17)
     self.accept('turn_in_boost_left', .063)
     self.assertEqual({name: self.values()[name] for name in ('ff_gain_left', 'turn_in_boost_left')},
                      {'ff_gain_left': .17, 'turn_in_boost_left': .063})
 
+  def test_reused_review_cannot_change_an_accepted_setting_even_within_the_limit(self):
+    self.build_left_side()
+    before = self.base.raw()
+    with self.assertRaisesRegex(ValueError, 'Drive again'):
+      self.accept('turn_in_boost_left', .065)
+    self.assertEqual(self.base.raw(), before)
+
   def test_left_turn_in_boost_past_the_limit_is_refused_in_plain_words(self):
     self.build_left_side()
+    self.next_review()
     before = self.base.raw()
     with self.assertRaises(ValueError) as refused:
       self.accept('turn_in_boost_left', .087)  # the owner's Dec 8 finding
@@ -50,6 +72,7 @@ class TestCombinedLimitAcceptance(unittest.TestCase):
 
   def test_the_held_value_the_review_offers_is_accepted(self):
     self.build_left_side()
+    self.next_review()
     offered = within_combined_limit(self.values(), 'turn_in_boost_left', .087)
     self.assertTrue(.063 < offered < .087)
     self.assertEqual(self.accept('turn_in_boost_left', offered)['status'], 'saved')
@@ -71,9 +94,11 @@ class TestCombinedLimitAcceptance(unittest.TestCase):
 
   def test_sonata_saves_the_full_turn_in_and_unwind_findings(self):
     self.select_sonata()
+    self.next_review()
     for name, value in SONATA_TUNE.items():
       if value:
         self.accept(name, value)
+    self.next_review()
     for name, target in SONATA_FINDINGS.items():
       with self.subTest(name=name):
         self.assertEqual(self.accept(name, target)['status'], 'saved')
@@ -111,6 +136,7 @@ class TestCombinedLimitAcceptance(unittest.TestCase):
     # 17% gain + 8.7% turn-in boost is 1.257x stock at peak turn entry: refused on other controllers (above), saved on the Sonata.
     self.select_sonata()
     self.build_left_side()
+    self.next_review()
     self.assertEqual(self.accept('turn_in_boost_left', .087)['status'], 'saved')
     self.assertEqual(self.values()['turn_in_boost_left'], .087)
     from openpilot.starpilot.flm.manual_coordinates import load

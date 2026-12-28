@@ -49,10 +49,19 @@ def review_evidence_start(assessment):
   return verified_start(*review_evidence_bounds(assessment))
 
 
+def wall_clock_ns(read):
+  """An unavailable clock cannot establish that a recording is newer."""
+  try:
+    now = read()
+  except (OSError, OverflowError, ValueError):
+    return 0
+  return now if type(now) is int and 0 < now < 2**63 else 0
+
+
 def verified_start(start, end):
   # A clock rollback after acceptance must not make a recording from the
   # future look like new evidence for this setting.
-  if type(start) is int and type(end) is int and 0 < start < end <= time.time_ns() < 2**63:
+  if type(start) is int and type(end) is int and 0 < start < end <= wall_clock_ns(time.time_ns):
     return start
   return 0
 

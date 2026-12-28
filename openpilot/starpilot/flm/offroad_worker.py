@@ -1780,7 +1780,7 @@ class OffroadWorker:
         self.pending_failure_data = None
         return result
 
-    from openpilot.starpilot.flm.review_settings import review_evidence_start
+    from openpilot.starpilot.flm.review_settings import review_evidence_bounds, review_evidence_start, verified_start
 
     cutoffs = state.get('accepted_at_ns', {})
     recorded['accepted_at_ns'] = cutoffs
@@ -1979,6 +1979,9 @@ class OffroadWorker:
     recommendations_ready()
     protected = {**{name: current[name] for name in waiting}, **locked}
 
+    def changed_cutoff(before, after):
+      return max((cutoff for name, cutoff in cutoffs.items() if before[name] != after[name]), default=0)
+
     def allowed_change(change):
       return all(change['values'].get(name) == value for name, value in protected.items())
 
@@ -2099,8 +2102,16 @@ class OffroadWorker:
         'sequence': 1 if row is None else row['sequence'] + 1,
         'state': 'ready_for_next_drive',
       }
+      cutoff = changed_cutoff(current, new['values'])
+      # The clock may roll back during native checks, and the last pooled
+      # contributor can finish later than the drive being processed.
+      first, last = review_evidence_bounds(report) if cutoff else (0, 0)
+      if cutoff and proposal.get('policy') == POOLED_POLICY:
+        left, right = proposal.get('vote_bounds', (0, 0))
+        first, last = min(first, left), max(last, right)
+
       def original_sources_current(new=new):
-        if not authorized():
+        if not authorized() or (cutoff and verified_start(first, last) <= cutoff):
           return False
         required = [s.source_inventory for s in assessment.evidence_sources.values() if s.receipt.source_sha256 in new['route_sha256s']]
         if not required:
@@ -2205,14 +2216,15 @@ class OffroadWorker:
       for receipt in (report['route'], *report.get('evidence_sources', ())):
         segments.update(assessment_segment_hashes(receipt))
       history_complete &= len(segments) <= MAX_TRIAL_SEGMENTS
+      neutral_review = None
       if (started and counts_as_new_drive and history_complete and len(actual_drive.evidence_sources) <= 1
           and actual_drive.receipt.route_id not in neutral_routes and original_segment_hashes(actual_drive.receipt.segments)
           and wander_tag is None and neutral_native_review(outcome, observed_checks)):
-        neutral_reviews.append(self.cache.put({
+        neutral_review = {
           'kind': 'neutral_native_drive_review', 'trial_analysis_sha256': trial_sha256,
           'source_receipt': asdict(actual_drive.receipt), 'comparisons': outcome['comparisons'],
           'all_actual_next_drive_checks': observed_checks,
-        }))
+        }
         neutral_drives = min(neutral_drives + 1, 2)
         if neutral_drives == 2:
           outcome = dict(outcome, outcome='retained_after_drive', reason='independent_actual_tracking_stable')
@@ -2223,11 +2235,26 @@ class OffroadWorker:
           report['wheel_comparison'] = comparison
           recorded['analysis_counts'].update({f'wheel_trial_{k}': comparison[k] for k in (
             'before_checks', 'before_flags', 'after_checks', 'after_flags', 'before_minutes', 'after_minutes', 'verdict')})
+      # Evaluate all vetoes first. A clock fault on the actual trial drive
+      # cannot grant credit or advance an inconclusive trial.
+      cutoff = changed_cutoff(row['previous'], row['values'])
+      bounds = review_evidence_bounds(actual_drive.report()) if cutoff else (0, 0)
+
+      def review_current():
+        return not cutoff or (trial_evidence_wall_ns(assessment.receipt) > row['completed_wall_ns'] and verified_start(*bounds) > cutoff)
+
+      # Expiry is evidence-counted, unlike a concrete veto or withdrawal.
+      adverse = outcome['outcome'] == 'rolled_back' and outcome['reason'] not in ('trial_inconclusive_drive_limit', 'steering_calibration_trial_expired')
+      if not adverse and (counts_as_new_drive or history_limited) and not review_current():
+        counts_as_new_drive = history_limited = False
+        outcome = dict(outcome, outcome='pending', reason='waiting_for_new_drive_after_acceptance', counts_as_new_drive=False)
       if outcome['outcome'] == 'pending' and (not started or not counts_as_new_drive and not history_limited):
         status, reason = 'ready_for_next_drive', outcome['reason']
         report['unused_recording_review'] = outcome
         report['recorded_tracking'] = trial.get('assessment', {}).get('recorded_tracking')
       else:
+        if neutral_review is not None:
+          neutral_reviews.append(self.cache.put(neutral_review))
         # shortcut: beyond 4096 source segments retain the tune; require a new trial before crediting more evidence.
         record = {
           'kind': 'next_drive_outcome',
@@ -2244,26 +2271,55 @@ class OffroadWorker:
           **wander_record(wander_tag, progress_by_speed),
           **outcome,
         }
-        digest = self.cache.put(record)
         # The trial's saved ledger is from immediately before this step. Restore that walk and undo
         # this step in one write, so no intermediate tune can survive interruption or a concurrent edit.
         withdraw_walk = wander_tag is not None and outcome['reason'] == 'onroad_quality_guard_withdrew_map'
-        saved = RouteStorage(self.params).resolve(
-          scope=scope,
-          expected=expected,
-          outcome=outcome['outcome'],
-          route_sha256=assessment.receipt.source_sha256,
-          completed_wall_ns=trial_evidence_wall_ns(assessment.receipt),
-          analysis_sha256=digest,
-          authorized=authorized,
-          wander_baseline=trial.get('wander_ledger', {}).get('baseline') if withdraw_walk else None,
-        )
-        if not saved:
+        clock_refused = False
+
+        def outcome_permitted():
+          nonlocal clock_refused
+          if not authorized():
+            return False
+          clock_refused = not review_current()
+          return not clock_refused
+
+        def resolve_review(permission):
+          return RouteStorage(self.params).resolve(
+            scope=scope,
+            expected=expected,
+            outcome=outcome['outcome'],
+            route_sha256=assessment.receipt.source_sha256,
+            completed_wall_ns=trial_evidence_wall_ns(assessment.receipt),
+            analysis_sha256=self.cache.put(record),
+            authorized=permission,
+            wander_baseline=trial.get('wander_ledger', {}).get('baseline') if withdraw_walk else None,
+          )
+
+        clock_refused = adverse and not review_current()
+        saved = not clock_refused and resolve_review(outcome_permitted)
+        if clock_refused and adverse:
+          # Withdraw against the same prior bytes without crediting the stale review.
+          clock_refused = False
+          record.pop('wander_by_speed', None)
+          record.pop('wander_after', None)
+          record.update(
+            inconclusive_drives=previous_review.get('inconclusive_drives', 0),
+            calibration_changes=previous_review.get('calibration_changes', 0),
+            neutral_native_drives=previous_review.get('neutral_native_drives', 0),
+            neutral_native_reviews=previous_review.get('neutral_native_reviews', []),
+            **wander_record(wander_tag, wander_progress(previous_review) if wander_tag is not None else {}),
+          )
+          saved = resolve_review(authorized)
+        if clock_refused:
+          outcome = dict(outcome, outcome='pending', reason='waiting_for_new_drive_after_acceptance', counts_as_new_drive=False)
+          report['unused_recording_review'] = outcome
+          report['recorded_tracking'] = trial.get('assessment', {}).get('recorded_tracking')
+        elif not saved:
           raise ValueError('Next-drive outcome compare-and-swap refused')
         status = 'ready_for_next_drive' if outcome['outcome'] == 'pending' else outcome['outcome']
         # The ledger keeps the normal inconclusive limit so this is never
         # blacklisted as a rejected driving change. Tell the owner why it expired.
-        reason = 'sonata_trial_baseline_unavailable' if outcome.get('missing_original_torque_baseline') else outcome['reason']
+        reason = 'sonata_trial_baseline_unavailable' if saved and outcome.get('missing_original_torque_baseline') else outcome['reason']
     else:
       # Freeze input-only ranking; training may select a candidate, validation may not.
       if (scope.controller_mode == 'sonata' and scope.controller_domain == 'torque'

@@ -46,7 +46,7 @@ def wander_speeds(name):
   return None
 
 
-def recent_findings(cache, results, display, *, automatic=False, vote_starts=None):
+def recent_findings(cache, results, display, *, automatic=False, vote_bounds=None):
   """Keep compatible provisional findings; never merge save decisions or evidence counts."""
   from openpilot.starpilot.flm.offroad_surface import route_bounds, route_values
   from openpilot.starpilot.flm.review_settings import review_evidence_bounds, same_review_controller, verified_start
@@ -316,9 +316,12 @@ def recent_findings(cache, results, display, *, automatic=False, vote_starts=Non
               continue  # Never discard opposing evidence or a refusal by speed.
       votes.setdefault(name, []).append(entry)
       if entry[0] is not None:
-        if automatic and vote_starts is not None:
-          start = first_recording(entry[2]['assessment_sha256'])
-          vote_starts[name] = min(start, vote_starts.get(name, start))
+        if automatic and vote_bounds is not None:
+          digest = entry[2]['assessment_sha256']
+          start = first_recording(digest)
+          end = binding(digest)['assessment']['last_evidence_ns'] if start else 0
+          first, last = vote_bounds.get(name, (start, end))
+          vote_bounds[name] = min(first, start), max(last, end)
         contributing.add(route)
   from openpilot.starpilot.flm.combined_limit import within_combined_limit
   found, origins, assessments, support, held = {}, {}, {}, [], []
@@ -401,8 +404,8 @@ def pooled_agreement_proposals(cache, display, results, current, locked, scope, 
   from openpilot.starpilot.flm.offroad_coordinate_policy import offsets_for
   from openpilot.starpilot.flm.offroad_surface import route_bounds
 
-  vote_starts = {}
-  pooled = recent_findings(cache, results, display, automatic=True, vote_starts=vote_starts)
+  vote_bounds = {}
+  pooled = recent_findings(cache, results, display, automatic=True, vote_bounds=vote_bounds)
   overall = pooled.get('overall_review')
   if type(overall) is not dict or type(overall.get('coordinates')) is not list:
     return []
@@ -427,17 +430,19 @@ def pooled_agreement_proposals(cache, display, results, current, locked, scope, 
     if not 1e-12 < abs(target - current[name]):
       continue
     values = dict(current, **{name: target})
+    first, last = vote_bounds.get(name, (0, 0))
     rule = offsets.get(name, {}).get('+' if target > current[name] else '-')
     if rule is not None and rule[0] not in rows and rule[0] not in locked:
       other, ratio = rule
       # Pairing is optional. An accepted companion can change only when every
       # vote behind this offset, including pooled originals, postdates its own cutoff.
       cutoff = display.get('accepted_at_ns', {}).get(other)
-      if cutoff is None or (type(cutoff) is int and 0 < cutoff < vote_starts.get(name, 0)):
+      if cutoff is None or (type(cutoff) is int and 0 < cutoff < first):
         other_low, other_high = route_bounds(other)
         values[other] = round(max(other_low, min(other_high, current[other] + max(-step, min(step, ratio * abs(target - current[name]))))), 12)
     found.append((-max(up, down), NAMES.index(name), {
       'values': values, 'parameter': 'stable:' + name, 'delta': target - current[name], 'policy': POOLED_POLICY, 'drives': max(up, down),
+      'vote_bounds': (first, last),
     }))
   return [proposal for *_, proposal in sorted(found, key=lambda item: item[:2])]
 

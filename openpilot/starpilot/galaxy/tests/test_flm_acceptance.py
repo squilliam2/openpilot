@@ -110,6 +110,25 @@ class TestFindingAcceptance(unittest.TestCase):
     with patch('openpilot.starpilot.galaxy.flm_acceptance.time.time_ns', return_value=cutoff + 1000):
       self.assertEqual(self.accept(target=.01)['value'], .01)
 
+  def test_clock_change_during_parked_write_cannot_save_a_future_cutoff(self):
+    from openpilot.starpilot.galaxy import flm_acceptance
+
+    commit = flm_acceptance.commit_exact
+    before = self.raw()
+
+    def step_back(*args, **kwargs):
+      with patch.object(flm_acceptance.time, 'time_ns', return_value=100):
+        return commit(*args, **kwargs)
+
+    with patch.object(flm_acceptance.time, 'time_ns', return_value=101), patch.object(flm_acceptance, 'commit_exact', step_back):
+      with self.assertRaisesRegex(ValueError, 'Could not confirm'):
+        self.accept()
+    self.assertEqual(self.raw(), before)
+    with patch.object(flm_acceptance.time, 'time_ns', side_effect=OSError('clock unavailable')):
+      with self.assertRaisesRegex(ValueError, 'device clock'):
+        self.accept()
+    self.assertEqual(self.raw(), before)
+
   def test_rotated_reviews_use_the_first_recording_in_the_pooled_vote(self):
     from openpilot.starpilot.flm.offroad_runtime import current_scope
 
