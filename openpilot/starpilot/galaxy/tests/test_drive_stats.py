@@ -259,9 +259,11 @@ class DriveStatsTest(unittest.TestCase):
 
   def test_complete_aggregation_week_models_and_exclusion_persist(self):
     owner = self.owner()
-    owner._start()
+    # The worker may finish before _start returns. Read the empty cache first.
     initial = owner.snapshot()
     self.assertEqual(initial['totals']['drives'], 0)
+    self.assertIsNone(owner._worker)
+    owner._start()
     result = self.completed(owner)
     self.assertEqual(result['totals']['distanceMeters'], 1000)
     self.assertEqual(result['totals']['engagedSeconds'], 30)
