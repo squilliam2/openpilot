@@ -165,7 +165,28 @@ def configuration_values(actual, configured, inputs):
   return configured
 
 
+def _turn_inputs(evidence, controller):
+  # The startup preference is not an admission. After begin_frame, controlsd
+  # sets this bit only for an unlocked, driver-permitted turn with a matching
+  # signal and desired curvature. Store the sign of that same input, never
+  # the previous frame's bit or a guess based on the blinker.
+  from openpilot.starpilot.flm.controller_replay import SONATA_TURN_INPUT
+  from openpilot.starpilot.lateral.controller_selection import SONATA_POLICY
+
+  inputs = dict(evidence.replay_inputs)
+  desired = inputs.get('desired_curvature')
+  if (getattr(controller, 'controller_policy', None) != SONATA_POLICY or not evidence.turn_assist
+      or not evidence.active or evidence.override or evidence.fault or inputs.get('active') != 1.
+      or inputs.get('steeringPressed') != 0. or inputs.get('brakePressed') or SONATA_TURN_INPUT in inputs
+      or type(desired) not in (int, float) or not math.isfinite(desired) or desired == 0.):
+    raise ValueError('inconsistent Sonata Hybrid turn admission')
+  return (*evidence.replay_inputs, (SONATA_TURN_INPUT, math.copysign(1., desired)))
+
+
 def with_actual_route(evidence, controller):
+  if (getattr(evidence, 'controller_mode', '') == 'sonata' and getattr(controller, 'turn_assist_maneuver', False)
+      and getattr(controller, 'turn_assist', None) is not None and evidence.replay_inputs):
+    evidence = replace(evidence, replay_inputs=_turn_inputs(evidence, controller))
   scope = getattr(controller, 'route_flm_scope', None)
   if scope is None:
     return evidence

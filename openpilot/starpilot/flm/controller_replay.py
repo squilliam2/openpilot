@@ -22,6 +22,7 @@ SNAPSHOT_REVISION = 'selected-torque-frozen-state-v1'
 TRACE_REVISION = 'torque-normalized-post-policy-trace-v1'
 MAX_SNAPSHOT_VALUES = 1024
 MAX_FRAME_VALUES = 32
+SONATA_TURN_INPUT = 'sonata_turn_assist_v1'
 MAX_CHECKPOINT_NS = 1_000_000_000
 MAX_FRAME_GAP_NS = 50_000_000
 MAX_REPLAY_FRAMES = 60_000  # Ten minutes, the independent evidence history bound.
@@ -615,6 +616,24 @@ def _replay_car_state(inputs, values, prepared):
   return _car_state(values)
 
 
+def _check_sonata_turn(controller, inputs, values):
+  from openpilot.starpilot.lateral.controller_selection import SONATA_POLICY
+
+  from opendbc.car.structs import CarState
+
+  direction = values[SONATA_TURN_INPUT]
+  desired = values.get('desired_curvature')
+  if (getattr(controller, 'controller_policy', None) != SONATA_POLICY or getattr(controller, 'controller_mode', None) != 'sonata'
+      or getattr(controller, 'turn_assist', None) is None or len(inputs) != len(values)
+      or type(direction) not in (float, int) or direction not in (-1., 1.)
+      or values.get('active') != 1. or values.get('steeringPressed') != 0. or values.get('brakePressed', False)
+      or type(desired) not in (float, int) or not math.isfinite(desired) or not direction * desired > 0.
+      or values.get('gearShifter') not in (CarState.GearShifter.drive, CarState.GearShifter.low)
+      or values.get('steerFaultTemporary') or values.get('steerFaultPermanent')
+      or 'leftBlinker' in values or 'rightBlinker' in values):
+    raise ValueError('inconsistent Sonata Hybrid turn admission')
+
+
 def _check_replay_vehicle(controller, vm, values):
   from openpilot.starpilot.lateral.controller_selection import SONATA_POLICY
 
@@ -634,12 +653,16 @@ def _run(
   if type(controller) is LatControlPID:
     from openpilot.starpilot.flm.pid_controller_replay import run_pid
 
+    if any(name == SONATA_TURN_INPUT for name, _ in inputs):
+      raise ValueError('PID cannot consume Sonata Hybrid turn admission')
     if torque_values or any(coordinates) or centre is not None and any(centre.values):
       raise ValueError('PID cannot consume torque tuning or legacy residual coordinates')
     kwargs = {} if _prepared_car_state is None else {'_prepared_car_state': _prepared_car_state}
     return run_pid(controller, vm, inputs, effect_trial=effect_trial, **kwargs)
   values = dict(inputs)
   _check_replay_vehicle(controller, vm, values)
+  if SONATA_TURN_INPUT in values:
+    _check_sonata_turn(controller, inputs, values)
   if torque_values:
     tune = dict(torque_values)
     if set(tune) != {'effective_factor', 'offset', 'friction', 'pid_pos_limit', 'pid_neg_limit'}:
@@ -653,6 +676,10 @@ def _run(
     controller.torque_params.friction = tune['friction']
     controller.pid.set_limits(tune['pid_pos_limit'], tune['pid_neg_limit'])
   cs = _replay_car_state(inputs, values, _prepared_car_state)
+  if getattr(controller, 'controller_mode', None) == 'sonata':
+    # This is a per-frame fact. Never carry it across a turn or infer it
+    # from an old recording that predates the admission marker.
+    controller.turn_assist_maneuver = SONATA_TURN_INPUT in values
   if getattr(controller, 'controller_mode', None) == 'sonata' or 'sonata_reported_torque' in values:
     controller.reported_steering_torque = values.get('sonata_reported_torque')
   for name in _VM_FIELDS:
