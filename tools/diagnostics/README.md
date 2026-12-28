@@ -119,3 +119,19 @@ node openpilot/starpilot/galaxy/tests/test_record_history.mjs
 `longitudinal.py` reads one existing local rlog or qlog segment and prints one JSON object. It never opens a device, starts a publisher, or writes a log. Example: `./dev python -m tools.diagnostics.longitudinal /absolute/path/2-rlog.zst` (the `./dev` wrapper prints its own build progress before the tool's JSON). The report records input and source hashes, limits, message counts, mode transitions, rejected pairs and distributions.
 
 `longitudinalPlan.aTarget` is the planner's acceleration target; `carControl.actuators.accel` is the actuator command; `carState.aEgo` is the vehicle's speed-derived acceleration estimate, not an IMU measurement. The reported delta rates are sample-to-sample derivatives within continuous, same-source/experimental/long-active/pedal stretches. They are not physical jerk, publisher rates, proven road jitter, or evidence that a particular control tune is safe. qlog sampling is decimated. See `python -m unittest tools.diagnostics.tests.test_longitudinal` for synthetic gap/mode/invalid-message coverage.
+
+## Sonata Hybrid radar source audit
+
+On the host, analyze one existing local rlog segment compressed with zstd or bzip2. The report includes the input SHA-256. The bounded reader rejects truncated or oversized segments without scoring a prefix. It makes no network requests.
+
+```sh
+./dev python -m tools.diagnostics.sonata_radar /path/to/rlog.zst
+```
+
+Add `--rows` for private per-plan timestamps in nanoseconds and primary range, lateral position and relative speed in SI units. The camera EOF is on the boot clock. Other timestamps use the monotonic clock.
+
+`plannerRaw` identifies the planner's own raw subscription. `producerRaw` identifies the raw publication named by the matched radar producer. The audit links the planner’s explicit radar state, the unique model and companion, camera EOF, car state, raw packet and any radar primary point. It keeps adjacent-scene validity separate. An unknown scene may retain linkable source clocks. A matching row documents publication provenance only. It does not establish freshness, engagement, cut-in intent or a new hardware measurement.
+
+Counters distinguish repeated reads of a fused state, reuse of one raw publication by different fused states, and new raw publications. `samePrimaryPoint` compares the recorded position and relative speed for the same radar ID. Equal values can appear on new packets. Missing, inconsistent or ambiguous links interrupt comparisons. Older or decimated segments and segment boundaries may lack required messages. The tool runs offline and leaves vehicle services unchanged.
+
+This is a retrospective link. The producer companion can arrive after the plan sample. A matched result verifies the producer packet, even when the separate planner subscription has no retained packet. Sequence gaps, sensor health, and whether the planner had the companion at decision time need separate checks. The counters compare successive matched reads within a session. A report with zero plans provides no evidence either way.
