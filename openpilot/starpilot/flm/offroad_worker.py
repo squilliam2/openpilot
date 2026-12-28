@@ -1626,6 +1626,7 @@ class OffroadWorker:
       manual = selected_manual(cp, self.params)
       locked = {} if manual is None else {name: value for name, value in manual.values if name in manual.locked}
       state['locked'] = locked
+      state['accepted_at_ns'] = {} if manual is None else dict(manual.accepted_at_ns)
       state['starting'] = {} if manual is None else manual.starting_values
       current = dict(ZERO) | state['starting'] if row is None else dict(row['values'])
       if any(current[name] != value for name, value in locked.items()):
@@ -1634,7 +1635,10 @@ class OffroadWorker:
 
     if self.on_analysis is not None:
       self.on_analysis()
-    options: dict[str, Any] = {} if self.evidence_bank is None else {'evidence_bank': self.evidence_bank, 'history_identity': self._history_identity}
+    options: dict[str, Any] = {} if self.evidence_bank is None else {
+      'evidence_bank': self.evidence_bank, 'history_identity': self._history_identity,
+      'fresh_history_after': lambda: max(state.get('accepted_at_ns', {}).values(), default=0),
+    }
     def progress(value):
       if self.on_progress is not None:
         self.on_progress({**value, 'recording_position': position, 'recording_total': len(queue)})
@@ -1728,7 +1732,7 @@ class OffroadWorker:
       if truncated_tail:
         recorded['truncated_tail'] = True
     report = assessment.report()
-    report.update(policy=POLICY, recommendation_policy='recorded_baseline_v1', road_improvement_confirmed=False, vehicle=recorded['vehicle'])
+    report.update(policy=POLICY, recommendation_policy='recorded_baseline_v2', road_improvement_confirmed=False, vehicle=recorded['vehicle'])
     if scope is not None:
       report['current_scope'] = scope.document()
     locked = state.get('locked', {})
@@ -1748,7 +1752,19 @@ class OffroadWorker:
         self.pending_failure_data = None
         return result
 
-    recorded['recommendations'] = recorded_recommendations(assessment, current, report)
+    from openpilot.starpilot.flm.review_settings import review_evidence_start
+
+    cutoffs = state.get('accepted_at_ns', {})
+    recorded['accepted_at_ns'] = cutoffs
+    started = review_evidence_start(report)
+    waiting = {name for name, cutoff in cutoffs.items() if started <= cutoff}
+    recorded['settings_waiting_for_a_new_drive'] = len(waiting)
+
+    def available_recommendations(votes=None):
+      return [r for r in recorded_recommendations(assessment, current, report, votes)
+              if r['parameter'] not in locked and r['parameter'] not in waiting]
+
+    recorded['recommendations'] = available_recommendations()
 
     if scope is None:
       recommendations = [r for r in recorded['recommendations'] if r['parameter'] not in locked]
@@ -1923,7 +1939,7 @@ class OffroadWorker:
 
     def recommendations_ready():
       voted.clear()
-      recorded['recommendations'] = [r for r in recorded_recommendations(assessment, current, report, voted) if r['parameter'] not in locked]
+      recorded['recommendations'] = available_recommendations(voted)
       recorded['manual_locked_parameters'] = list(locked)
       if provisional_only:
         for recommendation in recorded['recommendations']:
@@ -1934,7 +1950,8 @@ class OffroadWorker:
 
     recommendations_ready()
     choices = [(group, cohort, proposal) for group, cohort, proposal in choices
-               if all(proposal['values'][name] == value for name, value in locked.items())]
+               if all(proposal['values'][name] == value for name, value in locked.items())
+               and all(proposal['values'][name] == current[name] for name in waiting)]
     reserved, conflicts = set(), set()
     if scope.controller_mode == 'sonata':
       reserved, conflicts = straight_trial_controls(report, current, recorded['recommendations'], voted)
@@ -1959,6 +1976,8 @@ class OffroadWorker:
                 'configuration_changed': False, 'actual_application_proven': False, 'road_improvement_confirmed': False,
                 'recommendations': recommendations, 'recommendation_count': len(recommendations),
                 'assessment_sha256': self.cache.put({'kind': 'partial_assessment', 'assessment': report})}
+      if waiting and not recommendations:
+        result['reason'] = 'waiting_for_new_drive_after_acceptance'
       if row is not None:
         result.update(configured_values=dict(row['values']), configuration_state=row['state'],
                       saved_adjustments=sum(value != 0 for value in row['values'].values()))
@@ -2402,6 +2421,7 @@ class OffroadWorker:
     diagnostics = [(g, c, c['proposal']) for g in assessment.diagnostic_groups if not other_law(g, scope.document())
                    for c in g['cohorts'] if c.get('proposal') is not None]
     diagnostics.sort(key=lambda v: (-v[1]['whole_windows'], v[1]['cohort'], v[0]['original_tracking_context_sha256']))
+    diagnostics = [row for row in diagnostics if row[2]['parameter'].removeprefix('stable:') not in waiting]
     if offered is None:
       if diagnostics:
         _, c, v = diagnostics[0]
@@ -2413,6 +2433,9 @@ class OffroadWorker:
         }
         if status == 'collecting' and reason == 'more_independent_eligible_tracking_required':
           reason = 'recorded_tracking_suggestion_not_yet_qualified_for_automatic_application'
+    if offered is not None and offered.get('parameter', '').removeprefix('stable:') in waiting:
+      offered = None
+    profile_suggestions = [row for row in profile_suggestions if row.get('parameter', '').removeprefix('stable:') not in waiting]
     if status == 'collecting' and reason == 'more_independent_eligible_tracking_required' and offered is None:
       proofs = report.get('stable_profile_reports', ())
       if any(p.get('coordinate_candidates') for p in report.get('observed_profile_reports', ())):
@@ -2440,8 +2463,10 @@ class OffroadWorker:
       'recorded_tracking': report.get('recorded_tracking'),
       'skipped_routes': [*self.skipped_routes, *getattr(assessment, 'route_skips', ())][:16],
       'suggestion_count': len(diagnostics) + len(profile_suggestions),
-      'recommendations': [r for r in recorded_recommendations(assessment, current, report) if r['parameter'] not in locked],
+      'recommendations': available_recommendations(),
       'review_values': current,
+      'accepted_at_ns': cutoffs,
+      'settings_waiting_for_a_new_drive': len(waiting),
       'manual_locked_parameters': list(locked),
       'suggestions': profile_suggestions
       + [
@@ -2464,8 +2489,11 @@ class OffroadWorker:
       result['configuration_state'] = configured['state']
       result['recommendations'] = [r for r in result['recommendations'] if r['target'] is None or r['target'] != configured['values'][r['parameter']]]
     result['recommendation_count'] = len(result['recommendations'])
-    if not result['recommendation_count'] and result['reason'] == 'recorded_tracking_suggestion_not_yet_qualified_for_automatic_application':
-      result['reason'] = 'no_consistent_adjustment_in_completed_drive'
+    if not result['recommendation_count'] and status == 'collecting':
+      if waiting:
+        result['reason'] = 'waiting_for_new_drive_after_acceptance'
+      elif result['reason'] == 'recorded_tracking_suggestion_not_yet_qualified_for_automatic_application':
+        result['reason'] = 'no_consistent_adjustment_in_completed_drive'
     # A new started/changed source cannot be marked processed under its new ID.
     if not authorized():
       raise ValueError('Offroad source changed before checkpoint')

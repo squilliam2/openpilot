@@ -49,7 +49,7 @@ def wander_speeds(name):
 def recent_findings(cache, results, display, *, automatic=False):
   """Keep compatible provisional findings; never merge save decisions or evidence counts."""
   from openpilot.starpilot.flm.offroad_surface import route_bounds, route_values
-  from openpilot.starpilot.flm.review_settings import same_review_controller
+  from openpilot.starpilot.flm.review_settings import review_evidence_start, same_review_controller
 
   latest = results[0]
   if latest.get('status') not in ('collecting', 'ready_for_next_drive', 'accepted_after_drive', 'retained_after_drive', 'rolled_back'):
@@ -64,7 +64,9 @@ def recent_findings(cache, results, display, *, automatic=False):
       # Retain only the identity fields during this pass, not whole decoded reports.
       keys = ('current_scope', 'route', 'review_settings_sha256', 'vehicle', 'recommendation_policy', 'steering_calibration', 'wander_coordinates',
               'straight_conflicts', 'wander_bands')
-      documents[digest] = {'kind': original['kind'], 'assessment': {k: original['assessment'][k] for k in keys if k in original['assessment']}}
+      summary = {k: original['assessment'][k] for k in keys if k in original['assessment']}
+      summary['first_evidence_ns'] = review_evidence_start(original['assessment'])
+      documents[digest] = {'kind': original['kind'], 'assessment': summary}
     return documents[digest]
 
   def source(value):
@@ -189,7 +191,13 @@ def recent_findings(cache, results, display, *, automatic=False):
         if links:
           origin['partial_drive'] = binding(links[0][1])['kind'] == 'partial_assessment'
         origin_scope, origin_partial, origin_stamp, origin_settings, origin_vehicle, origin_policy, origin_tail = source(origin)
-        if origin_partial and current[name] != 0 and origin_policy != 'recorded_baseline_v1':
+        cutoff = latest.get('accepted_at_ns', {}).get(name)
+        if cutoff is not None:
+          # Include every pooled source. An older index without chronology cannot prove freshness.
+          start = binding(origin['assessment_sha256'])['assessment'].get('first_evidence_ns')
+          if type(cutoff) is not int or type(start) is not int or not 0 < cutoff < start < 2**63:
+            continue
+        if origin_partial and current[name] != 0 and origin_policy not in ('recorded_baseline_v1', 'recorded_baseline_v2'):
           continue  # Older partial reports may contain steps rebased onto a saved value.
         if not is_compatible(origin_scope, origin_settings, origin_vehicle):
           continue

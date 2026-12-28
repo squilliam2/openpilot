@@ -3,9 +3,10 @@ from dataclasses import replace
 import math
 import re
 from secrets import token_hex
+import time
 
 from openpilot.starpilot.flm.manual_coordinates import ManualCoordinates, context, selected_manual
-from openpilot.starpilot.flm.review_settings import review_configuration_issue, review_settings
+from openpilot.starpilot.flm.review_settings import review_configuration_issue, review_evidence_start, review_settings
 from openpilot.starpilot.flm.offroad_cache import AssessmentCache, directory_for_params
 from openpilot.starpilot.flm.offroad_store import KEY, MAX_BYTES, NAMESPACE, RouteScope
 from openpilot.starpilot.flm.offroad_runtime import current_scope
@@ -111,7 +112,8 @@ def accept_finding(settings, reports, payload, *, authorized):
     document, issue = review_binding_issue(AssessmentCache(directory), assessment, cp, found[1])
     if issue is not None:
       raise ValueError(REVIEW_REFUSALS[issue])
-    if document['kind'] == 'partial_assessment' and found[2][1] != 0 and document['assessment'].get('recommendation_policy') != 'recorded_baseline_v1':
+    policy = document['assessment'].get('recommendation_policy')
+    if document['kind'] == 'partial_assessment' and found[2][1] != 0 and policy not in ('recorded_baseline_v1', 'recorded_baseline_v2'):
       raise ValueError('This older partial-drive finding needs a fresh review. No adjustment was saved.')
     from openpilot.starpilot.flm.learned_lifecycle import decode
 
@@ -162,6 +164,14 @@ def accept_finding(settings, reports, payload, *, authorized):
                       and trial['values'][parameter] == reviewed and trial['previous'][parameter] == values[parameter])
     if values[parameter] not in (reviewed, target) and not reviewed_trial:
       raise ValueError('This setting changed since the finding. Review the current value.')
+    cutoffs = {} if previous is None else dict(previous.accepted_at_ns)
+    if values[parameter] != target:
+      if (previous is not None and parameter in (previous.automatic or ()) and parameter not in cutoffs
+          and origin.get('recommendation_policy') != 'recorded_baseline_v2'):
+        raise ValueError('Refresh the drive review before accepting another change to this setting.')
+      if review_evidence_start(origin) <= cutoffs.get(parameter, -1):
+        raise ValueError('Drive again after accepting this setting before using another finding for it.')
+      cutoffs[parameter] = time.time_ns()
     values[parameter] = target
     automatic = set(() if previous is None else previous.automatic or ()) | {parameter}
     if active is not None:
@@ -169,7 +179,8 @@ def accept_finding(settings, reports, payload, *, authorized):
     try:
       accepted = ManualCoordinates(identity, tuple(values.items()), '' if previous is None else previous.compatibility,
                                    tuple(name for name in ROUTE_NAMES if name in automatic),
-                                   '' if previous is None else previous.acceptance_epoch).validate()
+                                   '' if previous is None else previous.acceptance_epoch,
+                                   tuple((name, cutoffs[name]) for name in ROUTE_NAMES if name in cutoffs)).validate()
     except ValueError as error:
       from openpilot.starpilot.flm.combined_limit import refusal_message
       message = refusal_message(str(error), parameter)

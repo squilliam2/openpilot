@@ -44,6 +44,7 @@ class ManualCoordinates:
   compatibility: str = ''
   automatic: tuple[str, ...] | None = None
   acceptance_epoch: str = ''
+  accepted_at_ns: tuple[tuple[str, int], ...] = ()
 
   @property
   def route_format(self):
@@ -84,6 +85,13 @@ class ManualCoordinates:
     if self.automatic is not None and (type(self.automatic) is not tuple or
         self.automatic != tuple(name for name in ROUTE_NAMES if name in self.automatic)):
       raise ValueError('Accepted findings need unique ordered route coordinates')
+    if (type(self.accepted_at_ns) is not tuple
+        or any(type(row) is not tuple or len(row) != 2 or row[0] not in (self.automatic or ())
+               or type(row[1]) is not int or not 0 < row[1] < 2**63 for row in self.accepted_at_ns)):
+      raise ValueError('Invalid accepted finding recording cutoff')
+    timestamps = dict(self.accepted_at_ns)
+    if self.accepted_at_ns != tuple((name, timestamps[name]) for name in ROUTE_NAMES if name in timestamps):
+      raise ValueError('Accepted finding cutoffs must be unique and ordered')
     if (type(self.context) is not tuple or len(self.context) != 3
         or any(type(v) is not str for v in self.context)
         or any(len(self.context[i]) != 64 or self.context[i].strip('0123456789abcdef') for i in (0, 2))
@@ -120,11 +128,12 @@ class ManualCoordinates:
     self.validate()
     return dict(context=list(self.context), values=dict(self.values), **({'compatibility': self.compatibility} if self.compatibility else {}),
                 **({'automatic': list(self.automatic)} if self.automatic is not None else {}),
-                **({'acceptanceEpoch': self.acceptance_epoch} if self.acceptance_epoch else {}))
+                **({'acceptanceEpoch': self.acceptance_epoch} if self.acceptance_epoch else {}),
+                **({'accepted_at_ns': dict(self.accepted_at_ns)} if self.accepted_at_ns else {}))
 
   @classmethod
   def from_document(cls, value):
-    if (type(value) is not dict or not {'context', 'values'} <= set(value) <= {'context', 'values', 'compatibility', 'automatic', 'acceptanceEpoch'}
+    if (type(value) is not dict or not {'context', 'values'} <= set(value) <= {'context', 'values', 'compatibility', 'automatic', 'acceptanceEpoch', 'accepted_at_ns'}
         or type(value['context']) is not list
         or type(value['values']) is not dict):
       raise ValueError('Invalid manual coordinate document')
@@ -135,8 +144,12 @@ class ManualCoordinates:
     if set(value['values']) != set(names):
       raise ValueError('Complete manual coordinates required')
     automatic = tuple(value['automatic']) if 'automatic' in value else None
-    return cls(tuple(value['context']), tuple((n, value['values'][n]) for n in names), value.get('compatibility', ''), automatic,
-               value.get('acceptanceEpoch', '')).validate()
+    timestamps = value.get('accepted_at_ns', {})
+    if type(timestamps) is not dict or not set(timestamps) <= set(automatic or ()):
+      raise ValueError('Invalid accepted finding recording cutoff')
+    cutoffs = tuple((name, timestamps[name]) for name in ROUTE_NAMES if name in timestamps)
+    return cls(tuple(value['context']), tuple((n, value['values'][n]) for n in names),
+               value.get('compatibility', ''), automatic, value.get('acceptanceEpoch', ''), cutoffs).validate()
 
 
 class ManualEffects:

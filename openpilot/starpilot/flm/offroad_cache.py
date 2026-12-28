@@ -302,7 +302,9 @@ class AssessmentCache:
       return
     fields = ('current_scope', 'vehicle', 'review_settings_sha256', 'recommendation_policy', 'steering_calibration', 'wander_coordinates',
               'straight_conflicts', 'wander_bands')
+    from openpilot.starpilot.flm.review_settings import review_evidence_start
     binding = {k: assessment[k] for k in fields if k in assessment}
+    binding['first_evidence_ns'] = review_evidence_start(assessment)
     binding['route'] = {k: receipt[k] for k in ('route_id', 'source_sha256', 'cp_sha256', 'completed_wall_ns', 'last_intact_wall_ns') if k in receipt}
     if receipt.get('truncated_tail') is True:
       binding['route']['truncated_tail'] = True
