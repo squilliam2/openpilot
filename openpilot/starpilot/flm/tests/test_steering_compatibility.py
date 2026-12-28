@@ -230,7 +230,7 @@ def test_hyundai_review_preserves_only_the_exact_scc12_change(tmp_path):
   assert key() != original
 
 
-def test_classic_sonata_review_is_bound_to_both_unrelated_sources(tmp_path):
+def test_classic_sonata_review_is_bound_to_all_reviewed_sources(tmp_path):
   brand = Path(compatibility._HYUNDAI_CONTROLLER).with_name('interface.py')
   copy_sources(tmp_path, brand)
   for path, (_, after) in compatibility._SONATA_UNRELATED.items():
@@ -279,3 +279,32 @@ def test_implementation_cache_keeps_selected_sonata_distinct_from_other_torque_m
     assert selected_descriptor(cp, ci, controller).controller_revision == named(regular, 'sonata')
   finally:
     implementation_revision.cache_clear()
+
+
+@pytest.mark.parametrize('change', ['no_safety', 'canfd', 'blended', 'other_model', 'not_hybrid'])
+def test_sonata_compatibility_requires_classic_hybrid_and_nonblended_safety(change):
+  from opendbc.car import structs
+  from opendbc.car.car_helpers import interfaces
+  from opendbc.car.hyundai.values import CAR, HyundaiFlags, HyundaiSafetyFlags
+  from openpilot.starpilot.flm.controller_replay import SelectedControllerFactory
+  from openpilot.starpilot.flm.runtime_adapter_registry import implementation_revision, selected_descriptor
+  from openpilot.starpilot.flm.sonata_law import named
+
+  vehicle = CAR.HYUNDAI_SONATA_HYBRID
+  cp = interfaces[vehicle].get_non_essential_params(vehicle)
+  ci = interfaces[vehicle](cp)
+  controller, _ = SelectedControllerFactory(cp, 'sonata').create()
+  before = selected_descriptor(cp, ci, controller)
+  if change == 'no_safety':
+    cp.safetyConfigs = []
+  elif change == 'canfd':
+    cp.flags |= HyundaiFlags.CANFD.value
+  elif change == 'blended':
+    cp.safetyConfigs[0].safetyParam |= HyundaiSafetyFlags.CAN_CANFD_BLENDED.value
+  elif change == 'other_model':
+    cp.safetyConfigs[0].safetyModel = structs.CarParams.SafetyModel.hyundaiCanfd
+  elif change == 'not_hybrid':
+    cp.flags &= ~HyundaiFlags.HYBRID.value
+  expected = implementation_revision(type(controller), type(ci))
+  assert before.controller_revision != named(expected, 'sonata')
+  assert selected_descriptor(cp, ci, controller).controller_revision == named(expected, 'sonata')

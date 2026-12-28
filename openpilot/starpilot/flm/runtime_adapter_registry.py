@@ -437,13 +437,17 @@ def selected_descriptor(cp, ci, controller, *, expected_baseline=None):
   vin_compatible = is_valid_vin(str(cp.carVin)) and str(cp.carVin) != VIN_UNKNOWN
   classic_sonata = False
   if mode == 'sonata' and str(cp.carFingerprint) == 'HYUNDAI_SONATA_HYBRID' and cp.brand == 'hyundai' and type(controller) is LatControlTorque:
-    from opendbc.car.hyundai.values import HyundaiFlags
+    from opendbc.car import structs
+    from opendbc.car.hyundai.values import HyundaiFlags, HyundaiSafetyFlags
     from openpilot.starpilot.lateral.sonata_policy import POLICY, SonataTorquePolicy
     from openpilot.starpilot.lateral.torque_extension import TorqueExtension
     # The standard and upstream modes use the same controller class. Keep
     # their source keys separate even in a process that switches modes.
-    classic_sonata = (not cp.flags & HyundaiFlags.CANFD and controller.controller_policy == POLICY
-                      and type(extension) is TorqueExtension and type(extension.policy) is SonataTorquePolicy)
+    classic_sonata = (not cp.flags & HyundaiFlags.CANFD and bool(cp.flags & HyundaiFlags.HYBRID) and len(cp.safetyConfigs) == 1
+                      and cp.safetyConfigs[0].safetyModel == structs.CarParams.SafetyModel.hyundai
+                      and not cp.safetyConfigs[0].safetyParam & HyundaiSafetyFlags.CAN_CANFD_BLENDED
+                      and controller.controller_policy == POLICY and type(extension) is TorqueExtension
+                      and type(extension.policy) is SonataTorquePolicy)
   implementation = named(implementation_revision(type(controller), type(ci), vin_compatible=vin_compatible, classic_sonata=classic_sonata), mode)
   descriptor = ControllerDescriptor(domain, mode, policy, implementation, stage, car_params_digest(cp), conversion, turn_assist)
   if expected_baseline is None:

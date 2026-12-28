@@ -56,21 +56,50 @@ _GM_AFTER = '417e0bc333affe4d3fb1dcbd8b0dc0d30570802912e0698cbaa8d66be96352cc'
 # Only this reviewed SCC12 hold correction changes longitudinal output without
 # changing steering. Keep hashing every Hyundai source, including future edits.
 _HYUNDAI_CONTROLLER = 'opendbc_repo/opendbc/car/hyundai/carcontroller.py'
-_HYUNDAI_BEFORE_HOLD = 'cb0fcaacb6dde58f39bb7aa994a27f1b61d9e6525b0348d3a54e293fe0e5c096'
-_HYUNDAI_AFTER_HOLD = 'bab609e426652c2d734c68db90a528fcfb9271ece0063b8b0bdfbdf69f8f4356'
+_HYUNDAI_BEFORE_HOLD = '3cc1f31ea9dd8cd0159408a040fefe61d538199e1d420d4fd0487fb9c5cfeaa7'
+_HYUNDAI_AFTER_HOLD = 'f78d3e80a881fea40c3b2783de508cfc73cc7a2f0602b57ec59709f93640d7ea'
 
 
-# The Ioniq 5 HDA2 torque policy and EV6 CAN-FD release detector are both
-# outside the classic-CAN Sonata Hybrid's custom policy. Retain the previous
-# scope only for the complete reviewed pair (d9f79532e7 and dce8fb2839).
+# Only this exact source set has been reviewed against the classic-CAN
+# Sonata Hybrid torque controller. The changed branches select the EV6,
+# Ioniq 5, Sorento and blended Palisade. Keep every other mode distinct.
+# The controller entry also accounts for the SCC12 hold change above.
 _SONATA_UNRELATED = {
   'openpilot/starpilot/lateral/hkg_vehicle_policy.py': (
     '438207005658a1a193d787c57fa111dae0540e5c4c5288056ce0099d1ebfaf56',
-    '0d66dff3545a21270d308c761b762168072f3b5a1a93b2c0e040c7bf96c12664',
+    '5bafef3e99731e5a42a014a78cd3b038f7e17d13611a5ff430f0d540a91dbd94',
   ),
   'opendbc_repo/opendbc/car/hyundai/canfd_lfa_status.py': (
     '4913bf1a3f7a1dfbf6c30a11944292353ac4088739d925a85c72d989573fe85c',
     '87ebf5dcb81320d8a25398d22da534831ec00a4cc1dcfaa1b0bfa223b5775093',
+  ),
+  'opendbc_repo/opendbc/car/hyundai/carcontroller.py': (
+    'cb0fcaacb6dde58f39bb7aa994a27f1b61d9e6525b0348d3a54e293fe0e5c096',
+    'f78d3e80a881fea40c3b2783de508cfc73cc7a2f0602b57ec59709f93640d7ea',
+  ),
+  'opendbc_repo/opendbc/car/hyundai/carstate.py': (
+    '486ceaa169e76dfad7d96b93e2e8d0e3b03fdc2876ff8d25e36bc1dcacff2668',
+    '5bdb6e8a576f7f4b018e789ff7c782a4fffa6d7c42a6e686cc316e9c28a65371',
+  ),
+  'opendbc_repo/opendbc/car/hyundai/fingerprints.py': (
+    '3db99c9fb467b4d832ef0d27ac3ed65ee7486e2ef87d2bb17e781c4ee16576b1',
+    '10a60d90f24803af314be9d256d617e5ffc157f0e56ee15586067d5d3a43e9a0',
+  ),
+  'opendbc_repo/opendbc/car/hyundai/interface.py': (
+    '1c898a95499b292dd8cf8228879ff7b7a4e57d59ed2c3fe96b830c921d9906b6',
+    'd7abec159b986e796d4f50447c8e2e0530e961adf6c644b063f53c4b5dd75caa',
+  ),
+  'opendbc_repo/opendbc/car/hyundai/values.py': (
+    '4ff76bc0ec3077653799cb4d2e89a88eb989aa18e276ec236927cba0124e4f13',
+    '64fd779b3a939237627819752e451fb8c30573748f8f49b9fe3743847d8dbfa2',
+  ),
+  'opendbc_repo/opendbc/safety/modes/hyundai.h': (
+    '6ec995b94bfa7e1d391c57d71ca9284a96d117700ea2f808eb6ba657cd6fd9e1',
+    'b4beef46e3eb72e02195d9aa0b30a6e1a4695e6ff30d0f2e4801a309f5d07fb2',
+  ),
+  'opendbc_repo/opendbc/safety/modes/hyundai_canfd.h': (
+    'bde45f0213460a2ec5c0e0935b582bdb329544224b57bf7b7beae09cf0043e65',
+    '071f146c263590baf71b2b141a5665d42d18f4af2e1b8f133db429ff09de700e',
   ),
 }
 
@@ -100,11 +129,11 @@ def revision(root, controller_file, brand_file, names, native, *, optimized_gm=F
       hashes[f'openpilot/starpilot/flm/{name}.py'] = prior
     if not optimized_gm and hashes.get(_GM_VALUES) == _GM_AFTER:
       hashes[_GM_VALUES] = _GM_BEFORE
-    if hashes.get(_HYUNDAI_CONTROLLER) == _HYUNDAI_AFTER_HOLD:
-      hashes[_HYUNDAI_CONTROLLER] = _HYUNDAI_BEFORE_HOLD
     if classic_sonata and all(hashes.get(path) == after for path, (_, after) in _SONATA_UNRELATED.items()):
       for path, (before, _) in _SONATA_UNRELATED.items():
         hashes[path] = before
+    elif hashes.get(_HYUNDAI_CONTROLLER) == _HYUNDAI_AFTER_HOLD:
+      hashes[_HYUNDAI_CONTROLLER] = _HYUNDAI_BEFORE_HOLD
   result = hashlib.sha256(repr((REVISION, names, native)).encode())
   for name, digest in hashes.items():
     result.update(name.encode())
