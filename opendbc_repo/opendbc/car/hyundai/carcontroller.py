@@ -357,12 +357,15 @@ class CarController(CarControllerBase):
       accel = self.g90_longitudinal.update(accel, CS.out.vEgo, actuators.longControlState, self.CP.openpilotLongitudinalControl)
     if self.sonata_soft_stop is not None:
       pitch = CC.orientationNED[1] if len(CC.orientationNED) == 3 else None
+      sonata_active = CC.enabled and CC.longActive and not CC.cruiseControl.override
       accel = self.sonata_soft_stop.update(accel, CS.out.vEgo, CS.out.standstill, actuators.longControlState,
-                                           CC.enabled and CC.longActive and not CC.cruiseControl.override,
-                                           pitch=pitch)
+                                           sonata_active, pitch=pitch)
       stopping = self.sonata_soft_stop.stop_request(stopping)
-      accel = self.sonata_launch.update(accel, CS.out.vEgo, CC.enabled and CC.longActive and not CC.cruiseControl.override,
-                                        actuators.longControlState, CS.out.aEgo, pitch)
+      accel = self.sonata_launch.update(accel, CS.out.vEgo, sonata_active, actuators.longControlState, CS.out.aEgo, pitch)
+      # At release, a new positive request can arrive with the previous stopping state.
+      # Keep StopReq and the ramp history intact. A rolling stop may already be releasing.
+      if sonata_active and stopping:
+        accel = min(accel, 0.0)
     set_speed_in_units = hud_control.setSpeed * (CV.MS_TO_KPH if CS.is_metric else CV.MS_TO_MPH)
 
     can_sends = []

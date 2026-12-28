@@ -175,6 +175,51 @@ def test_only_the_sonata_hybrid_with_openpilot_longitudinal_uses_it(car, alpha):
   assert (ci.CC.sonata_soft_stop is not None) == (car == CAR.HYUNDAI_SONATA_HYBRID and cp.openpilotLongitudinalControl)
 
 
+@pytest.mark.parametrize("phase", [0, 1])
+def test_sonata_hold_never_pairs_stop_request_with_positive_accel(phase):
+  ci = CarInterface(params())
+  ci.update([])
+  parser = CANParser(DBC[CAR.HYUNDAI_SONATA_HYBRID][Bus.pt], [("SCC12", 0)], 0)
+  cc = structs.CarControl(enabled=True, longActive=True)
+  ci.CS.out.standstill = True
+  # A positive request can arrive two control ticks before the state catches up.
+  # Exercise both alignments to the 50 Hz SCC packet, including the first PID release.
+  for frame in range(8 + phase):
+    tick = frame - phase
+    cc.actuators.longControlState = LongCtrlState.stopping if 2 <= tick < 6 else LongCtrlState.pid
+    cc.actuators.accel = -2.0 if tick < 4 else 0.0732357
+    output, messages = ci.CC.update(cc.as_reader(), ci.CS, frame * 10_000_000)
+    expected = -2.0 if tick < 4 else 0.0 if tick < 6 else 0.0732357
+    assert output.accel == pytest.approx(expected)
+    parser.update((1_000_000_000 + frame * 10_000_000, messages))
+    if frame % 2 == 0:
+      assert parser.vl["SCC12"]["StopReq"] == int(2 <= tick < 6)
+      for field in ("aReqValue", "aReqRaw"):
+        assert parser.vl["SCC12"][field] == pytest.approx(round(expected, 2))
+
+
+@pytest.mark.parametrize("speed,release", [(0.0, 0.07), (3.01, 0.8), (5.0, 0.8), (20.0, 0.8)])
+def test_sonata_rolling_stop_release_without_hold(speed, release):
+  ci = CarInterface(params())
+  ci.update([])
+  parser = CANParser(DBC[CAR.HYUNDAI_SONATA_HYBRID][Bus.pt], [("SCC12", 0)], 0)
+  cc = structs.CarControl(enabled=True, longActive=True)
+  # The old stopping enum alone does not imply an active hold. A rolling stop
+  # can end before StopReq becomes due, even immediately after reaching rest.
+  for frame in range(6):
+    ci.CS.out.standstill = speed == 0.0 and frame >= 2
+    ci.CS.out.vEgo = speed if frame >= 2 else max(speed, 0.1)
+    cc.actuators.longControlState = LongCtrlState.stopping if frame < 4 else LongCtrlState.pid
+    cc.actuators.accel = -0.5 if frame < 2 else release
+    output, messages = ci.CC.update(cc.as_reader(), ci.CS, frame * 10_000_000)
+    parser.update((1_000_000_000 + frame * 10_000_000, messages))
+    if frame >= 2:
+      assert output.accel == pytest.approx(release)
+      assert parser.vl["SCC12"]["StopReq"] == 0
+      for field in ("aReqValue", "aReqRaw"):
+        assert parser.vl["SCC12"][field] == pytest.approx(release)
+
+
 def test_classic_can_sends_the_soft_request_and_panda_accepts_every_frame():
   from opendbc.safety.tests.libsafety import libsafety_py
   from opendbc.safety.tests.libsafety.libsafety_py import make_CANPacket
