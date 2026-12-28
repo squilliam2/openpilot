@@ -365,7 +365,15 @@ def current_configuration(cp, params):
   ci, controller = _current_controller(cp, params)
   from openpilot.starpilot.flm.runtime_adapter_registry import selected_descriptor
 
-  scope, numeric = configuration_scope(cp, ci, controller, params, manual_status='not_configured')
+  # Recovered maps are bound to the controller that exported them. Mirror
+  # Controls before computing parked evidence or seeding a rollback map.
+  status = 'not_configured'
+  if str(cp.carFingerprint) == 'HYUNDAI_SONATA_HYBRID' and getattr(controller, 'controller_mode', None) == 'sonata':
+    from openpilot.starpilot.flm.manual_coordinates import load
+    manual, status = load(cp, 'sonata', params)
+    if manual is not None and not manual.compatible(cp, ci, controller, params):
+      raise ValueError('Review the recovered steering tune before running Auto Tune.')
+  scope, numeric = configuration_scope(cp, ci, controller, params, manual_status=status)
   descriptor = selected_descriptor(cp, ci, controller, expected_baseline=scope.baseline_revision)
   if descriptor is None:
     raise ValueError('Current registered controller required')
