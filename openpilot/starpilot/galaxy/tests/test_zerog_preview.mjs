@@ -12,12 +12,19 @@ assert.equal(ZeroGPage.props.mode, String)
 assert.match(ZeroGPage.template, /v-if="mode !== 'local'"/)
 assert.equal(typeof compile(ZeroGPage.template, { decodeEntities: value => value.replaceAll('&amp;', '&') }), 'function')
 const original = globalThis.fetch
+const documentDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'document')
+const colors = new Map()
+const root = { dataset: {}, style: {
+  setProperty(name, value) { colors.set(name, value) },
+  removeProperty(name) { colors.delete(name) },
+} }
 const requests = []
 let expired = 0
 try {
+  globalThis.document = { documentElement: root }
   globalThis.fetch = async (path, options) => {
     requests.push([path, options])
-    return { ok: true, status: 200, json: async () => ({ parked: true, revision: 'known', installed: [], sources: [] }) }
+    return { ok: true, status: 200, json: async () => ({ parked: true, revision: 'known', installed: [], sources: [], accent: '#81D5ba' }) }
   }
   const page = { ...ZeroGPage.data(), ...ZeroGPage.methods, unauthorized() { expired++ } }
   page.state.parked = true
@@ -30,6 +37,9 @@ try {
   }
   page.mode = 'local'
   await page.run()
+  assert.equal(page.error, '')
+  assert.equal(colors.get('--starboard-accent'), '#81D5ba')
+  assert.equal(root.dataset.starboard, 'active')
   assert.equal(ZeroGPage.computed.locked.call(page), false)
   assert.equal(requests.length, 1)
   assert.equal(requests[0][0], './api/zerog')
@@ -52,7 +62,7 @@ try {
     assert.equal(path, './api/zerog')
     assert.equal(options.method, 'POST')
     assert.deepEqual(JSON.parse(options.body), { action: 'setting', revision: 'known', source: 'fixture', id: 'sample', key: 'show', value: false })
-    return { ok: true, status: 200, json: async () => ({ ...page.state, installed: [{ ...pkg, settingValues: { show: false } }] }) }
+    return { ok: true, status: 200, json: async () => ({ ...page.state, accent: 'invalid', installed: [{ ...pkg, settingValues: { show: false } }] }) }
   }
   Object.defineProperty(page, 'locked', { get: () => ZeroGPage.computed.locked.call(page) })
   for (const [mode, parked, safeMode, allowed] of [['sample', true, false, false], ['local', false, false, false],
@@ -62,10 +72,15 @@ try {
     assert.equal(await page.saveSetting(pkg, 0, 'Off'), allowed)
     assert.equal(saves, allowed ? 1 : 0)
   }
+  assert.equal(page.error, '')
+  assert.equal(colors.has('--starboard-accent'), false)
+  assert.equal(root.dataset.starboard, undefined)
   globalThis.fetch = async () => ({ status: 401 })
   await page.run()
   assert.equal(expired, 1)
   assert.equal(page.busy, '')
 } finally {
   globalThis.fetch = original
+  if (documentDescriptor) Object.defineProperty(globalThis, 'document', documentDescriptor)
+  else delete globalThis.document
 }
