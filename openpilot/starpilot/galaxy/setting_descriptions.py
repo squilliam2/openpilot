@@ -432,11 +432,31 @@ def purpose(row):
   return None
 
 
-def description(row):
+# Saved percentages use separate scales for personality and extra clear-road help.
+# Describe the current Sonata Hybrid planner without changing the saved settings.
+_SONATA_HYBRID_BOOST = {
+  'StandardPersonalityBoostStrength': (
+    'Standard defaults to 50%. For normal boost during acceleration, 0% still allows a quarter of the Aggressive default. ' +
+    'At 100%, it allows up to three quarters. At 150% and above, it can match the Aggressive default.'),
+  'RelaxedPersonalityBoostStrength': (
+    'Relaxed keeps normal boost off. With Add Extra Boost on, 0% uses the usual multiplier for extra help. ' +
+    'At 100% the multiplier doubles and reaches its limit. Actual acceleration can stay the same.'),
+  'TrafficPersonalityBoost': (
+    'Scales extra help on clear roads in Traffic Mode. The Sonata Hybrid limits this setting to 100% even if you save a higher value. ' +
+    'Choose 0% to turn it off.'),
+  'ConvergeToSetSpeed': (
+    'Helps End to End return to the set speed when conditions allow. The arrow shows sustained extra help. ' +
+    'The model, normal boost or a remembered accelerator press can still request acceleration when the arrow disappears.'),
+}
+
+
+def description(row, *, vehicle=None):
   """Keep actual error/prerequisite information after the setting's purpose."""
   if row.key == 'DisableOpenpilotLongitudinal' and (row.capability or ())[1:2] == ('toyota',):
     return row.reason
-  base = purpose(row)
+  base = _SONATA_HYBRID_BOOST.get(row.key) if vehicle == 'HYUNDAI_SONATA_HYBRID' else None
+  if base is None:
+    base = purpose(row)
   if base is None:
     return row.reason
   if row.key in ('RecordAudio', 'RecordFront') and row.reason:

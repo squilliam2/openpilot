@@ -209,3 +209,12 @@ def test_a_tesla_says_what_alpha_longitudinal_does_on_it_and_other_cars_keep_the
 def test_tesla_wake_timing_is_visible_without_a_confirmation_dialog():
   row = FeatureRow('TeslaWakeOnCAN', 'Wake comma with Tesla', 'Off', available=True)
   assert 'next comma restart' in description(row)
+
+
+def test_sonata_hybrid_boost_explanation_preserves_warnings_and_legacy_context():
+  for key in ("StandardPersonalityBoostStrength", "RelaxedPersonalityBoostStrength", "TrafficPersonalityBoost", "ConvergeToSetSpeed"):
+    row = FeatureRow(key, 'Boost', 'On', available=False, reason='The setting is temporarily unavailable.')
+    generic = description(row)
+    hybrid = description(row, vehicle="HYUNDAI_SONATA_HYBRID")
+    assert generic != hybrid and hybrid.endswith(row.reason)
+    assert description(row, vehicle="HYUNDAI_SONATA") == description(row, vehicle=None) == generic

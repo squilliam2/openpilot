@@ -180,3 +180,34 @@ def test_galaxy_boost_slider_round_trip_and_planner_preference(tmp_path):
   Path(params.get_param_path(BOOST_STRENGTH_KEYS["relaxed"])).write_bytes(b"201")
   assert not viewer.sample(4_000_000_000)
   assert viewer.boost_strengths["relaxed"] == viewer.boost_scales["relaxed"] == 0.
+
+
+def test_sonata_boost_help_follows_current_car_without_changing_settings(tmp_path):
+  from opendbc.car.hyundai.interface import CarInterface as HyundaiInterface
+  from opendbc.car.hyundai.values import CAR as HYUNDAI
+
+  params = Params(str(tmp_path))
+  current = SimpleNamespace(cp=HyundaiInterface.get_non_essential_params(HYUNDAI.HYUNDAI_SONATA_HYBRID))
+  current.cp.openpilotLongitudinalControl = True
+  gateway = SettingsGateway(params, SimpleNamespace(
+    sample=lambda: AuthorityContext(True, current.cp, str(current.cp.carFingerprint).encode())), clock=lambda: 10.)
+  cases = (
+    ("standard", "End to End Boost Strength", "three quarters"),
+    ("relaxed", "End to End Boost Strength", "Relaxed keeps normal boost off"),
+    ("traffic", "End to End Boost Strength", "limits this setting to 100%"),
+    (None, "Add Extra Boost", "arrow shows sustained extra help"),
+  )
+  initial = {}
+  for section, label, text in cases:
+    _, _, row = page_row(gateway, label, section)
+    assert text in row["reason"]
+    initial[section] = row
+  current.cp = HyundaiInterface.get_non_essential_params(HYUNDAI.HYUNDAI_SONATA)
+  current.cp.openpilotLongitudinalControl = True
+  for section, label, text in cases:
+    _, _, row = page_row(gateway, label, section)
+    assert text not in row["reason"]
+    if section == "standard":
+      assert "100% matches the Aggressive default" in row["reason"]
+    for key in ("value", "defaultValue", "available", "choices", "step", "minimum", "maximum"):
+      assert initial[section][key] == row[key]

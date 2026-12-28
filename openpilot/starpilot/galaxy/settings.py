@@ -516,7 +516,7 @@ GALAXY_ADVANCED = {
 }
 
 
-def _projection(row: FeatureRow, default_level: SettingLevel = SettingLevel.SIMPLE) -> dict:
+def _projection(row: FeatureRow, default_level: SettingLevel = SettingLevel.SIMPLE, *, vehicle=None) -> dict:
   # This read-only row has no setting key. Give the cable shortcut a stable target without making the row editable.
   anchor = row.key
   if row.status and row.label == "Tesla CAN add-on cable":
@@ -524,7 +524,7 @@ def _projection(row: FeatureRow, default_level: SettingLevel = SettingLevel.SIMP
   return {"id": anchor, "level": row.level if row.level is not None else default_level, "label": row.label,
           "value": row.value, "choices": list(row.choices), "step": row.step,
           "minimum": row.minimum, "maximum": row.maximum, "unit": row.unit,
-          "available": row.available, "reason": description(row), "learnedValue": row.learned_value,
+          "available": row.available, "reason": description(row, vehicle=vehicle), "learnedValue": row.learned_value,
           "page": row.page if row.page in PAGES else "", "action": bool(row.key and row.available and not row.page),
           "confirm": bool(row.key in CONFIRM_ACTIONS or is_long_confirm_action(row.key) or
                           row.key in (PIP_RESET, PIP_EDITOR, VASM_RESET, VASM_ANNOTATION) or row.key.startswith(PIP_FORMAT_PREFIX)),
@@ -959,11 +959,12 @@ class SettingsGateway:
       if row_dependencies is not None and editor_dependencies != row_dependencies:
         raise SettingsChanged("Saved camera crop changed")
     scope = hashlib.sha256(_session_key(token) + generation + (ctx.cp_raw or b"")).digest()
+    vehicle = getattr(ctx.cp, "carFingerprint", None)
     result = {"page": page, "title": state.title, "subtitle": state.subtitle, "parked": state.parked, "level": state.level,
               "levels": sorted({state.row_level(row) for row in state.rows if not is_heading(row.key)}),
               "settingsMode": read_mode(self.params)["mode"],
               "vehicleIdentified": bool(ctx.cp is not None and getattr(ctx.cp, "carFingerprint", None)),
-              "rows": [{**_projection(row, state.level), "revision": hashlib.sha256(scope + repr(row).encode()).hexdigest(),
+              "rows": [{**_projection(row, state.level, vehicle=vehicle), "revision": hashlib.sha256(scope + repr(row).encode()).hexdigest(),
                         **({"alphaLong": True} if row.key in alpha_locked else {}),
                         **({"cableRequired": True} if row.key in cable_locked else {}),
                         **({"alphaLongChoices": alpha_choices[row.key]} if row.key in alpha_choices else {})}
