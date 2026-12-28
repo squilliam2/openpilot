@@ -19,7 +19,7 @@ REVISION = 'actual-controller-registry-v2'
 
 
 @cache
-def implementation_revision(controller_type, interface_type, *, vin_compatible=False, optimized_gm=False):
+def implementation_revision(controller_type, interface_type, *, vin_compatible=False, optimized_gm=False, classic_sonata=False):
   """Selected steering semantics; startup only, never Controls.tick."""
   from openpilot.starpilot.flm.native_primitives import native_identity
   from openpilot.starpilot.flm.steering_compatibility import revision
@@ -34,6 +34,8 @@ def implementation_revision(controller_type, interface_type, *, vin_compatible=F
     previous = known_vin_revision(here.parents[2], controller, interface, names, native)
     if previous is not None:
       return previous
+  if classic_sonata and not optimized_gm:
+    return revision(here.parents[2], controller, interface, names, native, classic_sonata=True)
   return revision(here.parents[2], controller, interface, names, native, optimized_gm=optimized_gm)
 
 
@@ -433,7 +435,16 @@ def selected_descriptor(cp, ci, controller, *, expected_baseline=None):
   )
   from opendbc.car.vin import VIN_UNKNOWN, is_valid_vin
   vin_compatible = is_valid_vin(str(cp.carVin)) and str(cp.carVin) != VIN_UNKNOWN
-  implementation = named(implementation_revision(type(controller), type(ci), vin_compatible=vin_compatible), mode)
+  classic_sonata = False
+  if mode == 'sonata' and str(cp.carFingerprint) == 'HYUNDAI_SONATA_HYBRID' and cp.brand == 'hyundai' and type(controller) is LatControlTorque:
+    from opendbc.car.hyundai.values import HyundaiFlags
+    from openpilot.starpilot.lateral.sonata_policy import POLICY, SonataTorquePolicy
+    from openpilot.starpilot.lateral.torque_extension import TorqueExtension
+    # The standard and upstream modes use the same controller class. Keep
+    # their source keys separate even in a process that switches modes.
+    classic_sonata = (not cp.flags & HyundaiFlags.CANFD and controller.controller_policy == POLICY
+                      and type(extension) is TorqueExtension and type(extension.policy) is SonataTorquePolicy)
+  implementation = named(implementation_revision(type(controller), type(ci), vin_compatible=vin_compatible, classic_sonata=classic_sonata), mode)
   descriptor = ControllerDescriptor(domain, mode, policy, implementation, stage, car_params_digest(cp), conversion, turn_assist)
   if expected_baseline is None:
     expected_baseline = getattr(getattr(controller, 'route_flm_scope', None), 'baseline_revision', None)

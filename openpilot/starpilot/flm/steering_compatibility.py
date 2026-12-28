@@ -60,6 +60,21 @@ _HYUNDAI_BEFORE_HOLD = 'cb0fcaacb6dde58f39bb7aa994a27f1b61d9e6525b0348d3a54e293f
 _HYUNDAI_AFTER_HOLD = 'bab609e426652c2d734c68db90a528fcfb9271ece0063b8b0bdfbdf69f8f4356'
 
 
+# The Ioniq 5 HDA2 torque policy and EV6 CAN-FD release detector are both
+# outside the classic-CAN Sonata Hybrid's custom policy. Retain the previous
+# scope only for the complete reviewed pair (d9f79532e7 and dce8fb2839).
+_SONATA_UNRELATED = {
+  'openpilot/starpilot/lateral/hkg_vehicle_policy.py': (
+    '438207005658a1a193d787c57fa111dae0540e5c4c5288056ce0099d1ebfaf56',
+    '0d66dff3545a21270d308c761b762168072f3b5a1a93b2c0e040c7bf96c12664',
+  ),
+  'opendbc_repo/opendbc/car/hyundai/canfd_lfa_status.py': (
+    '4913bf1a3f7a1dfbf6c30a11944292353ac4088739d925a85c72d989573fe85c',
+    '87ebf5dcb81320d8a25398d22da534831ec00a4cc1dcfaa1b0bfa223b5775093',
+  ),
+}
+
+
 def _reviewed(root, hashes):
   receipt = root / 'openpilot/starpilot/flm/gm_profile_transition.json'
   try:
@@ -70,7 +85,7 @@ def _reviewed(root, hashes):
     return False
 
 
-def revision(root, controller_file, brand_file, names, native, *, optimized_gm=False):
+def revision(root, controller_file, brand_file, names, native, *, optimized_gm=False, classic_sonata=False):
   root = Path(root).resolve()
   paths = source_paths(root, controller_file, brand_file)
   if not 10 <= len(paths) <= 512:
@@ -87,6 +102,9 @@ def revision(root, controller_file, brand_file, names, native, *, optimized_gm=F
       hashes[_GM_VALUES] = _GM_BEFORE
     if hashes.get(_HYUNDAI_CONTROLLER) == _HYUNDAI_AFTER_HOLD:
       hashes[_HYUNDAI_CONTROLLER] = _HYUNDAI_BEFORE_HOLD
+    if classic_sonata and all(hashes.get(path) == after for path, (_, after) in _SONATA_UNRELATED.items()):
+      for path, (before, _) in _SONATA_UNRELATED.items():
+        hashes[path] = before
   result = hashlib.sha256(repr((REVISION, names, native)).encode())
   for name, digest in hashes.items():
     result.update(name.encode())

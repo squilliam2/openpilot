@@ -228,3 +228,54 @@ def test_hyundai_review_preserves_only_the_exact_scc12_change(tmp_path):
   assert key() == original
   (tmp_path / RECEIPT).unlink()
   assert key() != original
+
+
+def test_classic_sonata_review_is_bound_to_both_unrelated_sources(tmp_path):
+  brand = Path(compatibility._HYUNDAI_CONTROLLER).with_name('interface.py')
+  copy_sources(tmp_path, brand)
+  for path, (_, after) in compatibility._SONATA_UNRELATED.items():
+    assert hashlib.sha256((tmp_path / path).read_bytes()).hexdigest() == after
+
+  def key(*, classic=True, native='native'):
+    return revision(tmp_path, tmp_path / TORQUE, tmp_path / brand, ('torque', 'hyundai'), native, classic_sonata=classic)
+
+  ordinary = key(classic=False)
+  reviewed = key()
+  assert ordinary != reviewed and key(native='other') != reviewed
+  for name in (*compatibility._SONATA_UNRELATED, RECEIPT, TORQUE, 'openpilot/starpilot/lateral/sonata_policy.py',
+               'openpilot/starpilot/flm/runtime_adapter_registry.py', 'openpilot/starpilot/flm/steering_compatibility.py'):
+    path = tmp_path / name
+    original = path.read_bytes()
+    path.write_bytes(original + b'changed')
+    assert key() != reviewed
+    if name in (*compatibility._SONATA_UNRELATED, RECEIPT):
+      assert key() == key(classic=False)
+    path.write_bytes(original)
+    assert key() == reviewed
+
+
+@pytest.mark.parametrize('order', [('standard', 'sonata', 'starpilot', 'sonata'), ('sonata', 'standard', 'starpilot')])
+def test_implementation_cache_keeps_selected_sonata_distinct_from_other_torque_modes(order):
+  from opendbc.car.car_helpers import interfaces
+  from opendbc.car.hyundai.values import CAR
+  from openpilot.starpilot.flm.controller_replay import SelectedControllerFactory
+  from openpilot.starpilot.flm.runtime_adapter_registry import implementation_revision, selected_descriptor
+  from openpilot.starpilot.flm.sonata_law import named
+
+  vehicle = CAR.HYUNDAI_SONATA_HYBRID
+  cp = interfaces[vehicle].get_non_essential_params(vehicle).as_reader()
+  ci = interfaces[vehicle](cp)
+  implementation_revision.cache_clear()
+  try:
+    for mode in order:
+      controller, _ = SelectedControllerFactory(cp, mode).create()
+      selected = selected_descriptor(cp, ci, controller)
+      regular = implementation_revision(type(controller), type(ci))
+      classic = implementation_revision(type(controller), type(ci), classic_sonata=True)
+      assert classic != regular
+      assert selected.controller_revision == named(classic if mode == 'sonata' else regular, mode)
+    controller, _ = SelectedControllerFactory(cp, 'sonata').create()
+    controller.starpilot_extension.policy = SimpleNamespace()
+    assert selected_descriptor(cp, ci, controller).controller_revision == named(regular, 'sonata')
+  finally:
+    implementation_revision.cache_clear()

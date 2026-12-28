@@ -90,3 +90,16 @@ def test_overlaps_and_contradictions_cannot_increase_wheel_evidence():
   assert not _independent_wheel_rows([first, (3, 150, 250, *first[3:])])
   second = (3, 201, 301, *first[3:])
   assert _independent_wheel_rows([second, first]) == [first, second]
+
+
+@pytest.mark.parametrize('change', [
+  {0: None}, {0: -1}, {1: 10.}, {2: '100'}, {3: float('nan')}, {3: '14'}, {4: None}, {4: -1}, {5: 'unknown'}, {6: 1},
+])
+def test_malformed_cached_checks_never_supply_a_vote_or_interrupt_review(change):
+  from openpilot.starpilot.flm.offroad_worker import _independent_wheel_rows
+
+  valid = (3, 100, 200, 14., .06, 'other', True, fx.COMMA)
+  damaged = [change.get(index, value) for index, value in enumerate(valid)]
+  assert not _independent_wheel_rows([valid, damaged])
+  assert not _independent_wheel_rows([valid[:2]])
+  assert _independent_wheel_rows([valid[:-1]]) == [valid[:-1]]

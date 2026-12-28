@@ -1169,6 +1169,14 @@ def prefer_wheel_trials(choices, report, current, scope):
 
 def _independent_wheel_rows(rows):
   """Count a repeated observation only once. No credit for contradictory or overlapping evidence."""
+  from openpilot.starpilot.flm.sonata_chatter import CHANGES
+
+  for row in rows:
+    if (type(row) not in (tuple, list) or len(row) not in (7, 8)
+        or not all(type(t) is int and 0 <= t < 2**63 for t in row[:3])
+        or not all(type(v) in (int, float) and 0 <= v <= 2**53 - 1 for v in row[3:5])
+        or row[5] not in CHANGES or type(row[6]) is not bool):
+      return ()
   ordered = sorted(rows, key=lambda row: (row[0], row[1], row[2]))
   checked = []
   for row in ordered:
