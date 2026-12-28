@@ -19,8 +19,12 @@ class TestVehicleNavigation(unittest.TestCase):
                      for target in node.targets)]
     gateway = next(node for node in source.body if isinstance(node, ast.ClassDef) and node.name == 'SettingsGateway')
     page = next(node for node in gateway.body if isinstance(node, ast.FunctionDef) and node.name == '_render_page')
+    def project(row, level, *, vehicle):
+      self.assertEqual(vehicle, 'TESLA_MODEL_Y')
+      return {}
+
     namespace: dict[str, Any] = {'hashlib': hashlib, 'secrets': secrets, 'SettingsUnavailable': RuntimeError,
-                 '_session_key': lambda token: token.encode(), '_projection': lambda row, level: {}, '_View': lambda *args: args,
+                 '_session_key': lambda token: token.encode(), '_projection': project, '_View': lambda *args: args,
                  'is_heading': is_heading, 'setting_levels': setting_levels, 'read_mode': lambda _: {'mode': 'simple'}}
     exec(compile(ast.Module(body=constants + [page], type_ignores=[]), 'settings.py', 'exec'), namespace)
     def row(page='', choices=()):
