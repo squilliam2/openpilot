@@ -28,13 +28,14 @@ class TestCombinedLimitAcceptance(unittest.TestCase):
     selected = selected_manual(self.base.cp, self.base.params)
     return dict.fromkeys(ROUTE_NAMES, 0.0) | ({} if selected is None else dict(selected.values))
 
-  def next_review(self):
+  def next_review(self, *, completed=None):
     # A second change to the same setting requires another original drive.
     b = self.base
     self.wall += 10_000_000_000
-    b.source = f'{self.wall:064x}'
+    completed = self.wall if completed is None else completed
+    b.source = f'{completed:064x}'
     route = {'cp_sha256': car_params_digest(b.cp), 'source_sha256': b.source,
-             'original_start_ns': 1, 'original_end_ns': 3_000_000_001, 'completed_wall_ns': self.wall}
+             'original_start_ns': 1, 'original_end_ns': 3_000_000_001, 'completed_wall_ns': completed}
     b.assessment = b.cache.put({'kind': 'completed_assessment', 'assessment': {'route': route, 'recommendation_policy': 'recorded_baseline_v2'}})
     b.report['current']['details'].update({'Offroad assessment hash': b.assessment, 'Original completed route hash': b.source})
 

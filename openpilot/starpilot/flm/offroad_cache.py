@@ -1,13 +1,21 @@
 """Small, user-owned immutable assessment cache; contains NO live authority."""
 
+import base64
 import hashlib
 import json
 import os
 from pathlib import Path
 import stat
 import tempfile
+import zlib
 
 MAX_DOCUMENT = 4 * 1024 * 1024
+# A long recording can cross the physical document limit on window evidence
+# alone. Keep its canonical SHA and all evidence, with bounded inflation only
+# for worker reports. Plain documents, indexes and total disk limits stay put.
+MAX_REPORT = 2 * MAX_DOCUMENT
+_REPORT_KINDS = ('completed_assessment', 'partial_assessment', 'identity_review', 'next_drive_trial', 'next_drive_outcome')
+_PACKED = b'{"flm_zlib_v1":"'
 MAX_FILES = 128
 MAX_TOTAL = 64 * 1024 * 1024
 MAX_CHECKPOINTS = 8
@@ -21,6 +29,37 @@ def _pairs(rows):
       raise ValueError('Duplicate cache field')
     result[key] = value
   return result
+
+
+def _report(value):
+  body = value.get('assessment') if type(value) is dict and value.get('kind') in _REPORT_KINDS else None
+  return (type(body) is dict and type(body.get('version')) is int and body['version'] == 1
+          and type(body.get('route')) is dict and type(body.get('groups')) is list and type(body.get('counts')) is dict)
+
+
+def _pack(raw):
+  if len(raw) <= MAX_DOCUMENT:
+    return raw
+  packed = _PACKED + base64.b64encode(zlib.compress(raw, 6)) + b'"}'
+  if len(packed) > MAX_DOCUMENT:
+    raise ValueError('Assessment document bound')
+  return packed
+
+
+def _unpack(raw):
+  if not raw.startswith(_PACKED) or not raw.endswith(b'"}'):
+    raise ValueError('Assessment content changed')
+  data = raw[len(_PACKED):-2]
+  try:
+    packed = base64.b64decode(data, validate=True)
+    stream = zlib.decompressobj()
+    body = stream.decompress(packed, MAX_REPORT + 1)
+  except (ValueError, zlib.error) as error:
+    raise ValueError('Invalid packed assessment') from error
+  if (not MAX_DOCUMENT < len(body) <= MAX_REPORT or not stream.eof or stream.unused_data or stream.unconsumed_tail
+      or base64.b64encode(packed) != data):
+    raise ValueError('Invalid packed assessment')
+  return body
 
 
 def directory_for_params(params):
@@ -61,13 +100,22 @@ class AssessmentCache:
       os.close(fd)
     return raw
 
-  def get(self, digest):
+  def _content(self, digest):
     if type(digest) is not str or len(digest) != 64 or digest.strip('0123456789abcdef'):
       raise ValueError('Exact assessment hash required')
     raw = self._read(digest + '.json')
-    if hashlib.sha256(raw).hexdigest() != digest:
+    if hashlib.sha256(raw).hexdigest() == digest:
+      return raw
+    body = _unpack(raw)
+    if hashlib.sha256(body).hexdigest() != digest:
       raise ValueError('Assessment content changed')
+    return body
+
+  def get(self, digest):
+    raw = self._content(digest)
     value = json.loads(raw, object_pairs_hook=_pairs)
+    if len(raw) > MAX_DOCUMENT and not _report(value):
+      raise ValueError('Invalid packed assessment')
     if type(value) is not dict:
       raise ValueError('Assessment object required')
     return value
@@ -96,13 +144,16 @@ class AssessmentCache:
 
   def put(self, value):
     raw = json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
+    if len(raw) > MAX_DOCUMENT and (len(raw) > MAX_REPORT or not _report(value)):
+      raise ValueError('Assessment document bound')
     digest = hashlib.sha256(raw).hexdigest()
     if (self.directory / (digest + '.json')).exists():
-      if self._read(digest + '.json') != raw:
+      if self._content(digest) != raw:
         raise ValueError('Assessment hash collision')
       return digest
-    self._capacity(len(raw))
-    self._write(digest + '.json', raw)
+    stored = _pack(raw)
+    self._capacity(len(stored))
+    self._write(digest + '.json', stored)
     return digest
 
   def _capacity(self, size, files=1):
@@ -137,14 +188,23 @@ class AssessmentCache:
       if len(path.name) == 69 and path.suffix == '.json' and not path.stem.strip('0123456789abcdef'):
         documents[path.stem] = path.lstat()
 
-    def references(value):
+    # A recording may hold hundreds of thousands of scalar observations.
+    # Retain just the matching document names, not a temporary set per leaf.
+    def collect(value, found):
       if type(value) is str:
-        return {value} if value in documents else set()
-      if type(value) is dict:
-        return set().union(*(references(v) for v in value.values()), set())
-      if type(value) is list:
-        return set().union(*(references(v) for v in value), set())
-      return set()
+        if value in documents:
+          found.add(value)
+      elif type(value) is dict:
+        for item in value.values():
+          collect(item, found)
+      elif type(value) is list:
+        for item in value:
+          collect(item, found)
+
+    def references(value):
+      found = set()
+      collect(value, found)
+      return found
 
     keep = references(list(protected)) | references(self.checkpoints())
     # Keep recent reports available even if newer resource failures filled the checkpoints.

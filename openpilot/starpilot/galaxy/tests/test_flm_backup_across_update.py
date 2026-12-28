@@ -73,6 +73,8 @@ class TestBackupAcrossUpdate(unittest.TestCase):
       self.assertEqual(backup, original)
 
   def test_an_accepted_findings_tune_restores_exactly_after_an_update(self):
+    self.limit.next_review()
+    original_drive = self.limit.wall
     for name, value in OWNER_TUNE.items():
       if value:
         self.limit.accept(name, value)
@@ -86,6 +88,13 @@ class TestBackupAcrossUpdate(unittest.TestCase):
         self.assertEqual(status, 'configured')
         self.assertEqual(dict(effect.profile.values), OWNER_TUNE)
         self.assertEqual(effect.profile.compatibility, '')  # still portable, not bound to the new build
+        self.assertEqual(dict(effect.profile.accepted_at_ns)['turn_in_boost_left'], original_drive)
+        self.limit.next_review(completed=original_drive)
+        before = self.limit.base.raw()
+        with self.assertRaisesRegex(ValueError, 'Drive again'):
+          self.limit.accept('turn_in_boost_left', .087)
+        self.assertEqual(self.limit.base.raw(), before)
+        self.limit.next_review()
         self.assertEqual(self.limit.accept('turn_in_boost_left', .087)['status'], 'saved')
         self.build(OLD)
     # A different vehicle is still refused.
