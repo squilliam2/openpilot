@@ -58,10 +58,10 @@ class SonataApproach:
     self.responding = False
 
   def _braking_lead(self, sm, speed, stamp, *, preview=False):
-    # The acceleration filter starts at zero on a cut-in. Require both
-    # a consistent fall in measured speed and a negative filtered estimate.
+    # An existing radar track keeps its acceleration estimate when it becomes
+    # primary. Require the filtered evidence and a new observed speed decline.
     lead = sm['radarState'].leadOne
-    # Only bridge the filter startup of a newly acquired primary. Do not
+    # Only bridge the first observations of a newly selected primary. Do not
     # reinterpret a speed fluctuation while following an established car
     # as another cut-in. Acquisition at startup is not a witnessed change.
     key = lead.radarTrackId if lead.present and lead.radar else 0
