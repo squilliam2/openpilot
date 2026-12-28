@@ -20,6 +20,7 @@ assert.equal(running({ exitCode: null, signalCode: 'SIGTERM' }), false, 'A signa
 let scenario = 'ideas', parked = true, saveError = false, reportError = false, pending = null
 let steeringController = 'torque'
 let freshReports = [], freshOverride = null, lastReportFresh = true
+let tuningResponse = null
 let backupReject = false, backupRecovery = false, manualRecovered = false
 const tuneBackup = { format: 'starpilot-flm-tune', version: 1, vehicle: 'DECLARED_UI_CAR', metric: false,
   controllerMode: 'starpilot', cpSha256: 'a'.repeat(64), createdAt: '2026-11-16T03:00:00Z', checksum: 'declared-ui-checksum',
@@ -185,7 +186,10 @@ const server = createServer(async (req, res) => {
     if (pathname === '/api/flm/logs/download') return reportError ? json({ error: 'Offline' }, 503) :
       json({ version: 1, current: { status: 'fitting' }, checkpoints: [{ recorded: true }] })
     if (pathname === '/api/flm/backup') return json(tuneBackup)
-    if (pathname === '/api/settings/pages/tuning') return json(settings())
+    if (pathname === '/api/settings/pages/tuning') {
+      if (tuningResponse) await tuningResponse
+      return json(settings())
+    }
     if (pathname === '/api/settings/restart-needs') return json({ items: [], carOn: !parked })
     if (pathname.startsWith('/api/settings/')) {
       let raw = ''; for await (const chunk of req) raw += chunk
@@ -607,8 +611,27 @@ try {
     checks.push('full-page-200/'+physical+'/primary-nav');await capture('full-page-200-'+physical+'-footer')
   }
   assert.equal(requests.length,writesBeforeReflow,'Full-page review/navigation must not write settings')
-  await viewport(416);await change('ideas');await click('#tuner-tab-tune')
-  await click('[data-role=flm-backup] summary')
+  // Hold back only the settings response. A tap aimed at the backup control
+  // must still hit it after the manual sliders arrive.
+  await viewport(416);await change('ideas')
+  let releaseTuning
+  tuningResponse = new Promise(resolve => { releaseTuning = resolve })
+  const backupSelector = '[data-role=flm-backup] summary'
+  let tap
+  try {
+    await click('#tuner-tab-tune')
+    await until(() => execute('return window.flm.manualState.status==="loading" && !window.flm.manualRows.length'))
+    tap = await execute(`const e=document.querySelector(arguments[0]);e.scrollIntoView({block:'center',behavior:'instant'});
+      const r=e.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]`, backupSelector)
+    assert(await execute('return document.querySelector(arguments[0]).contains(document.elementFromPoint(...arguments[1]))', backupSelector, tap))
+  } finally {
+    releaseTuning()
+    tuningResponse = null
+  }
+  await until(() => execute('return window.flm.manualState.status==="ready" && window.flm.manualRows.length'))
+  assert(await execute('return document.querySelector(arguments[0]).contains(document.elementFromPoint(...arguments[1]))', backupSelector, tap),
+    'The pending backup tap must not land on a slider when settings load')
+  await click(backupSelector)
   await layout('backup/export');await capture('backup-export')
   const downloads = join(profile, 'downloads');await mkdir(downloads)
   await command(`/session/${session}/goog/cdp/execute`, { cmd: 'Browser.setDownloadBehavior', params: { behavior: 'allow', downloadPath: downloads } })

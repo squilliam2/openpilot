@@ -300,7 +300,11 @@ assert.match(partialEmpty.next,/No supported suggestion/)
 assert.equal(ideaStatus({reason:'partial_drive_provisional_only'}),'Partial-drive suggestion')
 assert.match(ideaExplanation({ ...idea('highway_center_taper_max'), reason:'partial_drive_provisional_only' }),/will not save it automatically/)
 
-assert(FlmPage.template.indexOf('<FlmBackup') > FlmPage.template.indexOf('gx-tuner__tune-layout'), 'Backup sits below parameter tuning')
+const tuneStart = FlmPage.template.indexOf('id="tuner-panel-tune"')
+const backup = FlmPage.template.indexOf('<FlmBackup')
+const tuneReport = FlmPage.template.indexOf('class="gx-tuner__tune-report"')
+assert(tuneStart >= 0 && tuneStart < backup && backup < tuneReport && tuneReport < FlmPage.template.indexOf('gx-tuner__tune-layout'),
+  'The tune backup stays in the Tune panel above both the changing findings and the asynchronous manual controls')
 assert.equal((FlmPage.template.match(/class="gx-tuner__badge gx-pill" :data-tone="dialIdeas/g) || []).length, 1, 'One status badge per dial')
 
 const longPartial = reviewModel({ ...route, partial: true, truncatedTail: true, partialSegments: [311, 334], clockExclusions: 8 })

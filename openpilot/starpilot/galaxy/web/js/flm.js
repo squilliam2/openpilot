@@ -664,6 +664,7 @@ export const FlmPage = {
       </section>
       <section v-if="view === 'tune'" id="tuner-panel-tune" role="tabpanel" aria-labelledby="tuner-tab-tune" class="gx-tuner__panel">
         <div v-if="!offroad" class="gx-tuner__section-heading"><div><h3>Make sense of your tune</h3><p>Review what Auto Learn found, or adjust a setting yourself.</p></div></div>
+        <FlmBackup :unauthorized="unauthorized" :parked="preference?.parked === true" :bluetooth="bluetooth" @restored="backupRestored" />
         <div class="gx-tuner__tune-report">
         <section class="gx-card gx-tuner__saved-list" aria-labelledby="tuner-saved-title">
           <h3 id="tuner-saved-title">Saved settings</h3>
@@ -718,7 +719,6 @@ export const FlmPage = {
             <details class="gx-tuner__disclosure gx-disclosure"><summary>How to read these values</summary><p>Zero is the original baseline. These are correction coordinates, not raw degrees or torque. Speed-window coordinates scale the original speed range; deadband and angle assistance use the controller's physical normalizer. A trial is an offer, not proof of application. All 30 stages exist for torque; 26 exist for torque-actuated PID.</p></details>
 </details>
           </section></div>
-        <FlmBackup :unauthorized="unauthorized" :parked="preference?.parked === true" :bluetooth="bluetooth" @restored="backupRestored" />
       </section>
       <section v-show="view === 'plots'" id="tuner-panel-plots" role="tabpanel" aria-labelledby="tuner-tab-plots" class="gx-tuner__panel"><PlotsPage :mode="mode" :unauthorized="unauthorized" :active="view === 'plots'" embedded /></section>
       <section v-if="view === 'activity'" id="tuner-panel-activity" role="tabpanel" aria-labelledby="tuner-tab-activity" class="gx-tuner__panel"><section class="gx-card gx-tuner__section"><div class="gx-tuner__section-heading"><div><p class="gx-tuner__eyebrow">LEARNING ACTIVITY</p><h3>What the tuner found</h3></div><button v-if="!bluetooth" type="button" class="gx-btn gx-btn--tonal" data-action="download-flm" :disabled="logBusy" @click="downloadLogs"><i class="bi bi-download" aria-hidden="true"></i>{{ logBusy ? 'Downloading…' : 'Download FLM logs' }}</button><span v-else class="gx-tuner__caption">Connect over Wi-Fi to download FLM logs.</span></div>
