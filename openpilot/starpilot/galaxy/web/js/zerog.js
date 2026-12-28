@@ -3,7 +3,7 @@ import { GxDialog } from "./dialog.js"
 
 export const ZeroGPage = {
   components: { GxNotice, GxDialog },
-  props: { unauthorized: Function },
+  props: { mode: String, unauthorized: Function },
   data: () => ({ tab: "Browse", host: "github", refText: "", search: "", filter: "All", selected: "", pending: null,
     showBeta: false, shareLink: "", state: { sources: [], installed: [] }, busy: "", error: "", message: "" }),
   computed: {
@@ -25,7 +25,7 @@ export const ZeroGPage = {
         [p.name, p.author, p.description, ...p.vehicles].join(" ").toLowerCase().includes(this.search.trim().toLowerCase()))
     },
     current() { return this.rows.find(p => this.key(p) === this.selected) },
-    locked() { return !!this.busy || !!this.state.safeMode || !this.state.parked },
+    locked() { return this.mode !== "local" || !!this.busy || !!this.state.safeMode || !this.state.parked },
   },
   mounted() { this.run() },
   methods: {
@@ -98,7 +98,7 @@ export const ZeroGPage = {
       this.run(action, access ? { ...args, trust: access.trust } : args)
     },
     async run(action = "", args = {}) {
-      if (this.busy) return
+      if (this.mode !== "local" || this.busy) return
       this.pending = null
       this.busy = action || "loading"
       this.error = this.message = ""
@@ -130,7 +130,8 @@ export const ZeroGPage = {
     },
   },
   template: `
-    <section class="zg">
+    <GxNotice v-if="mode !== 'local'" title="ZeroG">Open Galaxy on your device to manage packages. This preview has no device connection.</GxNotice>
+    <section v-else class="zg">
       <header class="zg-head">
         <div class="zg-brand"><i aria-hidden="true" class="bi bi-layers"></i><h1>ZeroG</h1></div>
         <button class="gx-btn gx-btn--tonal" @click="open('Sources')"><i aria-hidden="true" class="bi bi-plus-lg"></i> Add source</button>

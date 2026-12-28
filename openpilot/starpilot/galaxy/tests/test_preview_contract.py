@@ -32,7 +32,7 @@ class PreviewContractTest(unittest.TestCase):
     # besttest reads the replay relay hint through requestJson (record-history.js), so ./api/cameras/live is not a raw fetch.
     self.assertEqual(sorted(re.findall(r"\bfetch\s*\(\s*[\"']([^\"']+)", scripts)),
                      ['./api/auth/session', './api/bluetooth/uniden', './api/drive-state/action',
-                      './api/drive-state/status'])
+                      './api/drive-state/status', './api/zerog'])
     self.assertIn('requestJson("/_gateway/devices")', (WEB / 'js/device-picker.js').read_text())
     config = json.loads((WEB / 'data/runtime.json').read_text())
     self.assertEqual(config, {'schemaVersion': 1, 'monitor': 'sample'})

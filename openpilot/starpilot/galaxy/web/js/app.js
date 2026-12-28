@@ -335,7 +335,7 @@ createApp({
         <VasmPage v-else-if="['/cameras/vasm', '/controls/page/vasm'].includes(route.path)" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" />
         <SettingsPage @nested="ensureBackEntry" ref="activeSettings" v-else-if="route.path === '/tools'" :mode="state.monitorMode" :unauthorized="sessionExpired" :tools="visibleTools" />
         <SettingsPage @nested="ensureBackEntry" ref="activeSettings" v-else-if="route.path === '/developer/connect'" :mode="state.monitorMode" :unauthorized="sessionExpired" initial-page="developer" initial-section="device" />
-        <ZeroGPage v-else-if="route.path === '/zerog'" :unauthorized="sessionExpired" />
+        <ZeroGPage v-else-if="route.path === '/zerog'" :key="state.monitorMode" :mode="state.monitorMode" :unauthorized="sessionExpired" />
         <GalaxyPage v-else-if="route.path === '/galaxy'" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" />
         <NetworksPage v-else-if="route.path === '/networks'" :go="go" :mode="state.monitorMode" :unauthorized="sessionExpired" />
         <OnroadLayoutPage ref="activeLayout" v-else-if="['/theme_maker', '/theme_maker/starport'].includes(route.path)" :key="'layout:' + route.path" :projection="route.path === '/theme_maker/starport'" :mode="state.monitorMode" :unauthorized="sessionExpired" @target="go($event === 'projection' ? '/theme_maker/starport' : '/theme_maker')" @close="routeBack" />
