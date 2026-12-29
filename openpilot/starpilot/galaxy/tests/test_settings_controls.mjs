@@ -1,6 +1,8 @@
 import assert from "node:assert/strict"
 import { GalaxySettingRow, settingControl, numericBounds, snapNumeric, FINE_SCRUB_HOLD_MS, FINE_SCRUB_FACTOR } from "../web/js/galaxy-setting-row.js"
 import { SettingsPage, SETTINGS_SECTIONS } from "../web/js/settings.js"
+import { route } from "../web/js/route-state.js"
+import { StarBoardPreview, ZeroGPage } from "../web/js/zerog.js"
 import { saveFeedback } from "../web/js/save-feedback.js"
 import { reactive, computed, watch, nextTick } from "../web/vendor/vue/vue.esm-browser.js"
 
@@ -320,3 +322,23 @@ assert(!deviceData.pages.includes("display"))
 const visualLinks = SettingsPage.computed.visibleRows.call({ initialPage: "hub", activeSection: visualSection,
   state: { query: "", data: { page: "hub", rows: [] } } })
 assert.equal(visualLinks.find(({row}) => row.page === "display").row.label, "Display")
+
+// A store shortcut targets the installed copy even if two sources use the same package ID.
+{
+  const styles = [{ name: "Nebula" }, { name: "Aurora" }]
+  const pkg = { id: "starboard", source: "second", version: "1.0.0", starboard: { styles }, settingValues: { sbStyle: "Aurora" } }
+  const installed = [{ ...pkg, source: "first" }, pkg]
+  const store = { ...ZeroGPage.methods, state: { sources: [], installed } }
+  const previous = route.path
+  try {
+    route.path = store.settingsPath(pkg)
+    const modules = ZeroGPage.computed.configurable.call(store)
+    assert.equal(modules[0].source, "second")
+    assert.equal(installed[0].source, "first")
+    assert.equal(store.expanded.call({ ...store, configurable: modules, expandedKey: null }, pkg), true)
+  } finally { route.path = previous }
+  const listing = { ...pkg, settingValues: undefined }
+  const selected = item => StarBoardPreview.computed.selected.call({ pkg: store.preview(item), styles })
+  assert.equal(selected(listing).name, "Aurora")
+  assert.equal(selected({ ...listing, version: "2.0.0" }).name, "Nebula")
+}

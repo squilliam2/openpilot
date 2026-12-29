@@ -154,6 +154,8 @@ class ModelsCompact:
       if model.get("blacklisted"):
         tags.append("excluded from randomizer")
       tags.append("jetlink" if model.get("jetsonOnly") else "chestnut" if model.get("requiresGpu") else "small")
+      if model.get("navRecommended") is True:
+        tags.insert(1, "recommended")
       if model.get("userFavorite"):
         tags.append("your favorite")
       if model.get("communityFavorite"):
@@ -176,8 +178,9 @@ class ModelsCompact:
     if model is None:
       return [_grey_card("model unavailable", "return to the catalog")]
     label, mid = model.get("label", page.model_id), page.model_id
-    cards = [_grey_card(label.lower(), ("jetlink · runs on the jetlink host" if model.get("jetsonOnly") else
-                                        "chestnut · external gpu" if model.get("requiresGpu") else "small · on-device")),
+    hardware = ("jetlink · runs on the jetlink host" if model.get("jetsonOnly") else
+                "chestnut · external gpu" if model.get("requiresGpu") else "small · on-device")
+    cards = [_grey_card(label.lower(), hardware + (" · recommended" if model.get("navRecommended") is True else "")),
              _grey_card("model details", f"{mid} · version {model.get('version', '?')} · {model.get('released', '')}".lower())]
     if model.get("unavailableReason"):
       cards.append(_grey_card("availability", model["unavailableReason"].lower()))

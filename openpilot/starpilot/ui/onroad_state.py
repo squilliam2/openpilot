@@ -275,6 +275,14 @@ class OnroadState:
             not self.quick_select_open and not self.slc_prompt_open and self.alert == OnroadAlert())
 
   @property
+  def signal_prompt(self) -> NavigationDisplay | None:
+    nav = self.navigation
+    if (nav is None or not nav.signal_side or nav.arrived or nav.distance_m <= 0 or self.reversing or self.reverse_driver_camera or
+        self.alert.size != AlertSize.NONE or self.alert.critical or self.alert.user_prompt or self.alert.visual_alert):
+      return None
+    return nav
+
+  @property
   def display_speed_mps(self) -> float | None:
     return None if self.speed_mps is None else self.speed_mps * (1 + self.speed_display_offset_percent / 100)
 

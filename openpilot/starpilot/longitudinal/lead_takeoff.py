@@ -230,6 +230,7 @@ def project(sm, cp, *, now_ns, drive_id, stop_plan, acceleration_max, mpc_accel,
                 car.canValid and not car.canTimeout and not car.gasPressed and not car.brakePressed and
                 not sm['controlsState'].forceDecel)
     light_current = stop_plan.takeoff_light_observed and stop_plan.model_ns == sm.logMonoTime['modelV2']
+    corolla = corolla_eligible(cp)
     model = sm['modelV2']
     leads = tuple(Lead(slot, int(lead.radarTrackId), bool(lead.radar), float(lead.modelProb), float(lead.dRel),
                        float(lead.vLead), float(lead.aLeadK), float(lead.yRel))
@@ -270,8 +271,8 @@ def project(sm, cp, *, now_ns, drive_id, stop_plan, acceleration_max, mpc_accel,
                  speed, float(model.action.desiredAcceleration), float(mpc_accel), float(acceleration_max),
                  float(follow_seconds), leads, bool(blocked or not light_current or stop_plan.takeoff_light or
                                                   stop_plan.forcing or stop_plan.should_stop or conflict),
-                 maximum_breakaway=not gentle_launch and not odyssey_pedal(cp),
-                 track_swap_tolerant=corolla_eligible(cp), queue_creep=stop_plan.queue_creep,
+                 maximum_breakaway=not gentle_launch and not odyssey_pedal(cp) and not corolla,
+                 track_swap_tolerant=corolla, queue_creep=stop_plan.queue_creep,
                  straight_departure=straight, model_stop=bool(stop_plan.queue_creep and model.action.shouldStop))
   except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError, RuntimeError):
     return None

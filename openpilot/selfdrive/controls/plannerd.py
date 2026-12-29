@@ -23,6 +23,7 @@ from openpilot.starpilot.longitudinal.encouragement import NudgePreferences
 from openpilot.starpilot.longitudinal.enhanced_stop_runtime import EnhancedStopRuntime
 from openpilot.starpilot.longitudinal.stop_resume import collect_resume
 from openpilot.starpilot.longitudinal.lead_approach_runtime import LeadApproachPreferences
+from openpilot.starpilot.longitudinal.corolla_approach import comfort_shape as corolla_curve_comfort
 from openpilot.starpilot.curve_speed.host import CurveHost
 from openpilot.starpilot.curve_speed.runtime import DriverEvent as CurveDriverEvent
 from openpilot.starpilot.curve_speed.preferences import PreferenceHost as CurvePreferenceHost
@@ -241,8 +242,15 @@ def starpilot_main():
     except (OSError, ValueError):
       pass
   downhill_available = CP.openpilotLongitudinalControl and not (CP.passive or CP.dashcamOnly or CP.notCar)
+  try:
+    auto_drive = params.get_bool("NavAutoDrive")
+  except Exception:
+    auto_drive = False
   longitudinal_planner = LongitudinalPlanner(CP, developer_tuning=read_tuning(params, CP),
-                                             navigation_slowdown_percent=navigation_slowdown_percent)
+                                             navigation_slowdown_percent=navigation_slowdown_percent,
+                                             navigation_auto_drive=auto_drive)
+  from openpilot.starpilot.navigation.nav_model_feed import PlanFeed
+  nav_model = PlanFeed.open(params) if CP.openpilotLongitudinalControl and 'REPLAY' not in os.environ else None
   downhill_request_ns = -1_000_000_000
   # Remembered speed humps: one car only, never in a replay, and off when its settings file says so.
   bump_runtime = None
@@ -272,6 +280,8 @@ def starpilot_main():
   approach_preferences = LeadApproachPreferences(params) if CP.openpilotLongitudinalControl else None
   curve_preferences = CurvePreferenceHost(params) if curve_replay else None
   curve_host = curve_preferences.make_host(replay='REPLAY' in os.environ) if curve_preferences is not None else None
+  if curve_host is not None:
+    curve_host.runtime.comfort_shape = corolla_curve_comfort(CP)
   curve_status = CurveStatusPublisher() if curve_host is not None else None
   force_stop_owner = EnhancedStopRuntime(params) if CP.openpilotLongitudinalControl else None
   takeoff_preferences = TakeoffPreferences(params) if CP.openpilotLongitudinalControl else None
@@ -469,6 +479,7 @@ def starpilot_main():
         speed_nudge = nudge_preferences.sample(now_ns)
         longitudinal_planner.bump_ceiling_mps = bump_runtime.sample(sm) if bump_runtime is not None else None
         longitudinal_planner.gentle_curve_slowdown = nudge_preferences.gentle_curve_slowdown
+        longitudinal_planner.navigation_model_guided = nav_model is not None and nav_model.live()
         longitudinal_planner.personality_boost_scale = personality_boost_scale(CP, nudge_preferences.boost_scales,
                                                                                sm["selfdriveState"].personality, traffic_mode)
         curve_result = update_curve_frame(longitudinal_planner, sm, CP, now_ns, host=curve_host,

@@ -48,6 +48,8 @@ export const SETTINGS_SECTIONS = Object.freeze([
 // A card lists its settings group's pages and its tools together; `items` sets the order, unlisted pages come first.
 const controlCategory = ({ cards = [], groups = cards.map(card => card.group).filter(Boolean), ...category }) =>
   ({ ...category, cards, groups, tools: cards.flatMap(card => (card.items || []).filter(item => item.startsWith("/"))) })
+// Installed modules open this editor directly. ZeroG owns its menu entry.
+const MODULE_SETTINGS = controlCategory({ id: "zerog", label: "ZeroG", icon: "bi-layers" })
 export const CONTROL_CATEGORIES = Object.freeze([
   { id: "driving", label: "Driving", icon: "bi-car-front", cards: [
     { id: "lateral", group: "lateral" },
@@ -64,10 +66,9 @@ export const CONTROL_CATEGORIES = Object.freeze([
   { id: "sounds", label: "Sounds", icon: "bi-volume-up", cards: [
     { id: "sounds", plain: true, group: "sounds", items: ["/starport/audio"] },
   ] },
-  { id: "zerog", label: "ZeroG", icon: "bi-layers" },
   { id: "models", label: "Models", icon: "bi-cpu" },
   { id: "navigation", label: "Nav Settings", icon: "bi-map", cards: [
-    { id: "navigation", plain: true, items: ["/navigation", "/navigation/maps", "/navigation/setup"] },
+    { id: "navigation", plain: true, items: ["/navigation", "/navigation/maps", "/navigation/setup", "/navigation/experimental"] },
   ] },
   { id: "vehicle", label: "Vehicle", icon: "bi-car-front", groups: ["vehicle"] },
   { id: "phone", label: "Phone", icon: "bi-phone", groups: ["phone"] },
@@ -526,7 +527,10 @@ export const SettingsPage = {
       if (this.initialPage === "hub" && this.atSectionRoot) return this.controlCategory.label
       return this.state.jerkOpen ? "Jerk settings" : this.state.data?.title || ""
     },
-    controlCategory() { return CONTROL_CATEGORIES.find(category => category.id === this.state.category) || CONTROL_CATEGORIES[0] },
+    controlCategory() {
+      if (this.initialSection === "zerog" && this.state.category === "zerog") return MODULE_SETTINGS
+      return CONTROL_CATEGORIES.find(category => category.id === this.state.category) || CONTROL_CATEGORIES[0]
+    },
     controlGroups() {
       const rows = this.state.data?.rows || []
       return this.controlCategory.groups.filter(id => id !== "vehicle").map(id => {
@@ -760,6 +764,13 @@ export const SettingsPage = {
       if (row.path) (await import("./router.js")).navigate(row.path)
       else await this.openControl(row.page)
     },
+    async saveRow(index, value) {
+      const { id } = this.state.data.rows[index]
+      await this.feed.previewValue(index, value)
+      if (id === "NavAutoDrive" && value === "On" && this.feed.active &&
+          this.state.data?.rows.find((row) => row.id === id)?.value === "On")
+        (await import("./router.js")).navigate("/navigation/experimental")
+    },
     controlIcon,
     async openControl(page) {
       const paths = { ui_layout: "/theme_maker", appearance: "/appearance", vehicle: "/settings/vehicle" }
@@ -962,7 +973,7 @@ export const SettingsPage = {
                 </div>
               <GxCollapse><div v-if="card.open">
               <GxCollapse v-for="{ row, index, visible, parent } in card.entries" :key="rowKey(row, index)"><div v-show="visible" :inert="!visible" :class="{ 'gx-settings__child': nested(card, { parent }) }"><GalaxySettingRow :row="row" :index="index" :brief="settingBrief(row)"
-                :busy="busy" :disabled="!!state.error || !row.available" :save-value="(index, value) => feed.previewValue(index, value)" :test-alert="state.data.page === 'sounds' ? testAlert : null"
+                :busy="busy" :disabled="!!state.error || !row.available" :save-value="saveRow" :test-alert="state.data.page === 'sounds' ? testAlert : null"
                 @open="open" @review="(index, direction) => feed.preview(index, direction)" @reset-default="index => feed.resetDefault(index)" /></div></GxCollapse>
               <div v-if="card.jerkLink" class="gx-row">
                 <span class="gx-row__label">Jerk settings</span>

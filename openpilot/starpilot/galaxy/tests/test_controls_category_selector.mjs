@@ -55,10 +55,10 @@ assert.equal(picker.mode, 'spring')
 assert.equal(picker.selected, 'driving', 'the page is not changed while moving')
 assert.equal(consumeClick(), 2, 'a drag cannot trigger a category tap')
 settle()
-assert.equal(picker.selected, 'models')
+assert.equal(picker.selected, 'navigation')
 assert.equal(picker.position, 5)
-assert.equal(item(picker.centerSlot - 1).category.id, 'zerog')
-assert.equal(item(picker.centerSlot + 1).category.id, 'navigation')
+assert.equal(item(picker.centerSlot - 1).category.id, 'models')
+assert.equal(item(picker.centerSlot + 1).category.id, 'vehicle')
 
 // A fast flick coasts beyond the release point, then magnetically settles once.
 const priorChanges = changes.length
@@ -79,7 +79,7 @@ assert.equal(picker.selected, at())
 
 // A keyboard or screen reader click on a neighbor moves to it; one on the centered label opens the list.
 picker.choose(4); settle()
-assert.equal(picker.selected, 'zerog')
+assert.equal(picker.selected, 'models')
 const neighbor = item(picker.centerSlot + 1)
 picker.activate(neighbor)
 assert.equal(picker.mode, 'spring')
@@ -107,7 +107,12 @@ assert.equal(picker.highlighted, 0)
 for (let i = 1; i < listRows; i++) picker.listKey(key('ArrowDown'))
 assert.equal(CONTROL_CATEGORIES[picker.highlighted].id, 'models')
 picker.listKey(key('ArrowRight'))
-assert.equal(picker.highlighted, listRows - 1, 'the final row has no second column with eleven categories')
+assert.equal(picker.highlighted, CONTROL_CATEGORIES.length - 1, 'the final row has two columns with ten categories')
+picker.categories = CONTROL_CATEGORIES.slice(0, -1)
+picker.highlighted = listRows - 1
+picker.listKey(key('ArrowRight'))
+assert.equal(picker.highlighted, listRows - 1, 'an incomplete final row has no second column')
+picker.categories = CONTROL_CATEGORIES
 picker.listKey(key('End'))
 picker.listKey(key('Enter'))
 settle()

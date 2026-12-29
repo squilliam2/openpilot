@@ -26,7 +26,12 @@ def arc(sign=1.0):
 def test_forward_arc_requires_sonata_and_preserves_every_point(sign):
   model = arc(sign)
   assert model.position.x[-1] < model.position.x[-2]
-  assert CurveProfile.from_model(model, 10) is None
+  # Upstream accepts the monotone prefix. Only this Hybrid can verify the full signed arc.
+  prefix = CurveProfile.from_model(model, 10)
+  count = next(i for i in range(1, 33) if model.position.x[i] < model.position.x[i-1])
+  assert prefix is not None and len(prefix.distances) == count < 33
+  assert prefix.distances == tuple(model.position.x[:count])
+  assert prefix.speeds == tuple(model.velocity.x[:count])
   profile = CurveProfile.from_model(model, 10, sonata=True)
   assert profile is not None and len(profile.distances) == 33
   assert profile.distances[-1] == pytest.approx(150., abs=.15)

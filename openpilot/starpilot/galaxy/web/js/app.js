@@ -72,9 +72,8 @@ const stored = (key) => { try { return localStorage.getItem(key) } catch { retur
 const save = (key, value) => { try { localStorage.setItem(key, value) } catch {} }
 const MOBILE_DESTINATIONS = ["/system", "/navigation", "/recordings", "/zerog"].map(path => NAV.find(item => item.path === path))
   .map(item => ({ id: "destination:" + item.path, label: item.name, icon: item.icon, path: item.path }))
-// Navigation's own tabs hold everything Nav Settings lists, so the bottom bar shows it once.
 const MOBILE_CATEGORIES = [...MOBILE_DESTINATIONS, ...CONTROL_CATEGORIES.filter(category => category.id !== "navigation")]
-const mobileCategoryId = id => id === "navigation" ? "destination:/navigation" : id
+const mobileCategoryId = id => id === "navigation" || id === "zerog" ? "destination:/" + id : id
 
 const state = reactive({
   tools: [],
@@ -139,7 +138,10 @@ createApp({
     barCategory() { return this.barPage ? this.barPage.selected : MOBILE_DESTINATIONS.find(item => this.isActive(item.path))?.id || categoryFor(route.path, { nav: NAV, categories: CONTROL_CATEGORIES, sections: SETTINGS_SECTIONS, destinations: this.destinations }) },
     currentTool() { return state.tools.find((tool) => this.isActive(tool.path)) },
     controlsPage() { return route.path.startsWith("/controls/page/") ? route.path.slice("/controls/page/".length) : "" },
-    controlsCategory() { return route.path.startsWith("/controls/category/") ? route.path.slice("/controls/category/".length) : "" },
+    controlsCategory() {
+      if (route.path.startsWith("/controls/category/zerog/")) return "zerog"
+      return route.path.startsWith("/controls/category/") ? route.path.slice("/controls/category/".length) : ""
+    },
     drivingSettingsPage() { return drivingPage(route.path) },
     deviceSettingsPage() { return devicePage(route.path) },
     pageName() {
@@ -217,6 +219,7 @@ createApp({
       save(PIN_KEY, String(state.navPinned))
     },
     isActive(path) {
+      if (path === "/zerog" && (this.barPage?.selected || this.controlsCategory) === "zerog") return true
       if (path === "/galaxy" && ["/networks", "/bluetooth", "/spotify"].some(child =>
         route.path === child || route.path.startsWith(child + "/"))) return true
       return route.path === path || route.path.startsWith(path + "/")
@@ -350,7 +353,7 @@ createApp({
         <Logs v-else-if="route.path.startsWith('/logs/') || ['/troubleshoot', '/manage_tmux'].includes(route.path)" :path="route.path === '/troubleshoot' ? '/logs/troubleshoot' : route.path === '/manage_tmux' ? '/logs/tmux' : route.path" :mode="state.monitorMode" :unauthorized="sessionExpired" :local-routes="state.monitorMode === 'local' && authState.localAccess" />
         <SoftwarePage v-else-if="route.path === '/system'" :mode="state.monitorMode" :unauthorized="sessionExpired" :restarting="baseline => updateRestart.start({ ...baseline, instance: deviceRestart.instance })"
           :preparing="baseline => updateRestart.prepare({ ...baseline, instance: deviceRestart.instance })" :cancel-preparation="() => updateRestart.cancelPreparation()" />
-        <NavigationPage v-else-if="['/navigation', '/navigation/maps', '/navigation/setup'].includes(route.path)" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" :view="route.path === '/navigation/maps' ? 'maps' : route.path === '/navigation/setup' ? 'setup' : 'destination'" />
+        <NavigationPage v-else-if="['/navigation', '/navigation/maps', '/navigation/setup', '/navigation/experimental'].includes(route.path)" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" :view="route.path === '/navigation/maps' ? 'maps' : ['/navigation/setup', '/navigation/experimental'].includes(route.path) ? route.path.slice(12) : 'destination'" />
         <ModelsPage v-else-if="route.path === '/model_laboratory'" :mode="state.monitorMode" :unauthorized="sessionExpired" focus="laboratory" />
         <BluetoothPage ref="activeBluetooth" v-else-if="['/bluetooth', '/bluetooth/uniden'].includes(route.path)" :uniden-settings="route.path === '/bluetooth/uniden'" :key="'bluetooth:' + route.path" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" />
         <ControllersPage v-else-if="route.path === '/bluetooth/controllers'" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" />

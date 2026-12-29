@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 
 from openpilot.starpilot.curve_speed.learning import LearnedCurve, finite_number
-from openpilot.starpilot.curve_speed.target import CurveProfile, CurveShape, DEFAULT_SHAPE, TargetFilter, evaluate, MAX_STEP_SECONDS
+from openpilot.starpilot.curve_speed.target import ComfortShape, CurveProfile, CurveShape, DEFAULT_SHAPE, TargetFilter, evaluate, MAX_STEP_SECONDS
 
 MODEL_MAX_AGE_NS = 150_000_000
 INPUT_MAX_AGE_NS = 150_000_000
@@ -76,6 +76,7 @@ class Runtime:
     self.enabled = enabled
     self.no_lead = no_lead
     self.shape: CurveShape = DEFAULT_SHAPE  # per-car envelope corrections (CurveHost sets it from CarParams)
+    self.comfort_shape: ComfortShape | None = None
     self.filter = TargetFilter()
     self.last_ns = 0
     self.last_model_ns = 0
@@ -292,7 +293,7 @@ class Runtime:
       self.was_long_active = frame.long_active
       return self._result(None, None, 0.0, 'invalid_numeric_input', False, now)
     try:
-      envelope = evaluate(frame.profile, self.curve, frame.cruise_mps, shape=self.shape)
+      envelope = evaluate(frame.profile, self.comfort_shape or self.curve, frame.cruise_mps, shape=self.shape)
     except (ValueError, OverflowError):
       self.filter.reset()
       self.clear_ns = 0
