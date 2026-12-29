@@ -23,6 +23,42 @@ REVIEW_FIELDS = ('completed_route', 'vehicle', 'analysis_counts', 'recorded_trac
 STORED_STATES = ('ready_for_next_drive', 'accepted', 'accepted_after_drive', 'retained_after_drive', 'rolled_back')
 
 
+def _review_time(cache, value):
+  document = cache.get(value['assessment_sha256'])
+  source = document['assessment']['route']
+  partial = document['kind'] == 'partial_assessment' and value.get('partial_drive') is True
+  if (document['kind'] != 'completed_assessment' and not partial or source['route_id'] != value.get('completed_route')
+      or source['source_sha256'] != value.get('source_sha256')):
+    raise ValueError('Historical report source changed')
+  stamp = source.get('last_intact_wall_ns') if partial else source.get('completed_wall_ns')
+  return stamp if type(stamp) is int and stamp > 0 else None
+
+
+def checkpoint_review(cache, value, *, original=False):
+  """Bind a failed-drive display copy to the same pooled decision, including an empty one."""
+  from openpilot.starpilot.flm.review_display import revision
+  from openpilot.starpilot.flm.runtime_adapter_registry import digest
+
+  if cache is None:
+    return None
+  prior = value.get('pending_review', value)
+  if (type(prior) is not dict or not prior.get('assessment_sha256') or type(prior.get('recommendations')) is not list
+      or original and 'drive_recommendations' not in prior):
+    return None
+  review = {key: prior[key] for key in (*REVIEW_FIELDS, 'status', 'reason') if key in prior}
+  try:
+    votes = revision(cache, 'route-reviews.json')
+    signature = digest(('parked_review_copy_v1', votes, review))
+    if not original:
+      if signature != value.get('review_revision'):
+        return None
+      if _review_time(cache, review) is None or revision(cache, 'route-reviews.json') != votes:
+        return None
+  except (OSError, ValueError, TypeError, OverflowError, KeyError, AttributeError):
+    return None
+  return review, signature
+
+
 class StatusReport:
   def __init__(self, *, path=None, clock_ns=time.monotonic_ns):
     self.path = report_path() if path is None else Path(path)
@@ -38,7 +74,9 @@ class StatusReport:
   def set(self, value, *, diagnostic_value=None):
     # The eight scheduling checkpoints may predate a completed backfill. A skipped
     # recording must not roll the review back to an earlier vote or mix sources.
-    review = self.previous or value.get('pending_review')
+    review = self.previous
+    if not review and 'pending_review' in value and (kept := checkpoint_review(self.review_cache, value)) is not None:
+      review = kept[0]
     failed = value.get('status') == 'unavailable' or value.get('reason') == 'skipped_unreadable_historical_drive'
     if (failed and not value.get('assessment_sha256') and type(review) is dict and review.get('assessment_sha256')
         and (not value.get('vehicle') or value['vehicle'] == review.get('vehicle'))):
@@ -96,6 +134,7 @@ class StatusReport:
   def restore(self, cache):
     """Recover historical display data, never a current tune or permission."""
     self.review_cache = cache
+    self.previous = {}
     from types import SimpleNamespace
     from openpilot.starpilot.flm.offroad_worker import _recorded_values, recorded_recommendations, reported_checkpoint
     from openpilot.starpilot.flm.offroad_surface import route_values
@@ -105,22 +144,21 @@ class StatusReport:
       if latest is None or type(latest.get('result')) is not dict:
         return
       result = dict(latest['result'])
+      # A failed drive's copy is display-only. It has no per-drive vote, locks or acceptance cutoffs.
+      # Only use that copy if all eight real decisions have aged out, and never pool it again.
+      decisions = [row['result'] for row in cache.checkpoints() if row['result'].get('status') != 'unavailable']
+      if not decisions:
+        kept = checkpoint_review(cache, result)
+        if kept is not None and cache.latest() == latest:
+          self.previous = kept[0]
+        return
+      if 'assessment_sha256' not in decisions[-1]:
+        return  # A newer parked configuration refusal supersedes older assessments.
       ordered = []
-      for index, row in enumerate(cache.checkpoints()):
-        value = row['result'].get('pending_review', row['result'])
+      for index, value in enumerate(decisions):
         if 'assessment_sha256' not in value:
           continue
-        if value is not row['result']:
-          # A failure stores a display copy of an already pooled review. Its saved count must not pool it a second time.
-          value = {key: item for key, item in value.items() if key != 'saved_adjustments'}
-        document = cache.get(value['assessment_sha256'])
-        source = document['assessment']['route']
-        partial = document['kind'] == 'partial_assessment' and value.get('partial_drive') is True
-        if (document['kind'] != 'completed_assessment' and not partial or source['route_id'] != value.get('completed_route')
-            or source['source_sha256'] != value.get('source_sha256')):
-          raise ValueError('Historical report source changed')
-        stamp = source.get('last_intact_wall_ns') if partial else source.get('completed_wall_ns')
-        if type(stamp) is int and stamp > 0:
+        if (stamp := _review_time(cache, value)) is not None:
           ordered.append((stamp, index, value))
       if ordered:
         result = dict(reported_checkpoint(cache, [value for _, _, value in sorted(ordered, key=lambda row: row[:2], reverse=True)]))
@@ -138,7 +176,8 @@ class StatusReport:
         if baselines and all(values == baselines[0] for values in baselines):
           inputs = SimpleNamespace(groups=groups, diagnostic_groups=assessment.get('diagnostic_groups', ()))
           result['recommendations'] = recorded_recommendations(inputs, baselines[0], assessment)
-      self.previous = result
+      if cache.latest() == latest:
+        self.previous = result
     except (OSError, KeyError, ValueError, TypeError, AttributeError):
       pass  # The normal worker reports unreadable inputs; historical display is optional.
 

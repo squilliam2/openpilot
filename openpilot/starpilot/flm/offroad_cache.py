@@ -373,6 +373,10 @@ class AssessmentCache:
   def checkpoint(self, value):
     self._checkpoint(value)
     raw = json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
+    if len(raw) > 32768 and 'review_revision' in value['result']:
+      # Optional failed-drive display data cannot crowd out the actual checkpoint.
+      value = dict(value, result={k: v for k, v in value['result'].items() if k not in ('pending_review', 'review_revision')})
+      raw = json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
     if len(raw) > 32768:
       raise ValueError('Assessment checkpoint bound')
     rows = [row for row in self.checkpoints() if row['input_fingerprint'] != value['input_fingerprint']] + [value]
