@@ -60,6 +60,11 @@ function reviewChanged(page) {
   return p?.directionUnknown || (p?.sonataController === true) !== (page.preference?.sonataController === true)
 }
 
+function currentFinding(page, draft) {
+  const row = page.review.findings.find(item => !item.blockedByLimit && item.parameter === draft.parameter && item.target === draft.target)
+  return row && (row.assessment || page.current?.details?.['Offroad assessment hash']) === draft.assessment ? row : null
+}
+
 function suggestionsOmitted(omitted) {
   return omitted.some(key => ['Report details', 'Recorded coordinate recommendations', 'Recorded route suggestions',
     'Recorded suggestion sources', 'Recorded suggestion assessments'].includes(key))
@@ -397,8 +402,8 @@ export const FlmPage = {
         if (!read) throw new Error('Could not refresh the device report. No change was sent. Reconnect and try again.')
         if (!this.activePage || this.mode !== 'local') throw new Error('Connect to the parked device before accepting a finding.')
         if (read) {
-          const finding = this.review.findings.find(row => !row.blockedByLimit && row.parameter === draft.parameter && row.target === draft.target)
-          if (!finding || (finding.assessment || this.current?.details?.['Offroad assessment hash']) !== draft.assessment)
+          const finding = currentFinding(this, draft)
+          if (!finding)
             throw new Error('The drive findings changed. Review the latest finding before accepting it.')
           if (!this.canReviewFindings) throw new Error('The vehicle or settings changed. Review this finding again while parked.')
           if (this.canAcceptFindings || (this.current?.fresh === false && !this.error && finding.assessment)) return
@@ -611,6 +616,10 @@ export const FlmPage = {
         }
         this.reportDetailsOmitted = display.omittedDetails; this.reportOmitted = display.omitted
         this.report = value; this.error = ""; this.receivedAt = this.now = Date.now()
+        if (this.findingDraft && !this.findingBusy && (!this.canReviewFindings || !currentFinding(this, this.findingDraft))) {
+          this.findingDraft = null
+          this.findingError = 'The review changed while this suggestion was open. No change was saved.'
+        }
         this.receivedReportAt = new Date(this.receivedAt).toISOString()
         clearTimeout(this.freshnessTimer)
         const age = value.current?.fresh ? value.current.ageSeconds * 1000 : 0

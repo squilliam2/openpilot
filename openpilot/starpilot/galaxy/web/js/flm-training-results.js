@@ -291,7 +291,7 @@ const REASONS = {
   independent_drive_tracking_does_not_support_change: "The separate drive did not support the same adjustment. Your saved tune was kept.",
   no_new_native_feasible_training_step: "No bounded training step passed the original steering-output checks. The saved tune was kept.",
   no_consistent_adjustment_in_completed_drive: "The independent parts of this drive did not support the same adjustment. The saved tune was kept.",
-  recorded_with_other_sonata_steering: "This drive used another version of the Sonata steering. It stays in your list, but only drives with the present version can change the tune.",
+  recorded_with_other_sonata_steering: "Steering data from another version cannot count toward a new tune.",
   more_independent_eligible_tracking_required: "The drive was analyzed. More complete independent steering windows are needed before saving a tune.",
   bounded_trial_configured_for_next_drive: "Auto Learn saved your steering adjustments for the next drive.",
   pooled_agreement_trial_configured_for_next_drive: "Two or more of your drives agreed on this change, so Auto Learn saved it for the next drive. It is rolled back if that drive steers worse.",
@@ -339,11 +339,11 @@ export function learningReason(reason, preference = null) {
     return 'Drive analysis is waiting for the vehicle to be offroad.'
   if (reason === 'saved_tune_requires_controller_compatibility_review') return 'Your earlier tune needs a compatibility check. Review a drive with the current steering setup while parked.'
   if (reason === 'waiting_for_new_drive_after_acceptance') return 'Drive again so Auto Learn can review the settings you accepted.'
-  if (reason === 'review_controller_changed') return 'This drive used a different steering controller. Findings need a drive with the current setup.'
-  if (reason === 'review_steering_settings_changed') return 'This drive used different steering settings. Findings need a drive with the current setup.'
+  if (reason === 'review_controller_changed') return 'This drive used a different steering controller.'
+  if (reason === 'review_steering_settings_changed') return 'This drive used different steering settings.'
   if (reason === 'review_vehicle_changed') return 'This drive belongs to a different vehicle.'
-  if (reason === 'review_parked_configuration_unavailable') return 'FLM could not verify the parked steering setup for this drive.'
-  if (reason === 'vehicle_identity_unavailable') return 'This drive was reviewed on its own. Automatic saving is waiting for the car to identify itself.'
+  if (reason === 'review_parked_configuration_unavailable') return 'Auto Learn could not verify the steering setup for this drive.'
+  if (reason === 'vehicle_identity_unavailable') return 'Auto Learn cannot save changes until it identifies the vehicle.'
   if (reason === "Assessment cache full") return "FLM ran out of space in its review history. The latest analysis could not be saved; this does not mean your saved tune was erased."
   if (Object.hasOwn(REASONS, reason)) return REASONS[reason]
   const pattern = /^observed_(understeer|oversteer|late_turn_in|early_turn_in|unwind_too_slow|unwind_too_fast|low_speed_unwillingness|center_chatter|center_wander|notchy_mid_curve)_(left|right|center)$/.exec(reason)
@@ -655,6 +655,23 @@ export function parkedAnalysisProgress(report) {
     detail: recording + detail + (older ? ' · History only. This check cannot change the current tune.' : '') }
 }
 
+// A successfully read drive can still be ineligible for the active tune.
+export function reviewLimit(route) {
+  if (!route || route.saved || route.retained || route.configurationState === 'ready_for_next_drive' ||
+      route.configurationState === 'rolled_back') return null
+  const issue = {
+    recorded_with_other_sonata_steering: ['Different Sonata steering version', 'Drive with the current version, then park for a new review.'],
+    review_controller_changed: ['Different steering controller', 'Drive with the selected controller, then park for a new review.'],
+    review_steering_settings_changed: ['Steering settings changed', 'Drive with your current settings, then park for a new review.'],
+    review_vehicle_changed: ['Different vehicle', 'Review a drive from the connected car.'],
+    review_parked_configuration_unavailable: ['Steering setup unverified', 'Check the connected car and steering settings while parked.'],
+    vehicle_identity_unavailable: ['Vehicle identity unverified', 'Check the vehicle connection before your next drive.'],
+  }
+  if (!Object.hasOwn(issue, route.reason)) return null
+  const [title, next] = issue[route.reason]
+  return { title, next, description: learningReason(route.reason) }
+}
+
 export function tunerStatus(report, live = false, choiceLive = false, error = "", reportFresh = live) {
   const preference = choiceLive && validLearningPreference(report?.preference) ? report.preference : null
   const current = report?.current
@@ -669,6 +686,8 @@ export function tunerStatus(report, live = false, choiceLive = false, error = ""
     return { key: 'waiting-parked', tone: 'muted', title: 'Waiting to analyze your drive', description: learningReason(current.reason) }
   const route = reportFresh && (!preference || preference.parked) ? offroadView(report) : null
   if (route) {
+    const limit = current.status === 'collecting' && reviewLimit(route)
+    if (limit) return { key: 'review-blocked', tone: 'muted', title: limit.title, description: limit.description + ' ' + limit.next }
     if (route.partial && !route.truncatedTail) {
       const allSections = route.partialSegments[0] === route.partialSegments[1]
       const title = allSections ? 'Drive reviewed, ending missing' : 'Part of your drive reviewed'

@@ -103,6 +103,32 @@ async function mount(value) {
   assert.doesNotMatch(vm.heroDescription, /Download FLM logs/)
   app.unmount()
 }
+// A normal poll can supersede a proposal while its confirmation is still open.
+for (const change of ['empty', 'target', 'source', 'unavailable', 'other']) {
+  const full = fixture('collecting', 'recorded_tracking_suggestion_not_yet_qualified_for_automatic_application')
+  const { vm, app } = await mount(full)
+  vm.poller.stop()
+  vm.reviewFinding(vm.reviewQueue[0])
+  assert(vm.findingDraft)
+  const draft = vm.findingDraft
+  report = structuredClone(full)
+  const details = report.current.details
+  if (change === 'empty') {
+    details['Recorded coordinate recommendations'] = []
+    details['Recorded suggestion assessments'] = []
+  } else if (change === 'target') details['Recorded coordinate recommendations'][0][2] = .024
+  else if (change === 'source') details['Recorded suggestion assessments'][0][1] = 'd'.repeat(64)
+  else if (change === 'unavailable') report.current.status = 'unavailable'
+  else {
+    details['Offroad assessment hash'] = 'd'.repeat(64)
+    details['Recorded coordinate recommendations'][1][2] = .145
+  }
+  await vm.load()
+  await settle()
+  assert.equal(vm.findingDraft, change === 'other' ? draft : null)
+  app.unmount()
+}
+
 // A successful poll may contain just a waiting state. Keep previous values as text within this page and setup.
 {
   const names = SURFACE_NAMES.slice(0, 26)
@@ -172,9 +198,6 @@ async function mount(value) {
   } finally { globalThis.fetch = fetch }
   app.unmount()
 }
-console.log('FLM rolling review, log download errors and failed-review header verified on the mounted template')
-process.exit(0)
-
 // A server restart can recover earlier per-drive suggestions without ever making them current proposals.
 {
   const full = fixture('collecting', 'recorded_with_other_sonata_steering')
@@ -258,3 +281,42 @@ process.exit(0)
   assert.equal(vm.reviewQueue.length, 2)
   app.unmount()
 }
+
+// Replay counts and outcomes from recordings 51 and 55, without personal identifiers.
+for (const [observations, checked, total] of [[41448, 7, 8], [143454, 24, 25]]) {
+  const reason = 'recorded_with_other_sonata_steering'
+  const value = fixture('collecting', reason, {
+    'Analysis decision': reason, 'Recorded steering observations': observations, 'Drive analysis is partial': true,
+    'Partial drive segments': [checked, total], 'Final log segment truncated': true,
+    'Recorded coordinate recommendations': [], 'Recorded suggestion assessments': [],
+    'Overall review': [1, 0], 'Overall review coordinates': [], 'Overall review routes': [['00000032', false]],
+  })
+  value.preference.sonataController = true
+  const { vm, root, app } = await mount(value)
+  assert.equal(vm.review.count, 0)
+  assert.equal(vm.reviewQueue.length, 0)
+  assert.equal(vm.heroTitle, 'Different Sonata steering version')
+  const card = item => item.props?.['aria-label'] === 'Drive review' ? item : item.children?.map(card).find(Boolean)
+  const visible = text(card(root))
+  assert(visible.includes('reviewed ' + checked + ' of ' + total + ' sections'))
+  assert.match(visible, /Different Sonata steering version.*cannot count toward.*Drive with the current version, then park/)
+  assert.doesNotMatch(visible, /recorded_with_other|nothing you need to do|Accept finding/)
+  app.unmount()
+}
+
+for (const [reason, title] of [
+  ['review_controller_changed', 'Different steering controller'], ['review_steering_settings_changed', 'Steering settings changed'],
+  ['review_vehicle_changed', 'Different vehicle'], ['review_parked_configuration_unavailable', 'Steering setup unverified'],
+  ['vehicle_identity_unavailable', 'Vehicle identity unverified'],
+]) {
+  const { vm, root, app } = await mount(fixture('collecting', reason, {
+    'Analysis decision': reason, 'Recorded coordinate recommendations': [], 'Recorded suggestion assessments': [],
+  }))
+  assert.equal(vm.review.title, title)
+  assert(text(root).includes(title))
+  assert.doesNotMatch(vm.review.description, /nothing you need to do|review_|identity_unavailable/)
+  app.unmount()
+}
+
+console.log('FLM rolling review, log download errors and failed-review header verified on the mounted template')
+process.exit(0)
