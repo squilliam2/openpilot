@@ -161,9 +161,52 @@ def test_choice_is_independent_of_a_missing_or_stopped_learner(tmp_path, parked,
   before = {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in tmp_path.iterdir()}
   snapshot = FlmTrainingResults(tmp_path / 'missing-report', params=params).snapshot()
   assert snapshot['current'] is None
+  assert ('reviewScope' in snapshot) is (parked and enabled)
   assert snapshot['preference'] == {'version': 1, 'valid': True, 'enabled': enabled, 'parked': parked,
                                     'vehicle': 'HYUNDAI_IONIQ_6', 'controller': 'torque'}
   assert before == {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in tmp_path.iterdir()}
+
+
+def test_display_scope_stays_local_and_retires_on_setup_changes(tmp_path):
+  from openpilot.starpilot.flm.offroad_store import KEY
+  from openpilot.starpilot.lateral.torque_settings import DOCUMENT_KEY, serialize_document
+  from openpilot.starpilot.schema_cache import put_cache
+
+  params, cp = choice_fixture(tmp_path)
+  owner = FlmTrainingResults(tmp_path / 'missing', params=params)
+  original = owner.snapshot()['reviewScope']
+  assert len(original) == 32 and not original.strip('0123456789abcdef')
+  assert owner.snapshot()['reviewScope'] == original
+  assert FlmTrainingResults(owner.path, params=params).snapshot()['reviewScope'] != original
+  params.put(DOCUMENT_KEY, serialize_document({}))
+  manual = owner.snapshot()['reviewScope']
+  assert manual != original
+  params.put('AutoSteeringLearningReset', b'1')
+  reset = owner.snapshot()['reviewScope']
+  assert reset != manual
+  cp = cp.as_reader().as_builder()
+  cp.mass = 1735
+  put_cache(params, 'CarParamsPersistent', cp)
+  assert owner.snapshot()['reviewScope'] != reset
+  params.put(KEY, b'bad')
+  assert 'reviewScope' not in owner.snapshot()
+
+
+def test_setup_race_withholds_display_scope_without_hiding_preference(tmp_path, monkeypatch):
+  import openpilot.starpilot.saved_source as source
+
+  params, _cp = choice_fixture(tmp_path)
+  owner = FlmTrainingResults(tmp_path / 'missing', params=params)
+  read = source.read_saved
+  tokens = iter((b'1', b'2'))
+
+  def swapped(params, key, bound):
+    return (next(tokens), True) if key == 'AutoSteeringLearningReset' else read(params, key, bound)
+
+  monkeypatch.setattr(source, 'read_saved', swapped)
+  result = owner.snapshot()
+  assert 'reviewScope' not in result
+  assert result['preference']['valid'] and result['savedHistory']['status'] == 'readable'
 
 
 def test_scoped_on_is_not_overridden_by_legacy_off(tmp_path):

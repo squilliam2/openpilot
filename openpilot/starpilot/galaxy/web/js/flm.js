@@ -60,6 +60,29 @@ function reviewChanged(page) {
   return p?.directionUnknown || (p?.sonataController === true) !== (page.preference?.sonataController === true)
 }
 
+function suggestionsOmitted(omitted) {
+  return omitted.some(key => ['Report details', 'Recorded coordinate recommendations', 'Recorded route suggestions',
+    'Recorded suggestion sources', 'Recorded suggestion assessments'].includes(key))
+}
+
+// Keep only formatted text when a parked report disappears between polls. Never put it into the live queue,
+// settings or acceptance flow. A new completed review (including an empty list) replaces the old display.
+function previousSuggestions(page, report, complete) {
+  const scope = report.reviewScope, pref = report.preference
+  if (complete || typeof scope !== 'string' || !/^[0-9a-f]{32}$/.test(scope) || scope !== page.report?.reviewScope || report.historicalReview ||
+      !pref?.valid || !pref.enabled || !pref.parked || pref.controller !== 'torque' || pref.vehicle !== page.preference?.vehicle ||
+      pref.sonataController !== page.preference?.sonataController || report.savedHistory?.status !== 'readable' ||
+      report.current?.reason === 'waiting_for_new_drive_after_acceptance' || report.current?.reason === 'vehicle_identity_unavailable' ||
+      report.current?.details?.['Settings waiting for a new drive'] || report.current?.details?.['Recorded vehicle identity'] === 'unavailable' ||
+      (report.vehicle && report.vehicle !== pref.vehicle) || reviewChanged(report)) return []
+  if (!page.reviewQueue.length) return page.previousSuggestions
+  if (reviewChanged(page) || page.current?.reason === 'vehicle_identity_unavailable' ||
+      page.current?.details?.['Recorded vehicle identity'] === 'unavailable' || page.findingBusy || page.acceptedFindings.length) return []
+  return page.reviewQueue.filter(row => !page.findingAccepted(row)).map(row => ({
+    label: page.parameterLabel(row.parameter), value: ideaValue(row),
+  }))
+}
+
 function unknownSide(name, preference) {
   return preference?.directionUnknown && /_(left|right)$/.test(name)
 }
@@ -72,10 +95,16 @@ export const FlmPage = {
   data: () => ({ report: null, reportDetailsOmitted: false, reportOmitted: [], error: "", loading: false, request: null, receivedAt: 0, now: 0, bluetooth: bluetoothConnection(),
     manualState: { status: "idle", data: null, pending: null, error: "" }, manualResetRequested: false, manualWrite: null,
     logBusy: false, logError: '', logNotice: '', logRequest: null, receivedReportAt: null,
-    findingDraft: null, findingBusy: false, findingPhase: '', findingError: '', findingNotice: '', acceptedFindings: [], reportRead: null,
+    findingDraft: null, findingBusy: false, findingPhase: '', findingError: '', findingNotice: '', acceptedFindings: [], previousSuggestions: [], reportRead: null,
     headerOffset: 88, view: "overview", group: "balance", showAllHistory: false, groups: SURFACE_GROUPS }),
   watch: {
-    initialView(view) { this.selectView(view) }, mode() { this.syncManualControls() },
+    initialView(view) { this.selectView(view) }, mode() {
+      this.request?.abort()
+      this.report = null
+      this.previousSuggestions = []
+      this.clearFindingReview()
+      this.syncManualControls()
+    },
     'manualState.error'(error, previous) {
       if (error) this.$nextTick(() => {
         const notice = this.$el.querySelector('.gx-tuner__manual-error')
@@ -114,7 +143,9 @@ export const FlmPage = {
       if (reviewPreference(this)?.directionUnknown) return 'This drive’s steering controller could not be verified. Review a drive made with the current setup to confirm the direction.'
       return reviewChanged(this) ? 'These directions describe the controller used for this drive. Review a drive with the selected controller before accepting a change.' : ''
     },
-    canReviewFindings() { return !reviewChanged(this) && !this.error && this.current?.reason !== 'vehicle_identity_unavailable' &&
+    reviewIncomplete() { return suggestionsOmitted(this.reportOmitted) },
+    canReviewFindings() { return !!this.current && this.current.status !== 'unavailable' && !this.previousSuggestions?.length &&
+      !this.reviewIncomplete && !reviewChanged(this) && !this.error && this.current?.reason !== 'vehicle_identity_unavailable' &&
       this.current?.details?.['Recorded vehicle identity'] !== 'unavailable' && this.mode === 'local' &&
       this.preference?.valid === true && this.preference.enabled === true &&
       this.preference.parked === true && this.preference.controller === 'torque' && !this.manualBusy },
@@ -195,6 +226,11 @@ export const FlmPage = {
     offroad() { return offroadView(this.report) },
     review() {
       const result = reviewModel(this.offroad, this.offroad?.retained, this.offroad?.retained)
+      if (this.reviewIncomplete || (!this.current && this.report)) {
+        return { ...result, title: 'Drive report unavailable', tone: 'neutral',
+          description: 'Galaxy could not verify the current list of suggestions. It will check again automatically.',
+          next: 'Wait for a complete drive report.' }
+      }
       if (!this.offroad && typeof this.current?.details?.['Completed drive analyzed'] === 'string') {
         const otherVehicle = this.preference?.vehicle && this.report?.vehicle && this.preference.vehicle !== this.report.vehicle
         return { ...result, title: otherVehicle ? 'This report is for another vehicle' : 'The drive report is incomplete',
@@ -319,6 +355,7 @@ export const FlmPage = {
           headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draft) } })
         if (result.status !== 'saved' || result.parameter !== draft.parameter || result.value !== draft.target || result.learning !== 'automatic')
           throw new Error('Could not confirm this finding was saved. Refresh the saved settings.')
+        this.previousSuggestions = []
         this.acceptedFindings = [...this.acceptedFindings.filter(row => row.parameter !== draft.parameter), draft]
         this.findingNotice = `${this.parameterLabel(draft.parameter)} accepted for your next drive. Auto Learn stays on and will review this setting on new drives.`
         this.findingDraft = null
@@ -357,6 +394,7 @@ export const FlmPage = {
       this.findingNotice = ''
     },
     backupRestored() {
+      this.previousSuggestions = []
       this.clearFindingReview()
       this.manualWrite = null
       this.manualResetRequested = false
@@ -381,6 +419,7 @@ export const FlmPage = {
     },
     manualEvidence(name, unit) { return reviewChanged(this) ? null : offroadCoordinateEvidence(this.report, name, this.live, unit) },
     beginManualWrite(requests) {
+      this.previousSuggestions = []
       const valid = requests.filter(([name, value]) => typeof name === 'string' && Number.isFinite(value))
       this.acceptedFindings = this.acceptedFindings.filter(row => !valid.some(([coordinate]) => coordinate === row.parameter))
       const labeled = valid.map(([name, value, unit]) => {
@@ -532,10 +571,18 @@ export const FlmPage = {
       this.request = controller; this.loading = true
       try {
         const result = await requestJson("./api/flm/training-results", { request: { signal: controller.signal } })
-        if (this.request !== controller || !this.activePage) return false
+        if (this.request !== controller || !this.activePage || this.mode !== 'local' || controller.signal.aborted) return false
+        if (this.report?.reviewScope && this.report.reviewScope !== result?.reviewScope) {
+          this.report = null
+          this.previousSuggestions = []
+          this.clearFindingReview()
+        }
         const display = trainingReportForDisplay(result)
         if (!display) throw new Error(UNSUPPORTED_TRAINING_REPORT)
         const value = display.report
+        const complete = !suggestionsOmitted(display.omitted) && !!offroadView(value)
+        this.previousSuggestions = previousSuggestions(this, value, complete)
+        if (!complete) this.findingDraft = null
         if (this.report?.vehicle !== value.vehicle || this.preference?.vehicle !== value.preference?.vehicle ||
             this.preference?.controller !== value.preference?.controller ||
             this.preference?.sonataController !== value.preference?.sonataController ||
@@ -550,8 +597,13 @@ export const FlmPage = {
         this.freshnessTimer = setTimeout(() => { this.now = Date.now() }, Math.max(0, 2000 - age) + 1)
         return true
       } catch (error) {
-        if (this.request !== controller || !this.activePage) return false
-        if (error.status === 401 || ["access_unavailable", "setup_required"].includes(error.code)) this.unauthorized()
+        if (this.request !== controller || !this.activePage || this.mode !== 'local' || controller.signal.aborted) return false
+        if (error.status === 401 || ["access_unavailable", "setup_required"].includes(error.code)) {
+          this.report = null
+          this.previousSuggestions = []
+          this.clearFindingReview()
+          this.unauthorized()
+        }
         else this.error = connectionError(error, "Live update unavailable. Reconnecting automatically…")
         return false
       } finally {
@@ -591,7 +643,7 @@ export const FlmPage = {
       <section v-if="view === 'overview'" id="tuner-panel-overview" role="tabpanel" aria-labelledby="tuner-tab-overview" class="gx-tuner__panel">
         <section class="gx-card gx-tuner__drive gx-card--featured" :data-tone="review.tone" aria-label="Drive review">
           <div class="gx-tuner__drive-mark" aria-hidden="true"><i class="bi" :class="review.tone === 'saved' ? 'bi-check2-circle' : review.count ? 'bi-lightbulb' : 'bi-speedometer2'"></i></div>
-          <div class="gx-tuner__drive-copy"><p class="gx-tuner__eyebrow">{{ rollingReview ? 'CUMULATIVE DRIVE REVIEW' : 'COMPLETED DRIVE REVIEW' }}</p><h3>{{ review.title }}</h3><p>{{ review.description }}</p><p class="gx-tuner__summary"><template v-if="current?.status === 'unavailable'">Latest review incomplete · </template><template v-else><template v-if="offroad?.evidenceDrives > 1">{{ offroad.evidenceDrives }} drives in your steering history · </template><template v-if="analysisProgress && !review.count">No value ready yet</template><template v-else>{{ review.count }} {{ review.count === 1 ? 'finding' : 'findings' }}</template> · </template><template v-if="offroad">{{ savedSummary }}</template><template v-else-if="trackingValues">{{ amount(acceptedCount) }} accepted · saving not confirmed</template><template v-else>Saved tune not reported</template></p><p v-if="offroad?.earlierDrive" class="gx-tuner__caption" data-role="retained-drive-findings">These suggestions come from an earlier drive. Newer driving is reviewed separately.</p><p v-if="offroad?.centerChecks" class="gx-tuner__caption">Near-straight stretches checked {{ offroad.centerChecks[0] }} · Slow wander flags {{ offroad.centerChecks[1] }} · Center chatter flags {{ offroad.centerChecks[2] }}. Checks may overlap.</p>
+          <div class="gx-tuner__drive-copy"><p class="gx-tuner__eyebrow">{{ rollingReview ? 'CUMULATIVE DRIVE REVIEW' : offroad && !reviewIncomplete ? 'COMPLETED DRIVE REVIEW' : 'DRIVE REVIEW' }}</p><h3>{{ review.title }}</h3><p>{{ review.description }}</p><p class="gx-tuner__summary"><template v-if="current?.status === 'unavailable'">Latest review incomplete · </template><template v-else-if="!offroad || reviewIncomplete">Awaiting complete review · </template><template v-else><template v-if="offroad?.evidenceDrives > 1">{{ offroad.evidenceDrives }} drives in your steering history · </template><template v-if="analysisProgress && !review.count">No value ready yet</template><template v-else>{{ review.count }} {{ review.count === 1 ? 'finding' : 'findings' }}</template> · </template><template v-if="offroad">{{ savedSummary }}</template><template v-else-if="trackingValues">{{ amount(acceptedCount) }} accepted · saving not confirmed</template><template v-else>Saved tune not reported</template></p><p v-if="offroad?.earlierDrive" class="gx-tuner__caption" data-role="retained-drive-findings">These suggestions come from an earlier drive. Newer driving is reviewed separately.</p><p v-if="offroad?.centerChecks" class="gx-tuner__caption">Near-straight stretches checked {{ offroad.centerChecks[0] }} · Slow wander flags {{ offroad.centerChecks[1] }} · Center chatter flags {{ offroad.centerChecks[2] }}. Checks may overlap.</p>
             <p v-if="rollingReview && offroad.reason === 'steering_calibration_changed'" class="gx-tuner__caption" data-role="pending-calibration">
               Automatic confirmation is waiting for a drive with the same, settled steering calibration. No action is needed.
             </p>
@@ -628,11 +680,17 @@ export const FlmPage = {
             <p v-if="offroad?.overall?.routes?.length" class="gx-tuner__caption" data-role="reviewed-routes">{{ offroad.overall.drives }} {{ offroad.overall.drives === 1 ? 'drive' : 'drives' }} reviewed · {{ offroad.overall.withFindings }} with findings. Newest drives first · <template v-for="(row, index) in offroad.overall.routes" :key="row.route">{{ index ? ', ' : '' }}{{ row.route }}<template v-if="row.found"> (findings)</template></template></p></div>
           <div class="gx-tuner__drive-actions"><button v-if="review.saved.length" type="button" class="gx-btn gx-btn--tonal" @click="selectView('tune')">{{ review.historical ? 'View earlier saved values' : 'View saved change' }}<i class="bi bi-arrow-right" aria-hidden="true"></i></button><button v-if="review.count" type="button" class="gx-btn gx-btn--tonal gx-tuner__review-button" data-action="view-findings" @click="selectView('tune')">{{ review.saved.length ? 'View other findings' : 'View ' + review.count + (review.count === 1 ? ' finding' : ' findings') }}<i class="bi bi-arrow-right" aria-hidden="true"></i></button></div>
         </section>
+        <details v-if="previousSuggestions.length && !reviewQueue.length && !report?.historicalReview" class="gx-card gx-tuner__section gx-tuner__disclosure gx-disclosure" data-role="previous-suggestions">
+          <summary>Last displayed review · {{ previousSuggestions.length }} earlier {{ previousSuggestions.length === 1 ? 'suggestion' : 'suggestions' }}</summary>
+          <p class="gx-tuner__caption">Read only. These values came from an earlier report. Wait for Galaxy to verify the current suggestions before making a change.</p>
+          <dl class="gx-tuner__exact-values"><template v-for="row in previousSuggestions" :key="row.label"><dt>{{ row.label }}</dt><dd>{{ row.value }}</dd></template></dl>
+        </details>
         <details v-if="reviewQueue?.length" class="gx-card gx-tuner__section gx-tuner__disclosure gx-disclosure" data-role="rolling-review">
           <summary>Review {{ reviewQueue.length }} suggested {{ reviewQueue.length === 1 ? 'value' : 'values' }}</summary>
           <p class="gx-tuner__caption">Each setting shows its starting value and the current suggestion. Accepting a value saves it for your next drive, and Auto Learn keeps checking it.</p>
           <p v-if="analysisProgress" class="gx-tuner__caption" data-role="accept-restarts-review">Parked analysis is still running. Accepting a value changes your saved tune, so Auto Learn will review your recordings again from the newest one.</p>
           <p v-if="error" class="gx-tuner__caption">Showing the last received values. Reconnect to accept a change.</p>
+          <p v-else-if="current?.status === 'unavailable'" class="gx-tuner__caption">Earlier findings are read only until a current drive report is available.</p>
           <p v-else-if="!canReviewFindings" class="gx-tuner__caption">You can accept changes while parked with Auto Learn enabled.</p>
           <div v-for="idea in reviewQueue" :key="idea.parameter" class="gx-tuner__curve-point" :data-review-coordinate="idea.parameter">
             <span>{{ parameterLabel(idea.parameter) }}</span><strong>{{ ideaValue(idea) }}</strong>
@@ -651,7 +709,7 @@ export const FlmPage = {
           <template v-if="trackingPlot"><PlotGraph :chart="pairedTrackingChart" title="Requested and measured steering acceleration, paired using the learner's measured delay" /><div class="gx-tuner__legend"><span class="gx-tuner__requested">What StarPilot asked for</span><span class="gx-tuner__measured">What the car did</span><small>m/s² · delay aligned</small></div><p class="gx-tuner__caption">{{ trackingPlot.totalEndpoints }} measured endpoints · {{ trackingPlot.age.toFixed(1) }}s since the last pose</p></template>
           <template v-else-if="offroad?.observed"><PlotGraph :chart="recordedTrackingChart" title="Recorded requested and measured steering" start-label="Start · 0s" :end-label="'End · ' + recordedDuration + 's'" /><div class="gx-tuner__legend"><span class="gx-tuner__requested">What StarPilot asked for</span><span class="gx-tuner__measured">What the car did</span></div><p class="gx-tuner__caption">One short recorded section, not a full-drive score or a before-and-after comparison.</p><details class="gx-tuner__disclosure gx-disclosure"><summary>About this graph</summary><p>{{ offroad.observed.units }} · original source times. Drive {{ offroad.observed.route }} · segment {{ offroad.observed.segment }} · original samples without interpolation or delay alignment. Baseline statistics use {{ amount(offroad.observed.windows) }} windows.</p></details></template>
           <div v-else-if="offroad" class="gx-tuner__empty"><i class="bi bi-activity" aria-hidden="true"></i><h4>{{ amount(offroad.samples) }} recorded steering observations</h4><p>{{ learningReason(offroad.reason) }}</p><p class="gx-tuner__caption">No recorded response series was included in this report.</p></div>
-          <div v-else class="gx-tuner__empty"><i class="bi bi-activity" aria-hidden="true"></i><h4>No steering recording yet</h4><p>Once the device reports steering measurements, the request and the car response will appear here.</p></div>
+          <div v-else class="gx-tuner__empty"><i class="bi bi-activity" aria-hidden="true"></i><h4>Steering recording unavailable</h4><p>Once the device reports steering measurements, the request and the car response will appear here.</p></div>
         </section>
         <section class="gx-card gx-tuner__section"><div class="gx-tuner__section-heading"><div><p class="gx-tuner__eyebrow">{{ offroad ? 'RECORDED-DRIVE ANALYSIS' : live ? 'THE CURRENT EXPERIMENT' : 'LAST REPORTED EXPERIMENT' }}</p><h3>{{ offroad ? 'What happens next' : tracking?.acknowledged && tracking.status === 'trial_active' ? 'Trial in progress' : 'Trial results' }}</h3></div></div>
           <p v-if="tracking">{{ learningReason(tracking.reason) }}</p><template v-else-if="offroad"><p>{{ review.next }}</p><p v-if="review.count" class="gx-tuner__caption">{{ review.manual.length }} steering {{ review.manual.length === 1 ? 'finding' : 'findings' }} · {{ review.curve.length }} speed-range {{ review.curve.length === 1 ? 'finding' : 'findings' }}<template v-if="review.other.length"> · {{ review.other.length }} earlier grouped findings</template>. Find both in Your tune.</p><button v-if="review.count" type="button" class="gx-btn gx-btn--tonal" @click="selectView('tune')">Review the findings</button></template><p v-else>After active steering has been recorded, your drive review will appear here.</p>
@@ -692,7 +750,7 @@ export const FlmPage = {
           </template>
           <details v-if="earlierSaved.length" class="gx-tuner__disclosure gx-disclosure"><summary>Saved setup history</summary><section v-for="(profile, index) in earlierSaved" :key="index"><p>{{ profile.state === 'rolled_back' ? 'Restored setup' : 'Saved setup' }} · Drive completed {{ new Date(profile.completedAt).toLocaleString() }}</p><dl class="gx-tuner__exact-values"><template v-for="[name, value] in profile.values" :key="name"><dt>{{ parameterLabel(name, profile) }}</dt><dd>{{ dialPercent(value) }}</dd></template></dl></section></details>
         </section>
-        <section v-if="offroad" class="gx-card gx-tuner__findings" :class="{ 'gx-tuner__findings--paired': review.manualGroups.length === 1 && review.curve.length > 0 }" aria-labelledby="tuner-suggestions-title"><div class="gx-tuner__section-heading"><div><p class="gx-tuner__eyebrow">SUGGESTIONS FROM RECENT DRIVING</p><h3 id="tuner-suggestions-title">{{ review.available ? 'Suggestions · needs more evidence' : review.count ? 'Drive findings' : 'No new suggestions' }}</h3><p v-if="review.findings.some(idea => findingAccepted(idea))">Accepted findings stay eligible for Auto Learn. Review the other suggested values below.</p><p v-else-if="review.count">These suggestions are not saved. Auto Learn needs more evidence before saving them automatically.</p><p v-else>No additional suggestions were reported for this drive.</p></div><span class="gx-tuner__badge gx-pill" :data-tone="review.count ? 'review' : 'neutral'">{{ review.count ? 'Review only' : 'No new change' }}</span></div>
+        <section v-if="offroad && !reviewIncomplete" class="gx-card gx-tuner__findings" :class="{ 'gx-tuner__findings--paired': review.manualGroups.length === 1 && review.curve.length > 0 }" aria-labelledby="tuner-suggestions-title"><div class="gx-tuner__section-heading"><div><p class="gx-tuner__eyebrow">SUGGESTIONS FROM RECENT DRIVING</p><h3 id="tuner-suggestions-title">{{ review.available ? 'Suggestions · needs more evidence' : review.count ? 'Drive findings' : 'No new suggestions' }}</h3><p v-if="review.findings.some(idea => findingAccepted(idea))">Accepted findings stay eligible for Auto Learn. Review the other suggested values below.</p><p v-else-if="review.count">These suggestions are not saved. Auto Learn needs more evidence before saving them automatically.</p><p v-else>No additional suggestions were reported for this drive.</p></div><span class="gx-tuner__badge gx-pill" :data-tone="review.count ? 'review' : 'neutral'">{{ review.count ? 'Review only' : 'No new change' }}</span></div>
           <p v-if="review.count" class="gx-tuner__caption">{{ review.manual.length }} steering {{ review.manual.length === 1 ? 'finding' : 'findings' }} · {{ review.curve.length }} speed-range {{ review.curve.length === 1 ? 'finding' : 'findings' }}<template v-if="review.other.length"> · {{ review.other.length }} earlier grouped findings</template>. Viewing an idea does not change your tune.</p>
           <div v-if="review.manual.length" class="gx-tuner__idea-grid"><template v-for="area in review.manualGroups" :key="area.id"><template v-if="area.findings.length === 1"><article v-for="idea in area.findings" :key="idea.parameter" class="gx-tuner__idea" :data-coordinate="idea.parameter"><h4>{{ ideaHeading(idea.parameter) }}</h4><span class="gx-tuner__badge gx-pill" data-tone="review">{{ findingAccepted(idea) ? 'Accepted for next drive' : idea.blockedByLimit ? ideaStatus(idea) : idea.target === null ? 'Conflicting findings' : 'Not saved' }}</span><p>{{ ideaExplanation(idea) }}</p><button v-if="!idea.blockedByLimit" type="button" class="gx-btn" :disabled="!canReviewFindings || findingBusy || findingAccepted(idea)" @click="reviewFinding(idea)" data-action="accept-finding">{{ findingAccepted(idea) ? 'Accepted · Auto Learn on' : 'Accept finding' }}</button><button type="button" class="gx-btn gx-btn--tonal" @click="reviewSetting(idea.parameter)">View setting<i class="bi bi-arrow-right" aria-hidden="true"></i></button><details class="gx-tuner__disclosure gx-disclosure"><summary>Evidence &amp; exact values</summary><p>{{ parameterLabel(idea.parameter) }}. {{ ideaHelp(idea.parameter) }}</p><dl class="gx-tuner__exact-values"><template v-for="value in ideaDetails(idea)" :key="value.label"><dt>{{ value.label }}</dt><dd>{{ value.value }}</dd></template></dl><p v-if="idea.windows">{{ amount(idea.windows) }} recorded windows.</p><p>{{ findingReason(idea) }}</p></details></article></template><article v-else class="gx-tuner__idea"><span class="gx-tuner__badge gx-pill" data-tone="review">{{ area.findings.length }} steering findings</span><h4>{{ area.label }}</h4><p>Review the findings for each setting below.</p><details class="gx-tuner__disclosure gx-disclosure"><summary>Review {{ area.findings.length }} findings</summary><section v-for="idea in area.findings" :key="idea.parameter" class="gx-tuner__grouped-idea" :data-coordinate="idea.parameter"><h4>{{ parameterLabel(idea.parameter) }}</h4><p>{{ ideaExplanation(idea) }}</p><span class="gx-tuner__badge gx-pill" data-tone="review">{{ findingAccepted(idea) ? 'Accepted for next drive' : ideaStatus(idea) }}</span><button v-if="!idea.blockedByLimit" type="button" class="gx-btn" :disabled="!canReviewFindings || findingBusy || findingAccepted(idea)" @click="reviewFinding(idea)" data-action="accept-finding">{{ findingAccepted(idea) ? 'Accepted · Auto Learn on' : 'Accept finding' }}</button><button type="button" class="gx-btn gx-btn--tonal" @click="reviewSetting(idea.parameter)">View setting</button><details><summary>Evidence &amp; exact values</summary><p>{{ ideaHelp(idea.parameter) }}</p><dl class="gx-tuner__exact-values"><template v-for="value in ideaDetails(idea)" :key="value.label"><dt>{{ value.label }}</dt><dd>{{ value.value }}</dd></template></dl><p v-if="idea.windows">{{ amount(idea.windows) }} recorded windows. {{ findingReason(idea) }}</p></details></section></details></article></template></div>
           <article v-if="review.curve.length" class="gx-tuner__idea gx-tuner__curve-summary"><span class="gx-tuner__badge gx-pill" data-tone="review">{{ review.curve.length }} speed-range findings · suggested changes</span><h4>Small steering corrections at different speeds</h4><p>Auto Learn manages this curve; your manual sliders are separate.</p><button type="button" class="gx-btn gx-btn--tonal" @click="reviewSetting(review.curve[0].parameter)">Review speed settings<i class="bi bi-arrow-right" aria-hidden="true"></i></button><details class="gx-tuner__disclosure gx-disclosure"><summary>See all {{ review.curve.length }} findings</summary><div v-for="idea in review.curve" :key="idea.parameter" class="gx-tuner__curve-point" :data-coordinate="idea.parameter"><span>{{ curvePointLabel(idea.parameter) }}</span><small>{{ findingAccepted(idea) ? 'Accepted for next drive' : ideaStatus(idea) }}</small><p v-if="idea.reason === 'center_wander_unverified_tune'">{{ ideaExplanation(idea) }}</p><button v-if="!idea.blockedByLimit" type="button" class="gx-btn" :disabled="!canReviewFindings || findingBusy || findingAccepted(idea)" @click="reviewFinding(idea)" data-action="accept-finding">{{ findingAccepted(idea) ? 'Accepted · Auto Learn on' : 'Accept finding' }}</button><dl class="gx-tuner__exact-values"><template v-for="value in ideaDetails(idea)" :key="value.label"><dt>{{ value.label }}</dt><dd>{{ value.value }}</dd></template></dl></div></details></article>
@@ -730,7 +788,7 @@ export const FlmPage = {
             <button type="button" class="gx-btn gx-btn--tonal" @click="go('/recordings')">Review a recording segment</button>
           </div>
           <ol v-if="historyRows.length" class="gx-tuner__timeline"><li v-for="(row, index) in historyRows" :key="index"><span class="gx-tuner__timeline-dot" :class="{ 'gx-tuner__timeline-dot--applied': row.applied }"></span><div><strong>{{ historyTitle(row.status) }}</strong><p>{{ learningReason(row.reason) }}</p><small>{{ row.time }}<template v-if="row.applied"> · Applied at that time</template></small></div></li></ol>
-          <div v-else-if="!offroad" class="gx-tuner__empty"><i class="bi bi-clock-history" aria-hidden="true"></i><h4>{{ current?.status === 'unavailable' ? 'Drive review could not finish' : 'No findings reported yet' }}</h4><p>{{ current?.status === 'unavailable' ? learningReason(current.reason) : 'This will show real collection, trial and rollback events as the learner reports them.' }}</p></div>
+          <div v-else-if="!offroad" class="gx-tuner__empty"><i class="bi bi-clock-history" aria-hidden="true"></i><h4>{{ current?.status === 'unavailable' ? 'Drive review could not finish' : 'Waiting for a drive report' }}</h4><p>{{ current?.status === 'unavailable' ? learningReason(current.reason) : 'This will show real collection, trial and rollback events as the learner reports them.' }}</p></div>
           <button v-if="(report?.history.length || 0) > 6" type="button" class="gx-btn gx-btn--tonal" @click="showAllHistory = !showAllHistory">{{ showAllHistory ? 'Show recent activity' : 'Show all reported activity' }}</button>
         </section>
         <details class="gx-card gx-tuner__section gx-tuner__disclosure gx-disclosure"><summary>Diagnostics &amp; source details</summary><dl class="gx-tuner__diagnostics"><template v-if="tracking"><dt>Live learner state</dt><dd>{{ tracking.status }}</dd><dt>Live learner reason</dt><dd>{{ tracking.reason }}</dd></template><template v-if="trackingProgress"><dt>Paired inputs retained</dt><dd>{{ amount(trackingProgress.readyPairs) }}</dd></template><dt>Legacy collector state</dt><dd>{{ readable(current?.status) }}</dd><dt>Legacy collector reason</dt><dd>{{ readable(current?.reason) }}</dd><dt>Legacy retained blocks</dt><dd>{{ amount(current?.progress?.blocks) }}</dd><template v-if="current?.fit"><dt>Latest legacy fit</dt><dd>{{ readable(current.fit.status) }} · {{ readable(current.fit.reason) }}</dd><dt>Training / held-out windows</dt><dd>{{ amount(current.fit.trainWindows) }} / {{ amount(current.fit.heldoutWindows) }}</dd></template><template v-if="losses"><dt>Baseline / candidate loss</dt><dd>{{ losses.baseline.toPrecision(5) }} / {{ losses.learned.toPrecision(5) }}</dd></template><template v-for="[key, value] in details" :key="key"><dt>{{ detailLabel(key) }}</dt><dd>{{ detailText(value) }}</dd></template></dl>

@@ -1,4 +1,6 @@
 """Read-only optional-learner progress, separate from parked FLM operations."""
+import hashlib
+import secrets
 import time
 
 from openpilot.starpilot.flm.training_report import read_report, report_path
@@ -8,12 +10,14 @@ class FlmTrainingResults:
   def __init__(self, path=None, *, clock=time.monotonic_ns, params=None):
     self.clock = clock
     self.params = params
+    self._display_key = secrets.token_bytes(16)
     try:
       self.path = report_path() if path is None else path
     except (OSError, ValueError):
       self.path = None
 
   def snapshot(self):
+    scope = self._review_scope() if self.params is not None else None
     preference = self.preference() if self.params is not None else None
     vehicle = preference.get('vehicle') if preference and preference.get('valid') else None
     result = read_report(self.path, now_ns=self.clock(), expected_vehicle=vehicle) if self.path is not None else {
@@ -23,7 +27,48 @@ class FlmTrainingResults:
       from openpilot.starpilot.galaxy.flm_saved_settings import snapshot
 
       result['savedHistory'] = snapshot(self.params, result['preference'])
+      if (scope and preference.get('valid') and preference.get('enabled') and preference.get('parked')
+          and preference.get('controller') == 'torque' and result['savedHistory']['status'] == 'readable'
+          and scope == self._review_scope()):
+        result['reviewScope'] = scope
     return result
+
+  def _review_scope(self):
+    """An opaque display boundary for this Galaxy process and parked setup. Never authorizes writes."""
+    from capnp.lib.capnp import KjException
+    from opendbc.car.structs import car
+    from openpilot.starpilot.flm.offroad_store import KEY, MAX_BYTES
+    from openpilot.starpilot.flm.review_settings import review_settings
+    from openpilot.starpilot.lateral.controller_selection import DOCUMENT_KEY as MODE, MAX_DOCUMENT_BYTES as MODE_BYTES, selection_from_bytes
+    from openpilot.starpilot.lateral.torque_settings import DOCUMENT_KEY, MAX_DOCUMENT_BYTES
+    from openpilot.starpilot.saved_source import read_saved
+    from openpilot.starpilot.schema_cache import inspect_cache
+
+    try:
+      if read_saved(self.params, 'IsOffroad', 1) != (b'1', True):
+        return None
+      key = 'CarParamsPersistent'
+      raw, ok = read_saved(self.params, key, 1024 * 1024)
+      payload = inspect_cache(key, raw).payload if ok and raw is not None else None
+      if payload is None:
+        return None
+      with car.CarParams.from_bytes(payload, traversal_limit_in_words=1024 * 1024 // 8) as cp:
+        settings = review_settings(cp, self.params)
+        mode, ok = read_saved(self.params, MODE, MODE_BYTES)
+        if not settings or not ok or selection_from_bytes(cp, mode).source == 'invalid':
+          return None
+      token = hashlib.blake2s(payload, key=self._display_key, digest_size=16)
+      token.update(settings.encode())
+      # The review settings deliberately exclude manual coordinates. A change to either saved
+      # settings document (including an acceptance) also retires the previous display.
+      for name, limit in ((DOCUMENT_KEY, MAX_DOCUMENT_BYTES), (KEY, MAX_BYTES)):
+        raw, ok = read_saved(self.params, name, limit)
+        if not ok:
+          return None
+        token.update(b'-' if raw is None else b'+' + len(raw).to_bytes(4, 'big') + raw)
+      return token.hexdigest()
+    except (OSError, RuntimeError, AttributeError, KeyError, TypeError, ValueError, OverflowError, KjException):
+      return None
 
   def preference(self):
     from capnp.lib.capnp import KjException

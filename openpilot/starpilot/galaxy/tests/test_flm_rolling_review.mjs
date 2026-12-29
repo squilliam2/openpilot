@@ -2,6 +2,7 @@
 // parked review, the log download names the real failure, and a failed review is not announced as ready.
 import assert from 'node:assert/strict'
 import { createRenderer, nextTick, h } from '../web/vendor/vue/vue.esm-browser.js'
+import { SURFACE_NAMES } from '../web/js/flm-training-results.js'
 import { FlmPage } from '../web/js/flm.js'
 
 globalThis.document = { hidden: false, addEventListener() {}, removeEventListener() {}, getElementById: () => null,
@@ -100,6 +101,75 @@ async function mount(value) {
   const { vm, app } = await mount(fixture('unavailable', 'waiting_for_vehicle_to_switch_off'))
   assert.equal(vm.heroTitle, 'Waiting to analyze your drive')
   assert.doesNotMatch(vm.heroDescription, /Download FLM logs/)
+  app.unmount()
+}
+// A successful poll may contain just a waiting state. Keep previous values as text within this page and setup.
+{
+  const names = SURFACE_NAMES.slice(0, 26)
+  const full = fixture('collecting', 'recorded_tracking_suggestion_not_yet_qualified_for_automatic_application', {
+    'Recorded coordinate recommendations': names.map(name => [name, 0, .01, 9, 'independent_support_for_frozen_training_profile']),
+    'Recorded suggestion assessments': names.map(name => [name, hash, source]),
+  })
+  full.reviewScope = 'c'.repeat(32)
+  full.savedHistory = { status: 'readable', historicalOnly: true, profiles: [] }
+  full.preference.sonataController = true
+  full.current.reviewController = 'sonata'
+  const blank = { ...full, current: null }
+  const blocked = { ...full, current: { ...full.current, status: 'collecting', reason: 'waiting_for_fresh_deviceState', details: {} } }
+  const broken = structuredClone(full)
+  broken.current.details['Recorded suggestion assessments'][0][1] = 'unreadable'
+  const empty = structuredClone(full)
+  empty.current.details['Recorded coordinate recommendations'] = []
+  empty.current.details['Recorded suggestion assessments'] = []
+
+  const { vm, root, app } = await mount(full)
+  vm.poller.stop()
+  const read = async value => { report = value; await vm.load(); await settle() }
+  const prior = () => role(root, 'previous-suggestions')
+  assert.equal(vm.reviewQueue.length, 26)
+  vm.reviewFinding(vm.reviewQueue[0])
+  assert(vm.findingDraft)
+  for (const value of [blank, blocked, broken]) {
+    await read(value)
+    assert.equal(vm.reviewQueue.length, 0)
+    assert.equal(vm.findingDraft, null)
+    assert.equal(vm.canReviewFindings, false)
+    assert.equal(vm.canAcceptFindings, false)
+    assert.equal(vm.previousSuggestions.length, 26)
+    assert.deepEqual(Object.keys(vm.previousSuggestions[0]), ['label', 'value'])
+    assert.equal(vm.previousSuggestions[0].label, 'Right steering gain')
+    assert.match(text(prior()), /26 earlier suggestions.*Read only/)
+    assert(!text(prior()).includes('Accept finding'))
+    assert.doesNotMatch(text(root), /nothing you need to do|\b0 findings|No new suggestions/)
+  }
+  await read(full)
+  assert.equal(vm.reviewQueue.length, 26)
+  assert(!prior())
+  for (const value of [empty, { ...blank, historicalReview: { version: 1 } }, { ...blank, reviewScope: 'd'.repeat(32) },
+    { ...blank, reviewScope: undefined }, { ...blank, preference: { ...blank.preference, parked: false } },
+    { ...blank, preference: { ...blank.preference, vehicle: 'OTHER' } }, { ...blank, preference: { ...blank.preference, sonataController: false } },
+    { ...blocked, current: { ...blocked.current, reason: 'waiting_for_new_drive_after_acceptance' } }]) {
+    await read(full); await read(value)
+    assert(!prior())
+    assert.equal(vm.previousSuggestions.length, 0)
+  }
+  await read(full)
+  vm.acceptedFindings = [vm.reviewQueue[0]]
+  await read(blank)
+  assert(!prior())
+  await read(full)
+  await read(blank)
+  const fetch = globalThis.fetch
+  try {
+    globalThis.fetch = async () => { throw new TypeError('offline') }
+    await vm.load()
+    assert.equal(vm.previousSuggestions.length, 26)
+    assert.equal(vm.canReviewFindings, false)
+    globalThis.fetch = async () => ({ ok: false, status: 401, json: async () => ({ error: 'Sign in' }) })
+    await vm.load()
+    assert.equal(vm.report, null)
+    assert.equal(vm.previousSuggestions.length, 0)
+  } finally { globalThis.fetch = fetch }
   app.unmount()
 }
 console.log('FLM rolling review, log download errors and failed-review header verified on the mounted template')
