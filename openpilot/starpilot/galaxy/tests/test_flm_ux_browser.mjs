@@ -140,6 +140,25 @@ function report() {
       ['ff_gain_left', 0, .01, 10, 'observed_understeer_left'], ['ff_gain_right', 0, -.01, 12, 'observed_oversteer_right'],
     ]
   }
+  if (scenario === 'earlier-steering' || scenario === 'review-restart') {
+    value.vehicle = value.preference.vehicle = 'HYUNDAI_SONATA_HYBRID'
+    value.preference.sonataController = true
+    value.reviewScope = 'c'.repeat(32)
+    value.savedHistory = { status: 'readable', historicalOnly: true, profiles: [] }
+    const latest = 1750000000000, names = SURFACE_NAMES.slice(0, 26)
+    if (scenario === 'earlier-steering') {
+      const rows = names.map(name => [name, .01, .012, 3, latest, false])
+      value.historicalReview = { version: 1, groups: [{ kind: 'review', sameLaw: false, latest, drives: 2, partial: 1, rows }] }
+      value.current.reason = 'recorded_with_other_sonata_steering'
+      Object.assign(value.current.details, {
+        'Analysis decision': value.current.reason, 'Recorded coordinate recommendations': [], 'Recorded suggestion assessments': [],
+        'Drive analysis is partial': true, 'Partial drive segments': [24, 25], 'Final log segment truncated': true,
+      })
+    } else {
+      value.current = null
+      value.retainedReview = { version: 1, truncated: true, rows: names.map(name => [name, 0, .002, 6]) }
+    }
+  }
   lastReportFresh = value.current?.fresh === true
   assert.equal(validTrainingResults(value), scenario !== 'analysis-reading-optional-detail',
     'Only the optional-detail fixture should fail strict report validation')
@@ -814,6 +833,28 @@ try {
 
   const beforeRolling = requests.length
   steeringController = 'torque'
+  for (const width of [360, 1280]) {
+    await viewport(width)
+    for (const [name, selector] of [['earlier-steering', '[data-role=earlier-steering]'], ['review-restart', '[data-role=retained-suggestions]']]) {
+      await change(name)
+      assert.equal(await execute('return window.flm.reviewQueue.length'), 0)
+      if (name === 'earlier-steering') {
+        const title = await execute(`return document.querySelector('[aria-label="Drive review"]').innerText`)
+        assert.match(title, /Different Sonata steering version/)
+        assert.match(title, /24 of 25 sections/)
+      }
+      await click(selector + ' summary')
+      const rows = await execute(`const group=document.querySelector(arguments[0])
+        return [group.open, group.querySelectorAll('dt').length, group.innerText, group.querySelectorAll('button').length]`, selector)
+      assert.equal(rows[0], true)
+      assert.equal(rows[1], 26)
+      assert.match(rows[2], /Read only/)
+      assert.equal(rows[3], 0)
+      await layout('review/' + name + '/' + width)
+      await change(name, { parked: false })
+      assert.equal(await execute('return !!document.querySelector(arguments[0])', selector), false)
+    }
+  }
   await viewport(360);await change('analysis-rolling')
   assert.equal(await execute('return window.flm.review.title'), 'Suggestions so far')
   assert.equal(await execute('return window.flm.reviewQueue.length'), hints.length)
