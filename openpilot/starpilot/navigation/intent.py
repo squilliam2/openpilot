@@ -264,8 +264,10 @@ def cruise_ceiling(sm, CP, now_ns: int, cruise_mps: float, *, slowdown_percent: 
     if nav.startedMonoTime <= stamp <= now_ns <= stamp + 150_000_000 and sm.valid.get('modelV2') and sm.alive.get('modelV2'):
       model = sm['modelV2']
   skip = auto_drive and declined(nav, cs, instruction_distance(nav, nav.instruction, cs.vEgo, now_ns, advance=True))
-  for instruction, turn_model in ((nav.instruction, model), (nav.nextManeuver, None)):
-    if skip and instruction is nav.instruction:
+  # Cap'n Proto can return a fresh reader for each field access. A decline
+  # applies only to the current instruction, even when the next turn looks identical.
+  for index, (instruction, turn_model) in enumerate(((nav.instruction, model), (nav.nextManeuver, None))):
+    if skip and index == 0:
       continue
     distance = instruction_distance(nav, instruction, cs.vEgo, now_ns) if phone else None
     target = turn_speed(instruction, max(minimum, 0.), slowdown_percent, traveled=traveled, distance=distance,

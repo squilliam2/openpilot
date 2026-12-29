@@ -510,3 +510,43 @@ def test_cue_drops_auto_after_cancel(armed, route):
   intent.turn_cue(route.sm, route.cp, NOW, auto_drive=True)
   route.cs.steeringPressed, route.cs.steeringTorque = False, 0.
   assert intent.turn_cue(route.sm, route.cp, NOW, auto_drive=True) != 'autoLeft'
+
+
+@pytest.mark.parametrize('direction', ['left', 'right'])
+def test_declined_turn_on_a_serialized_sonata_route(sm, direction):
+  from opendbc.car.hyundai.interface import CarInterface as Hyundai
+  from opendbc.car.hyundai.values import CAR as HYUNDAI
+  from openpilot.starpilot.navigation import intent
+
+  cp = Hyundai.get_non_essential_params(HYUNDAI.HYUNDAI_SONATA_HYBRID)
+  cp.openpilotLongitudinalControl = True
+  cp = cp.as_reader()
+  sm['carState'].vEgo = 12.
+  sm['carState'].rightBlinker = sm['carState'].leftBlinker = False
+
+  def load_route(next_distance, text='first'):
+    event = log.Event.new_message()
+    current = {'maneuverType': 'turn', 'maneuverModifier': direction, 'distanceMeters': 60., 'text': text}
+    upcoming = {'maneuverType': 'turn', 'maneuverModifier': direction, 'distanceMeters': next_distance} if next_distance else {}
+    event.init('starpilotNavigation').navigation = {
+      'version': 2, 'enabled': True, 'controlValid': True, 'status': 'guiding', 'sessionId': 'producer', 'revision': 'one',
+      'frameMonoTime': NOW, 'startedMonoTime': 10_000_000_000, 'locationMonoTime': NOW,
+      'instruction': current, 'nextManeuver': upcoming}
+    sm['starpilotNavigation'] = event.as_reader().starpilotNavigation
+
+  def limit():
+    return intent.cruise_ceiling(sm, cp, NOW, 30., auto_drive=True)
+
+  load_route(0.)
+  first = limit()
+  assert first is not None and 0. < first < 12.
+  other = 'rightBlinker' if direction == 'left' else 'leftBlinker'
+  setattr(sm['carState'], other, True)
+  assert limit() is None
+  setattr(sm['carState'], other, False)
+  load_route(0.)
+  assert limit() is None
+  load_route(100.)
+  assert first < limit() < 30.
+  load_route(100., text='second turn')
+  assert limit() == first
