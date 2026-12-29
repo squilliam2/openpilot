@@ -260,6 +260,8 @@ class TestIoniq6BlindspotStatus(unittest.TestCase):
       self.assertEqual(helper.lane_change_state, log.LaneChangeState.laneChangeStarting)
       check(BlindspotStatus(2, 0) if left else BlindspotStatus(0, 2), helper)
       state.steeringPressed = False
+      # Model acceptance is sampled after the request starts. No peak would leave a manual retry pending.
+      helper.update(state, True, 1.0, engaged=True)
       for _ in range(12):
         helper.update(state, True, 0.0, engaged=True)
       self.assertEqual(helper.lane_change_state, log.LaneChangeState.off)

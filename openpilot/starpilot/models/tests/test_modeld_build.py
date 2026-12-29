@@ -11,11 +11,14 @@ import pytest
 
 
 SOURCE = Path(__file__).resolve().parents[3] / "selfdrive/modeld/SConscript"
-EXPECTED_TARGETS = {
+DEVICE_TARGETS = {
   "dmonitoring_model_tinygrad.pkl",
   "driving_warp_1344x760_tinygrad.pkl", "driving_warp_1928x1208_tinygrad.pkl",
   "dm_warp_1344x760_tinygrad.pkl", "dm_warp_1928x1208_tinygrad.pkl",
 }
+
+
+HOST_TARGETS = {name.removesuffix(".pkl") + ".safetensors" for name in DEVICE_TARGETS}
 
 
 class Returned(Exception):
@@ -88,9 +91,10 @@ def test_supported_backend_retains_models_and_camera_warp_graph(graph, monkeypat
   calls = env.Command.call_args_list
   assert len(calls) == 5
   targets = [Path(call.args[0]).name for call in calls]
-  assert set(targets) == EXPECTED_TARGETS
-  assert targets[0] == "dmonitoring_model_tinygrad.pkl"
-  assert "driving_tinygrad.pkl" not in targets
+  suffix = "pkl" if arch == "comma_arm64" else "safetensors"
+  assert set(targets) == (DEVICE_TARGETS if arch == "comma_arm64" else HOST_TARGETS)
+  assert targets[0] == f"dmonitoring_model_tinygrad.{suffix}"
+  assert not any(name.startswith("driving_tinygrad.") for name in targets)
   assert sum(name.startswith("driving_warp_") for name in targets) == 2
   assert sum(name.startswith("dm_warp_") for name in targets) == 2
   compiler = "tinygrad_model_runtime/legacy9d/tinygrad_repo" if arch == "comma_arm64" else "tinygrad_repo"
@@ -110,7 +114,9 @@ def test_supported_backend_retains_models_and_camera_warp_graph(graph, monkeypat
       continue
     tokens = shlex.split(command)
     assert set(shlex.split(backend)) <= set(tokens)
-    assert str(compiler_root / "examples/openpilot" / ("compile_onnx.py" if target.endswith("dmonitoring_model_tinygrad.pkl")
+    if Path(target).name == targets[0]:
+      assert ("--out-of-band" in tokens) == (arch == "comma_arm64")
+    assert str(compiler_root / "examples/openpilot" / ("compile_onnx.py" if Path(target).name == targets[0]
                                                      else "compile_warp.py")) in tokens
     assert "#" + str(Path(compiler) / "compiler_dependency.py") in dependencies
     assert command in dependencies
@@ -120,7 +126,7 @@ def test_supported_backend_retains_models_and_camera_warp_graph(graph, monkeypat
                  getattr(source, "abspath", None) == str(Path(target).parent.parent / warp_dependency)
                  for source in dependencies)
       assert "--frame" in tokens and "--warp-to" in tokens
-      dimensions = Path(target).name.split("_warp_", 1)[1].split("_tinygrad.pkl", 1)[0]
+      dimensions = Path(target).name.split("_warp_", 1)[1].removesuffix(f"_tinygrad.{suffix}")
       assert tokens[tokens.index("--frame") + 1].split(",")[:2] == dimensions.split("x")
       assert tokens[tokens.index("--output") + 1] == target
       assert tokens[tokens.index("--layout") + 1] == ("luma" if Path(target).name.startswith("dm_") else "yuv420")
@@ -154,7 +160,7 @@ def test_build_does_not_probe_chestnut_or_regenerate_shipped_big_artifacts(graph
   library.assert_not_called()
   present.assert_not_called()
   assert env.Command.call_count == 5
-  assert {Path(call.args[0]).name for call in env.Command.call_args_list} == EXPECTED_TARGETS
+  assert {Path(call.args[0]).name for call in env.Command.call_args_list} == HOST_TARGETS
   assert not any(Path(call.args[0]).name.startswith("big_driving_") for call in env.Command.call_args_list)
   env.SideEffect.assert_not_called()
   env.Execute.assert_not_called()

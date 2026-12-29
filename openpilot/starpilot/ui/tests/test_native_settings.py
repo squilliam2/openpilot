@@ -41,7 +41,7 @@ class NativeSettingsTests(unittest.TestCase):
     self.params.put('GitBranch', 'SecretGoodStarPilot', block=True)
     self.offroad = True
     self.ui = NS(params=self.params, is_offroad=lambda: self.offroad, is_onroad=lambda: not self.offroad,
-                 prime_state=NS(is_paired=lambda: False), engaged=False, started=False, started_frame=0,
+                 prime_state=NS(is_paired=lambda: False, start_onroad_fetch_window=Mock()), engaged=False, started=False, started_frame=0,
                  add_offroad_transition_callback=Mock())
     self.enterContext(patch.object(device, 'ui_state', self.ui))
     self.enterContext(patch.object(software, 'ui_state', self.ui))
@@ -111,6 +111,7 @@ class NativeSettingsTests(unittest.TestCase):
         panel.hide_event()
         panel.show_event()
         self.assertEqual(panel._scroller.scroll_panel.offset, 0)
+    self.assertEqual(self.ui.prime_state.start_onroad_fetch_window.call_count, 2)
 
   def test_download_progress_is_only_on_the_download_control(self):
     self.update.operations['progress'] = {'stage': 'agnos', 'detail': 'Downloading AGNOS system', 'percent': 42}

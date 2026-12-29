@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
+from opendbc.car import structs
 from opendbc.car.car_helpers import interfaces
 from opendbc.car.hyundai.values import CAR as HYUNDAI
 from openpilot.common.test import require_value
@@ -274,7 +275,7 @@ class LaneChangeFeatureTests(unittest.TestCase):
     with patch.object(self.params, "get_param_path", wraps=self.params.get_param_path) as source:
       helper = DesireHelper(effective(read_saved(self.params)))
       self.assertEqual(source.call_count, 1)
-      helper.update(SimpleNamespace(vEgo=0.0, leftBlinker=False, rightBlinker=False), False, 1.0)
+      helper.update(structs.CarState(), False, 1.0)
       self.assertEqual(source.call_count, 1)
     self.assertFalse(helper.policy.one_per_signal)
     self.assertEqual(helper.policy.minimum_speed_mps, LaneChangePolicy().minimum_speed_mps)

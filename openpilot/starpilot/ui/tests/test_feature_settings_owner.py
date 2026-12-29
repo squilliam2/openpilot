@@ -192,7 +192,7 @@ class FeatureSettingsOwnerTests(FeatureSettingsOwnerFixture):
     from openpilot.starpilot.aol.vehicle import policy_for
     self.params.put_bool('AlwaysOnLateral', False, block=True)
     cp = CarInterface.get_params(CAR.TOYOTA_PRIUS_RETROFIT, gen_empty_fingerprint(), [], False, False, False)
-    self.assertEqual(cp.safetyConfigs[0].safetyParam, 585)
+    self.assertEqual(cp.safetyConfigs[0].safetyParam, 0x0236)  # Stock longitudinal (0x200) and retrofit EPS scale 54.
     self.assertFalse(cp.openpilotLongitudinalControl)
     self.assertTrue(policy_for(cp).runtime_supported)
     self.assertTrue(policy_for(cp).intent_supported)
