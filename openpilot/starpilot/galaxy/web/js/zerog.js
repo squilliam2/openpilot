@@ -489,7 +489,7 @@ export const ZeroGPage = {
             <p v-else-if="current.port.radar">Radar API {{current.port.radar}} · {{current.port.platforms.join(', ')}}. Only runs without active factory radar.</p>
             <p v-else>Built from StarPilot {{current.base.slice(0,10)}} · {{current.port.platforms.join(', ') || 'All vehicles'}}</p>
           </GxNotice>
-          <ModulePanels v-if="state.local && installed(current)?.enabled && current.port?.extension" :key="current.manifest" :manifest="current.manifest" surface="galaxy" />
+          <ModulePanels v-if="mode === 'local' && state.local && installed(current)?.enabled && current.port?.extension" :mode="mode" :key="current.manifest" :manifest="current.manifest" surface="galaxy" />
           <GxNotice v-if="current.kind==='Port' && !current.port?.extension">ZeroG builds enabled ports and system modules together. If changes can’t merge, your current build stays in place. If startup checks fail, restart again to roll back. Switch to Auto before disabling the port.</GxNotice>
           <p v-if="current.kind==='Source'">Tracking checks the port against StarPilot updates. No source or firmware is installed.</p>
           <GxNotice v-if="current.kind==='Vehicle'">Dashcam Mode only. Select the vehicle in Vehicle Settings after installing. Return to Auto before uninstalling.</GxNotice>

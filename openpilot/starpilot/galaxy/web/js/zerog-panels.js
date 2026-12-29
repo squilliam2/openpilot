@@ -3,7 +3,7 @@ import { requestJson } from "./startup.js"
 
 // The host owns rendering and actions. Package data is never evaluated as browser code.
 export const ModulePanels = {
-  props: { surface: String, manifest: String },
+  props: { mode: String, surface: String, manifest: String },
   data: () => ({ items: [], parked: false, focus: "", error: "", busy: false, poll: null, controller: new AbortController(), reconnecting: false }),
   computed: {
     rows() {
@@ -14,23 +14,26 @@ export const ModulePanels = {
     current() { return this.items.find(p => p.manifest === this.manifest) },
   },
   async mounted() {
+    if (this.mode !== "local") return
     this.poll = new PollTimer({ read: this.refresh, interval: 2500 })
     if ((document.hidden || await this.refresh()) && !this.controller.signal.aborted) this.poll.start()
   },
   beforeUnmount() {
-    this.poll.stop()
+    this.poll?.stop()
     this.controller.abort()
   },
   methods: {
     read(path, body) {
+      if (this.mode !== "local" || this.controller.signal.aborted) throw Error("Connect to the local device to use this module.")
       const request = { signal: this.controller.signal }
       if (body) Object.assign(request, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)})
       return requestJson("./api/zerog" + path, { request })
     },
     async refresh() {
+      if (this.mode !== "local" || this.controller.signal.aborted) return false
       try {
         const {panels, parked} = await this.read("/panels")
-        if (this.controller.signal.aborted) return false
+        if (this.mode !== "local" || this.controller.signal.aborted) return false
         this.parked = parked
         this.reconnecting = false
         this.items = this.manifest ? panels.filter(p => p.manifest === this.manifest) : panels
@@ -46,11 +49,17 @@ export const ModulePanels = {
       return false
     },
     async send(item, command) {
-      if (this.busy || !this.parked || !item.status.ready) return
+      if (this.mode !== "local" || this.controller.signal.aborted || this.busy || !this.parked || !item.status.ready) return
       this.busy = true
       this.error = ""
       try {
-        const {revision} = await this.read("")
+        const {revision, parked} = await this.read("")
+        if (this.mode !== "local" || this.controller.signal.aborted || !this.parked || !item.status.ready) return
+        if (parked !== true) {
+          this.parked = false
+          this.error = "Park before using module controls."
+          return
+        }
         await this.read("", {action: "serviceAction", revision, manifest: item.manifest, command})
       } catch (e) { this.error = e.message }
       finally { this.busy = false }

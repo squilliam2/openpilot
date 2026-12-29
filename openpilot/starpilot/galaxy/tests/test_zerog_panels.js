@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { ModulePanels } from "../web/js/zerog-panels.js"
 
 const panel = () => {
-  const vm = { ...ModulePanels.data(), surface: "galaxy.home" }
+  const vm = { ...ModulePanels.data(), mode: "local", surface: "galaxy.home" }
   for (const [name, method] of Object.entries(ModulePanels.methods)) vm[name] = method.bind(vm)
   return vm
 }

@@ -387,7 +387,7 @@ createApp({
         <LongAutoTunePage v-else-if="route.path === '/tuning/longitudinal'" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" />
         <FlmPage v-else-if="['/tuning', '/tuning/flm', '/tuning/plots'].includes(route.path)" :initial-view="route.path === '/tuning/plots' ? 'plots' : 'overview'" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" />
         <GxState v-else :title="pageName">This capability is unavailable in this build. No operation was attempted.</GxState>
-        <ModulePanels v-if="moduleSurface" :key="moduleSurface" :surface="moduleSurface" />
+        <ModulePanels v-if="state.monitorMode === 'local' && moduleSurface" :mode="state.monitorMode" :key="moduleSurface" :surface="moduleSurface" />
       </div></Transition></div></main>
       <nav class="gx-bottom-bar" aria-label="Primary navigation">
         <button type="button" class="gx-bottom-bar__home" :class="{active: route.path === '/'}" :aria-current="route.path === '/' ? 'page' : null" aria-label="Home" @click="go('/')"><i class="bi" :class="route.path === '/' ? 'bi-house-fill' : 'bi-house'" aria-hidden="true"></i></button>

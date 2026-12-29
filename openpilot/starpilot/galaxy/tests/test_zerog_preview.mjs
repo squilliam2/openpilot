@@ -1,3 +1,4 @@
+import { ModulePanels } from '../web/js/zerog-panels.js'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { compile } from '../web/vendor/vue/vue.esm-browser.js'
@@ -83,4 +84,51 @@ try {
   globalThis.fetch = original
   if (documentDescriptor) Object.defineProperty(globalThis, 'document', documentDescriptor)
   else delete globalThis.document
+}
+
+// Service panels are local-only, including when changing pages during the revision check.
+assert.match(app, /<ModulePanels [^>]*:mode="state.monitorMode"/)
+assert.match(ZeroGPage.template, /<ModulePanels [^>]*:mode="mode"/)
+{
+  const panel = { ...ModulePanels.data(), ...ModulePanels.methods, parked: true, poll:{ stop() {} } }
+  const calls = []
+  let current = true, transition = () => {}
+  try {
+    globalThis.document = { hidden: false }
+    globalThis.fetch = async (path, options) => {
+      calls.push([path, options.method || 'GET'])
+      assert.equal(options.credentials, 'same-origin')
+      assert.equal(options.cache, 'no-store')
+      if (options.method === 'POST') {
+        assert.deepEqual(JSON.parse(options.body), {action:'serviceAction', revision:'known', manifest:'local', command:'test'})
+      } else transition()
+      return { ok: true, json: async () => ({ revision:'known', parked:current, panels:[] }) }
+    }
+    for (const mode of ['sample', 'remote', undefined, null, 'unknown']) {
+      panel.mode = mode
+      await panel.refresh()
+      await panel.send({manifest:'local', status:{ready:true}}, 'test')
+    }
+    assert.deepEqual(calls, [])
+    panel.mode = 'local'
+    await panel.refresh()
+    await panel.send({manifest:'local', status:{ready:true}}, 'test')
+    assert.deepEqual(calls, [['./api/zerog/panels','GET'], ['./api/zerog','GET'], ['./api/zerog','POST']])
+    current = false
+    await panel.send({manifest:'local', status:{ready:true}}, 'test')
+    assert.equal(panel.parked, false)
+    current = true
+    for (const swap of [() => {panel.mode = 'sample'}, () => {ModulePanels.beforeUnmount.call(panel)}]) {
+      Object.assign(panel, {parked:true, mode:'local'})
+      transition = swap
+      await panel.send({manifest:'local', status:{ready:true}}, 'test')
+      assert(!panel.busy)
+    }
+    assert.deepEqual(calls.slice(3), Array(3).fill(['./api/zerog','GET']))
+  } finally {
+    ModulePanels.beforeUnmount.call(panel)
+    globalThis.fetch = original
+    if (documentDescriptor) Object.defineProperty(globalThis, 'document', documentDescriptor)
+    else delete globalThis.document
+  }
 }
