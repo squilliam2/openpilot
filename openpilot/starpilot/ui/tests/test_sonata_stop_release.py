@@ -221,3 +221,79 @@ def test_a_late_pair_cannot_rewind_the_newest_plan(release):
   assert read().e2e_slowdown == 'Slowing'
   prepare(60_000_000)
   assert read().e2e_slowdown == 'Lead vehicle'
+
+
+@pytest.fixture
+def lateral_only(release):
+  from openpilot.starpilot.aol.wire import IntentState, encode_intent
+  ui, prepare, read = release
+  ui.aol_runtime = True
+  prepare(0, source='e2e', target=-.65)
+  sm = ui.sm
+  sm.logMonoTime['carControl'] = NOW - 15_000_000
+  vars(sm['selfdriveState']).update(enabled=False, active=False, state='disabled', alertType='buttonCancel/userDisable')
+  sm.put('aolIntentWire', encode_intent(IntentState('card-ui', 1, NOW, NOW, NOW + 200_000_000, False, True, False, True, True)))
+  sm.put('aolAxisState', NS(qualified=True, sessionId='axis', faultSessionId='axis', faultReason='none', sequence=12,
+                            nativeAcknowledged=True, mode='lateralOnly', desiredLateral=True, lateralActive=True,
+                            desiredLongitudinal=False, longitudinalActive=False, sourceCarStateMonoTime=NOW - 10_000_000,
+                            observedMonoTime=NOW - 1_000_000, validUntilMonoTime=NOW + 29_000_000), age_ns=1_000_000)
+  return ui, read
+
+
+@pytest.mark.parametrize('brake', [False, True])
+def test_cancel_retires_only_the_older_speed_command(lateral_only, brake):
+  ui, read = lateral_only
+  sm = ui.sm
+  sm['carState'].brakePressed = sm['carState'].steeringPressed = brake
+  sm['carState'].rightBlinker = True
+  if brake:
+    sm['selfdriveState'].state = 'overriding'  # Steering continues after the brake.
+  state = read()
+  assert state.lateral_active and state.engaged and not state.cruise_active
+  assert driving_mode_description(state) == 'Always On Lateral'
+  assert state.e2e_slowdown is None and state.alert.alert_type == 'buttonCancel/userDisable'
+  assert sm['carControl'].longActive and sm['carControl'].actuators.accel == -.47
+  sm.valid['aolAxisState'] = False
+  assert not read().longitudinal_active
+  sm.logMonoTime['carControl'] = NOW
+  assert read().longitudinal_active
+
+
+
+@pytest.mark.parametrize(('field', 'value'), [
+  ('qualified', False), ('nativeAcknowledged', False), ('mode', 'combined'), ('desiredLongitudinal', True),
+  ('longitudinalActive', True), ('faultReason', 'transportPause'), ('faultSessionId', 'other'),
+  ('observedMonoTime', NOW + 1), ('sourceCarStateMonoTime', NOW - 32_000_000), ('validUntilMonoTime', NOW - 1),
+])
+def test_withdrawal_requires_a_valid_lateral_only_decision(lateral_only, field, value):
+  ui, read = lateral_only
+  setattr(ui.sm['aolAxisState'], field, value)
+  assert read().longitudinal_active
+
+
+@pytest.mark.parametrize('change', ['other', 'stock', 'ordinary', 'steer', 'invalid', 'stale', 'missing', 'old_axis', 'old_selfdrive', 'prior_drive'])
+def test_withdrawal_requires_two_newer_current_sources(lateral_only, change):
+  ui, read = lateral_only
+  sm = ui.sm
+  if change == 'other':
+    ui.CP.carFingerprint = 'HYUNDAI_SONATA'
+  elif change == 'stock':
+    ui.CP.openpilotLongitudinalControl = False
+  elif change == 'ordinary':
+    ui.aol_runtime = False
+  elif change == 'steer':
+    vars(sm['selfdriveState']).update(enabled=True, active=True, state='overriding')
+  elif change == 'invalid':
+    sm.valid['selfdriveState'] = False
+  elif change == 'stale':
+    sm.logMonoTime['carControl'] = NOW - 50_000_000
+    sm.logMonoTime['selfdriveState'] = NOW - 30_000_000
+  elif change == 'missing':
+    del sm.messages['aolAxisState']
+  elif change == 'old_axis':
+    sm.logMonoTime['carControl'] = sm.logMonoTime['aolAxisState']
+  elif change == 'old_selfdrive':
+    sm.logMonoTime['selfdriveState'] = sm.logMonoTime['carControl'] - 1
+  else:
+    sm.recv_frame['aolAxisState'] = ui.started_frame
+  assert read().longitudinal_active

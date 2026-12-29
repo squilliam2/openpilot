@@ -26,6 +26,7 @@ from openpilot.starpilot.curve_speed.status import CurvatureDisplay, observation
 from openpilot.starpilot.conditional_mode.policy import ModeChoice
 from openpilot.starpilot.conditional_mode.manual import TRAFFIC_MODE_ACTION, read_button_map
 from openpilot.starpilot.feature_capabilities import lateral_supported, longitudinal_supported
+from openpilot.starpilot.aol.runtime import AXIS_MAX_AGE_NS, INTENT_MAX_AGE_NS
 from openpilot.starpilot.aol.wire import INTENT_SERVICE, decode_intent
 from openpilot.starpilot.conditional_mode.projection import paired_clocks_ns
 from openpilot.starpilot.conditional_mode.runtime_settings import ConditionalSettingsOwner, experimental_available
@@ -238,6 +239,26 @@ def _rolling_sonata_stop(sm, cp, now_ns, device, car, control, selfdrive, model,
     return False
 
 
+def _sonata_lateral_only(sm, selfdrive, drive_id: int, now_ns: int, after: int) -> bool:
+  """Both newer publications must explicitly withdraw longitudinal control."""
+  # A steering override can still report state=overriding with cruise disabled.
+  if getattr(selfdrive, 'enabled', None) is not False or getattr(selfdrive, 'active', None) is not False:
+    return False
+  axis = current_message(sm, 'aolAxisState', now_ns, after_frame=after)
+  try:
+    return bool(axis is not None and axis.qualified and axis.nativeAcknowledged and axis.sequence > 0 and
+                axis.sessionId and axis.faultSessionId == axis.sessionId and str(axis.faultReason) == 'none' and
+                str(axis.mode) == 'lateralOnly' and axis.desiredLateral and axis.lateralActive and
+                axis.desiredLongitudinal is False and axis.longitudinalActive is False and
+                0 < drive_id < sm.logMonoTime['carControl'] < sm.logMonoTime['selfdriveState'] and
+                sm.logMonoTime['carControl'] < sm.logMonoTime['aolAxisState'] == axis.observedMonoTime and
+                drive_id < axis.sourceCarStateMonoTime <= axis.observedMonoTime <= now_ns <= axis.validUntilMonoTime and
+                axis.validUntilMonoTime == axis.observedMonoTime + AXIS_MAX_AGE_NS and
+                axis.observedMonoTime - axis.sourceCarStateMonoTime <= INTENT_MAX_AGE_NS)
+  except (AttributeError, KeyError, TypeError, ValueError, OverflowError, RuntimeError):
+    return False
+
+
 def display_aol_latch(sm: Any, now_ns: int, *, after_frame: int) -> bool:
   raw = display_message(sm, INTENT_SERVICE, now_ns, after_frame=after_frame)
   intent = decode_intent(raw) if raw is not None else None
@@ -438,6 +459,7 @@ class RuntimeSnapshotAdapter:
     self._conditional_perception = ConditionalPerceptionProjector()
     self._last_aol = None
     self._initial_steering = False
+    self._retired_long_command: tuple[tuple[int, int], int] | None = None
     self._last_cruise = None
     self._stock_resume_drive: tuple[int, int] | None = None
     self._stock_resume_kph: float | None = None
@@ -1093,6 +1115,16 @@ class RuntimeSnapshotAdapter:
             and (e2e_preview_slowdown == "Slowing" or now_ns > previous_lead[1])):
         e2e_preview_slowdown = "Lead vehicle"
         self._preview_lead = previous_lead
+    # Keep native alerts, driver handoff and preview logic independent of this display correction.
+    if (display_long_active and display_lat_active and drive_key is not None and replay is None and
+        getattr(ui, 'aol_runtime', False) and getattr(cp, 'carFingerprint', '') == 'HYUNDAI_SONATA_HYBRID' and
+        cp.openpilotLongitudinalControl):
+      # Never revive this same command just because the newer evidence expires.
+      command = drive_key, int(sm.logMonoTime['carControl'])
+      if _sonata_lateral_only(sm, selfdrive, drive_id, now_ns, after):
+        self._retired_long_command = command
+      if command == self._retired_long_command:
+        display_long_active = False
     previous_stop, self._last_stop_plan = self._last_stop_plan, None
     e2e_slowdown = None
     if (e2e_mode and
@@ -1189,7 +1221,7 @@ class RuntimeSnapshotAdapter:
                          initial_gas_handoff=self._initial_gas and not getattr(display_car, 'steeringPressed', False),
                          driver_override_active=bool(display_car_valid and (
                            display_lat_active and getattr(display_car, 'steeringPressed', False) or
-                           (display_long_active or longitudinal_overridden or stock_cruise) and getattr(display_car, 'gasPressed', False))),
+                           cruise_active and getattr(display_car, 'gasPressed', False))),
                          stock_cruise_active=stock_cruise,
                          stock_cruise_configured=bool(cp is not None and not cp.openpilotLongitudinalControl),
                          slc_system_long_available=system_long,
