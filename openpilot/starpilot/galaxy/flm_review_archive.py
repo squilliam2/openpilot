@@ -93,8 +93,15 @@ def _summary(entries, now):
     used.update(((law, route), (law, source)))
     if len(groups[kind, law]) < MAX_HISTORICAL_REVIEWS:
       groups[kind, law].append((when // 1_000_000, partial, rows))
+  # Keep previous suggestions ahead of reconstructed observations when space is
+  # tight. Multiple steering versions with no settings must not crowd them out.
+  def priority(group):
+    (kind, _), drives = group
+    return kind == 'review', any(rows for _, _, rows in drives), drives[0][0]
+
   result = []
-  for (kind, law), drives in sorted(groups.items(), key=lambda x: x[1][0][0], reverse=True)[:MAX_GROUPS]:
+  selected = sorted(groups.items(), key=priority, reverse=True)[:MAX_GROUPS]
+  for (kind, law), drives in sorted(selected, key=lambda x: x[1][0][0], reverse=True):
     latest = {}
     for stamp, partial, rows in drives:
       for row in rows:
@@ -124,7 +131,7 @@ class ReviewArchive:
   """One cached, projected view per Galaxy process. Cache hits still check file and profile identity."""
 
   def __init__(self):
-    self._entry = None, None
+    self._entry = None, None, 0, 0
 
   def read(self, params, preference, scope):
     if (not scope or preference.get('vehicle') != VEHICLE or not preference.get('sonataController')
@@ -136,8 +143,9 @@ class ReviewArchive:
       if not any(version):
         return None
       key = cache.directory, version, scope
-      previous, view = self._entry
-      if key == previous:
+      now = time.time_ns()
+      previous, view, start, end = self._entry
+      if key == previous and start <= now < end:
         return view
       identity = _identity(params)
       if not identity:
@@ -148,10 +156,14 @@ class ReviewArchive:
           entries.extend(list(source(cache, identity)))
         except HISTORY_ERRORS:
           continue  # One unavailable history must not hide the other.
-      view = _summary(entries, time.time_ns())
+      # A clock correction can hide or reveal a recording without any file
+      # changing. Cache only while the same timestamps remain eligible.
+      start = max((row[4] for row in entries if row[4] <= now), default=0)
+      end = min((row[4] for row in entries if row[4] > now), default=2**63)
+      view = _summary(entries, now)
       if version != _revision(cache) or identity != _identity(params):
         return None
-      self._entry = key, view
+      self._entry = key, view, start, end
       return view
     except HISTORY_ERRORS:
       return None

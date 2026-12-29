@@ -179,3 +179,32 @@ def test_prior_worker_index_is_read_only_before_first_replacement(garage):
   assert owner.for_display()['historicalReview']['groups'] == [group]
   write({})
   assert owner.for_display()['historicalReview']['groups'] == [group]
+
+
+def test_cached_display_tracks_wall_clock_corrections_without_restarting(garage, monkeypatch):
+  from types import SimpleNamespace
+  from openpilot.starpilot.galaxy import flm_review_archive
+
+  _, _, owner = garage
+  cache = archive(garage)
+  receipt, = cache.historical_reviews().values()
+  stamp = receipt['binding']['assessment']['route']['completed_wall_ns']
+  for delta, expected in ((-1, 0), (0, 26), (10**9, 26), (-1, 0), (1, 26)):
+    monkeypatch.setattr(flm_review_archive, 'time', SimpleNamespace(time_ns=lambda delta=delta: stamp + delta))
+    report = owner.for_display()
+    assert sum(len(g['rows']) for g in report.get('historicalReview', {}).get('groups', ())) == expected
+    assert 'historicalReview' not in owner.snapshot()
+
+
+def test_newer_empty_measurements_preserve_past_suggestions_in_bounded_summary():
+  from openpilot.starpilot.galaxy.flm_review_archive import MAX_GROUPS
+
+  now = time.time_ns()
+  rows = [{'parameter': 'ff_gain_left', 'baseline': .01, 'target': .02, 'whole_windows': 6}]
+  values = [('measurement', f'{i:016x}', str(i), 'hash' + str(i), now - i * 10**6, False, []) for i in range(1, MAX_GROUPS + 1)]
+  values.extend([('measurement', 'd' * 16, 'useful', 'measured', now - 10**9, False, rows),
+                 ('review', 'e' * 16, 'prior', 'original', now - 2 * 10**9, False, rows)])
+  groups = _summary(values, now)['groups']
+  assert len(groups) == MAX_GROUPS
+  assert [g['kind'] for g in groups if g['rows']] == ['measurement', 'review']
+  assert all(newer['latest'] > older['latest'] for newer, older in zip(groups, groups[1:], strict=False))
