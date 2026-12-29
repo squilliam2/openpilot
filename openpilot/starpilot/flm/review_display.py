@@ -116,13 +116,19 @@ class RestartReview:
     setup, scope, manual, cutoffs, history = self.selected
     if _setup(self.params) != setup:
       return {}
-    if origin.persistent_source_epoch == scope.persistent_source_epoch:
-      return value
-    # Accepting a dial changes the manual document but leaves the other settings reviewable.
+    # A saved automatic map can change independently of the settings epoch. As in Galaxy acceptance,
+    # an unconfirmed trial can still be reviewed against the previous values or its own starting point.
     active = history.get(scope.key())
-    values = ({} if manual is None else dict(manual.values)) if active is None else active['values']
-    trial = history.get(origin.key()) if active is None and manual and manual.acceptance_epoch else None
-    blocked = {name for name, stamp in cutoffs.items() if stamp > value.get('accepted_at_ns', {}).get(name, 0)}
+    trial = active if active and active['state'] == 'ready_for_next_drive' else None
+    if active is not None:
+      values = active['previous' if trial else 'values']
+    else:
+      values = {} if manual is None else dict(manual.values)
+      if manual and manual.acceptance_epoch:
+        trial = history.get(origin.key())
+    blocked = set()
+    if origin.persistent_source_epoch != scope.persistent_source_epoch:
+      blocked.update(name for name, stamp in cutoffs.items() if stamp > value.get('accepted_at_ns', {}).get(name, 0))
     for row in value.get('recommendations', ()):
       name = row['parameter']
       current = values.get(name, 0.)

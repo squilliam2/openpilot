@@ -200,3 +200,24 @@ def test_startup_does_not_hold_decoded_windows_across_reads(parked):
 
   with patch.object(parked.cache, 'get', side_effect=read_once):
     assert len(restore(parked).previous['recommendations']) == 26
+
+
+@pytest.mark.parametrize('state', ['accepted_after_drive', 'retained_after_drive', 'rolled_back', 'ready_for_next_drive'])
+def test_a_new_automatic_map_only_retires_incompatible_dials(parked, state):
+  from openpilot.starpilot.flm.offroad_store import KEY, remember
+
+  f = parked
+  left, right = 'ff_gain_left', 'ff_gain_right'
+  result = drive(f, 3, [left, right])
+  row = {'scope': f.origin.document(), 'values': dict(ZERO, ff_gain_left=.004), 'previous': ZERO, 'state': state,
+         'route_sha256s': ['c' * 64], 'source_start_ns': 1, 'source_end_ns': 2, 'analysis_sha256': 'd' * 64,
+         'completed_wall_ns': 4_000_000_000, 'sequence': 1}
+  saved = remember(None, row)
+  f.parked.put(KEY, saved, block=True)
+  assert offroad_runtime.current_scope(f.cp, f.parked) == f.origin
+  active = restore(f).previous
+  expected = [left, right] if state == 'ready_for_next_drive' else [right]
+  assert [r['parameter'] for r in active['recommendations']] == expected
+  assert [r[0] for r in active['recommendation_assessments']] == expected
+  assert f.cache.latest()['result']['recommendations'] == result['recommendations']
+  assert Path(f.parked.get_param_path(KEY)).read_bytes() == saved
