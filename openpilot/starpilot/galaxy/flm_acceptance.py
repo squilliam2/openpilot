@@ -21,6 +21,9 @@ from openpilot.starpilot.saved_source import read_saved
 
 def _finding(report, parameter, target, assessment):
   current = report.get('current') or {}
+  # A failed analysis can retain the last review for display. Recheck this even during a save.
+  if current.get('status') == 'unavailable':
+    raise ValueError('Drive review unavailable. Wait for the current review before accepting a finding.')
   details = current.get('details') or {}
   rows = details.get('Recorded coordinate recommendations', ())
   matches = [row for row in rows if type(row) is list and len(row) == 5 and row[0] == parameter and row[2] == target

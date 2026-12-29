@@ -109,6 +109,36 @@ class TestSavedTuneFindingAcceptance(unittest.TestCase):
     self.assertEqual(set(selected.automatic) & {'ff_gain_left', 'unwind_taper_right', 'turn_in_boost_left'},
                      {'ff_gain_left', 'unwind_taper_right', 'turn_in_boost_left'})
 
+  def test_unavailable_status_cannot_commit_a_previously_displayed_finding(self):
+    # The same valid review and source can remain visible when a later recording fails.
+    # Check the first read, preflight and every repeated authorization, including under the Params lock.
+    self.report['current'].update(status='fitting', reason='analyzing_last_completed_drive')
+    failed = deepcopy(self.report)
+    failed['current'].update(status='unavailable', reason='waiting_for_fresh_deviceState')
+    before, stored = self.raw(), self.fixture.stored()
+    for reads in range(5):
+      with self.subTest(successful_reads=reads), patch.object(self.reports, 'snapshot', side_effect=[self.report] * reads + [failed]) as read:
+        with self.assertRaises(ValueError):
+          self.accept()
+        self.assertEqual(read.call_count, reads + 1)
+        self.assertEqual(self.raw(), before)
+        self.assertEqual(self.fixture.stored(), stored)
+
+  def test_source_bound_partial_remains_reviewable_while_a_new_drive_is_checked(self):
+    from openpilot.starpilot.flm.review_settings import review_settings
+
+    document = self.cache.get(self.assessment)
+    document['kind'] = 'partial_assessment'
+    document['assessment'].update(current_scope=self.fixture.scope.document(), vehicle=str(self.cp.carFingerprint),
+                                  review_settings_sha256=review_settings(self.cp, self.params), recommendation_policy='recorded_baseline_v2')
+    document['assessment']['route'].update(last_intact_wall_ns=1000, original_start_ns=1, original_end_ns=100, truncated_tail=True)
+    self.assessment = self.cache.put(document)
+    self.report['current'].update(status='fitting', reason='analyzing_last_completed_drive', fresh=False)
+    details = self.report['current']['details']
+    details['Earlier analysis shown while updating'] = True
+    details['Recorded suggestion assessments'] = [['ff_gain_left', self.assessment, self.source]]
+    self.assertEqual(self.accept()['status'], 'saved')
+
   def test_review_keeps_original_sources_when_a_different_drive_becomes_current(self):
     from openpilot.starpilot.flm.review_settings import review_settings
 
