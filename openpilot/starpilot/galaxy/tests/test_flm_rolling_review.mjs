@@ -145,7 +145,7 @@ async function mount(value) {
   await read(full)
   assert.equal(vm.reviewQueue.length, 26)
   assert(!prior())
-  for (const value of [empty, { ...blank, historicalReview: { version: 1 } }, { ...blank, reviewScope: 'd'.repeat(32) },
+  for (const value of [empty, { ...blank, reviewScope: 'd'.repeat(32) },
     { ...blank, reviewScope: undefined }, { ...blank, preference: { ...blank.preference, parked: false } },
     { ...blank, preference: { ...blank.preference, vehicle: 'OTHER' } }, { ...blank, preference: { ...blank.preference, sonataController: false } },
     { ...blocked, current: { ...blocked.current, reason: 'waiting_for_new_drive_after_acceptance' } }]) {
@@ -174,3 +174,45 @@ async function mount(value) {
 }
 console.log('FLM rolling review, log download errors and failed-review header verified on the mounted template')
 process.exit(0)
+
+// A server restart can recover earlier per-drive suggestions without ever making them current proposals.
+{
+  const full = fixture('collecting', 'recorded_with_other_sonata_steering')
+  full.preference.sonataController = true
+  full.reviewScope = 'c'.repeat(32)
+  full.savedHistory = { status: 'readable', historicalOnly: true, profiles: [] }
+  const latest = 1750000000000, rows = SURFACE_NAMES.slice(0, 26).map(name => [name, .01, .012, 3, latest, false])
+  const old = { kind: 'review', sameLaw: false, latest, drives: 2, partial: 1, rows }
+  const history = { ...full, current: null, historicalReview: { version: 1, groups: [old] } }
+  const { vm, root, app } = await mount(history)
+  vm.poller.stop()
+  const reload = async value => { report = value; await vm.load(); await settle() }
+  const earlier = () => role(root, 'earlier-steering')
+  assert.equal(vm.reviewQueue.length, 0)
+  assert.equal(vm.canAcceptFindings, false)
+  assert.equal(vm.findingDraft, null)
+  assert.match(text(earlier()), /Earlier suggestions.*2 drives.*26 settings.*Read only.*1 incomplete/)
+  assert.match(text(earlier()), /Right steering gain.*1% → 1.2%/)
+  assert.doesNotMatch(text(earlier()), /Accept finding/)
+  assert(!role(root, 'rolling-review'))
+  await reload({ ...full, historicalReview: history.historicalReview })
+  assert.equal(vm.reviewQueue.length, 2)
+  assert(earlier())
+  await reload(history)
+  assert(earlier())
+  assert.equal(vm.reviewQueue.length, 0)
+  assert.equal(vm.previousSuggestions.length, 2)
+  await reload({ ...history, historicalReview: { version: 1, groups: [{ ...old, kind: 'measurement', rows: [] }] } })
+  assert.match(text(earlier()), /Recorded steering checks.*No consistent change/)
+  for (const group of [{ ...old, rows: [...rows, rows[0]] }, { ...old, sameLaw: true }, { ...old, rows: [['ff_gain_left', 0, .09, 1, latest, false]] },
+    { ...old, rows: [['unknown', 0, .01, 1, latest, false]] }, { ...old, partial: 3 }, { ...old, application: true }]) {
+    await reload({ ...history, historicalReview: { version: 1, groups: [group] } })
+    assert(!earlier())
+  }
+  for (const value of [{ ...history, reviewScope: null }, { ...history, preference: { ...full.preference, parked: false } },
+    { ...history, preference: { ...full.preference, sonataController: false } }, { ...history, vehicle: 'OTHER' }]) {
+    await reload(value)
+    assert(!earlier())
+  }
+  app.unmount()
+}

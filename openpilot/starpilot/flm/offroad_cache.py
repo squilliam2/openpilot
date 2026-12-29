@@ -128,9 +128,10 @@ def _historical_review(entry):
 
 
 class AssessmentCache:
-  def __init__(self, directory):
+  def __init__(self, directory, *, create=True):
     self.directory = Path(directory)
-    self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if create:
+      self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     self._owned()
 
   def _owned(self):

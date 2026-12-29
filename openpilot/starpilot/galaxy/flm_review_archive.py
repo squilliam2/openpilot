@@ -1,0 +1,118 @@
+"""Read-only history for Galaxy. No route IDs, accepted settings, or evidence tokens leave here."""
+
+from collections import defaultdict
+import os
+import re
+import stat
+import time
+
+from capnp.lib.capnp import KjException
+from opendbc.car.structs import car
+from openpilot.starpilot.flm.offroad_cache import AssessmentCache, directory_for_params
+from openpilot.starpilot.flm.review_settings import review_settings
+from openpilot.starpilot.flm.runtime_adapter_registry import car_params_digest
+from openpilot.starpilot.flm.sonata_law import current_law, recorded_law
+from openpilot.starpilot.saved_source import read_saved
+from openpilot.starpilot.schema_cache import inspect_cache
+
+VEHICLE = 'HYUNDAI_SONATA_HYBRID'
+MAX_GROUPS = 6
+HISTORY_ERRORS = (OSError, RuntimeError, AttributeError, KeyError, TypeError, ValueError, OverflowError, RecursionError, KjException)
+
+
+def _identity(params):
+  raw, ok = read_saved(params, 'CarParamsPersistent', 1024 * 1024)
+  payload = inspect_cache('CarParamsPersistent', raw).payload if ok and raw is not None else None
+  reset, ok = read_saved(params, 'AutoSteeringLearningReset', 64)
+  if not ok or payload is None:
+    return None
+  reset = '0' if reset is None else reset.decode('ascii')
+  if not re.fullmatch('[0-9a-f]{1,64}', reset):
+    return None
+  with car.CarParams.from_bytes(payload, traversal_limit_in_words=1024 * 1024 // 8) as cp:
+    if cp.notCar or str(cp.carFingerprint) != VEHICLE:
+      return None
+    settings = review_settings(cp, params)
+    return (car_params_digest(cp), reset, settings) if settings else None
+
+
+def _earlier_reviews(cache, identity):
+  active = current_law()
+  for entry in cache.historical_reviews().values():
+    record, result = entry['binding']['assessment'], entry['result']
+    scope = record['current_scope']
+    law = recorded_law(scope['controller_revision'])
+    if (scope['controller_mode'] != 'sonata' or scope['controller_domain'] != 'torque'
+        or record.get('vehicle', result.get('vehicle')) != VEHICLE or law == active or not re.fullmatch('[0-9a-f]{16}', law)
+        or (scope['cp_sha256'], scope['reset_generation'], record.get('review_settings_sha256')) != identity):
+      continue
+    partial = result['partial_drive']
+    when = record['route']['last_intact_wall_ns' if partial else 'completed_wall_ns']
+    yield ('review', law, result['completed_route'], result['source_sha256'], when, partial, result['drive_recommendations'])
+
+
+def _summary(entries, now):
+  # A past cumulative result cannot be inferred from individual votes. For each law,
+  # show the last actual per-drive value for each dial, without pooling or averaging.
+  groups, used = defaultdict(list), set()
+  for kind, law, route, source, when, partial, rows in sorted(entries, key=lambda x: (x[0] == 'review', x[4]), reverse=True):
+    if not 0 < when <= now or (law, route) in used or (law, source) in used:
+      continue
+    used.update(((law, route), (law, source)))
+    groups[kind, law].append((when // 1_000_000, partial, rows))
+  result = []
+  for (kind, law), drives in sorted(groups.items(), key=lambda x: x[1][0][0], reverse=True)[:MAX_GROUPS]:
+    latest = {}
+    for stamp, partial, rows in drives:
+      for row in rows:
+        name = row['parameter']
+        latest.setdefault(name, [name, row['baseline'], row['target'], row['whole_windows'], stamp, partial])
+    result.append({'kind': kind, 'sameLaw': law == current_law(), 'latest': drives[0][0], 'drives': len(drives),
+                   'partial': sum(partial for _, partial, _ in drives), 'rows': list(latest.values())})
+  return {'version': 1, 'groups': result} if result else None
+
+
+def _revision(cache):
+  cache._owned()
+  versions = []
+  for name in ('historical-reviews.json',):
+    try:
+      info = (cache.directory / name).lstat()
+    except FileNotFoundError:
+      versions.append(None)
+      continue
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+      raise ValueError('Untrusted historical display')
+    versions.append((info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns, info.st_mtime_ns))
+  return tuple(versions)
+
+
+class ReviewArchive:
+  """One cached, projected view per Galaxy process. Cache hits still check file and profile identity."""
+
+  def __init__(self):
+    self._entry = None, None
+
+  def read(self, params, preference, scope):
+    if (not scope or preference.get('vehicle') != VEHICLE or not preference.get('sonataController')
+        or preference.get('controller') != 'torque' or not all(preference.get(k) is True for k in ('valid', 'enabled', 'parked'))):
+      return None
+    try:
+      cache = AssessmentCache(directory_for_params(params), create=False)
+      version = _revision(cache)
+      if not any(version):
+        return None
+      key = cache.directory, version, scope
+      previous, view = self._entry
+      if key == previous:
+        return view
+      identity = _identity(params)
+      if not identity:
+        return None
+      view = _summary(list(_earlier_reviews(cache, identity)), time.time_ns())
+      if version != _revision(cache) or identity != _identity(params):
+        return None
+      self._entry = key, view
+      return view
+    except HISTORY_ERRORS:
+      return None

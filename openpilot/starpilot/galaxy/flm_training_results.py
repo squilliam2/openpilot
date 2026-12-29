@@ -10,6 +10,7 @@ class FlmTrainingResults:
   def __init__(self, path=None, *, clock=time.monotonic_ns, params=None):
     self.clock = clock
     self.params = params
+    self._archive = None
     self._display_key = secrets.token_bytes(16)
     try:
       self.path = report_path() if path is None else path
@@ -31,6 +32,20 @@ class FlmTrainingResults:
           and preference.get('controller') == 'torque' and result['savedHistory']['status'] == 'readable'
           and scope == self._review_scope()):
         result['reviewScope'] = scope
+    return result
+
+  def for_display(self):
+    """Only the authenticated training page asks for history. Approval always reads snapshot() directly."""
+    result = self.snapshot()
+    scope = result.get('reviewScope')
+    if scope and result['preference'].get('sonataController') and result.get('vehicle') in (None, result['preference']['vehicle']):
+      from openpilot.starpilot.galaxy.flm_review_archive import ReviewArchive
+
+      if self._archive is None:
+        self._archive = ReviewArchive()
+      history = self._archive.read(self.params, result['preference'], scope)
+      if history and scope == self._review_scope():
+        result['historicalReview'] = history
     return result
 
   def _review_scope(self):

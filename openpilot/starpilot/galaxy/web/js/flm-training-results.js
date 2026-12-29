@@ -406,6 +406,29 @@ function validSuggestionSources(rows) {
 
 // Rows from older drives may omit the source route and number of windows.
 const limitValue = value => typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= .25
+// Display-only per-drive history, never parsed into offroadView or into an acceptance payload.
+export function archivedDrives(report) {
+  const pref = report?.preference, value = report?.historicalReview
+  if (!usesSonataDirections(pref) || pref.enabled !== true || pref.parked !== true ||
+      (report.vehicle && report.vehicle !== pref.vehicle) || report.savedHistory?.status !== 'readable' ||
+      typeof report.reviewScope !== 'string' || !/^[a-f0-9]{32}$/.test(report.reviewScope) ||
+      !keysAre(value, ['version', 'groups']) || value.version !== 1 || !Array.isArray(value.groups) ||
+      !value.groups.length || value.groups.length > 6) return []
+  const names = [...SURFACE_NAMES, ...FRICTION_NAMES]
+  const valid = value.groups.every(group =>
+    keysAre(group, ['kind', 'sameLaw', 'latest', 'drives', 'partial', 'rows']) &&
+    ['review', 'measurement'].includes(group.kind) && typeof group.sameLaw === 'boolean' &&
+    (group.kind !== 'review' || !group.sameLaw) && stamp(group.latest) && group.latest > 0 && group.latest <= 9223372036854 &&
+    stamp(group.drives) && group.drives > 0 && group.drives <= 512 && stamp(group.partial) && group.partial <= group.drives &&
+    Array.isArray(group.rows) && (group.rows.length || group.kind === 'measurement') && group.rows.length <= names.length &&
+    new Set(group.rows.map(row => row?.[0])).size === group.rows.length && group.rows.every(row =>
+      Array.isArray(row) && row.length === 6 && names.includes(row[0]) && limitValue(row[1]) && limitValue(row[2]) &&
+      Math.abs(row[1] - row[2]) > 1e-12 && Math.abs(row[1] - row[2]) <= MAX_RECOMMENDATION_STEP + 1e-12 &&
+      stamp(row[3]) && row[3] > 0 && stamp(row[4]) && row[4] > 0 && row[4] <= group.latest &&
+      typeof row[5] === 'boolean' && (row[5] ? group.partial > 0 : group.drives > group.partial)))
+  return valid ? value.groups : []
+}
+
 export function validCombinedLimitHeld(rows) {
   const names = [...SURFACE_NAMES, ...FRICTION_NAMES]
   return Array.isArray(rows) && rows.length <= names.length && new Set(rows.map(row => row?.[0])).size === rows.length &&

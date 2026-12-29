@@ -12,7 +12,7 @@ import { PlotGraph, PlotsPage, chartGeometry } from "./plots.js"
 import { trainingReportForDisplay, readable, detailText, surfaceRows, coordinateText, trackingView, measurementText, validTrackingValues, trackingPlotView, sourceSeconds, validLearningPreference, SURFACE_GROUPS, tunerStatus, learningReason, sourceCaptureCounts, historyTitle, offroadView, FRICTION_NAMES, offroadCoordinateEvidence, recommendationText } from "./flm-training-results.js"
 
 import { reviewModel, displayCoordinate, manualDisplayCoordinate, dialPercent, ideaStatus, ideaExplanation, ideaValue, ideaHeading, curvePointLabel, ideaDetails, coordinateStatus } from "./flm-review.js"
-import { parkedAnalysisProgress, UNSUPPORTED_TRAINING_REPORT } from './flm-training-results.js'
+import { archivedDrives, parkedAnalysisProgress, UNSUPPORTED_TRAINING_REPORT } from './flm-training-results.js'
 
 const VIEWS = ["overview", "tune", "activity", "plots"]
 const GROUP_DESCRIPTIONS = {
@@ -69,7 +69,7 @@ function suggestionsOmitted(omitted) {
 // settings or acceptance flow. A new completed review (including an empty list) replaces the old display.
 function previousSuggestions(page, report, complete) {
   const scope = report.reviewScope, pref = report.preference
-  if (complete || typeof scope !== 'string' || !/^[0-9a-f]{32}$/.test(scope) || scope !== page.report?.reviewScope || report.historicalReview ||
+  if (complete || typeof scope !== 'string' || !/^[0-9a-f]{32}$/.test(scope) || scope !== page.report?.reviewScope ||
       !pref?.valid || !pref.enabled || !pref.parked || pref.controller !== 'torque' || pref.vehicle !== page.preference?.vehicle ||
       pref.sonataController !== page.preference?.sonataController || report.savedHistory?.status !== 'readable' ||
       report.current?.reason === 'waiting_for_new_drive_after_acceptance' || report.current?.reason === 'vehicle_identity_unavailable' ||
@@ -152,6 +152,19 @@ export const FlmPage = {
     canAcceptFindings() { return this.canReviewFindings && this.reportFresh && this.choiceLive && !this.error },
     analysisProgress() { return parkedAnalysisProgress(this.report) },
     rollingReview() { return !!(this.analysisProgress && this.offroad?.retained && this.offroad.overall) },
+    reviewHistory() {
+      if (this.mode !== 'local' || this.error) return []
+      const date = stamp => new Date(stamp).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
+      return archivedDrives(this.report).map((group, index) => ({
+        ...group, date: date(group.latest), key: [this.report.reviewScope, group.kind, group.latest, index].join('-'),
+        title: group.kind === 'review' ? 'Earlier suggestions' : 'Recorded steering checks',
+        rows: group.rows.map(([name, base, target, windows, time, partial]) => {
+          const coordinate = displayCoordinate(name, this.preference, { sonataController: true })
+          return { label: PARAMETER_LABELS[coordinate] || readable(coordinate), windows, date: date(time), partial,
+            value: dialPercent(base) + ' → ' + dialPercent(target) }
+        }),
+      }))
+    },
     reviewQueue() {
       const votes = new Map((this.offroad?.overall?.coordinates || []).map(row => [row.parameter, row]))
       return this.review.findings.filter(idea => !idea.blockedByLimit && Number.isFinite(idea.target) && idea.assessment &&
@@ -680,7 +693,20 @@ export const FlmPage = {
             <p v-if="offroad?.overall?.routes?.length" class="gx-tuner__caption" data-role="reviewed-routes">{{ offroad.overall.drives }} {{ offroad.overall.drives === 1 ? 'drive' : 'drives' }} reviewed · {{ offroad.overall.withFindings }} with findings. Newest drives first · <template v-for="(row, index) in offroad.overall.routes" :key="row.route">{{ index ? ', ' : '' }}{{ row.route }}<template v-if="row.found"> (findings)</template></template></p></div>
           <div class="gx-tuner__drive-actions"><button v-if="review.saved.length" type="button" class="gx-btn gx-btn--tonal" @click="selectView('tune')">{{ review.historical ? 'View earlier saved values' : 'View saved change' }}<i class="bi bi-arrow-right" aria-hidden="true"></i></button><button v-if="review.count" type="button" class="gx-btn gx-btn--tonal gx-tuner__review-button" data-action="view-findings" @click="selectView('tune')">{{ review.saved.length ? 'View other findings' : 'View ' + review.count + (review.count === 1 ? ' finding' : ' findings') }}<i class="bi bi-arrow-right" aria-hidden="true"></i></button></div>
         </section>
-        <details v-if="previousSuggestions.length && !reviewQueue.length && !report?.historicalReview" class="gx-card gx-tuner__section gx-tuner__disclosure gx-disclosure" data-role="previous-suggestions">
+        <details v-for="group in reviewHistory" :key="group.key" class="gx-card gx-tuner__section gx-tuner__disclosure gx-disclosure" data-role="earlier-steering">
+          <summary>{{ group.title }} · {{ group.drives }} {{ group.drives === 1 ? 'drive' : 'drives' }} · {{ group.rows.length }} {{ group.rows.length === 1 ? 'setting' : 'settings' }}</summary>
+          <p class="gx-tuner__caption">Read only · {{ group.sameLaw ? 'Older recordings' : 'Earlier steering version' }} · Through {{ group.date }}<template v-if="group.partial"> · {{ group.partial }} incomplete</template></p>
+          <p class="gx-tuner__caption" v-if="group.kind === 'review'">These suggestions survived an update. Each value is from the latest drive that suggested it. Current approval requires evidence from the steering version in use.</p>
+          <p class="gx-tuner__caption" v-else>Galaxy checked recorded steering and kept these observations separate from the current tune. They cannot change your settings or confirm what was in your old queue.</p>
+          <dl v-if="group.rows.length" class="gx-tuner__exact-values">
+            <template v-for="row in group.rows" :key="row.label">
+              <dt>{{ row.label }}<br><small>{{ row.date }} · {{ row.windows }} {{ row.windows === 1 ? 'window' : 'windows' }}<template v-if="row.partial"> · Partial drive</template></small></dt>
+              <dd>{{ row.value }}</dd>
+            </template>
+          </dl>
+          <p v-else class="gx-tuner__caption">No consistent change in the verified sections.</p>
+        </details>
+        <details v-if="previousSuggestions.length && !reviewQueue.length" class="gx-card gx-tuner__section gx-tuner__disclosure gx-disclosure" data-role="previous-suggestions">
           <summary>Last displayed review · {{ previousSuggestions.length }} earlier {{ previousSuggestions.length === 1 ? 'suggestion' : 'suggestions' }}</summary>
           <p class="gx-tuner__caption">Read only. These values came from an earlier report. Wait for Galaxy to verify the current suggestions before making a change.</p>
           <dl class="gx-tuner__exact-values"><template v-for="row in previousSuggestions" :key="row.label"><dt>{{ row.label }}</dt><dd>{{ row.value }}</dd></template></dl>
