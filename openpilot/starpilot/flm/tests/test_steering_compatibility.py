@@ -309,3 +309,46 @@ def test_sonata_compatibility_requires_classic_hybrid_and_nonblended_safety(chan
   expected = implementation_revision(type(controller), type(ci))
   assert before.controller_revision != named(expected, 'sonata')
   assert selected_descriptor(cp, ci, controller).controller_revision == named(expected, 'sonata')
+
+
+@pytest.mark.parametrize("make", ["hyundai", "gm", "toyota"])
+def test_only_reviewed_sonata_entry_yield_retains_other_profiles(tmp_path, make, monkeypatch):
+  from openpilot.starpilot.flm import sonata_law
+
+  brand = Path(f'opendbc_repo/opendbc/car/{make}/interface.py')
+  copy_sources(tmp_path, brand)
+  policy = tmp_path / compatibility._SONATA_POLICY
+  current = policy.read_bytes()
+  assert hashlib.sha256(current).hexdigest() == compatibility._SONATA_AFTER_ENTRY
+  begin = current.index(b'    # On engagement from neutral')
+  end = current.index(b'    if self.yield_level <= 0.0:', begin)
+  prior = (current[:begin] + current[end:]).replace(b', *, starting):', b'):')
+  prior = prior.replace(b'    starting = not self.request_initialized\n', b'').replace(b', starting=starting)', b')')
+  prior = prior.replace(b'from opendbc.car.hyundai.values import CAR, CarControllerParams\n', b'from opendbc.car.hyundai.values import CAR\n')
+  prior = prior.replace(b'    parent.sonata_press_threshold = CarControllerParams(cp).STEER_THRESHOLD\n', b'')
+  assert hashlib.sha256(prior).hexdigest() == compatibility._SONATA_BEFORE_ENTRY
+
+  def key(*, classic=False):
+    return revision(tmp_path, tmp_path / TORQUE, tmp_path / brand, ('torque', make), 'native', classic_sonata=classic)
+
+  policy.write_bytes(prior)
+  regular = key()
+  classic = key(classic=True)
+  old_law = sonata_law.current_law(policy.parent)
+  policy.write_bytes(current)
+  assert key() == regular
+  if make == 'hyundai':
+    assert key(classic=True) != classic
+    # A Sonata selection outside the reviewed classic fingerprint still uses its actual law suffix.
+    monkeypatch.setattr(sonata_law, '__file__', str(tmp_path / 'openpilot/starpilot/flm/sonata_law.py'))
+    sonata_law.current_law.cache_clear()
+    try:
+      assert sonata_law.named(key(), 'sonata') != regular + sonata_law.MARK + old_law
+    finally:
+      sonata_law.current_law.cache_clear()
+  for path in (policy, tmp_path / TORQUE, tmp_path / 'openpilot/starpilot/lateral/signal_turn.py', tmp_path / RECEIPT):
+    data = path.read_bytes()
+    path.write_bytes(data + b'\n')
+    assert key() != regular
+    path.write_bytes(data)
+  assert key() == regular

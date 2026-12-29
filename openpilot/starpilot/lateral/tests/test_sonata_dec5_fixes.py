@@ -17,11 +17,12 @@ from pathlib import Path
 import math
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from opendbc.car import structs
 from opendbc.car.car_helpers import interfaces
-from opendbc.car.hyundai.values import CAR
+from opendbc.car.hyundai.values import CAR, CarControllerParams
 from opendbc.car.toyota.values import CAR as TOYOTA
 from opendbc.car.vehicle_model import VehicleModel
 from openpilot.cereal import log
@@ -172,6 +173,111 @@ def test_a_steering_pressed_bit_without_torque_changes_nothing():
   pressed = run(10 * MPH, 200.0, [(100, 0.0, False), (50, 0.0, True)])
   alone = run(10 * MPH, 200.0, [(100, 0.0, False), (50, 0.0, True)])
   assert pressed == alone
+
+
+@pytest.mark.parametrize("sign", [-1., 1.])
+def test_held_push_when_lateral_reactivates(sign):
+  lac, vm = controller()
+  params = SimpleNamespace(angleOffsetDeg=0., roll=0.)
+  out = []
+  for frame in range(140):
+    pressing = frame < 70
+    cs = structs.CarState.new_message(vEgo=10 * MPH, steeringAngleDeg=sign * 200., steeringTorque=sign * 300. if pressing else 0.,
+                                      steeringPressed=pressing, brakePressed=pressing, leftBlinker=sign > 0., rightBlinker=sign < 0.)
+    lac.reported_steering_torque = out[-1] if out else 0.
+    command, _, _ = lac.update(frame >= 50, cs, vm, params, False, 0., False, 0.3)
+    out.append(command)
+  assert all(c == 0. for c in out[:70])
+  assert max(abs(b - a) for a, b in zip(out[69:], out[70:], strict=False)) < 0.05
+  assert sign * out[-1] < -0.9
+
+
+@pytest.mark.parametrize("mph,kept", [(10, 0.), (20, 0.), (25, 0.5), (30, 1.), (50, 1.)])
+def test_held_push_on_entry_preserves_the_speed_blend_and_help(mph, kept):
+  lac, _ = controller()
+  policy = lac.starpilot_extension.policy
+  cs = SimpleNamespace(vEgo=mph * MPH, steeringTorque=200., steeringPressed=True)
+  policy.pressed_time = shaping.SONATA_YIELD_ENGAGE_S
+  lac.reported_steering_torque = 0.
+  assert policy._yield_to_driver(-0.8, cs, starting=True) == pytest.approx(-0.8 * kept)
+  assert policy._yield_to_driver(0.4, cs, starting=False) == 0.4
+
+
+@pytest.mark.parametrize("starting,report,age", [
+  (False, 0., 1.), (True, 0., DT_CTRL), (True, -0.01, 1.), (True, 0.1, 1.), (True, None, 1.), (True, float('nan'), 1.),
+])
+def test_new_push_or_unconfirmed_neutral_keeps_the_yield_ramp(starting, report, age):
+  lac, _ = controller()
+  policy = lac.starpilot_extension.policy
+  cs = SimpleNamespace(vEgo=10 * MPH, steeringTorque=200., steeringPressed=True)
+  lac.reported_steering_torque = report
+  policy.pressed_time = age
+  command = policy._yield_to_driver(-0.8, cs, starting=starting)
+  assert command == pytest.approx(-0.8 * (1. - DT_CTRL / shaping.SONATA_YIELD_ENGAGE_S))
+
+
+@pytest.mark.parametrize("sign", [-1., 1.])
+def test_entry_credit_requires_current_driver_effort(sign):
+  cp = interfaces[CAR.HYUNDAI_SONATA_HYBRID].get_non_essential_params(CAR.HYUNDAI_SONATA_HYBRID)
+  threshold = CarControllerParams(cp).STEER_THRESHOLD
+  params = SimpleNamespace(angleOffsetDeg=0., roll=0.)
+  step = DT_CTRL / shaping.SONATA_YIELD_ENGAGE_S
+
+  def first_active(torque):
+    lac, vm = controller()
+    policy = lac.starpilot_extension.policy
+    cs = structs.CarState.new_message(vEgo=10 * MPH, steeringAngleDeg=sign * 200., steeringTorque=sign * 200., steeringPressed=True)
+    lac.reported_steering_torque = 0.
+    for _ in range(30):
+      lac.update(False, cs, vm, params, False, 0., False, 0.3)
+    # The filtered press bit can stay high after the current effort drops below the threshold.
+    cs.steeringTorque = sign * torque
+    command, _, _ = lac.update(True, cs, vm, params, False, 0., False, 0.3)
+    return lac, vm, cs, policy, command
+
+  _, _, _, _, baseline = first_active(0.)
+  assert sign * baseline < 0.
+  for torque in (0., 1., threshold - 1., threshold, float('nan'), float('inf')):
+    lac, vm, cs, policy, command = first_active(torque)
+    expected = step if math.isfinite(torque) and torque else 0.
+    assert policy.yield_level == pytest.approx(expected)
+    assert command == pytest.approx(baseline * (1. - expected))
+    # Crossing the threshold after engagement must keep the ordinary in-motion ramp.
+    cs.steeringTorque = sign * (threshold + 1.)
+    lac.update(True, cs, vm, params, False, 0., False, 0.3)
+    assert policy.yield_level == pytest.approx(expected + step)
+  _, _, _, policy, command = first_active(threshold + 1.)
+  assert command == 0. and policy.yield_level == 1.
+
+
+def test_entry_credit_is_continuous_through_the_first_transmitted_count():
+  cp = interfaces[CAR.HYUNDAI_SONATA_HYBRID].get_non_essential_params(CAR.HYUNDAI_SONATA_HYBRID)
+  limit = CarControllerParams(cp).STEER_MAX
+  midpoint = np.float32(0.5 / limit)
+  assert [round(float(value) * limit) for value in (np.nextafter(midpoint, np.float32(0.)), midpoint)] == [0, 1]
+  ordinary = DT_CTRL / shaping.SONATA_YIELD_ENGAGE_S
+  for value in (np.nextafter(midpoint, np.float32(0.)), midpoint, np.float32(1. / limit)):
+    lac, _ = controller()
+    policy = lac.starpilot_extension.policy
+    policy.pressed_time = 1.
+    lac.reported_steering_torque = 0.
+    cs = SimpleNamespace(vEgo=10 * MPH, steeringTorque=200., steeringPressed=True)
+    command = policy._yield_to_driver(-float(value) / (1. - ordinary), cs, starting=True)
+    assert round(float(np.float32(command)) * limit) == -round(float(value) * limit)
+    assert ordinary <= policy.yield_level < 2. * ordinary
+    cs.steeringTorque, cs.steeringPressed = 0., False
+    assert policy._yield_to_driver(-0.1, cs, starting=False) <= -0.09
+
+
+def test_driver_reversal_after_entry_keeps_help_in_the_new_direction():
+  lac, _ = controller()
+  policy = lac.starpilot_extension.policy
+  policy.pressed_time = 1.
+  lac.reported_steering_torque = 0.
+  cs = SimpleNamespace(vEgo=10 * MPH, steeringTorque=200., steeringPressed=True)
+  assert policy._yield_to_driver(-0.2, cs, starting=True) == 0.
+  cs.steeringTorque = -200.
+  assert policy._yield_to_driver(-0.2, cs, starting=False) == -0.2
 
 
 # 3. Turns start as StarPilot starts them ------------------------------------------------------------------------

@@ -111,13 +111,22 @@ _SONATA_UNRELATED = {
 }
 
 
+# Only the dedicated Sonata controller uses this entry-yield change. Other
+# selections keep their prior key for this exact pair. Any Sonata selection
+# also carries the actual law suffix, including outside classic CAN.
+_SONATA_POLICY = 'openpilot/starpilot/lateral/sonata_policy.py'
+_SONATA_BEFORE_ENTRY = 'daebb0bbe88bde747c3a9fe98dd54cfaabd2aad2f6fb1330cd82094871f996b1'
+_SONATA_AFTER_ENTRY = '232e076f8d1159c1d0439997ad4a392b9ed8714b050a6d81ebc91a707312403e'
+
+
 def _reviewed(root, hashes):
   receipt = root / 'openpilot/starpilot/flm/gm_profile_transition.json'
   try:
     if receipt.is_symlink() or not 0 < receipt.stat().st_size <= 1024 or not receipt.is_file():
       return False
-    return json.loads(receipt.read_bytes()) == {name: hashes[f'openpilot/starpilot/flm/{name}.py'] for name in _PRIOR}
-  except (OSError, ValueError, RecursionError):
+    expected = {name: hashes[f'openpilot/starpilot/flm/{name}.py'] for name in _PRIOR}
+    return receipt.read_bytes() == (json.dumps(expected, indent=2) + '\n').encode()
+  except OSError:
     return False
 
 
@@ -141,6 +150,13 @@ def revision(root, controller_file, brand_file, names, native, *, optimized_gm=F
         hashes[path] = before
     elif hashes.get(_HYUNDAI_CONTROLLER) == _HYUNDAI_AFTER_HOLD:
       hashes[_HYUNDAI_CONTROLLER] = _HYUNDAI_BEFORE_HOLD
+    if not classic_sonata and hashes.get(_SONATA_POLICY) == _SONATA_AFTER_ENTRY:
+      # Compare after the reviewed SCC12 normalization above. An unreviewed
+      # Hyundai source set must still fall back to the ordinary, unaliased key.
+      reviewed_hyundai = all(hashes.get(path) == (_HYUNDAI_BEFORE_HOLD if path == _HYUNDAI_CONTROLLER else after)
+                             for path, (_, after) in _SONATA_UNRELATED.items())
+      if reviewed_hyundai or (_HYUNDAI_CONTROLLER not in hashes and Path(brand_file).parent.name != 'hyundai'):
+        hashes[_SONATA_POLICY] = _SONATA_BEFORE_ENTRY
   result = hashlib.sha256(repr((REVISION, names, native)).encode())
   for name, digest in hashes.items():
     result.update(name.encode())

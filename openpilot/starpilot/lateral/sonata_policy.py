@@ -13,7 +13,7 @@ import math
 import numpy as np
 
 from opendbc.car.hyundai.carcontroller import MAX_ANGLE
-from opendbc.car.hyundai.values import CAR
+from opendbc.car.hyundai.values import CAR, CarControllerParams
 from openpilot.cereal import log
 from openpilot.common.constants import ACCELERATION_DUE_TO_GRAVITY
 from openpilot.starpilot.flm import torque_stages as auto_stages
@@ -96,6 +96,7 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     # strongest command at 1 / 1.0745 = 93 % of the allowed torque (Dec 2 drives: pinned at 0.93 through most turns
     # and unwinds). Set the limit again with the factor actually used, so full torque is available.
     parent.update_limits()
+    parent.sonata_press_threshold = CarControllerParams(cp).STEER_THRESHOLD
     self.request = 0.0
     self.request_initialized = False
     self.last_jerk = 0.0
@@ -171,7 +172,7 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     self.request += alpha * (requested - self.request)
     return self.request * shaping.bend_ease(self.request, v_ego) / (v_ego ** 2)
 
-  def _yield_to_driver(self, command, cs):
+  def _yield_to_driver(self, command, cs, *, starting):
     """Fade out torque that pushes against the driver while they press the wheel at low speed (sonata_shaping)."""
     torque = cs.steeringTorque if math.isfinite(cs.steeringTorque) else 0.0
     if cs.steeringPressed and torque != 0.0:
@@ -180,6 +181,13 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     target = shaping.driver_yield(cs.vEgo) if cs.steeringPressed and against else 0.0
     step = self.dt / (shaping.SONATA_YIELD_ENGAGE_S if target > self.yield_level else shaping.SONATA_YIELD_RELEASE_S)
     self.yield_level = float(np.clip(self.yield_level + np.clip(target - self.yield_level, -step, step), 0.0, 1.0))
+    # On engagement from neutral, steeringPressed can outlast a push. Require current effort too.
+    # Scale the earned fade up to one ordinary step at full torque so a tiny opposing request
+    # does not leave a full release tail.
+    if (starting and target > self.yield_level and abs(torque) > self.parent.sonata_press_threshold and
+        self.pressed_time >= shaping.SONATA_YIELD_ENGAGE_S and getattr(self.parent, 'reported_steering_torque', None) == 0.0):
+      retained = abs(command) * (1.0 - self.yield_level)
+      self.yield_level = max(self.yield_level, target * min(1.0, retained / step))
     if self.yield_level <= 0.0:
       self.yield_sign = self.yield_sign if cs.steeringPressed else 0.0
       return command
@@ -189,6 +197,7 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
     parent = self.parent
     pid_log = log.ControlsState.LateralTorqueState.new_message()
     pid_log.version = 2
+    starting = not self.request_initialized
     curvature = self._smoothed_curvature(active, curvature, cs.vEgo)
     actual = -vm.calc_curvature(math.radians(cs.steeringAngleDeg - params.angleOffsetDeg), cs.vEgo, params.roll) * cs.vEgo**2
     # Feedback (not the log) sees the measured response plus what is still coming from torque already sent.
@@ -315,7 +324,7 @@ class SonataTorquePolicy(HKGShapedTorquePolicy):
       output = self.output_filter + (output - self.output_filter) * self.dt / (tau + self.dt)
     self.output_filter = None if takeover else output
     self.previous_pressed = cs.steeringPressed
-    command = self._yield_to_driver(-float(output), cs)
+    command = self._yield_to_driver(-float(output), cs, starting=starting)
     output = -command
     pid_log.active = True
     pid_log.p, pid_log.i, pid_log.d, pid_log.f = map(float, (parent.pid.p, parent.pid.i, parent.pid.d, parent.pid.f))
