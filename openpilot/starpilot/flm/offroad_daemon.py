@@ -387,6 +387,8 @@ class StatusReport:
       details['Steering checks after calibration'] = [
         count('calibration_handover_segment'), count('calibration_tracking_windows'), count('calibration_wheel_checks'),
       ]
+    if type(progress) is dict and progress.get('historical') is True and 'Parked recording queue' in details and len(details) < 64:
+      details['Historical observation only'] = True
     if value.get('partial_drive') is True and count('excluded_clock_segments') and len(details) < 64:
       details['Sections excluded for clock timing'] = count('excluded_clock_segments')
     current = {
@@ -585,6 +587,16 @@ def run_parked_analysis(worker, report, *, permission_loss=lambda: None):
   return False
 
 
+def history_power_ready(sm, params):
+  """Extra load gate only. The normal physical and offroad checks remain mandatory."""
+  from openpilot.starpilot.power.offroad_preferences import effective, read_saved
+
+  device, peripheral = sm['deviceState'], sm['peripheralState']
+  return (str(device.thermalStatus) == 'ok' and str(peripheral.pandaType) != 'unknown'
+          and peripheral.voltage > effective(read_saved(params)).cutoff_tenths * 100
+          and not params.get_bool('ForcePowerDown') and not params.get_bool('DoShutdown') and not params.get_bool('DoReboot'))
+
+
 def _run():
   from openpilot.common.hardware.hw import Paths
   from openpilot.starpilot.drive_state.evidence import PhysicalSource
@@ -694,6 +706,7 @@ def _run():
             Paths.log_root(),
             cache,
             permitted=permitted,
+            older_permitted=lambda: history_power_ready(sm, params),
             on_analysis=lambda: report.analyzing({'status': 'fitting', 'reason': 'analyzing_last_completed_drive'}),
             on_progress=on_progress,
             on_assessment=lambda a: report.analyzing(

@@ -649,8 +649,10 @@ export function parkedAnalysisProgress(report) {
     position >= 0 && position <= recordings && recordings > 0 && recordings <= MAX_LOCAL_RECORDINGS
   const recording = queued && position === 0 ? 'Rechecking with evidence from other drives. ' :
     queued && recordings > 1 ? `Recording ${position} of ${recordings}. ` : ''
-  return { phase, label: labels[phase], completed: counted ? done : null, total: counted ? total : null,
-    percent: counted && phase === 'reading' && done < total ? done / total * 100 : null, detail: recording + detail }
+  const older = queued && position > 0 && current.details?.['Historical observation only'] === true
+  return { phase, label: older ? 'Reviewing an older recording' : labels[phase], completed: counted ? done : null, total: counted ? total : null,
+    percent: counted && phase === 'reading' && done < total ? done / total * 100 : null,
+    detail: recording + detail + (older ? ' · History only. This check cannot change the current tune.' : '') }
 }
 
 export function tunerStatus(report, live = false, choiceLive = false, error = "", reportFresh = live) {

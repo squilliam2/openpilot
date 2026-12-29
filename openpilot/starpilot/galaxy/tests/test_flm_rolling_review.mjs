@@ -245,3 +245,16 @@ process.exit(0)
   }
   app.unmount()
 }
+
+// Reading older history cannot suspend a currently verified actionable review.
+{
+  const prior = fixture('fitting', 'analyzing_last_completed_drive', {
+    'Earlier analysis shown while updating': true, 'Parked analysis progress': ['reading', 8, 19],
+    'Parked recording queue': [11, 44], 'Historical observation only': true })
+  const { vm, root, app } = await mount(prior)
+  assert.equal(vm.analysisProgress.label, 'Reviewing an older recording')
+  assert.match(vm.analysisProgress.detail, /Recording 11 of 44.*8 of 19.*History only/)
+  assert(role(root, 'rolling-review'))
+  assert.equal(vm.reviewQueue.length, 2)
+  app.unmount()
+}

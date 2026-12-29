@@ -1407,10 +1407,13 @@ class OffroadWorker:
     on_progress=None,
     prior_provider=None,
     stable_prior_provider=None,
+    older_permitted=None,
   ):
     self.params, self.root = params, log_root
     self.cache = cache if isinstance(cache, AssessmentCache) else AssessmentCache(cache)
     self.permitted, self.assessor, self.checker, self.scope_for = permitted, assessor, checker, scope_for
+    self.older_permitted = older_permitted
+    self.older_retry_after = 0.
     self.source_revision = _assessment_source_revision()
     self.pending_input = None
     self._idle_recording = None
@@ -1631,7 +1634,13 @@ class OffroadWorker:
         self._refresh_recording = None
         result = reported_checkpoint(self.cache, [checkpoints[key] for key in fingerprints])
         source_is_latest = result['completed_route'] == latest['routeId'] if 'completed_route' in result else result.get('source_is_latest', True)
-        if marker is not None and marker == self._parked_marker():
+        # Only after the existing eight-counter work (including the newest refresh) has settled.
+        # Never send an older recording down the ordinary trial or failure path.
+        more_history = False
+        if self.older_permitted is not None and time.monotonic() >= self.older_retry_after:
+          from openpilot.starpilot.flm.offroad_backfill import observe_older
+          more_history = observe_older(self, latest, len(queue), parked_cp)
+        if not more_history and marker is not None and marker == self._parked_marker():
           self._idle_recording = (time.monotonic() + IDLE_RESCAN_SECONDS, marker)
         return dict(result, source_is_latest=source_is_latest, skipped_routes=[*result.get('skipped_routes', ()), *self.skipped_routes][:16])
     display_manual = manual_snapshot(self.params)

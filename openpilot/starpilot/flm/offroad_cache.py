@@ -216,7 +216,7 @@ class AssessmentCache:
     total = count = 0
     for p in self.directory.iterdir():
       if p.name in ('latest.json', 'inputs.json', 'reviewed-inputs.json', 'route-reviews.json', 'historical-reviews.json',
-                    'steering-observations.json', 'last-display.json'):
+                    'steering-observations.json', 'last-display.json', 'older-inputs.json'):
         continue
       if not p.name.endswith('.json'):
         raise ValueError('Unexpected assessment directory contents')
@@ -537,12 +537,12 @@ class AssessmentCache:
           return dict(binding, compact_bounds=(proof.get('first_evidence_ns', 0), proof.get('last_evidence_ns', 0)))
       raise
 
-  def reviewed_inputs(self):
+  def reviewed_inputs(self, *, older=False):
     from openpilot.starpilot.flm.offroad_route import LOCAL_ID
     from openpilot.starpilot.galaxy.drive_history import MAX_ROOT_ENTRIES
 
     try:
-      entries = json.loads(self._read('reviewed-inputs.json', MAX_ROOT_ENTRIES * 100), object_pairs_hook=_pairs)
+      entries = json.loads(self._read('older-inputs.json' if older else 'reviewed-inputs.json', MAX_ROOT_ENTRIES * 100), object_pairs_hook=_pairs)
     except FileNotFoundError:
       return {}
     if (type(entries) is not dict or len(entries) > MAX_ROOT_ENTRIES
@@ -551,11 +551,11 @@ class AssessmentCache:
       raise ValueError('Invalid reviewed-drive inventory')
     return entries
 
-  def mark_reviewed(self, entries):
+  def mark_reviewed(self, entries, *, older=False):
     from openpilot.starpilot.galaxy.drive_history import MAX_ROOT_ENTRIES
 
     raw = json.dumps(entries, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
-    self._write('reviewed-inputs.json', raw, maximum=MAX_ROOT_ENTRIES * 100)
+    self._write('older-inputs.json' if older else 'reviewed-inputs.json', raw, maximum=MAX_ROOT_ENTRIES * 100)
 
 
 def trial_origin(cache, digest):
