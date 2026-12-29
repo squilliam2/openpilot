@@ -223,7 +223,8 @@ def _model_row(data: dict, model: dict, profile: str = "") -> FeatureRow:
             "" if not mid else "Installed" if model.get("installed") else "Runs over Jetlink" if model.get("jetsonOnly") else
             model.get("unavailableReason") or "Download required")
   size = model.get("artifactSize", 0)
-  tags = ("Jetlink" if model.get("jetsonOnly") else "Chestnut" if model.get("requiresGpu") else "Small", model.get("version", ""), model.get("released", ""),
+  platform = "Jetlink" if model.get("jetsonOnly") else "Chestnut" if model.get("requiresGpu") else "Small"
+  tags = ("Potentially unsafe" if model.get("zerog") else "", platform, model.get("version", ""), model.get("released", ""),
           f"{size / 1e6:.0f} MB" if size and not model.get("installed") else "", "Community pick" if model.get("communityFavorite") else "",
           "Recommended" if model.get("navRecommended") is True else "")
   return FeatureRow(f"model:{mid}", _name(model), status, reason=", ".join(_plain(t) for t in tags if t),
