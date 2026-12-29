@@ -46,7 +46,7 @@ def _hash(raw):
   return hashlib.sha256(raw).hexdigest() if raw is not None else None
 
 
-def _setup(params):
+def _setup(params, *, restore=False):
   raw, ok = read_saved(params, 'CarParamsPersistent', 1024 * 1024)
   payload = inspect_cache('CarParamsPersistent', raw).payload if ok and raw is not None else None
   reset, reset_ok = read_saved(params, 'AutoSteeringLearningReset', 64)
@@ -65,7 +65,79 @@ def _setup(params):
     if (cp.notCar or str(cp.carFingerprint) != VEHICLE or cp.lateralTuning.which() != 'torque' or not settings
         or not choice.valid or not choice.enabled or mode.source == 'invalid' or mode.mode != ControllerMode.SONATA):
       return None
-    return car_params_digest(cp), current_law(), reset, settings, _hash(raw), _hash(manual), _hash(saved)
+    setup = car_params_digest(cp), current_law(), reset, settings, _hash(raw), _hash(manual), _hash(saved)
+    if not restore:
+      return setup
+    from openpilot.starpilot.flm.learned_lifecycle import decode
+    from openpilot.starpilot.flm.manual_coordinates import selected_manual
+    from openpilot.starpilot.flm.offroad_runtime import current_scope
+    from openpilot.starpilot.flm.offroad_store import NAMESPACE
+    from openpilot.starpilot.flm.review_settings import acceptance_cutoffs
+
+    scope = current_scope(cp, params)
+    owner = selected_manual(cp, params)
+    return setup, scope, owner, acceptance_cutoffs(cp, params, owner), decode(saved).get(NAMESPACE, {})
+
+
+class RestartReview:
+  """Match the temporary Sonata display to the parked setup while the worker checks its inputs."""
+  def __init__(self, params):
+    self.params = params
+    self.selected = None
+    self.sources = {}
+
+  def compatible(self, assessment):
+    from openpilot.starpilot.flm.offroad_store import RouteScope
+    from openpilot.starpilot.flm.review_settings import review_configuration_issue
+
+    profile = assessment.get('current_scope', {})
+    if assessment.get('vehicle') != VEHICLE or profile.get('controller_mode') != 'sonata':
+      return True
+    origin = RouteScope(**profile).validate()
+    if recorded_law(origin.controller_revision) != current_law() or origin.cp_sha256 != assessment['route']['cp_sha256']:
+      return False
+    if self.params is None:
+      return True  # Standalone readers have no parked settings.
+    if self.selected is None:
+      self.selected = _setup(self.params, restore=True)
+    if self.selected is None:
+      return False
+    setup, scope, *_ = self.selected
+    settings = assessment.get('review_settings_sha256')
+    if not settings or review_configuration_issue(origin, settings, scope, setup[3]) is not None:
+      return False
+    self.sources[assessment['route']['source_sha256']] = origin
+    return True
+
+  def project(self, value):
+    origin = self.sources.get(value.get('source_sha256'))
+    if origin is None:
+      return value
+    setup, scope, manual, cutoffs, history = self.selected
+    if _setup(self.params) != setup:
+      return {}
+    if origin.persistent_source_epoch == scope.persistent_source_epoch:
+      return value
+    # Accepting a dial changes the manual document but leaves the other settings reviewable.
+    active = history.get(scope.key())
+    values = ({} if manual is None else dict(manual.values)) if active is None else active['values']
+    trial = history.get(origin.key()) if active is None and manual and manual.acceptance_epoch else None
+    blocked = {name for name, stamp in cutoffs.items() if stamp > value.get('accepted_at_ns', {}).get(name, 0)}
+    for row in value.get('recommendations', ()):
+      name = row['parameter']
+      current = values.get(name, 0.)
+      if (current != row['baseline'] and not (trial and trial['state'] == 'ready_for_next_drive'
+          and trial['values'][name] == row['baseline'] and trial['previous'][name] == current)):
+        blocked.add(name)
+    if not blocked:
+      return value
+    result = dict(value, recommendations=[row for row in value['recommendations'] if row['parameter'] not in blocked])
+    for key in ('recommendation_assessments', 'recommendation_sources', 'combined_limit_held'):
+      if key in value:
+        result[key] = [row for row in value[key] if row[0] not in blocked]
+    if 'overall_review' in result:
+      result['overall_review'] = dict(value['overall_review'], coordinates=[row for row in value['overall_review']['coordinates'] if row[0] not in blocked])
+    return result
 
 
 def _receipt(result, setup, votes):

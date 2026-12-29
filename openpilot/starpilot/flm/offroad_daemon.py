@@ -23,7 +23,7 @@ REVIEW_FIELDS = ('completed_route', 'vehicle', 'analysis_counts', 'recorded_trac
 STORED_STATES = ('ready_for_next_drive', 'accepted', 'accepted_after_drive', 'retained_after_drive', 'rolled_back')
 
 
-def _review_time(cache, value):
+def _review_source(cache, value):
   document = cache.get(value['assessment_sha256'])
   source = document['assessment']['route']
   partial = document['kind'] == 'partial_assessment' and value.get('partial_drive') is True
@@ -31,12 +31,12 @@ def _review_time(cache, value):
       or source['source_sha256'] != value.get('source_sha256')):
     raise ValueError('Historical report source changed')
   stamp = source.get('last_intact_wall_ns') if partial else source.get('completed_wall_ns')
-  return stamp if type(stamp) is int and stamp > 0 else None
+  return (stamp if type(stamp) is int and stamp > 0 else None), document['assessment']
 
 
-def checkpoint_review(cache, value, *, original=False):
+def checkpoint_review(cache, value, *, original=False, restart=None):
   """Bind a failed-drive display copy to the same pooled decision, including an empty one."""
-  from openpilot.starpilot.flm.review_display import revision
+  from openpilot.starpilot.flm.review_display import DISPLAY_ERRORS, revision
   from openpilot.starpilot.flm.runtime_adapter_registry import digest
 
   if cache is None:
@@ -52,15 +52,23 @@ def checkpoint_review(cache, value, *, original=False):
     if not original:
       if signature != value.get('review_revision'):
         return None
-      if _review_time(cache, review) is None or revision(cache, 'route-reviews.json') != votes:
+      stamp, assessment = _review_source(cache, review)
+      if stamp is None:
         return None
-  except (OSError, ValueError, TypeError, OverflowError, KeyError, AttributeError):
+      if restart is not None:
+        if not restart.compatible(assessment):
+          return None
+        review = restart.project(review)
+      if revision(cache, 'route-reviews.json') != votes:
+        return None
+  except DISPLAY_ERRORS:
     return None
   return review, signature
 
 
 class StatusReport:
-  def __init__(self, *, path=None, clock_ns=time.monotonic_ns):
+  def __init__(self, *, path=None, clock_ns=time.monotonic_ns, params=None):
+    self.params = params
     self.path = report_path() if path is None else Path(path)
     self.clock_ns = clock_ns
     self.started = self.clock_ns()
@@ -75,8 +83,10 @@ class StatusReport:
     # The eight scheduling checkpoints may predate a completed backfill. A skipped
     # recording must not roll the review back to an earlier vote or mix sources.
     review = self.previous
-    if not review and 'pending_review' in value and (kept := checkpoint_review(self.review_cache, value)) is not None:
-      review = kept[0]
+    if not review and 'pending_review' in value:
+      from openpilot.starpilot.flm.review_display import RestartReview
+      if (kept := checkpoint_review(self.review_cache, value, restart=RestartReview(self.params))) is not None:
+        review = kept[0]
     failed = value.get('status') == 'unavailable' or value.get('reason') == 'skipped_unreadable_historical_drive'
     if (failed and not value.get('assessment_sha256') and type(review) is dict and review.get('assessment_sha256')
         and (not value.get('vehicle') or value['vehicle'] == review.get('vehicle'))):
@@ -138,7 +148,9 @@ class StatusReport:
     from types import SimpleNamespace
     from openpilot.starpilot.flm.offroad_worker import _recorded_values, recorded_recommendations, reported_checkpoint
     from openpilot.starpilot.flm.offroad_surface import route_values
+    from openpilot.starpilot.flm.review_display import DISPLAY_ERRORS, RestartReview
 
+    restart = RestartReview(self.params)
     try:
       latest = cache.latest()
       if latest is None or type(latest.get('result')) is not dict:
@@ -148,18 +160,24 @@ class StatusReport:
       # Only use that copy if all eight real decisions have aged out, and never pool it again.
       decisions = [row['result'] for row in cache.checkpoints() if row['result'].get('status') != 'unavailable']
       if not decisions:
-        kept = checkpoint_review(cache, result)
+        kept = checkpoint_review(cache, result, restart=restart)
         if kept is not None and cache.latest() == latest:
           self.previous = kept[0]
         return
       if 'assessment_sha256' not in decisions[-1]:
         return  # A newer parked configuration refusal supersedes older assessments.
+      result = {}
       ordered = []
       for index, value in enumerate(decisions):
         if 'assessment_sha256' not in value:
           continue
-        if (stamp := _review_time(cache, value)) is not None:
+        stamp, assessment = _review_source(cache, value)
+        if not restart.compatible(assessment):
+          continue
+        if stamp is not None:
           ordered.append((stamp, index, value))
+        elif value == latest['result']:
+          result = dict(value)  # Legacy unclocked assessment.
       if ordered:
         result = dict(reported_checkpoint(cache, [value for _, _, value in sorted(ordered, key=lambda row: row[:2], reverse=True)]))
       if result.get('completed_route') and 'recommendations' not in result:
@@ -176,9 +194,10 @@ class StatusReport:
         if baselines and all(values == baselines[0] for values in baselines):
           inputs = SimpleNamespace(groups=groups, diagnostic_groups=assessment.get('diagnostic_groups', ()))
           result['recommendations'] = recorded_recommendations(inputs, baselines[0], assessment)
+      result = restart.project(result)
       if cache.latest() == latest:
         self.previous = result
-    except (OSError, KeyError, ValueError, TypeError, AttributeError):
+    except DISPLAY_ERRORS:
       pass  # The normal worker reports unreadable inputs; historical display is optional.
 
   def _review_controller(self, value):
@@ -654,7 +673,7 @@ def _run():
   previous = {sig: signal.signal(sig, stop) for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
   sm = None
   restart = False
-  report = StatusReport()
+  report = StatusReport(params=params)
   try:
     report.diagnostics = DiagnosticState(params)
     from openpilot.starpilot.flm.offroad_source import record_drive
