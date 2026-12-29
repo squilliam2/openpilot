@@ -9,6 +9,7 @@ import time
 from capnp.lib.capnp import KjException
 from opendbc.car.structs import car
 from openpilot.starpilot.flm.offroad_cache import AssessmentCache, directory_for_params
+from openpilot.starpilot.flm.offroad_display import OBSERVATIONS, read_observations
 from openpilot.starpilot.flm.review_settings import review_settings
 from openpilot.starpilot.flm.runtime_adapter_registry import car_params_digest
 from openpilot.starpilot.flm.sonata_law import current_law, recorded_law
@@ -51,6 +52,12 @@ def _earlier_reviews(cache, identity):
     yield ('review', law, result['completed_route'], result['source_sha256'], when, partial, result['drive_recommendations'])
 
 
+def _measurements(cache, identity):
+  for route, record in read_observations(cache).items():
+    if (record['cp'], record['reset'], record['settings']) == identity:
+      yield ('measurement', record['law'], route, record['source'], record['time'], record['partial'], record['rows'])
+
+
 def _summary(entries, now):
   # A past cumulative result cannot be inferred from individual votes. For each law,
   # show the last actual per-drive value for each dial, without pooling or averaging.
@@ -75,7 +82,7 @@ def _summary(entries, now):
 def _revision(cache):
   cache._owned()
   versions = []
-  for name in ('historical-reviews.json',):
+  for name in ('historical-reviews.json', OBSERVATIONS):
     try:
       info = (cache.directory / name).lstat()
     except FileNotFoundError:
@@ -109,7 +116,13 @@ class ReviewArchive:
       identity = _identity(params)
       if not identity:
         return None
-      view = _summary(list(_earlier_reviews(cache, identity)), time.time_ns())
+      entries = []
+      for source in (_earlier_reviews, _measurements):
+        try:
+          entries.extend(list(source(cache, identity)))
+        except HISTORY_ERRORS:
+          continue  # One unavailable history must not hide the other.
+      view = _summary(entries, time.time_ns())
       if version != _revision(cache) or identity != _identity(params):
         return None
       self._entry = key, view

@@ -124,3 +124,24 @@ def test_summary_keeps_steering_versions_and_measured_values_apart():
             ('measurement', 'e', 'invalid', 'invalid', now + 1, False, [])]
   groups = _summary(values, now)['groups']
   assert [(g['kind'], g['drives']) for g in groups] == [('review', 1), ('measurement', 1)]
+
+
+def test_observation_recovery_is_distinct_and_never_replaces_source_review(garage):
+  from openpilot.starpilot.flm.offroad_display import OBSERVATIONS, _save
+
+  params, cp, owner = garage
+  cache = AssessmentCache(directory_for_params(params))
+  record = {'source': f'{1:064x}', 'cp': car_params_digest(cp), 'reset': '0', 'settings': review_settings(cp, params),
+            'law': 'a' * 16, 'time': time.time_ns(), 'partial': True,
+            'rows': [{'parameter': 'ff_gain_left', 'baseline': .02, 'target': .022, 'whole_windows': 11}]}
+  _save(cache, '00000001--12345abcd1', record)
+  only, = owner.for_display()['historicalReview']['groups']
+  assert only['kind'] == 'measurement' and only['partial'] == 1
+  archive(garage)
+  review, = owner.for_display()['historicalReview']['groups']
+  assert review['kind'] == 'review' and len(review['rows']) == 26
+  _save(cache, '00000002--12345abcd1', dict(record, source='f' * 64, rows=[]))
+  assert {g['kind'] for g in owner.for_display()['historicalReview']['groups']} == {'review', 'measurement'}
+  (cache.directory / OBSERVATIONS).write_bytes(b'malformed')
+  assert owner.for_display()['historicalReview']['groups'] == [review]
+  assert 'historicalReview' not in owner.snapshot()

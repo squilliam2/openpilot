@@ -18,6 +18,7 @@ from openpilot.starpilot.flm import sonata_wander_review as wander_review
 from openpilot.starpilot.flm import sonata_wheel_review as wheel_review
 from openpilot.starpilot.flm.offroad_surface import ROUTE_NAMES as NAMES
 from openpilot.starpilot.flm.learned_lifecycle import decode
+from openpilot.starpilot.flm.offroad_display import record_observation
 from openpilot.starpilot.flm.offroad_cache import AssessmentCache, MAX_CHECKPOINTS, trial_origin, trial_document
 from openpilot.starpilot.flm.offroad_checks import qualify
 from openpilot.starpilot.flm.offroad_findings import (
@@ -2027,6 +2028,7 @@ class OffroadWorker:
         raise RouteInputCancelled('Partial source or settings changed before checkpoint')
       result = recent_findings(self.cache, [result, *[r['result'].get('pending_review', r['result']) for r in self.cache.checkpoints()]], result)
       self._checkpoint(route, self._snapshot(route), result)
+      record_observation(self.cache, assessment, scope, review_settings)
       self.pending_failure_data = None
       return result  # No native fit, trial resolution, evidence-bank insertion or Params write.
     reason = 'more_independent_eligible_tracking_required'
@@ -2600,6 +2602,8 @@ class OffroadWorker:
     result = recent_findings(self.cache, [result, *[r['result'].get('pending_review', r['result']) for r in self.cache.checkpoints()]], result)
     completed_fingerprint = self._snapshot(route)
     self._checkpoint(route, completed_fingerprint, result)
+    if not saved:
+      record_observation(self.cache, assessment, scope, review_settings)
     if retained_input is not None and completed_fingerprint == fingerprint:
       self._refresh_recording = (fingerprint, retained_input)
     self.pending_failure_data = None

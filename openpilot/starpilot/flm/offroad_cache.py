@@ -215,7 +215,8 @@ class AssessmentCache:
   def _capacity(self, size, files=1):
     total = count = 0
     for p in self.directory.iterdir():
-      if p.name in ('latest.json', 'inputs.json', 'reviewed-inputs.json', 'route-reviews.json', 'historical-reviews.json'):
+      if p.name in ('latest.json', 'inputs.json', 'reviewed-inputs.json', 'route-reviews.json', 'historical-reviews.json',
+                    'steering-observations.json'):
         continue
       if not p.name.endswith('.json'):
         raise ValueError('Unexpected assessment directory contents')
