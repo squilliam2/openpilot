@@ -1,0 +1,232 @@
+"""Trace planner FCW reads to Sonata Hybrid SCC12 sends in one existing local rlog.
+
+All times are monotonic ns. Returned CAN frames do not measure vehicle response.
+An alert can outlast the plan, and a planner flag need not produce a UI alert.
+"""
+
+import argparse
+from bisect import bisect_left, bisect_right
+from collections import Counter, defaultdict
+import hashlib
+import json
+import math
+from pathlib import Path
+
+SERVICES = frozenset(('carParams', 'longitudinalPlan', 'controlsState', 'starpilotLateralState', 'carControl',
+                      'carState', 'starpilotCarState', 'carOutput', 'sendcan', 'can', 'selfdriveState'))
+ECHO_NS = 60_000_000
+MAX_LINK_NS = 150_000_000
+
+
+def _unique(table, key):
+  group = table.get(key, ())
+  return group[0] if len(group) == 1 and group[0].valid else None
+
+
+def _index(events):
+  records = defaultdict(lambda: defaultdict(list))
+  sent, seen = defaultdict(list), defaultdict(list)
+  for event in events:
+    name, stamp = event.which(), event.logMonoTime
+    if name == 'can':
+      for pkt in event.can:
+        if pkt.address == 0x421 and pkt.src in (128, 192):
+          seen[bytes(pkt.dat)].append((stamp, pkt.src, event.valid))
+      continue
+    if name not in SERVICES:
+      continue
+    records[name][stamp].append(event)
+    if name == 'sendcan':
+      for pkt in event.sendcan:
+        if pkt.address == 0x421 and pkt.src == 0:
+          sent[bytes(pkt.dat)].append(stamp)
+    elif name == 'controlsState':
+      records['reads'][event.controlsState.longitudinalPlanMonoTime].append(stamp)
+    elif name == 'starpilotLateralState':
+      trace = event.starpilotLateralState.sonataSteering
+      records['trace'][trace.controlsStateMonoTime].append(event)
+      records['command'][trace.carControlMonoTime].append(event)
+    elif name == 'starpilotCarState':
+      applied = event.starpilotCarState.appliedEvidence
+      records['applications'][applied.controlMonoTime].append(applied.appliedMonoTime)
+      records['apply'][applied.appliedMonoTime].append(event)
+  for table in (sent, seen):
+    for values in table.values():
+      values.sort()
+  return records, sent, seen
+
+
+def _bus(data, t, sent, seen, row):
+  if len(data) != 8 or sum((b & 15) + (b >> 4) for b in data) % 16:
+    return 'badScc12'
+  bits = int.from_bytes(data, 'little')
+  value = ((bits >> 37) & 2047) - 1023
+  raw = ((bits >> 24) & 2047) - 1023
+  row.update(value=value / 100, raw=raw / 100, mode=(bits >> 13) & 3, stopReq=bool(bits & (1 << 15)))
+  if raw != value:
+    return 'differentRequests'
+  if abs(row['outputAccel'] - row['value']) > .005001:
+    return 'outputConflict'
+  matches = seen.get(data, ())
+  lo, hi = bisect_left(matches, (t,)), bisect_left(matches, (t + ECHO_NS + 1,))
+  if hi == lo:
+    return 'missingEcho'
+  echo, bus, valid = matches[lo]
+  sends = sent[data]
+  if hi != lo + 1 or bisect_right(sends, echo) - bisect_left(sends, echo - ECHO_NS) != 1:
+    return 'ambiguousEcho'
+  if not valid or echo <= t:
+    return 'invalidEcho'
+  row['echo'] = echo
+  return 'returned' if bus == 128 else 'rejected'
+
+
+def _application(index, tick, row):
+  records, sent, seen = index
+  event = _unique(records['apply'], tick)
+  if not event or _unique(records['starpilotCarState'], event.logMonoTime) is not event:
+    return 'missingOrDuplicateApplication'
+  applied = event.starpilotCarState.appliedEvidence
+  pub = event.starpilotCarState.feedbackPublication
+  if not (applied.version == 1 and applied.valid and applied.controlMonoTime == row['control'] and
+          pub.version == 2 and pub.outputKnown and pub.outputValid and pub.outputControlMonoTime == row['control'] and
+          pub.sourceCarStateMonoTime == applied.sourceStateMonoTime and pub.outputApplyMonoTime == tick and
+          row['control'] <= tick < pub.publicationMonoTime <= event.logMonoTime and
+          event.starpilotCarState.sourceCarStateMonoTime == event.logMonoTime and
+          row['controlState'] <= applied.sourceStateMonoTime <= tick and event.logMonoTime - min(applied.sourceStateMonoTime, row['control']) <= MAX_LINK_NS):
+    return 'invalidApplication'
+  current = _unique(records['carState'], applied.sourceStateMonoTime)
+  output = _unique(records['carOutput'], pub.publicationMonoTime)
+  dispatch = _unique(records['sendcan'], tick)
+  if not (current and current.carState.canValid and not current.carState.canTimeout and output and dispatch):
+    return 'missingOrInvalidStateOutputOrSend'
+  out = output.carOutput.actuatorsOutput.accel
+  if not math.isfinite(out):
+    return 'invalidOutput'
+  row.update(applyState=applied.sourceStateMonoTime, output=pub.publicationMonoTime, outputAccel=out,
+             applyPedal=current.carState.gasPressed or current.carState.brakePressed)
+  packets = [bytes(p.dat) for p in dispatch.sendcan if p.address == 0x421 and p.src == 0]
+  if not packets:
+    return 'noScc12'
+  if len(packets) != 1:
+    return 'duplicateScc12'
+  return _bus(packets[0], tick, sent, seen, row)
+
+
+def _control(records, read, row):
+  trace = _unique(records['trace'], read)
+  if not trace or _unique(records['starpilotLateralState'], trace.logMonoTime) is not trace:
+    return 'missingOrDuplicateTrace'
+  a = trace.starpilotLateralState.sonataSteering
+  stamp = a.carControlMonoTime
+  cc = _unique(records['carControl'], stamp)
+  state = _unique(records['carState'], a.carStateMonoTime)
+  if not (a.version == 1 and a.steeringDetailVersion == 1 and a.longitudinalPlanMonoTime == row['plan'] and
+          _unique(records['command'], stamp) is trace and 0 < a.carStateMonoTime <= read <= stamp <= trace.logMonoTime <= stamp + MAX_LINK_NS and
+          stamp - min(a.carStateMonoTime, row['plan']) <= MAX_LINK_NS and cc and state):
+    return 'unverifiedControl'
+  car, command = state.carState, cc.carControl
+  if not car.canValid or car.canTimeout or not math.isfinite(command.actuators.accel):
+    return 'invalidControl'
+  row.update(control=stamp, controlState=a.carStateMonoTime, command=command.actuators.accel,
+             active=bool(command.enabled and command.longActive and not command.cruiseControl.override),
+             pedal=bool(car.gasPressed or car.brakePressed))
+  return 'matched'
+
+
+def analyze(events, *, include_rows=False):
+  """Inspect exact source clocks. Count each read once and each application separately."""
+  index = _index(events)
+  records = index[0]
+  params = [e for group in records['carParams'].values() for e in group]
+  if not params or any(not (e.valid and e.carParams.carFingerprint == 'HYUNDAI_SONATA_HYBRID' and
+                            e.carParams.openpilotLongitudinalControl and not e.carParams.pcmCruise) for e in params):
+    raise ValueError('Expected Sonata Hybrid openpilot longitudinal carParams')
+  alert = [stamp for stamp in records['selfdriveState'] if (e := _unique(records['selfdriveState'], stamp)) and
+           e.selfdriveState.alertType.split('/')[0] == 'fcw']
+  plans, reads, applications = Counter(), Counter(), Counter()
+  rows = []
+  first = {}
+  for stamp in sorted(records['longitudinalPlan']):
+    e = _unique(records['longitudinalPlan'], stamp)
+    if not e or stamp <= 0 or not math.isfinite(e.longitudinalPlan.aTarget):
+      plans['invalidOrDuplicate'] += 1
+      continue
+    plan = e.longitudinalPlan
+    if not plan.fcw:
+      continue
+    plans['flagged'] += 1
+    plans['positiveTarget'] += int(plan.aTarget > 0)
+    linked = False
+    for t in sorted(set(records['reads'].get(stamp, ()))):
+      row = {'plan': stamp, 'target': plan.aTarget, 'read': t, 'applications': []}
+      if not _unique(records['controlsState'], t) or not stamp <= t <= stamp + MAX_LINK_NS:
+        row['status'] = 'invalidRead'
+      else:
+        linked = True
+        first['read'] = min(t, first.get('read', t))
+        row['status'] = _control(records, t, row)
+      reads[row['status']] += 1
+      if row['status'] == 'matched':
+        positive = row['active'] and not row['pedal'] and row['command'] > 0
+        reads['positiveActive'] += int(positive)
+        stamps = records['applications'].get(row['control'], ())
+        reads['noApplication'] += int(not stamps)
+        for tick in sorted(set(stamps)):
+          packet = {'send': tick, 'control': row['control'], 'controlState': row['controlState']}
+          status = _application(index, tick, packet)
+          packet['status'] = status
+          applications[status] += 1
+          if status == 'returned' and positive and not packet['applyPedal'] and packet['mode'] == 1 and packet['value'] > 0:
+            applications['positiveReturned'] += 1
+            if 'positiveSend' not in first or tick < first['positiveSend']['send']:
+              first['positiveSend'] = dict(plan=stamp, read=t, **packet)
+          row['applications'].append(packet)
+      if include_rows:
+        rows.append(row)
+    plans['noValidRead'] += int(not linked)
+  if alert:
+    first['alertPublication'] = min(alert)
+  result = {'plans': dict(plans), 'reads': dict(reads), 'applications': dict(applications), 'first': first,
+            'alertPublications': len(alert), 'planMessages': sum(map(len, records['longitudinalPlan'].values()))}
+  # A qlog has the same event schema. Never infer a clear drive from a
+  # sparse recording, a short clip, or a period without a planner.
+  clocks = sorted(records['longitudinalPlan'])
+  if not clocks:
+    result['coverage'] = 'noPlanMessages'
+  elif len(clocks) < 10 or any(b - a > 150_000_000 for a, b in zip(clocks, clocks[1:], strict=False)):
+    result['coverage'] = 'shortOrGappedPlans'
+  else:
+    result['coverage'] = 'continuousPlanClockOnly'
+  if include_rows:
+    result['rows'] = rows
+  return result
+
+
+def analyze_file(path, *, include_rows=False):
+  from openpilot.starpilot.flm.log_decode import MAX_COMPRESSED_BYTES, decode_full_rlog_segment
+  path = Path(path).resolve(strict=True)
+  if not path.is_file() or path.suffix not in ('.zst', '.bz2'):
+    raise ValueError('Expected a local .zst or .bz2 segment')
+  with path.open('rb') as f:
+    data = f.read(MAX_COMPRESSED_BYTES + 1)
+  events = decode_full_rlog_segment(data, path.suffix[1:], cancelled=lambda: False, retain=SERVICES)
+  report = analyze(events, include_rows=include_rows)
+  report['sha256'] = hashlib.sha256(data).hexdigest()
+  return report
+
+
+def main():
+  parser = argparse.ArgumentParser(description=__doc__)
+  parser.add_argument('rlog', type=Path)
+  parser.add_argument('--rows', action='store_true', help='Include per-read evidence. Keep the report private.')
+  args = parser.parse_args()
+  try:
+    report = analyze_file(args.rlog, include_rows=args.rows)
+  except (OSError, ValueError) as exc:
+    parser.error(str(exc))
+  print(json.dumps(report, sort_keys=True, allow_nan=False))
+
+
+if __name__ == '__main__':
+  main()

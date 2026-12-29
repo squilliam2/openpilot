@@ -150,3 +150,21 @@ Add `--rows` for private per-plan timestamps in nanoseconds and primary range, l
 Counters distinguish repeated reads of a fused state, reuse of one raw publication by different fused states, and new raw publications. `samePrimaryPoint` compares the recorded position and relative speed for the same radar ID. Equal values can appear on new packets. Missing, inconsistent or ambiguous links interrupt comparisons. Older or decimated segments and segment boundaries may lack required messages. The tool runs offline and leaves vehicle services unchanged.
 
 This is a retrospective link. The producer companion can arrive after the plan sample. A matched result verifies the producer packet, even when the separate planner subscription has no retained packet. Sequence gaps, sensor health, and whether the planner had the companion at decision time need separate checks. The counters compare successive matched reads within a session. A report with zero plans provides no evidence either way.
+
+## Sonata Hybrid forward-collision warning audit
+
+Use a single complete local rlog segment with Sonata Hybrid openpilot longitudinal control. The host tool validates the bounded segment and prints JSON with its SHA-256. It never sends commands.
+
+```sh
+./dev python -m tools.diagnostics.sonata_fcw /path/to/rlog.zst --rows
+```
+
+The report separates planner FCW flags, positive targets, valid reads by controls, active positive commands, controller applications and SCC12 packets. The first valid read can precede the first command that reaches the bus. A control publication may be reused or skipped. An application may have no SCC12 send. Alert publications count each retained UI update, including the alert hold.
+
+The audit uses the explicit controls and steering source timestamps, applied evidence, feedback publication and returned actuator output. It requires bounded links of up to 150 ms. For each bus 0 SCC12 send it checks both acceleration fields, the checksum and a unique byte-for-byte return or rejection within 60 ms. `positiveReturned` counts positive mode 1 returns associated with active, positive FCW commands and neither pedal pressed in the two source states. It excludes rejections, overrides and unresolved links. Commands and requests use m/s². Timestamps are monotonic ns.
+
+These links describe recorded software and CAN traffic. They cannot identify the physical obstacle, prove braking force or determine whether a warning was warranted. Older recordings and segment boundaries may lack source evidence. Omitted counters are zero. Keep detailed reports private.
+
+The coverage field flags absent, short or widely spaced plans, including decimated qlogs.
+A continuous planner clock establishes only the cadence of those publications. It cannot establish
+complete CAN or camera coverage. The absence of a detected overlap cannot certify a drive.
