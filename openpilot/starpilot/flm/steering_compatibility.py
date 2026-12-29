@@ -64,6 +64,9 @@ _HYUNDAI_AFTER_HOLD = 'f78d3e80a881fea40c3b2783de508cfc73cc7a2f0602b57ec59709f93
 # Sonata Hybrid torque controller. The changed branches select the EV6,
 # Ioniq 5, Sorento, Carnival HEV and blended Palisade. Keep every other mode distinct.
 # The controller entry also accounts for the SCC12 hold change above.
+# The next upstream revision changes Carnival HDA2 startup, adds firmware for
+# other fingerprints and skips a gas-pedal fallback on fuel cell cars. The
+# hybrid uses its own gas signal. Keep lane and signal logic independently hashed.
 _SONATA_UNRELATED = {
   'openpilot/starpilot/lateral/hkg_vehicle_policy.py': (
     '438207005658a1a193d787c57fa111dae0540e5c4c5288056ce0099d1ebfaf56',
@@ -79,11 +82,11 @@ _SONATA_UNRELATED = {
   ),
   'opendbc_repo/opendbc/car/hyundai/carstate.py': (
     '486ceaa169e76dfad7d96b93e2e8d0e3b03fdc2876ff8d25e36bc1dcacff2668',
-    '5bdb6e8a576f7f4b018e789ff7c782a4fffa6d7c42a6e686cc316e9c28a65371',
+    'a2c57d26418714b2ae5b9e5e979810312e95b31cfb95b7991500990892b42f5f',
   ),
   'opendbc_repo/opendbc/car/hyundai/fingerprints.py': (
     '3db99c9fb467b4d832ef0d27ac3ed65ee7486e2ef87d2bb17e781c4ee16576b1',
-    '10a60d90f24803af314be9d256d617e5ffc157f0e56ee15586067d5d3a43e9a0',
+    '1bcac322526e72254726e1607af6438c6bd2291ede16f7b4c1cedf3e665e0235',
   ),
   'opendbc_repo/opendbc/car/hyundai/interface.py': (
     '1c898a95499b292dd8cf8228879ff7b7a4e57d59ed2c3fe96b830c921d9906b6',
@@ -95,11 +98,11 @@ _SONATA_UNRELATED = {
   ),
   'opendbc_repo/opendbc/car/hyundai/generic_hda2_startup.py': (
     '388e4725dba51e0e46f6eb09bc2a6e69bc141768e0089dc0d15b6b55052a22a5',
-    '85f5a553130ee7716029f496c33d757a79614152e0d4277f0cbc2e2127dca472',
+    '36f0a60855d0f5fdc3c1df9dd8675346284a67e65a91c4c6a20633beba9e0129',
   ),
   'opendbc_repo/opendbc/safety/modes/hyundai.h': (
     '6ec995b94bfa7e1d391c57d71ca9284a96d117700ea2f808eb6ba657cd6fd9e1',
-    'b4beef46e3eb72e02195d9aa0b30a6e1a4695e6ff30d0f2e4801a309f5d07fb2',
+    'b60224a06eb2c3f6e77817f4cc9f6ff977a4c8ee951a2cdf560b70025c9ea23b',
   ),
   'opendbc_repo/opendbc/safety/modes/hyundai_canfd.h': (
     'bde45f0213460a2ec5c0e0935b582bdb329544224b57bf7b7beae09cf0043e65',

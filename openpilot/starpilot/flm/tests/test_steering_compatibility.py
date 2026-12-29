@@ -243,6 +243,7 @@ def test_classic_sonata_review_is_bound_to_all_reviewed_sources(tmp_path):
   reviewed = key()
   assert ordinary != reviewed and key(native='other') != reviewed
   for name in (*compatibility._SONATA_UNRELATED, RECEIPT, TORQUE, 'openpilot/starpilot/lateral/sonata_policy.py',
+               'openpilot/starpilot/lateral/lane_centering.py', 'openpilot/starpilot/lateral/signal_turn.py',
                'openpilot/starpilot/flm/runtime_adapter_registry.py', 'openpilot/starpilot/flm/steering_compatibility.py'):
     path = tmp_path / name
     original = path.read_bytes()
