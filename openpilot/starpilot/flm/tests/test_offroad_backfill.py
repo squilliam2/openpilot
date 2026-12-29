@@ -33,6 +33,11 @@ def test_gap_and_rollover_do_not_promote_old_or_ambiguous_inputs(tmp_path):
   latest = next(row for row in history.route_inventory(root)['routes'] if row['routeId'] == route(0))
   assert [row['routeId'] for row in pending_routes(root, latest)] == [route(i) for i in (0, -1, -5, -7)]
   assert [row['routeId'] for row in history.older_routes(root, latest)] == [route(-10), route(-11)]
+  anchor = {'routeId': None, 'loggerCounter': 0}
+  assert history.older_routes(root, anchor) == history.older_routes(root, latest)
+  for value in (True, None, -1, 2**32, '0', 1.0):
+    assert not history.older_routes(root, dict(anchor, loggerCounter=value))
+  assert not history.older_routes(root, dict(anchor, routeId='invalid'))
 
 
 def test_power_is_an_extra_work_gate_only(tmp_path):
@@ -178,3 +183,27 @@ def test_interrupted_observation_is_retried_and_disk_errors_back_off(tmp_path, m
   monkeypatch.setattr(offroad_display, 'record_observation', normal)
   assert restart().run_once()['reason'] == 'active_review'
   assert observed == [route(2)] and list(worker.cache.reviewed_inputs(older=True)) == [route(2)]
+
+
+@pytest.mark.parametrize('duplicate', [False, True])
+def test_history_survives_a_missing_or_ambiguous_newest_recording_after_restart(tmp_path, monkeypatch, duplicate):
+  worker, restart, observed = library(tmp_path, monkeypatch)
+  worker.params.remove('CurrentRoute')
+  if duplicate:
+    (worker.root / (route(9) + '--0')).rename(worker.root / '0000000a--bbbbbbbbbb--0')
+  else:
+    (worker.root / (route(10) + '--0')).rename(tmp_path / 'unavailable')
+  latest = latest_route(worker.params, worker.root, permitted=lambda: True, inventory_only=True)
+  assert latest['routeId'] is None and latest['loggerCounter'] == 10
+  assert not any(r['routeId'] in (route(1), route(2)) for r in pending_routes(worker.root, latest))
+  # The latest missing drive still has its own error. Neither candidate for its hash is reviewed.
+  worker.cache.checkpoint({'input_fingerprint': worker._snapshot(latest), 'result': {
+    'status': 'unavailable', 'reason': latest['selection_error'], 'analysis_counts': {'active_lateral_request_rows': 0}}})
+  original = worker.cache.checkpoints()
+  assert restart().run_once()['reason'] == latest['selection_error']
+  assert observed == [route(2)]
+  assert restart().run_once()['reason'] == latest['selection_error']
+  assert observed == [route(2), route(1)]
+  assert worker.cache.checkpoints() == original
+  assert not worker.cache.route_reviews() and not worker.cache.reviewed_inputs()
+  assert worker.params.get('AutomaticSteeringProfiles') is None

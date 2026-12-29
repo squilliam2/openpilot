@@ -25,9 +25,17 @@ RETRY_SECONDS = 5 * 60
 def older_routes(root, latest):
   """Use the same logger order as the active queue. Never fill an eight-counter gap with an older drive."""
   name = latest.get('routeId')
-  if not name or not LOCAL_ID.fullmatch(name):
+  if name is None:
+    # A power loss may leave RouteCount as the only logger-owned anchor.
+    # Use it only for ordering. The newest drive keeps its own error and we
+    # never select a recording from that counter, even if a hash reappears.
+    counter = latest.get('loggerCounter')
+    if type(counter) is not int or not 0 <= counter < 2**32:
+      return []
+  elif isinstance(name, str) and LOCAL_ID.fullmatch(name):
+    counter = int(name[:8], 16)
+  else:
     return []
-  counter = int(name[:8], 16)
   inventory = route_inventory(root)
   positions = Counter()
   older = []
