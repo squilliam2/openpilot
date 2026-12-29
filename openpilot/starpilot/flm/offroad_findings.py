@@ -46,7 +46,7 @@ def wander_speeds(name):
   return None
 
 
-def recent_findings(cache, results, display, *, automatic=False, vote_bounds=None):
+def recent_findings(cache, results, display, *, automatic=False, vote_bounds=None, exact_vehicle=False):
   """Keep compatible provisional findings; never merge save decisions or evidence counts."""
   from openpilot.starpilot.flm.offroad_surface import route_bounds, route_values
   from openpilot.starpilot.flm.review_settings import review_evidence_bounds, same_review_controller, verified_start
@@ -110,6 +110,8 @@ def recent_findings(cache, results, display, *, automatic=False, vote_bounds=Non
     return display
 
   def is_compatible(scope, settings, vehicle):
+    if exact_vehicle and (vehicle != current_vehicle or scope.cp_sha256 != current_scope.cp_sha256 or settings != current_settings):
+      return False
     if current_vehicle is not None and vehicle is not None and vehicle != current_vehicle:
       return False
     if settings is not None and current_settings is not None and settings != current_settings:
@@ -479,6 +481,26 @@ def reported_checkpoint(cache, results):
   if (latest.get('status') != 'collecting' or latest.get('reason') != 'more_independent_eligible_tracking_required'
       or has_windows(latest)):
     return recent_findings(cache, results, latest)
+  # An empty tail can be checked before the older drives. Do not replace its measurements with
+  # another drive's. Recompute the manual review only, with the same source checks and cutoffs.
+  if latest.get('partial_drive') is True:
+    from openpilot.starpilot.flm.sonata_calibration import HYBRID
+    from openpilot.starpilot.flm.sonata_law import current_law, recorded_law
+
+    try:
+      document = cache.get(latest['assessment_sha256'])
+      assessment = document['assessment']
+      current = RouteScope(**assessment['current_scope']).validate()
+      settings = assessment.get('review_settings_sha256')
+      if (latest.get('truncated_tail') is True and document['kind'] == 'partial_assessment'
+          and assessment['route'].get('truncated_tail') is True and assessment.get('vehicle') == HYBRID
+          and current.controller_mode == 'sonata' and current.controller_domain == 'torque'
+          and recorded_law(current.controller_revision) == current_law()
+          and type(settings) is str and len(settings) == 64 and not settings.strip('0123456789abcdef')):
+        return recent_findings(cache, results, latest, exact_vehicle=True)
+    except (KeyError, OSError, TypeError, ValueError):
+      pass
+    return latest
   try:
     current_scope = scope(latest)
   except (KeyError, OSError, TypeError, ValueError):
