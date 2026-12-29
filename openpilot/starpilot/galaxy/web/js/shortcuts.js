@@ -3,6 +3,7 @@ import { reactive } from "../vendor/vue/vue.esm-browser.js"
 // Home shortcuts are saved per browser, like the theme and the pinned menu.
 const PINS_KEY = "galaxy-home-pins"
 const BAR_KEY = "galaxy-bar-pins"
+const FIXED_KEY = "galaxy-bar-fixed"
 export const BAR_DEFAULTS = Object.freeze(["/controls/category/models", "/settings", "/recordings"])
 const DEFAULT_PINS = Object.freeze(["/system", "/navigation", "/recordings"])
 const USAGE_KEY = "galaxy-home-usage"
@@ -47,7 +48,8 @@ const shortcutPath = path => path === "/controls/category/zerog" || path.startsW
 const paths = (value) => Array.isArray(value) ? [...new Set(value.filter(path => typeof path === "string" && path.startsWith("/")).map(shortcutPath))] : []
 
 export const shortcuts = reactive({
-  bar: paths(read(BAR_KEY, BAR_DEFAULTS)).slice(0, BAR_DEFAULTS.length),
+  bar: paths(read(BAR_KEY, BAR_DEFAULTS)).filter(path => path !== "/"),
+  fixed: read(FIXED_KEY, null),
   pins: paths(read(PINS_KEY, DEFAULT_PINS)).slice(0, HOME_SHORTCUTS),
   usage: read(USAGE_KEY, {}) || {},
 })
@@ -55,14 +57,14 @@ export const shortcuts = reactive({
 // Don't overwrite a saved destination while the tool catalog is still loading.
 export function barItems(destinations, saved = shortcuts.bar) {
   const known = new Map(destinations.map(item => [item.path, item]))
-  const slots = BAR_DEFAULTS.map((_, i) => known.get(saved[i]))
-  const spare = BAR_DEFAULTS.map(path => known.get(path)).filter(item => item && !slots.includes(item))
-  return slots.map(item => item || spare.shift()).filter(Boolean)
+  return saved.map(path => known.get(path)).filter(Boolean)
 }
 
-export function setBarPins(pins) {
-  shortcuts.bar = paths(pins).slice(0, BAR_DEFAULTS.length)
+export function setBarPins(pins, fixed = null) {
+  shortcuts.bar = paths(pins).filter(path => path !== "/")
+  shortcuts.fixed = shortcuts.bar.includes(fixed) ? fixed : null
   save(BAR_KEY, shortcuts.bar)
+  save(FIXED_KEY, shortcuts.fixed)
 }
 
 // Every place a shortcut can open, deduplicated by path.
