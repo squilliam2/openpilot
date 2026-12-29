@@ -33,7 +33,7 @@ def sample():
     event('carParams', 1, carFingerprint='HYUNDAI_SONATA_HYBRID', openpilotLongitudinalControl=True, pcmCruise=False),
     event('longitudinalPlan', 100, aTarget=.9, fcw=True),
     event('carState', 120, **car),
-    event('controlsState', 200, longitudinalPlanMonoTime=100),
+    event('controlsState', 200, longitudinalPlanMonoTime=100, longControlState='pid'),
     event('carControl', 210, enabled=True, longActive=True, cruiseControl=NS(override=False), actuators=NS(accel=.75)),
     event('starpilotLateralState', 211, sonataSteering=trace),
     event('carState', 220, **car),
@@ -375,6 +375,108 @@ class TestSonataFcw(unittest.TestCase):
     for bad in (b'', struct.pack('<II', 0, 0), struct.pack('<II', 0, 2**30), struct.pack('<II', 512, 1)):
       with self.assertRaises(ValueError):
         _complete_prefix(bad)
+
+
+def handoff_data():
+  data = sample()
+  plan = data[1].longitudinalPlan
+  plan.fcw, plan.shouldStop, plan.modelMonoTime = False, False, 60
+  source = NS(version=1, sampleMonoTime=90, carStateMonoTime=70, controlsStateMonoTime=79, carControlMonoTime=80)
+  data.extend([
+    event('carState', 70, canValid=True, canTimeout=False, gasPressed=True, brakePressed=False),
+    event('controlsState', 79, longitudinalPlanMonoTime=50, longControlState='off'),
+    event('carControl', 80, enabled=True, longActive=False, cruiseControl=NS(override=True)),
+    event('starpilotLongitudinalPlan', 100, version=1, driveStartMonoTime=5, sourcePlanMonoTime=100, modelMonoTime=60,
+          sonataApproach=source),
+  ])
+  return data
+
+
+class TestGasHandoff(unittest.TestCase):
+  def test_packet_sign_and_status_use_the_exact_plan_read_even_after_a_new_plan(self):
+    for value, src, kind in ((32, 128, 'positiveReturned'), (0, 128, 'zeroReturned'), (-32, 192, 'negativeRejected')):
+      data = handoff_data()
+      data.append(event('longitudinalPlan', 150, aTarget=-.2, fcw=False))
+      data[7:9] = [message('sendcan', 230, 0, value, value), message('can', 242, src, value, value)]
+      data[9].carOutput.actuatorsOutput.accel = value / 100
+      report = analyze(reversed(data), include_pedals=True, include_rows=True)['pedals']
+      self.assertEqual(report['counts'], {'sendTimes': 1, 'pedalClear': 1})
+      self.assertEqual(report['rows'], [])
+      handoff = report['gasHandoff']
+      self.assertEqual(handoff['counts'], {'candidates': 1, kind: 1})
+      row, = handoff['rows']
+      self.assertEqual([row[k] for k in ('planState', 'planSample', 'plan', 'controlState', 'read', 'control', 'applyState', 'send')],
+                       [70, 90, 100, 120, 200, 210, 220, 230])
+      self.assertEqual((row['target'], row['command'], row['value'], row['planOverride']), (.9, .75, value / 100, True))
+      self.assertNotIn('rows', analyze(data, include_pedals=True)['pedals']['gasHandoff'])
+
+  def test_disabled_prior_command_and_legacy_application_require_their_own_clocks(self):
+    data = handoff_data()
+    data[14].carControl.enabled = data[14].carControl.cruiseControl.override = False
+    item = data[10].starpilotCarState
+    item.feedbackPublication.version = 1
+    item.sourceCarStateMonoTime = 0
+    row, = analyze(data, include_pedals=True, include_rows=True)['pedals']['gasHandoff']['rows']
+    self.assertEqual((row['feedbackVersion'], row['planEnabled'], row['planOverride']), (1, False, False))
+    item.feedbackPublication.sourceCarStateMonoTime = 120
+    self.assertEqual(analyze(data, include_pedals=True)['pedals']['gasHandoff']['counts'], {'candidates': 0})
+
+  def test_reused_plan_counts_each_send_once_and_rejects_stale_input(self):
+    for dt, valid in ((70_000_000, True), (149_999_831, False)):
+      data = handoff_data()
+      extra = deepcopy(data[6:11])
+      for e in extra:
+        e.logMonoTime += dt
+      item = extra[4].starpilotCarState
+      item.sourceCarStateMonoTime += dt
+      pub, app = item.feedbackPublication, item.appliedEvidence
+      app.carrierFrame = pub.outputCarrierSequence = 13
+      app.appliedMonoTime = pub.outputApplyMonoTime = 230 + dt
+      app.sourceStateMonoTime = pub.sourceCarStateMonoTime = 220 + dt
+      app.carrierObservedMonoTime = pub.carrierObservedMonoTime = 235 + dt
+      pub.publicationMonoTime += dt
+      result = analyze(data + extra, include_pedals=True)['pedals']['gasHandoff']['counts']
+      self.assertEqual(result['candidates'], 2)
+      self.assertEqual(result['positiveReturned'], 2 if valid else 1)
+      self.assertEqual(result.get('unverifiedSource', 0), 0 if valid else 1)
+
+  def test_missing_invalid_or_duplicate_inputs_do_not_establish_a_handoff(self):
+    for i in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15):
+      for fault in ('missing', 'invalid', 'duplicate'):
+        with self.subTest(i=i, fault=fault):
+          data = handoff_data()
+          if fault == 'missing':
+            data.pop(i)
+          elif fault == 'invalid':
+            data[i].valid = False
+          else:
+            data.append(deepcopy(data[i]))
+          self.assertEqual(analyze(data, include_pedals=True, include_rows=True)['pedals']['gasHandoff']['rows'], [])
+
+  def test_handoff_requires_exact_fresh_sources_and_pedal_clear_active_pid(self):
+    for mutate in (
+      lambda d: setattr(d[1].longitudinalPlan, 'aTarget', float('nan')),
+      lambda d: setattr(d[1].longitudinalPlan, 'modelMonoTime', 61),
+      lambda d: setattr(d[2].carState, 'brakePressed', True),
+      lambda d: setattr(d[3].controlsState, 'longControlState', 'stopping'),
+      lambda d: setattr(d[3].controlsState, 'longitudinalPlanMonoTime', 99),
+      lambda d: setattr(d[4].carControl.cruiseControl, 'override', True),
+      lambda d: setattr(d[5].starpilotLateralState.sonataSteering, 'steeringDetailVersion', 0),
+      lambda d: setattr(d[6].carState, 'gasPressed', True),
+      lambda d: setattr(d[12].carState, 'canTimeout', True),
+      lambda d: setattr(d[12].carState, 'gasPressed', False),
+      lambda d: setattr(d[12].carState, 'brakePressed', True),
+      lambda d: setattr(d[13].controlsState, 'longControlState', 'pid'),
+      lambda d: setattr(d[14].carControl, 'longActive', True),
+      lambda d: setattr(d[15].starpilotLongitudinalPlan, 'sourcePlanMonoTime', 99),
+      lambda d: setattr(d[15].starpilotLongitudinalPlan, 'driveStartMonoTime', 70),
+      lambda d: setattr(d[15].starpilotLongitudinalPlan.sonataApproach, 'version', 0),
+      lambda d: setattr(d[15].starpilotLongitudinalPlan.sonataApproach, 'sampleMonoTime', 72),
+      lambda d: setattr(d[15].starpilotLongitudinalPlan.sonataApproach, 'sampleMonoTime', 101),
+    ):
+      data = handoff_data()
+      mutate(data)
+      self.assertEqual(analyze(data, include_pedals=True, include_rows=True)['pedals']['gasHandoff']['rows'], [])
 
 
 def fusion_data():

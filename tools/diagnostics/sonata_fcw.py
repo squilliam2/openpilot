@@ -15,9 +15,16 @@ import struct
 
 SERVICES = frozenset(('carParams', 'longitudinalPlan', 'controlsState', 'starpilotLateralState', 'carControl',
                       'carState', 'starpilotCarState', 'carOutput', 'sendcan', 'can', 'selfdriveState'))
-FUSION_SERVICES = SERVICES | {'starpilotLongitudinalPlan', 'radarState', 'modelV2'}
+PEDAL_SERVICES = SERVICES | {'starpilotLongitudinalPlan'}
+FUSION_SERVICES = PEDAL_SERVICES | {'radarState', 'modelV2'}
 ECHO_NS = 60_000_000
 MAX_LINK_NS = 150_000_000
+
+
+def _services(pedals, fusion, stops):
+  if fusion or stops:
+    return FUSION_SERVICES
+  return PEDAL_SERVICES if pedals else SERVICES
 
 
 def _unique(table, key):
@@ -149,15 +156,56 @@ def _control(records, read, row):
   return 'matched'
 
 
+def _gas_handoff(records, row):
+  """Compare the exact plan inputs with the later controls and Card samples."""
+  trace = _unique(records['command'], row['control'])
+  if not trace:
+    return 'unverifiedControl'
+  a = trace.starpilotLateralState.sonataSteering
+  read, stamp = a.controlsStateMonoTime, a.longitudinalPlanMonoTime
+  state = _unique(records['controlsState'], read)
+  if not (state and 0 < stamp == state.controlsState.longitudinalPlanMonoTime <= read <= stamp + MAX_LINK_NS):
+    return 'unverifiedRead'
+  row.update(plan=stamp, read=read)
+  if _control(records, read, row) != 'matched':
+    return 'unverifiedControl'
+  if row['pedal'] or not row['active'] or str(state.controlsState.longControlState) != 'pid':
+    return 'otherControl'
+
+  event = _unique(records['longitudinalPlan'], stamp)
+  companion = _unique(records['starpilotLongitudinalPlan'], stamp)
+  if not event or not companion or _unique(records['sourcePlans'], stamp) is not companion:
+    return 'unverifiedPlan'
+  plan, sp = event.longitudinalPlan, companion.starpilotLongitudinalPlan
+  source = sp.sonataApproach
+  car = _unique(records['carState'], source.carStateMonoTime)
+  command = _unique(records['carControl'], source.carControlMonoTime)
+  controls = _unique(records['controlsState'], source.controlsStateMonoTime)
+  clocks = (source.carStateMonoTime, source.carControlMonoTime, source.controlsStateMonoTime, sp.modelMonoTime)
+  if not (sp.version == source.version == 1 and sp.modelMonoTime == plan.modelMonoTime and math.isfinite(plan.aTarget) and
+          0 < sp.driveStartMonoTime < min(clocks) and max(clocks) <= source.sampleMonoTime <= stamp and
+          source.sampleMonoTime < row['controlState'] and row['send'] - min(clocks) <= MAX_LINK_NS and
+          car and command and controls and car.carState.canValid and not car.carState.canTimeout):
+    return 'unverifiedSource'
+  cs, cc = car.carState, command.carControl
+  if not (cs.gasPressed and not cs.brakePressed and not cc.longActive and str(controls.controlsState.longControlState) == 'off'):
+    return 'otherSource'
+  row.update(planState=source.carStateMonoTime, planControl=source.carControlMonoTime, planControlsState=source.controlsStateMonoTime,
+             planSample=source.sampleMonoTime, planEnabled=cc.enabled, planOverride=cc.cruiseControl.override,
+             target=plan.aTarget, shouldStop=plan.shouldStop, fcw=plan.fcw)
+  return 'matched'
+
+
 def _pedal_trace(index, include_rows):
   """Check every send against the pedal sample used by Card, even without a warning.
 
-  This does not establish the pedal state at the earlier planner or controller
-  decision. Signs refer to the encoded packets in all modes, including
+  A separate handoff count checks the earlier plan and control inputs for active
+  mode 1 packets. Main counts cover the encoded packets in all modes, including
   inactive and override. No inference about physical actuation is made.
   """
   records, sent, _ = index
   counts, rows = Counter(sendTimes=0), []
+  handoffs, samples = Counter(candidates=0), []
   for tick in sorted({t for stamps in sent.values() for t in stamps}):
     counts['sendTimes'] += 1
     event = _unique(records['apply'], tick)
@@ -176,16 +224,27 @@ def _pedal_trace(index, include_rows):
     status = _application(index, tick, row, pedal_check=True)
     if status not in ('returned', 'rejected'):
       counts[status] += 1
-    elif not row['applyPedal']:
-      counts['pedalClear'] += 1
-    else:
-      kind = 'positive' if row['value'] > 0 else 'negative' if row['value'] < 0 else 'zero'
+      continue
+    kind = 'positive' if row['value'] > 0 else 'negative' if row['value'] < 0 else 'zero'
+    if row['applyPedal']:
       counts[kind + status.capitalize()] += 1
       if include_rows:
         rows.append(dict(row, status=status))
-  result = {'counts': dict(counts)}
+      continue
+    counts['pedalClear'] += 1
+    if row['mode'] == 1 and cc.enabled and cc.longActive and not cc.cruiseControl.override:
+      handoffs['candidates'] += 1
+      link = _gas_handoff(records, row)
+      if link != 'matched':
+        handoffs[link] += 1
+      else:
+        handoffs[kind + status.capitalize()] += 1
+        if include_rows:
+          samples.append(dict(row, status=status))
+  result = {'counts': dict(counts), 'gasHandoff': {'counts': dict(handoffs)}}
   if include_rows:
     result['rows'] = rows
+    result['gasHandoff']['rows'] = samples
   return result
 
 
@@ -300,7 +359,7 @@ def _stop_trace(records, include_rows):
 
 def analyze(events, *, include_rows=False, include_pedals=False, include_fusion=False, include_stops=False):
   """Inspect exact source clocks. Count each read once and each application separately."""
-  index = _index(events, FUSION_SERVICES if include_fusion or include_stops else SERVICES)
+  index = _index(events, _services(include_pedals, include_fusion, include_stops))
   records = index[0]
   params = [e for group in records['carParams'].values() for e in group]
   if not params or any(not (e.valid and e.carParams.carFingerprint == 'HYUNDAI_SONATA_HYBRID' and
@@ -426,7 +485,7 @@ def analyze_file(path, *, include_rows=False, include_pedals=False, include_fusi
     raise ValueError('Expected a local .zst or .bz2 segment')
   with path.open('rb') as f:
     data = f.read(MAX_COMPRESSED_BYTES + 1)
-  services = FUSION_SERVICES if include_fusion or include_stops else SERVICES
+  services = _services(include_pedals, include_fusion, include_stops)
   partial = None
   try:
     events = decode_full_rlog_segment(data, path.suffix[1:], cancelled=lambda: False, retain=services)
@@ -447,7 +506,7 @@ def main():
   parser.add_argument('--rows', action='store_true', help='Include per-read evidence. Keep the report private.')
   parser.add_argument('--fusion', action='store_true', help='Compare the primary radar and camera estimates for each FCW plan.')
   parser.add_argument('--stops', action='store_true', help='Check virtual obstacle movement during committed stops.')
-  parser.add_argument('--pedals', action='store_true', help='Check SCC12 returns during pedal input independently of FCW.')
+  parser.add_argument('--pedals', action='store_true', help='Check pedal input and gas handoffs independently of FCW.')
   parser.add_argument('--allow-truncated', action='store_true', help='Inspect complete records from an unverified, truncated zstd tail.')
   args = parser.parse_args()
   try:
