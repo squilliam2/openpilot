@@ -125,11 +125,12 @@ def test_card_replaces_bolt_camera_stream_during_initialization():
     recv_time = {'carControl': 0.0}
 
   card = SimpleNamespace(CP=cp, CI=ci, sm=SM(), ci_initialized=True,
-                         volt_cc_selected=False, is_metric=False,
+                         volt_cc_selected=False, volt_cc_source_floor_ns=0, is_metric=False,
                          vehicle_startup=SimpleNamespace(owner=None),
                          startup_panda_configured=Mock(return_value=True),
                          publish_sendcan=Mock(), _invalidate_feedback_output=Mock())
-  card.gm_startup_keepalive = Car.gm_startup_keepalive.__get__(card)
+  for method in ('gm_startup_keepalive', 'gm_cc_curve_ceiling', 'gm_cc_plan_adjustment'):
+    setattr(card, method, getattr(Car, method).__get__(card))
   for method in ('ioniq6_startup_keepalive', 'ev6_startup_keepalive', 'classic_startup_keepalive',
                  'torque_ev_startup_keepalive', 'mixed_startup_keepalive'):
     setattr(card, method, lambda: False)
