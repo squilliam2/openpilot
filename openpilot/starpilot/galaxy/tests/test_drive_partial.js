@@ -19,7 +19,15 @@ for (const partial of ['true', 1, null]) {
 assert.equal(validDriveStats({ ...data, lastDrive: { ...route, complete: true } }), false)
 const summary = driveSummary({status: 'ready', data})
 assert.equal(summary.last.partial, true)
-assert.equal(summary.last.analysisLabel, 'Recorded portion only')
+assert.equal(summary.last.analysisLabel, route.reason)
+const reason = 'Read 24 of 25 local segments. Final segment truncated.'
+const current = { ...route, segmentCount: 25, reason }
+const fresh = { ...data, lastDrive: current, recentDrives: [current, { ...route, routeId: 'older', reason: null }] }
+assert.equal(validDriveStats(fresh), true)
+const updated = driveSummary({ status: 'ready', data: fresh })
+assert.equal(updated.last.analysisLabel, reason)
+assert.equal(updated.recent[0].analysisLabel, reason)
+assert.equal(updated.recent[1].analysisLabel, 'Recorded portion only')
 assert.equal(summary.recent[0].partial, true)
 assert.equal(summary.partialRoutes, 1)
 assert.match(Home.template, /Recorded portion included in totals/)

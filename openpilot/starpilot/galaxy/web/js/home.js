@@ -70,7 +70,9 @@ export function driveSummary(feed) {
   if (!data) return null
   const isMetric = data.isMetric
   const last = data.lastDrive
-  const analysisStatus = (drive) => ({ analysisLabel: drive.partial ? "Recorded portion only" : "Incomplete recording" })
+  const analysisStatus = (drive) => ({
+    analysisLabel: drive.partial ? drive.reason?.trim() || "Recorded portion only" : "Incomplete recording",
+  })
   const maximum = Math.max(1, ...data.week.days.map((day) => day.distanceMeters ?? 0))
   const models = data.models
   const modelTotal = models.reduce((sum, model) => sum + (model.distanceMeters ?? 0), 0)

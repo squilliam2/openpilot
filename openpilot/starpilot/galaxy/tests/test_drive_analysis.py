@@ -1,10 +1,11 @@
 from pathlib import Path
 import json
+import random
 import tempfile
 import unittest
 from unittest import mock
 
-from openpilot.cereal import messaging
+from openpilot.cereal import log, messaging
 import zstandard as zstd
 
 from openpilot.starpilot.models.catalog import BY_ID
@@ -69,7 +70,7 @@ class DriveAnalysisTest(unittest.TestCase):
     self.assertNotIn('longTune', observed)
     self.assertEqual((observed['startTime'], observed['durationSeconds'], observed['distanceMeters']), (utc, 9., 90.))
     self.assertEqual(observed['engagedSeconds'], 5.)
-    self.assertIn('segment is 7', observed['reason'])
+    self.assertEqual(observed['reason'], 'Read 1 of 1 local segment. First available segment is 7.')
 
     # With the logger fix the leading minutes survive the same cold start.
     full = self.root / 'full'
@@ -162,7 +163,7 @@ class DriveAnalysisTest(unittest.TestCase):
     self.assertTrue(observed['partial'], observed)
     self.assertFalse(observed['complete'])
     self.assertEqual((observed['distanceMeters'], observed['durationSeconds']), (5, .5))
-    self.assertIn('final segment unreadable', observed['reason'])
+    self.assertEqual(observed['reason'], 'Read 1 of 3 local segments. Final segments unavailable.')
     self.assertEqual(original, {path: path.read_bytes() for path in self.root.rglob('*') if path.is_file()})
     self.assertTrue((self.root / tail['segmentName'] / 'rlog.lock').exists())
 
@@ -178,6 +179,7 @@ class DriveAnalysisTest(unittest.TestCase):
         selected = DriveHistory(root).snapshot()['routes'][0]
         observed = drive_analysis.analyze_recorded_route(root, selected, permitted=lambda: True)
         self.assertTrue(observed['partial'], observed)
+        self.assertEqual(observed['reason'], 'Read 1 of 2 local segments. Final segment unavailable.')
         self.assertEqual(observed['distanceMeters'], 5)
 
   def test_locked_interior_is_not_bridged_and_changing_omitted_tail_cannot_publish(self):
@@ -285,11 +287,47 @@ class DriveAnalysisTest(unittest.TestCase):
     self.assertTrue(observed['partial'], observed)
     self.assertEqual(observed['distanceMeters'], 5)
     self.assertEqual(observed['durationSeconds'], .5)
-    self.assertIn('final segment unreadable', observed['reason'])
+    self.assertEqual(observed['reason'], 'Read 1 of 2 local segments. Final segment unreadable.')
     # A damaged interior source must never bridge a gap into a partial result.
     last = write(self.root, 2, self.sample(BASE + 1_500_000_000, 10, True), kind='qlog')
     broken_middle = drive_analysis.analyze_recorded_route(self.root, selection(first, tail, last), permitted=lambda: True)
     self.assertFalse(broken_middle['partial'])
+
+  def test_interrupted_summary_and_full_log_count_one_omission_and_recover_on_repair(self):
+    write(self.root, 0, [*self.sample(BASE, 10, True), *self.sample(BASE + 500_000_000, 10, True),
+                         event('sentinel', BASE + 500_000_000, type='endOfSegment')], kind='qlog')
+    samples = [*self.sample(BASE + 1_000_000_000, 10, True), *self.sample(BASE + 1_500_000_000, 10, True)]
+    tail = write(self.root, 1, [*samples, event('sentinel', BASE + 1_500_000_000, type='endOfRoute')])
+    full = self.root / tail['segmentName'] / 'rlog.zst'
+    healthy = full.read_bytes()
+    # Cut at a 4 KiB boundary after a valid prefix and part of the next Cereal message.
+    large = log.Event.new_message(logMonoTime=BASE + 2_000_000_000, valid=True)
+    large.logMessage = random.Random(444).randbytes(260_000).hex()
+    prefix = b''.join(item.as_reader().as_builder().to_bytes() for item in samples)
+    raw = prefix + large.to_bytes()
+    data = zstd.ZstdCompressor(write_content_size=False).compress(raw)
+    cut = data[:len(data) // 8192 * 4096]
+    decoder = zstd.ZstdDecompressor().decompressobj()
+    expanded = decoder.decompress(cut)
+    self.assertTrue(expanded.startswith(prefix) and len(prefix) < len(expanded) < len(raw))
+    self.assertFalse(decoder.eof)
+    full.write_bytes(cut)
+    full.with_name('qlog.zst').write_bytes(cut)
+    owner = DriveStatsOwner(root=self.root, store=self.root / 'stats.json', permitted=lambda: True)
+    self.addCleanup(owner.close)
+    owner._run()
+    stats = owner.snapshot()
+    self.assertEqual(stats['lastDrive']['reason'], 'Read 1 of 2 local segments. Final segment truncated.')
+    self.assertEqual(stats['coverage']['partialRoutes'], 1)
+    self.assertEqual(stats['totals']['durationSeconds'], .5)
+    self.assertEqual(stats['records'], [])
+    full.write_bytes(healthy)
+    owner._run()
+    stats = owner.snapshot()
+    self.assertTrue(stats['lastDrive']['complete'])
+    self.assertIsNone(stats['lastDrive']['reason'])
+    self.assertEqual(stats['totals']['drives'], 1)
+    self.assertEqual(stats['totals']['durationSeconds'], 1.5)
 
   def test_unclosed_but_intact_dashboard_coverage_is_labeled_and_cancel_never_succeeds(self):
     segment = write(self.root, 0, [*self.sample(BASE, 10, True), *self.sample(BASE + 500_000_000, 10, True)])
@@ -297,6 +335,7 @@ class DriveAnalysisTest(unittest.TestCase):
     observed = drive_analysis.analyze_recorded_route(self.root, selected, permitted=lambda: True)
     self.assertTrue(observed['partial'])
     self.assertFalse(observed['complete'])
+    self.assertEqual(observed['reason'], 'Read 1 of 1 local segment. Route end marker missing.')
     cancelled = drive_analysis.analyze_recorded_route(self.root, selected, permitted=lambda: False)
     self.assertFalse(cancelled['partial'])
     self.assertFalse(cancelled['complete'])

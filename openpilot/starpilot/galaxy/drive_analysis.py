@@ -13,7 +13,7 @@ import stat
 import time
 
 from openpilot.starpilot.flm.local_logs import DIR_FLAGS, FILE_FLAGS, MAX_COMPRESSED_BYTES, LocalLogUnavailable
-from openpilot.starpilot.flm.log_decode import LogDecodeCancelled, LogDecodeError, decode_full_rlog_segment, decode_segment
+from openpilot.starpilot.flm.log_decode import LogDecodeCancelled, LogDecodeError, TruncatedLogFrame, decode_full_rlog_segment, decode_segment
 from openpilot.starpilot.galaxy.long_auto_tune import LongDriveLearner
 from openpilot.starpilot.galaxy.lateral_stats import ControlSamples, aol_statistics
 from openpilot.starpilot.galaxy.drive_history import MAX_ROOT_ENTRIES, MAX_SEGMENT_ENTRIES, MAX_STATS_SEGMENTS_PER_ROUTE, SEGMENT_NAME
@@ -398,6 +398,8 @@ def analyze_route(root: Path, route: dict, *, permitted: Callable[[], bool], pre
     result['segmentCount'] = len(names)
     inventory = None
     omitted_tail = False
+    tail_reason = None
+    decoded = 0
     if allow_partial:
       inventory = recording_inventory(root, route_id, allowed)
       ordered = sorted(inventory, key=lambda name: inventory[name][0])
@@ -463,18 +465,21 @@ def analyze_route(root: Path, route: dict, *, permitted: Callable[[], bool], pre
           break
         except LogDecodeCancelled:
           raise
-        except LogDecodeError:
+        except LogDecodeError as error:
           if not allow_partial or not allowed():
             raise
           if full != choices[-1]:
             continue
           if index == 0 or index != len(names) - 1:
             raise
+          if not omitted_tail:
+            tail_reason = 'Final segment truncated.' if isinstance(error, TruncatedLogFrame) else 'Final segment unreadable.'
           omitted_tail = True
           events = None
       evidence.append((full, source_evidence))
       if events is None:
         break
+      decoded += 1
       segment_end = False
       for event in events:
         if not allowed():
@@ -640,10 +645,17 @@ def analyze_route(root: Path, route: dict, *, permitted: Callable[[], bool], pre
       result['longTune'] = learner.summary()
     result['complete'] = end_of_route and not omitted_tail and not first_segment
     result['partial'] = not result['complete']
-    if first_segment:
-      result['reason'] = f'Recorded portion only. First available segment is {first_segment}.'
-    elif result['partial']:
-      result['reason'] = 'Recorded portion only; final segment unreadable' if omitted_tail else 'End of route was not recorded'
+    if result['partial'] and inventory is not None:
+      # Count local folders, including locked or empty endings hidden by DriveHistory.
+      found = len(inventory)
+      details = [f'Read {decoded} of {found} local segment{"s" if found != 1 else ""}.']
+      if first_segment:
+        details.append(f'First available segment is {first_segment}.')
+      if omitted_tail:
+        details.append(tail_reason or ('Final segment unavailable.' if found - decoded == 1 else 'Final segments unavailable.'))
+      elif not end_of_route:
+        details.append('Route end marker missing.')
+      result['reason'] = ' '.join(details)
     return result
   except (_Incomplete, LocalLogUnavailable, LogDecodeError, OSError, ValueError) as error:
     result['reason'] = TIME_LIMIT_REASON if timed_out else (str(error) or 'Route analysis unavailable')
