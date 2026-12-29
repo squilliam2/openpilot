@@ -19,6 +19,7 @@ _PACKED = b'{"flm_zlib_v1":"'
 MAX_FILES = 128
 MAX_TOTAL = 64 * 1024 * 1024
 MAX_CHECKPOINTS = 8
+MAX_CHECKPOINT_BYTES = 32768
 MAX_REVIEWS_BYTES = 16 * 1024 * 1024
 MAX_HISTORICAL_BYTES = 2 * 1024 * 1024
 MAX_HISTORICAL_REVIEWS = 512
@@ -125,6 +126,30 @@ def _historical_review(entry):
   if receipt.get('truncated_tail') is True:
     proof['route']['truncated_tail'] = True
   return {'result': vote, 'binding': {'kind': binding['kind'], 'assessment': proof}}
+
+
+def review_for_checkpoint(fingerprint, result):
+  """Prefer exact findings to duplicate display data in a large rolling checkpoint."""
+  def fits():
+    # Reserve the optional review revision before signing the compact result.
+    value = {'input_fingerprint': fingerprint, 'result': dict(result, review_revision='0' * 64)}
+    return len(json.dumps(value, separators=(',', ':'), allow_nan=False).encode()) <= MAX_CHECKPOINT_BYTES
+
+  if fits():
+    return result
+  # The full, source-bound assessment and drive votes remain unchanged. Galaxy
+  # only shows the first 16 omissions and uses recommendations over legacy rows.
+  result = dict(result)
+  if len(result.get('omitted_segments', ())) > 16:
+    result['omitted_segments'] = result['omitted_segments'][:16]
+    if fits():
+      return result
+  if 'recommendations' in result and result.get('suggestions'):
+    result.pop('suggestions')
+    if fits():
+      return result
+  result.pop('recorded_tracking', None)
+  return result
 
 
 class AssessmentCache:
@@ -351,13 +376,13 @@ class AssessmentCache:
 
   def latest(self):
     try:
-      return self._checkpoint(json.loads(self._read('latest.json', 32768), object_pairs_hook=_pairs))
+      return self._checkpoint(json.loads(self._read('latest.json', MAX_CHECKPOINT_BYTES), object_pairs_hook=_pairs))
     except FileNotFoundError:
       return None
 
   def checkpoints(self):
     try:
-      rows = json.loads(self._read('inputs.json', MAX_CHECKPOINTS * 32768 + 32), object_pairs_hook=_pairs)
+      rows = json.loads(self._read('inputs.json', MAX_CHECKPOINTS * MAX_CHECKPOINT_BYTES + 32), object_pairs_hook=_pairs)
     except FileNotFoundError:
       rows = []
     if type(rows) is not list or len(rows) > MAX_CHECKPOINTS:
@@ -373,11 +398,11 @@ class AssessmentCache:
   def checkpoint(self, value):
     self._checkpoint(value)
     raw = json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
-    if len(raw) > 32768 and 'review_revision' in value['result']:
+    if len(raw) > MAX_CHECKPOINT_BYTES and 'review_revision' in value['result']:
       # Optional failed-drive display data cannot crowd out the actual checkpoint.
       value = dict(value, result={k: v for k, v in value['result'].items() if k not in ('pending_review', 'review_revision')})
       raw = json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
-    if len(raw) > 32768:
+    if len(raw) > MAX_CHECKPOINT_BYTES:
       raise ValueError('Assessment checkpoint bound')
     rows = [row for row in self.checkpoints() if row['input_fingerprint'] != value['input_fingerprint']] + [value]
     self._write('inputs.json', json.dumps(rows[-MAX_CHECKPOINTS:], sort_keys=True, separators=(',', ':'), allow_nan=False).encode())

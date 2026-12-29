@@ -20,7 +20,7 @@ from openpilot.starpilot.flm.offroad_surface import ROUTE_NAMES as NAMES
 from openpilot.starpilot.flm.learned_lifecycle import decode
 from openpilot.starpilot.flm.offroad_display import record_observation
 from openpilot.starpilot.flm.review_display import manual_snapshot, remember_display
-from openpilot.starpilot.flm.offroad_cache import AssessmentCache, MAX_CHECKPOINTS, trial_origin, trial_document
+from openpilot.starpilot.flm.offroad_cache import AssessmentCache, MAX_CHECKPOINTS, review_for_checkpoint, trial_origin, trial_document
 from openpilot.starpilot.flm.offroad_checks import qualify
 from openpilot.starpilot.flm.offroad_findings import (
   MAX_LISTED_ROUTES as MAX_LISTED_ROUTES, POOLED_MAX_GUARD_COHORTS, POOLED_MIN_DRIVES as POOLED_MIN_DRIVES,
@@ -1537,6 +1537,7 @@ class OffroadWorker:
     if not self.backfill_input:
       if 'drive_recommendations' in result:
         from openpilot.starpilot.flm.offroad_daemon import checkpoint_review
+        result = review_for_checkpoint(fingerprint, result)
         kept = checkpoint_review(self.cache, result, original=True)
         if kept is not None:
           result = dict(result, review_revision=kept[1])

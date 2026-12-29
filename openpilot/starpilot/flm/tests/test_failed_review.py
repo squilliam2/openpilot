@@ -175,3 +175,36 @@ def test_next_readable_drive_pools_original_votes_after_failed_review_copies_age
   assert result['recommendations'] == expected
   assert len(expected) == (0 if opposing else 1)
   assert params.get(KEY) is None
+
+
+@pytest.mark.parametrize('size', [26, 35])
+def test_large_review_keeps_all_sources_before_binding_the_failure_copy(review, size):  # noqa: F811
+  from openpilot.starpilot.flm.offroad_cache import MAX_CHECKPOINT_BYTES
+  from openpilot.starpilot.flm.offroad_daemon import checkpoint_review
+  from openpilot.starpilot.flm.offroad_surface import ROUTE_NAMES
+
+  names = ROUTE_NAMES[:size]
+  value = assess(review, 80, C, names, partial=True)
+  value.update(partial_segments=[24, 88], review_values=ZERO, manual_locked_parameters=[], accepted_at_ns={},
+               omitted_segments=[[i, 'Unable to decode the independently recorded section. ' * 3] for i in range(64)],
+               skipped_routes=[[f'{i:08x}--bbbbbbbbbb', 'Original dense recording is incomplete'] for i in range(16)],
+               configured_values=ZERO, configuration_state='ready_for_next_drive',
+               recorded_tracking={'points': [[i * 50_000_000, .012345678901234, -.112345678901234] for i in range(64)]})
+  active = worker.recent_findings(review.cache, [value], value)
+  active['overall_review'].update(drives_reviewed=64, drives_with_findings=64,
+                                  routes=[[f'{i:08x}--aaaaaaaaaa', 1750000000000000000 + i, True] for i in range(80, 16, -1)])
+  assert len(active['recommendations']) == size
+  assert len(json.dumps(active, separators=(',', ':')).encode()) > MAX_CHECKPOINT_BYTES
+  original = json.dumps(active)
+  review.worker._checkpoint({'routeId': value['completed_route']}, worker._digest((80,)), active)
+  after = review.cache.latest()['result']
+  assert json.dumps(active) == original
+  assert (review.cache.directory / 'latest.json').stat().st_size <= MAX_CHECKPOINT_BYTES
+  assert after['omitted_segments'] == active['omitted_segments'][:16]
+  for key in ('drive_recommendations', 'recommendations', 'recommendation_sources', 'recommendation_assessments',
+              'overall_review', 'partial_segments', 'source_sha256', 'assessment_sha256'):
+    assert after[key] == active[key]
+  assert checkpoint_review(review.cache, after) is not None
+  failed = fault(review, 81)
+  assert failed['pending_review']['recommendations'] == active['recommendations']
+  assert checkpoint_review(review.cache, review.cache.latest()['result']) is not None
