@@ -798,7 +798,7 @@ class Controls:
       signaling=bool(CS.leftBlinker or CS.rightBlinker), maneuver_active=lane_change_active)
     turn_preference = automatic_turn  # Retain the preference separately for Sonata Hybrid diagnostics.
     if isinstance(self.model_turn_assist, SonataTurnAssist):  # the signal alone turns nothing: wait for the model
-      automatic_turn = self.model_turn_assist.model_turns(CS, model_v2, direction, self.curvature) and automatic_turn
+      automatic_turn = self.model_turn_assist.model_turns(CS, model_v2, direction, self.curvature, model_valid=model_checks_ok) and automatic_turn
     resume_turn = self.turn_unlock.slow_turn or self.turn_unlock.measured_turn
     turn_wanted = self.turn_unlock.permits(unlocked=unlocked or resume_turn, automatic=automatic_turn,
       lateral_ready=CC.latActive and not CS.steeringPressed and self.sm.all_checks(['modelV2', 'longitudinalPlan']),

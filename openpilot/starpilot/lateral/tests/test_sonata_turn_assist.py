@@ -64,7 +64,7 @@ def test_turn_help_waits_for_the_models_own_forecast():
     cs.standstill = standstill
     model = SimpleNamespace(frameId=7000 if same else next(frame),
                             meta=SimpleNamespace(desirePrediction=turn_forecast(direction < 0 if left is None else left, probability)))
-    return assist.model_turns(cs, model, direction, curvature)
+    return assist.model_turns(cs, model, direction, curvature, model_valid=True)
 
   for direction in (-1, 1):
     assert not any(sample(direction, .5) for _ in range(50))
@@ -78,7 +78,63 @@ def test_turn_help_waits_for_the_models_own_forecast():
     assert sample(0, 0.)                                                           # no signal: nothing to wait for
 
 
+def test_turn_forecast_requires_three_accepted_frames():
+  cs = SimpleNamespace(standstill=False)
+
+  def check(direction):
+    assist = SonataTurnAssist()
+
+    def sample(frame, *, valid=True, probability=.9, bad=None):
+      forecast = turn_forecast(direction < 0, probability)
+      if bad is not None:
+        forecast[8 + int(log.Desire.turnLeft if direction < 0 else log.Desire.turnRight)] = bad
+      model = SimpleNamespace(frameId=frame, meta=SimpleNamespace(desirePrediction=forecast))
+      return assist.model_turns(cs, model, direction, 0., model_valid=valid)
+
+    for bad in (float('nan'), float('inf'), 1.1):
+      assert not any(sample(i, bad=bad) for i in range(3))
+    assert not sample(3)
+    assert not sample(4)
+    assert not sample(5, valid=False)
+    assert not sample(5)  # recovering subscriber checks cannot re-admit the rejected picture
+    for i in (6, 7):
+      assert not any(sample(i) for _ in range(5))  # ordinary 20 Hz model, 100 Hz control
+    assert sample(8)
+    assert sample(9, probability=.1)  # a healthy forecast keeps the decision for this signal
+    assert not sample(10, bad=float('nan'))
+    assert not sample(11, probability=.1)
+    assert not sample(12)
+    assert not sample(13)
+    assert sample(14)
+    assert not sample(14, valid=False)
+    assist.reset()
+    assert not sample(15, probability=.1)  # the subscriber failed after confirmation
+
+  check(-1)
+  check(1)
+
+
 class TestSonataTurnAssistRuntime(unittest.TestCase):
+  def test_rejected_model_forecasts_cannot_start_a_turn_after_recovery(self):
+    for left, refused_start in ((True, 30), (False, 30), (True, 40), (False, 45), (True, None)):
+      with self.subTest(left=left, refused_start=refused_start), OpenpilotPrefix(), \
+           patch.dict(os.environ, {'SIMULATION': '1', 'REPLAY': '1', 'AOL_REPLAY_RUNTIME': '0'}):
+        controls = self.construct(True, ControllerMode.SONATA, True)
+        for tick in range(71):
+          probability = .9 if 30 <= tick < 45 or tick >= 60 else .1
+          # In the last two cases braking prevented an already confirmed turn.
+          if refused_start is None and tick == 45:
+            probability = float('nan')  # malformed new picture with healthy service checks
+          forecast_feed(controls, 1_000_000_000 + tick * 10_000_000, tick, probability, signal=tick >= 30, left=left,
+                        brake=refused_start in (45, None) and tick < (47 if refused_start is None else 50))
+          if refused_start is not None and refused_start <= tick < 50:
+            controls.sm.valid['modelV2'] = False
+          command, _ = controls.state_control()
+          if tick >= 45:
+            self.assertTrue(command.latActive)
+            self.assertEqual(controls.model_turn_assist.turn_hold_curvature != 0., tick == 70)
+            self.assertEqual(controls.LaC.turn_assist_maneuver, tick == 70)
+
   def test_automatic_turn_assist_does_not_require_driver_input_on_either_side(self):
     for left in (True, False):
       for automatic, brake, forecast in ((True, False, .9), (False, False, .9), (True, True, .9), (True, False, .4)):

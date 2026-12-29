@@ -33,16 +33,24 @@ class SonataTurnAssist(ModelTurnAssist):
     self.forecast_frame = None
     self.forecast_frames = 0
 
-  def model_turns(self, CS, model_v2, direction, curvature):
+  def model_turns(self, CS, model_v2, direction, curvature, *, model_valid):
     """Has the model itself forecast the signaled turn? Asked again for every signal and after a stop on a straight wheel."""
     if direction != self.signal_side or (CS.standstill and curvature * direction < CURVATURE_HOLD_CONFIRM_MIN):
       self.signal_side, self.forecast_frames = direction, 0
-    if direction and self.forecast_frames < TURN_FORECAST_FRAMES and model_v2.frameId != self.forecast_frame:
+    if not model_valid:
+      # A failed model check breaks the evidence, even when the subscriber later reuses this picture.
+      self.forecast_frame, self.forecast_frames = model_v2.frameId, 0
+      return not direction
+    if direction and model_v2.frameId != self.forecast_frame:
       self.forecast_frame = model_v2.frameId
-      desire = log.Desire.turnRight if direction > 0 else log.Desire.turnLeft
       forecast = tuple(model_v2.meta.desirePrediction)
-      turning = len(forecast) == 32 and min(forecast[int(desire):24:8]) >= TURN_FORECAST
-      self.forecast_frames = self.forecast_frames + 1 if turning else 0
+      # A confirmed signal can outlast braking. Validate new pictures even while the decision is held.
+      if len(forecast) != 32 or not all(0. <= p <= 1. for p in forecast):
+        self.forecast_frames = 0
+      elif self.forecast_frames < TURN_FORECAST_FRAMES:
+        desire = log.Desire.turnRight if direction > 0 else log.Desire.turnLeft
+        turning = min(forecast[int(desire):24:8]) >= TURN_FORECAST
+        self.forecast_frames = self.forecast_frames + 1 if turning else 0
     return not direction or self.forecast_frames >= TURN_FORECAST_FRAMES
 
   def reset(self):
