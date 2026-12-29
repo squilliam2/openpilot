@@ -22,6 +22,13 @@ def test_uploader_ignores_unmetered_override():
   instance.next_file_to_upload.assert_not_called()
 
 
+def test_non_phone_transfer_hold_keeps_its_own_reason():
+  instance = uploader.Uploader.__new__(uploader.Uploader)
+  with patch.object(uploader, 'phone_uplink_active', return_value=False), patch.object(uploader, 'defer_upload', return_value=True):
+    with pytest.raises(uploader.requests.ConnectionError, match='Upload unavailable on this connection'):
+      instance.do_upload('qlog', '/not-read')
+
+
 def test_athena_allow_cellular_is_still_deferred():
   stop = threading.Event()
   item = athenad.UploadItem(path='/unused', url='https://upload.test', headers={}, created_at=int(athenad.datetime.now().timestamp() * 1000),

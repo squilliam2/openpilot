@@ -207,7 +207,9 @@ class Uploader:
 
   def do_upload(self, key: str, fn: str):
     def guard(*_):
-      if phone_uplink_active() or (defer_upload and defer_upload()):
+      if phone_uplink_active():
+        raise requests.exceptions.ConnectionError("Phone uplink active, upload deferred")
+      if defer_upload and defer_upload():
         raise requests.exceptions.ConnectionError("Upload unavailable on this connection")
 
     guard()
