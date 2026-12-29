@@ -20,6 +20,8 @@ MAX_FILES = 128
 MAX_TOTAL = 64 * 1024 * 1024
 MAX_CHECKPOINTS = 8
 MAX_REVIEWS_BYTES = 16 * 1024 * 1024
+MAX_HISTORICAL_BYTES = 2 * 1024 * 1024
+MAX_HISTORICAL_REVIEWS = 512
 
 
 def _pairs(rows):
@@ -70,6 +72,59 @@ def directory_for_params(params):
     raise ValueError('Actual Params namespace must belong to the runtime user')
   identity = hashlib.sha256(os.fsencode(namespace)).hexdigest()[:24]
   return namespace.parent / ('.flm-offroad-' + identity)
+
+
+def _historical_review(entry):
+  """Keep only the recorded drive's own, source-bound suggestions for display."""
+  from openpilot.starpilot.flm.offroad_route import LOCAL_ID
+  from openpilot.starpilot.flm.offroad_store import MAX_ROUTE_STEP, RouteScope
+  from openpilot.starpilot.flm.offroad_surface import ROUTE_NAMES, route_bounds
+
+  result, binding = entry['result'], entry['binding']
+  record = binding['assessment']
+  scope = RouteScope(**record['current_scope']).validate()
+  receipt = record['route']
+  route = result['completed_route']
+  partial = binding['kind'] == 'partial_assessment'
+  stamp = 'last_intact_wall_ns' if partial else 'completed_wall_ns'
+  vehicle = record.get('vehicle', result.get('vehicle'))
+  settings = record.get('review_settings_sha256')
+  digests = [result['source_sha256'], result['assessment_sha256']]
+  if settings is not None:
+    digests.append(settings)
+  if (binding['kind'] not in ('completed_assessment', 'partial_assessment') or result['partial_drive'] is not partial
+      or not LOCAL_ID.fullmatch(route) or receipt['route_id'] != route or receipt['source_sha256'] != result['source_sha256']
+      or receipt['cp_sha256'] != scope.cp_sha256 or type(receipt[stamp]) is not int or not 0 < receipt[stamp] < 2**63
+      or any(type(d) is not str or len(d) != 64 or d.strip('0123456789abcdef') for d in digests)
+      or (vehicle is not None and (type(vehicle) is not str or not 0 < len(vehicle) <= 128 or result.get('vehicle', vehicle) != vehicle))):
+    raise ValueError('Inconsistent historical review source')
+
+  rows = result['drive_recommendations']
+  if type(rows) is not list or len(rows) > len(ROUTE_NAMES):
+    raise ValueError('Invalid historical review rows')
+  saved = []
+  seen = set()
+  for row in rows:
+    name = row['parameter']
+    if name not in ROUTE_NAMES or name in seen:
+      raise ValueError('Invalid historical coordinate')
+    seen.add(name)
+    base, target, count, reason = row.get('baseline'), row.get('target'), row.get('whole_windows'), row.get('reason')
+    low, high = route_bounds(name)
+    if (type(base) in (float, int) and type(target) in (float, int) and low <= base <= high and low <= target <= high
+        and 1e-12 < abs(target - base) <= MAX_ROUTE_STEP + 1e-12 and type(count) is int and 0 < count < 2**63
+        and type(reason) is str and 0 < len(reason) <= 240 and reason not in (
+          'conflicting_recorded_candidates', 'heldout_profile_does_not_support_training_step', 'controller_checks_did_not_support_change')):
+      saved.append({'parameter': name, 'baseline': base, 'target': target, 'whole_windows': count, 'reason': reason})
+  if not saved:
+    return None
+  vote = {k: result[k] for k in ('vehicle', 'completed_route', 'source_sha256', 'assessment_sha256', 'partial_drive') if k in result}
+  vote['drive_recommendations'] = saved
+  proof = {k: record[k] for k in ('current_scope', 'review_settings_sha256', 'vehicle') if k in record}
+  proof['route'] = {k: receipt[k] for k in ('route_id', 'source_sha256', 'cp_sha256', stamp)}
+  if receipt.get('truncated_tail') is True:
+    proof['route']['truncated_tail'] = True
+  return {'result': vote, 'binding': {'kind': binding['kind'], 'assessment': proof}}
 
 
 class AssessmentCache:
@@ -159,7 +214,7 @@ class AssessmentCache:
   def _capacity(self, size, files=1):
     total = count = 0
     for p in self.directory.iterdir():
-      if p.name in ('latest.json', 'inputs.json', 'reviewed-inputs.json', 'route-reviews.json'):
+      if p.name in ('latest.json', 'inputs.json', 'reviewed-inputs.json', 'route-reviews.json', 'historical-reviews.json'):
         continue
       if not p.name.endswith('.json'):
         raise ValueError('Unexpected assessment directory contents')
@@ -338,6 +393,76 @@ class AssessmentCache:
       raise ValueError('Route review history changed')
     return wrapper['reviews']
 
+  def historical_reviews(self):
+    """Displaced per-controller display records. Never a source for current review or acceptance."""
+    try:
+      raw = self._read('historical-reviews.json', MAX_HISTORICAL_BYTES)
+    except FileNotFoundError:
+      return {}
+    try:
+      wrapper = json.loads(raw, object_pairs_hook=_pairs)
+      reviews = wrapper['reviews']
+      if type(reviews) is not dict or len(reviews) > MAX_HISTORICAL_REVIEWS:
+        raise ValueError('Historical review count bound')
+      encoded = json.dumps(reviews, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
+      if hashlib.sha256(encoded).hexdigest() != wrapper['sha256']:
+        raise ValueError('Historical review history changed')
+      for digest, entry in reviews.items():
+        if digest != entry['result']['assessment_sha256'] or _historical_review(entry) != entry:
+          raise ValueError('Inconsistent historical review')
+      return reviews
+    except (AttributeError, KeyError, TypeError, OverflowError, RecursionError) as exc:
+      raise ValueError('Invalid historical reviews') from exc
+
+  def _keep_historical_review(self, route, old, current):
+    from openpilot.starpilot.flm.offroad_store import RouteScope
+
+    previous = old['binding']['assessment']['current_scope']
+    if previous['controller_revision'] == current['controller_revision'] or not old['result']['drive_recommendations']:
+      return
+    scope = RouteScope(**current).validate()
+    entry = _historical_review(old)
+    if entry is None or entry['result']['completed_route'] != route:
+      return
+    retained = entry['binding']['assessment']
+    if scope.cp_sha256 != previous['cp_sha256'] or scope.reset_generation != previous['reset_generation']:
+      return
+    digest = entry['result']['assessment_sha256']
+    # Compact route bindings survive ordinary retirement. When the original is still
+    # present, a corrupt document or a contradictory binding disqualifies the copy.
+    try:
+      document = self.get(digest)
+    except FileNotFoundError:
+      pass
+    else:
+      original = document['assessment']
+      if (document['kind'] != entry['binding']['kind'] or any(original.get(k) != v for k, v in retained.items() if k != 'route')
+          or any(original['route'].get(k) != v for k, v in retained['route'].items())):
+        return
+    history = self.historical_reviews()
+    if digest in history:
+      return
+    candidates = {k: v for k, v in history.items() if v['result']['completed_route'] != route
+                  or v['binding']['assessment']['current_scope'] != previous}
+    candidates[digest] = entry
+
+    def order(key):
+      receipt = candidates[key]['binding']['assessment']['route']
+      return receipt.get('completed_wall_ns', receipt.get('last_intact_wall_ns')), key
+
+    kept = {}
+    remaining = MAX_HISTORICAL_BYTES - 128
+    for key in sorted(candidates, key=order, reverse=True)[:MAX_HISTORICAL_REVIEWS]:
+      size = len(json.dumps({key: candidates[key]}, sort_keys=True, separators=(',', ':'), allow_nan=False).encode())
+      if size <= remaining:
+        kept[key] = candidates[key]
+        remaining -= size
+    if kept == history or digest not in kept:
+      return
+    encoded = json.dumps(kept, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
+    raw = b'{"sha256":"' + hashlib.sha256(encoded).hexdigest().encode() + b'","reviews":' + encoded + b'}'
+    self._write('historical-reviews.json', raw, maximum=MAX_HISTORICAL_BYTES)
+
   def remember_review(self, result):
     from openpilot.starpilot.flm.offroad_route import LOCAL_ID
     from openpilot.starpilot.galaxy.drive_history import MAX_ROOT_ENTRIES
@@ -390,6 +515,11 @@ class AssessmentCache:
         review['binding']['assessment']['route'].pop('segment_hashes', None)
       encoded = json.dumps(reviews, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
     raw = b'{"sha256":"' + hashlib.sha256(encoded).hexdigest().encode() + b'","reviews":' + encoded + b'}'
+    if old:
+      try:
+        self._keep_historical_review(route, old, binding['current_scope'])
+      except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError):
+        pass  # A missing or damaged optional display archive cannot prevent an active assessment.
     self._write('route-reviews.json', raw, maximum=MAX_REVIEWS_BYTES)
 
   def review_document(self, digest):
