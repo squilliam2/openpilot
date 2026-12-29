@@ -81,20 +81,30 @@ def _bus(data, t, sent, seen, row):
   return 'returned' if bus == 128 else 'rejected'
 
 
-def _application(index, tick, row):
+def _application(index, tick, row, *, pedal_check=False):
   records, sent, seen = index
   event = _unique(records['apply'], tick)
   if not event or _unique(records['starpilotCarState'], event.logMonoTime) is not event:
     return 'missingOrDuplicateApplication'
   applied = event.starpilotCarState.appliedEvidence
   pub = event.starpilotCarState.feedbackPublication
+  # Early V1 logs sometimes lack the outer state stamp. The pedal audit
+  # requires both inner owner records to name the same exact carState,
+  # command and application. Never infer a missing timestamp from proximity.
+  source = event.starpilotCarState.sourceCarStateMonoTime
+  legacy = pedal_check and pub.version == 1
+  earliest_state = row['control'] if pedal_check else row['controlState']
   if not (applied.version == 1 and applied.valid and applied.controlMonoTime == row['control'] and
-          pub.version == 2 and pub.outputKnown and pub.outputValid and pub.outputControlMonoTime == row['control'] and
+          (pub.version == 2 or legacy) and pub.outputKnown and pub.outputValid and pub.outputControlMonoTime == row['control'] and
           pub.sourceCarStateMonoTime == applied.sourceStateMonoTime and pub.outputApplyMonoTime == tick and
           row['control'] <= tick < pub.publicationMonoTime <= event.logMonoTime and
-          event.starpilotCarState.sourceCarStateMonoTime == event.logMonoTime and
-          row['controlState'] <= applied.sourceStateMonoTime <= tick and event.logMonoTime - min(applied.sourceStateMonoTime, row['control']) <= MAX_LINK_NS):
+          (source == event.logMonoTime or (legacy and source == 0)) and
+          0 < earliest_state <= applied.sourceStateMonoTime <= tick and
+          event.logMonoTime - min(applied.sourceStateMonoTime, row['control']) <= MAX_LINK_NS):
     return 'invalidApplication'
+  if pedal_check and not (0 < applied.carrierFrame == pub.outputCarrierSequence and
+                          tick <= applied.carrierObservedMonoTime == pub.carrierObservedMonoTime <= pub.publicationMonoTime):
+    return 'inconsistentCarrier'
   current = _unique(records['carState'], applied.sourceStateMonoTime)
   output = _unique(records['carOutput'], pub.publicationMonoTime)
   dispatch = _unique(records['sendcan'], tick)
@@ -104,6 +114,7 @@ def _application(index, tick, row):
   if not math.isfinite(out):
     return 'invalidOutput'
   row.update(applyState=applied.sourceStateMonoTime, output=pub.publicationMonoTime, outputAccel=out,
+             gas=current.carState.gasPressed, brake=current.carState.brakePressed,
              applyPedal=current.carState.gasPressed or current.carState.brakePressed)
   packets = [bytes(p.dat) for p in dispatch.sendcan if p.address == 0x421 and p.src == 0]
   if not packets:
@@ -134,7 +145,47 @@ def _control(records, read, row):
   return 'matched'
 
 
-def analyze(events, *, include_rows=False):
+def _pedal_trace(index, include_rows):
+  """Check every send against the pedal sample used by Card, even without a warning.
+
+  This does not establish the pedal state at the earlier planner or controller
+  decision. Signs refer to the encoded packets in all modes, including
+  inactive and override. No inference about physical actuation is made.
+  """
+  records, sent, _ = index
+  counts, rows = Counter(sendTimes=0), []
+  for tick in sorted({t for stamps in sent.values() for t in stamps}):
+    counts['sendTimes'] += 1
+    event = _unique(records['apply'], tick)
+    if not event:
+      counts['missingOrDuplicateApplication'] += 1
+      continue
+    control = event.starpilotCarState.appliedEvidence.controlMonoTime
+    command = _unique(records['carControl'], control)
+    if not command or not 0 < control <= tick or not math.isfinite(command.carControl.actuators.accel):
+      counts['unverifiedControl'] += 1
+      continue
+    row = {'control': control, 'send': tick, 'command': command.carControl.actuators.accel}
+    cc = command.carControl
+    row.update(enabled=cc.enabled, longActive=cc.longActive, override=cc.cruiseControl.override,
+               feedbackVersion=event.starpilotCarState.feedbackPublication.version)
+    status = _application(index, tick, row, pedal_check=True)
+    if status not in ('returned', 'rejected'):
+      counts[status] += 1
+    elif not row['applyPedal']:
+      counts['pedalClear'] += 1
+    else:
+      kind = 'positive' if row['value'] > 0 else 'negative' if row['value'] < 0 else 'zero'
+      counts[kind + status.capitalize()] += 1
+      if include_rows:
+        rows.append(dict(row, status=status))
+  result = {'counts': dict(counts)}
+  if include_rows:
+    result['rows'] = rows
+  return result
+
+
+def analyze(events, *, include_rows=False, include_pedals=False):
   """Inspect exact source clocks. Count each read once and each application separately."""
   index = _index(events)
   records = index[0]
@@ -189,6 +240,8 @@ def analyze(events, *, include_rows=False):
     first['alertPublication'] = min(alert)
   result = {'plans': dict(plans), 'reads': dict(reads), 'applications': dict(applications), 'first': first,
             'alertPublications': len(alert), 'planMessages': sum(map(len, records['longitudinalPlan'].values()))}
+  if include_pedals:
+    result['pedals'] = _pedal_trace(index, include_rows)
   # A qlog has the same event schema. Never infer a clear drive from a
   # sparse recording, a short clip, or a period without a planner.
   clocks = sorted(records['longitudinalPlan'])
@@ -203,7 +256,7 @@ def analyze(events, *, include_rows=False):
   return result
 
 
-def analyze_file(path, *, include_rows=False):
+def analyze_file(path, *, include_rows=False, include_pedals=False):
   from openpilot.starpilot.flm.log_decode import MAX_COMPRESSED_BYTES, decode_full_rlog_segment
   path = Path(path).resolve(strict=True)
   if not path.is_file() or path.suffix not in ('.zst', '.bz2'):
@@ -211,7 +264,7 @@ def analyze_file(path, *, include_rows=False):
   with path.open('rb') as f:
     data = f.read(MAX_COMPRESSED_BYTES + 1)
   events = decode_full_rlog_segment(data, path.suffix[1:], cancelled=lambda: False, retain=SERVICES)
-  report = analyze(events, include_rows=include_rows)
+  report = analyze(events, include_rows=include_rows, include_pedals=include_pedals)
   report['sha256'] = hashlib.sha256(data).hexdigest()
   return report
 
@@ -220,9 +273,10 @@ def main():
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument('rlog', type=Path)
   parser.add_argument('--rows', action='store_true', help='Include per-read evidence. Keep the report private.')
+  parser.add_argument('--pedals', action='store_true', help='Check SCC12 returns during pedal input independently of FCW.')
   args = parser.parse_args()
   try:
-    report = analyze_file(args.rlog, include_rows=args.rows)
+    report = analyze_file(args.rlog, include_rows=args.rows, include_pedals=args.pedals)
   except (OSError, ValueError) as exc:
     parser.error(str(exc))
   print(json.dumps(report, sort_keys=True, allow_nan=False))

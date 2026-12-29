@@ -23,9 +23,11 @@ def message(name, t, src, value=32, raw=32, mode=1):
 def sample():
   trace = NS(version=1, steeringDetailVersion=1, carControlMonoTime=210, carStateMonoTime=120,
              controlsStateMonoTime=200, longitudinalPlanMonoTime=100)
-  evidence = NS(version=1, valid=True, controlMonoTime=210, sourceStateMonoTime=220, appliedMonoTime=230)
+  evidence = NS(version=1, valid=True, controlMonoTime=210, sourceStateMonoTime=220, appliedMonoTime=230,
+                carrierFrame=12, carrierObservedMonoTime=235)
   pub = NS(version=2, outputKnown=True, outputValid=True, outputControlMonoTime=210,
-           sourceCarStateMonoTime=220, outputApplyMonoTime=230, publicationMonoTime=250)
+           sourceCarStateMonoTime=220, outputApplyMonoTime=230, publicationMonoTime=250,
+           outputCarrierSequence=12, carrierObservedMonoTime=235)
   car = {'canValid': True, 'canTimeout': False, 'gasPressed': False, 'brakePressed': False}
   return [
     event('carParams', 1, carFingerprint='HYUNDAI_SONATA_HYBRID', openpilotLongitudinalControl=True, pcmCruise=False),
@@ -214,3 +216,116 @@ class TestSonataFcw(unittest.TestCase):
       p.write_bytes(data[:-4])
       with self.assertRaises(ValueError):
         analyze_file(p)
+
+  def test_pedal_check_does_not_require_a_warning_or_assume_a_rejected_request_reached_the_car(self):
+    data = sample()
+    data[1].longitudinalPlan.fcw = False
+    data[6].carState.brakePressed = True
+    data[8] = message('can', 242, 192)
+    self.assertNotIn('pedals', analyze(data))
+    report = analyze(reversed(data), include_pedals=True, include_rows=True)
+    self.assertFalse(report['plans'].get('flagged', 0))
+    trace = report['pedals']
+    self.assertEqual(trace['counts']['positiveRejected'], 1)
+    self.assertNotIn('positiveReturned', trace['counts'])
+    self.assertEqual(trace['rows'][0]['applyState'], 220)
+    self.assertTrue(trace['rows'][0]['brake'])
+    self.assertFalse(trace['rows'][0]['gas'])
+
+  def test_pedal_counts_use_exact_application_state_and_feedback(self):
+    for value, kind in ((-32, 'negative'), (0, 'zero'), (32, 'positive')):
+      data = sample()
+      data[7:9] = [message('sendcan', 230, 0, value, value), message('can', 242, 128, value, value)]
+      data[9].carOutput.actuatorsOutput.accel = value / 100
+      data[2].carState.gasPressed = True  # the state at decision time is older
+      counts = analyze(data, include_pedals=True)['pedals']['counts']
+      self.assertEqual(counts['pedalClear'], 1)
+      data[6].carState.gasPressed = True
+      report = analyze(data, include_pedals=True)['pedals']
+      self.assertEqual(report['counts'][kind + 'Returned'], 1)
+      self.assertNotIn('rows', report)
+      self.assertEqual(report['counts']['sendTimes'], 1)
+
+  def test_pedal_check_never_promotes_missing_ambiguous_or_invalid_evidence(self):
+    for index in (4, 6, 7, 8, 9, 10):
+      for action in ('invalid', 'missing', 'duplicate'):
+        data = sample()
+        data[6].carState.gasPressed = True
+        if action == 'invalid':
+          data[index].valid = False
+        elif action == 'missing':
+          data.pop(index)
+        else:
+          data.append(deepcopy(data[index]))
+        report = analyze(data, include_pedals=True)['pedals']
+        self.assertNotIn('positiveReturned', report['counts'])
+        self.assertNotIn('positiveRejected', report['counts'])
+        self.assertNotIn('pedalClear', report['counts'])
+
+  def test_pedal_check_works_without_lateral_trace_and_counts_each_send_time_once(self):
+    data = sample()
+    data[6].carState.brakePressed = data[6].carState.gasPressed = True
+    data.pop(5)
+    result = analyze(data, include_pedals=True, include_rows=True)['pedals']
+    self.assertEqual(result['counts'], {'sendTimes': 1, 'positiveReturned': 1})
+    self.assertEqual(len(result['rows']), 1)
+    data[6].sendcan *= 2
+    report = analyze(data, include_pedals=True)['pedals']
+    self.assertEqual(report['counts'], {'sendTimes': 1, 'duplicateScc12': 1})
+
+  def test_legacy_pedal_trace_requires_both_inner_clocks_and_respects_a_present_outer_clock(self):
+    data = sample()
+    item = data[10].starpilotCarState
+    data[6].carState.brakePressed = True
+    item.feedbackPublication.version = 1
+    for stamp in (0, 251):
+      item.sourceCarStateMonoTime = stamp
+      info = analyze(data, include_pedals=True, include_rows=True)
+      self.assertEqual(info['pedals']['counts']['positiveReturned'], 1)
+      self.assertEqual(info['pedals']['rows'][0]['feedbackVersion'], 1)
+      self.assertEqual(info['applications']['invalidApplication'], 1)
+
+    def invalid():
+      self.assertEqual(analyze(data, include_pedals=True)['pedals']['counts']['invalidApplication'], 1)
+
+    item.sourceCarStateMonoTime = 250
+    invalid()
+    item.sourceCarStateMonoTime = 0
+    item.feedbackPublication.sourceCarStateMonoTime = 120
+    invalid()
+    item.feedbackPublication.sourceCarStateMonoTime = 220
+    for version in (0, 2, 3):
+      item.feedbackPublication.version = version
+      invalid()
+
+  def test_pedal_audit_counts_missing_sends_and_rejects_states_before_the_owner(self):
+    data = sample()
+    self.assertEqual(analyze(data[:1], include_pedals=True)['pedals']['counts'], {'sendTimes': 0})
+    data[2].carState.brakePressed = True
+    item = data[10].starpilotCarState
+    item.feedbackPublication.sourceCarStateMonoTime = item.appliedEvidence.sourceStateMonoTime = 120
+    for version in (1, 2):
+      item.feedbackPublication.version = version
+      info = analyze(data, include_pedals=True)['pedals']
+      self.assertEqual(info['counts'], {'sendTimes': 1, 'invalidApplication': 1})
+
+  def test_pedal_packet_sign_does_not_describe_control_authority(self):
+    data = sample()
+    data[6].carState.gasPressed = True
+    data[4].carControl.cruiseControl.override = True
+    data[4].carControl.longActive = False
+    data[7:9] = [message('sendcan', 230, 0, mode=2), message('can', 242, 128, mode=2)]
+    row = analyze(data, include_pedals=True, include_rows=True)['pedals']['rows'][0]
+    self.assertEqual((row['enabled'], row['longActive'], row['override'], row['mode']), (True, False, True, 2))
+
+  def test_pedal_trace_requires_the_same_carrier_on_both_records(self):
+    for frame, observed, repeated in ((0, 235, 235), (11, 235, 235), (12, 229, 229), (12, 235, 237), (12, 251, 251)):
+      data = sample()
+      data[6].carState.gasPressed = True
+      item = data[10].starpilotCarState
+      item.appliedEvidence.carrierFrame = frame
+      item.appliedEvidence.carrierObservedMonoTime = observed
+      item.feedbackPublication.carrierObservedMonoTime = repeated
+      for version in (1, 2):
+        item.feedbackPublication.version = version
+        self.assertEqual(analyze(data, include_pedals=True)['pedals']['counts'], {'sendTimes': 1, 'inconsistentCarrier': 1})
