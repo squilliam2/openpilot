@@ -216,3 +216,32 @@ process.exit(0)
   }
   app.unmount()
 }
+
+// Restarted Galaxy may show the last verified same-setup review while waiting for a fresh status.
+{
+  const base = fixture('collecting', 'waiting_for_fresh_deviceState')
+  base.preference.sonataController = true
+  const waiting = { ...base, current: { ...base.current, details: {} }, reviewScope: 'd'.repeat(32),
+    savedHistory: { status: 'readable', historicalOnly: true, profiles: [] },
+    retainedReview: { version: 1, truncated: true, rows: SURFACE_NAMES.slice(0, 26).map(name => [name, 0, .002, 6]) } }
+  const { vm, root, app } = await mount(waiting)
+  vm.poller.stop()
+  const prior = () => role(root, 'retained-suggestions')
+  const reload = async value => { report = value; await vm.load(); await settle() }
+  assert.match(text(prior()), /Last verified review.*26 suggestions.*Read only.*verified sections/)
+  assert.equal(vm.canReviewFindings, false)
+  assert.equal(vm.canAcceptFindings, false)
+  assert.equal(vm.reviewQueue.length, 0)
+  assert.equal(vm.findingDraft, null)
+  assert.match(text(prior()), /Right steering gain.*0% → 0.2%/)
+  assert.doesNotMatch(text(prior()), /Accept finding/)
+  await reload({ ...waiting, current: null })
+  assert(prior())
+  for (const change of [{ reviewScope: undefined }, { current: base.current }, { retainedReview: { version: 1, rows: [['ff_gain_left', 0, 2, 1]] } },
+    { preference: { ...base.preference, enabled: false } }, { current: { ...waiting.current, reason: 'waiting_for_new_drive_after_acceptance' } },
+    { current: { ...waiting.current, details: { 'Recorded coordinate recommendations': [] } } }]) {
+    await reload({ ...waiting, ...change })
+    assert(!prior())
+  }
+  app.unmount()
+}

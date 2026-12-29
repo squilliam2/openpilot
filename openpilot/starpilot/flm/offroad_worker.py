@@ -19,6 +19,7 @@ from openpilot.starpilot.flm import sonata_wheel_review as wheel_review
 from openpilot.starpilot.flm.offroad_surface import ROUTE_NAMES as NAMES
 from openpilot.starpilot.flm.learned_lifecycle import decode
 from openpilot.starpilot.flm.offroad_display import record_observation
+from openpilot.starpilot.flm.review_display import manual_snapshot, remember_display
 from openpilot.starpilot.flm.offroad_cache import AssessmentCache, MAX_CHECKPOINTS, trial_origin, trial_document
 from openpilot.starpilot.flm.offroad_checks import qualify
 from openpilot.starpilot.flm.offroad_findings import (
@@ -1633,6 +1634,7 @@ class OffroadWorker:
         if marker is not None and marker == self._parked_marker():
           self._idle_recording = (time.monotonic() + IDLE_RESCAN_SECONDS, marker)
         return dict(result, source_is_latest=source_is_latest, skipped_routes=[*result.get('skipped_routes', ()), *self.skipped_routes][:16])
+    display_manual = manual_snapshot(self.params)
     saved, readable = read_saved(self.params, KEY, MAX_BYTES)
     if not readable:
       raise ValueError('Unreadable automatic tuning history')
@@ -2602,6 +2604,8 @@ class OffroadWorker:
     result = recent_findings(self.cache, [result, *[r['result'].get('pending_review', r['result']) for r in self.cache.checkpoints()]], result)
     completed_fingerprint = self._snapshot(route)
     self._checkpoint(route, completed_fingerprint, result)
+    if not self.backfill_input:
+      remember_display(self.cache, self.params, result, scope, review_settings, parked_cp, current_raw, display_manual)
     if not saved:
       record_observation(self.cache, assessment, scope, review_settings)
     if retained_input is not None and completed_fingerprint == fingerprint:

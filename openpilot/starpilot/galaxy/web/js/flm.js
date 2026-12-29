@@ -12,7 +12,7 @@ import { PlotGraph, PlotsPage, chartGeometry } from "./plots.js"
 import { trainingReportForDisplay, readable, detailText, surfaceRows, coordinateText, trackingView, measurementText, validTrackingValues, trackingPlotView, sourceSeconds, validLearningPreference, SURFACE_GROUPS, tunerStatus, learningReason, sourceCaptureCounts, historyTitle, offroadView, FRICTION_NAMES, offroadCoordinateEvidence, recommendationText } from "./flm-training-results.js"
 
 import { reviewModel, displayCoordinate, manualDisplayCoordinate, dialPercent, ideaStatus, ideaExplanation, ideaValue, ideaHeading, curvePointLabel, ideaDetails, coordinateStatus } from "./flm-review.js"
-import { archivedDrives, parkedAnalysisProgress, UNSUPPORTED_TRAINING_REPORT } from './flm-training-results.js'
+import { archivedDrives, retainedRows, parkedAnalysisProgress, UNSUPPORTED_TRAINING_REPORT } from './flm-training-results.js'
 
 const VIEWS = ["overview", "tune", "activity", "plots"]
 const GROUP_DESCRIPTIONS = {
@@ -144,7 +144,7 @@ export const FlmPage = {
       return reviewChanged(this) ? 'These directions describe the controller used for this drive. Review a drive with the selected controller before accepting a change.' : ''
     },
     reviewIncomplete() { return suggestionsOmitted(this.reportOmitted) },
-    canReviewFindings() { return !!this.current && this.current.status !== 'unavailable' && !this.previousSuggestions?.length &&
+    canReviewFindings() { return !!this.current && !this.retainedSuggestions?.length && this.current.status !== 'unavailable' && !this.previousSuggestions?.length &&
       !this.reviewIncomplete && !reviewChanged(this) && !this.error && this.current?.reason !== 'vehicle_identity_unavailable' &&
       this.current?.details?.['Recorded vehicle identity'] !== 'unavailable' && this.mode === 'local' &&
       this.preference?.valid === true && this.preference.enabled === true &&
@@ -152,6 +152,13 @@ export const FlmPage = {
     canAcceptFindings() { return this.canReviewFindings && this.reportFresh && this.choiceLive && !this.error },
     analysisProgress() { return parkedAnalysisProgress(this.report) },
     rollingReview() { return !!(this.analysisProgress && this.offroad?.retained && this.offroad.overall) },
+    retainedSuggestions() {
+      if (this.mode !== 'local' || this.error || this.reviewIncomplete || this.findingBusy || this.acceptedFindings.length) return []
+      return retainedRows(this.report).map(([name, baseline, target]) => {
+        const coordinate = displayCoordinate(name, this.preference, { sonataController: true })
+        return { label: PARAMETER_LABELS[coordinate] || readable(coordinate), value: dialPercent(baseline) + ' → ' + dialPercent(target) }
+      })
+    },
     reviewHistory() {
       if (this.mode !== 'local' || this.error) return []
       const date = stamp => new Date(stamp).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
@@ -706,7 +713,12 @@ export const FlmPage = {
           </dl>
           <p v-else class="gx-tuner__caption">No consistent change in the verified sections.</p>
         </details>
-        <details v-if="previousSuggestions.length && !reviewQueue.length" class="gx-card gx-tuner__section gx-tuner__disclosure gx-disclosure" data-role="previous-suggestions">
+        <details v-if="retainedSuggestions.length && !reviewQueue.length" class="gx-card gx-tuner__section gx-tuner__disclosure gx-disclosure" data-role="retained-suggestions">
+          <summary>Last verified review · {{ retainedSuggestions.length }} {{ retainedSuggestions.length === 1 ? 'suggestion' : 'suggestions' }}</summary>
+          <p class="gx-tuner__caption">Read only while Galaxy waits for the current report.<template v-if="report?.retainedReview?.truncated"> The last drive ended early. Only verified sections were used.</template></p>
+          <dl class="gx-tuner__exact-values"><template v-for="row in retainedSuggestions" :key="row.label"><dt>{{ row.label }}</dt><dd>{{ row.value }}</dd></template></dl>
+        </details>
+        <details v-else-if="previousSuggestions.length && !reviewQueue.length" class="gx-card gx-tuner__section gx-tuner__disclosure gx-disclosure" data-role="previous-suggestions">
           <summary>Last displayed review · {{ previousSuggestions.length }} earlier {{ previousSuggestions.length === 1 ? 'suggestion' : 'suggestions' }}</summary>
           <p class="gx-tuner__caption">Read only. These values came from an earlier report. Wait for Galaxy to verify the current suggestions before making a change.</p>
           <dl class="gx-tuner__exact-values"><template v-for="row in previousSuggestions" :key="row.label"><dt>{{ row.label }}</dt><dd>{{ row.value }}</dd></template></dl>

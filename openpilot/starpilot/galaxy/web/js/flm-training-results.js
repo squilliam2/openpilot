@@ -406,13 +406,32 @@ function validSuggestionSources(rows) {
 
 // Rows from older drives may omit the source route and number of windows.
 const limitValue = value => typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= .25
+function hasParkedSonataScope(report) {
+  const pref = report?.preference
+  return usesSonataDirections(pref) && pref.enabled === true && pref.parked === true &&
+    (!report.vehicle || report.vehicle === pref.vehicle) && report.savedHistory?.status === 'readable' &&
+    typeof report.reviewScope === 'string' && /^[a-f0-9]{32}$/.test(report.reviewScope)
+}
+
+export function retainedRows(report) {
+  const value = report?.retainedReview, current = report?.current, details = current?.details || {}
+  if (!hasParkedSonataScope(report) || (current !== null && current?.status !== 'fitting' &&
+      !(['collecting', 'unavailable'].includes(current?.status) && current?.reason?.startsWith('waiting_for_'))) ||
+      current?.reason === 'waiting_for_new_drive_after_acceptance' || 'Completed drive analyzed' in details ||
+      'Recorded coordinate recommendations' in details || details['Settings waiting for a new drive'] ||
+      details['Recorded vehicle identity'] === 'unavailable' || !keysAre(value, value?.truncated === true
+        ? ['version', 'rows', 'truncated'] : ['version', 'rows']) || value.version !== 1) return []
+  const rows = value.rows, names = [...SURFACE_NAMES, ...FRICTION_NAMES]
+  return Array.isArray(rows) && rows.length <= names.length && new Set(rows.map(row => row?.[0])).size === rows.length &&
+    rows.every(row => Array.isArray(row) && row.length === 4 && names.includes(row[0]) && limitValue(row[1]) && limitValue(row[2]) &&
+      Math.abs(row[1] - row[2]) > 1e-12 && Math.abs(row[1] - row[2]) <= MAX_RECOMMENDATION_STEP + 1e-12 &&
+      stamp(row[3]) && row[3] > 0) ? rows : []
+}
+
 // Display-only per-drive history, never parsed into offroadView or into an acceptance payload.
 export function archivedDrives(report) {
-  const pref = report?.preference, value = report?.historicalReview
-  if (!usesSonataDirections(pref) || pref.enabled !== true || pref.parked !== true ||
-      (report.vehicle && report.vehicle !== pref.vehicle) || report.savedHistory?.status !== 'readable' ||
-      typeof report.reviewScope !== 'string' || !/^[a-f0-9]{32}$/.test(report.reviewScope) ||
-      !keysAre(value, ['version', 'groups']) || value.version !== 1 || !Array.isArray(value.groups) ||
+  const value = report?.historicalReview
+  if (!hasParkedSonataScope(report) || !keysAre(value, ['version', 'groups']) || value.version !== 1 || !Array.isArray(value.groups) ||
       !value.groups.length || value.groups.length > 6) return []
   const names = [...SURFACE_NAMES, ...FRICTION_NAMES]
   const valid = value.groups.every(group =>

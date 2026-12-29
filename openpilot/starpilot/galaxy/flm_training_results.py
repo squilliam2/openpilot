@@ -11,6 +11,7 @@ class FlmTrainingResults:
     self.clock = clock
     self.params = params
     self._archive = None
+    self._retained = None
     self._display_key = secrets.token_bytes(16)
     try:
       self.path = report_path() if path is None else path
@@ -40,12 +41,19 @@ class FlmTrainingResults:
     scope = result.get('reviewScope')
     if scope and result['preference'].get('sonataController') and result.get('vehicle') in (None, result['preference']['vehicle']):
       from openpilot.starpilot.galaxy.flm_review_archive import ReviewArchive
+      from openpilot.starpilot.galaxy.flm_review_checkpoint import RetainedReview
 
+      if self._retained is None:
+        self._retained = RetainedReview()
       if self._archive is None:
         self._archive = ReviewArchive()
       history = self._archive.read(self.params, result['preference'], scope)
-      if history and scope == self._review_scope():
-        result['historicalReview'] = history
+      retained = self._retained.read(self.params, result)
+      if (history or retained) and scope == self._review_scope():
+        if history:
+          result['historicalReview'] = history
+        if retained:
+          result['retainedReview'] = retained
     return result
 
   def _review_scope(self):
