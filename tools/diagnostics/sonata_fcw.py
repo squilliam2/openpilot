@@ -232,9 +232,75 @@ def _fusion(records, stamp, plan):
           'cameraDRel': distance, 'cameraYRel': -camera.y[0], 'cameraProb': camera.prob, 'rangeDelta': distance - lead.dRel}
 
 
-def analyze(events, *, include_rows=False, include_pedals=False, include_fusion=False):
+def _stop_sample(records, stamp):
+  """Use the planner's sampled state, never the nearest car or model message."""
+  from openpilot.starpilot.conditional_mode.projection import _horizon
+
+  event = _unique(records['longitudinalPlan'], stamp)
+  companion = _unique(records['starpilotLongitudinalPlan'], stamp)
+  if not event or not companion or _unique(records['sourcePlans'], stamp) is not companion:
+    return 'unverifiedPlan', None
+  plan, sp = event.longitudinalPlan, companion.starpilotLongitudinalPlan
+  a, episode, drive = sp.sonataApproach, sp.forceStopEpisodeMonoTime, sp.driveStartMonoTime
+  if not (sp.version == 1 and 0 < drive < sp.modelMonoTime == plan.modelMonoTime <= stamp):
+    return 'unverifiedPlan', None
+  if not episode:
+    return 'noEpisode', None
+  model = _unique(records['modelV2'], sp.modelMonoTime)
+  state = _unique(records['carState'], a.carStateMonoTime)
+  control = _unique(records['carControl'], a.carControlMonoTime)
+  clocks = (sp.modelMonoTime, a.carStateMonoTime, a.carControlMonoTime)
+  if not (a.version == a.decisionVersion == 1 and a.solverStatus == 0 and drive < episode <= sp.modelMonoTime and
+          drive < min(clocks) and max(clocks) <= a.sampleMonoTime <= stamp and stamp - min(clocks) <= MAX_LINK_NS and
+          model and state and control and state.carState.canValid and not state.carState.canTimeout):
+    return 'unverifiedSource', None
+  md, car, cc = model.modelV2, state.carState, control.carControl
+  if not (cc.enabled and cc.longActive and not cc.cruiseControl.override and not car.gasPressed and not car.brakePressed):
+    return 'inactiveOrOverride', None
+  if a.stopObstacle == -1.:
+    return 'noObstacle', None
+  if not (car.vEgo >= 0. and a.stopObstacle > 0. and
+          all(map(math.isfinite, (a.stopObstacle, car.vEgo, a.cruiseCandidate, a.mpcTarget, plan.aTarget))) and
+          (not a.modelActive or math.isfinite(a.modelCandidate))):
+    return 'invalidDecision', None
+  horizon = _horizon(md)
+  if not (horizon is not None and len(md.position.y) == len(md.velocity.x) == len(md.position.x) and
+          all(map(math.isfinite, md.position.y)) and all(map(math.isfinite, md.velocity.x))):
+    return 'invalidTrajectory', None
+  return 'paired', {
+    'plan': stamp, 'drive': drive, 'episode': episode, 'model': sp.modelMonoTime, 'frame': md.frameId, 'big': md.big,
+    'sample': a.sampleMonoTime, 'state': a.carStateMonoTime, 'control': a.carControlMonoTime, 'speed': car.vEgo, 'horizon': horizon,
+    'endSpeed': md.velocity.x[-1], 'obstacle': a.stopObstacle, 'shift': None, 'target': plan.aTarget,
+    'cruise': a.cruiseCandidate, 'mpc': a.mpcTarget, 'modelCandidate': a.modelCandidate if a.modelActive else None,
+  }
+
+
+def _stop_trace(records, include_rows):
+  counts, rows = Counter(), []
+  previous = largest = None
+  for stamp in sorted(records['longitudinalPlan'].keys() | records['starpilotLongitudinalPlan'].keys()):
+    status, row = _stop_sample(records, stamp)
+    counts[status] += 1
+    if (row and previous and row['frame'] == previous['frame'] + 1 and
+        all(row[k] == previous[k] for k in ('drive', 'episode', 'big')) and
+        all(0 < row[k] - previous[k] <= MAX_LINK_NS for k in ('plan', 'model', 'sample', 'state', 'control'))):
+      # Enhanced Stop propagates distance using current speed and elapsed model time.
+      elapsed = (row['model'] - previous['model']) * 1e-9
+      row['shift'] = row['obstacle'] - previous['obstacle'] + row['speed'] * elapsed
+      counts['comparisons'] += 1
+      largest = row['shift'] if largest is None else max(largest, row['shift'])
+    if row and include_rows:
+      rows.append(row)
+    previous = row
+  result = {'counts': dict(counts), 'largestShift': largest}
+  if include_rows:
+    result['rows'] = rows
+  return result
+
+
+def analyze(events, *, include_rows=False, include_pedals=False, include_fusion=False, include_stops=False):
   """Inspect exact source clocks. Count each read once and each application separately."""
-  index = _index(events, FUSION_SERVICES if include_fusion else SERVICES)
+  index = _index(events, FUSION_SERVICES if include_fusion or include_stops else SERVICES)
   records = index[0]
   params = [e for group in records['carParams'].values() for e in group]
   if not params or any(not (e.valid and e.carParams.carFingerprint == 'HYUNDAI_SONATA_HYBRID' and
@@ -291,6 +357,8 @@ def analyze(events, *, include_rows=False, include_pedals=False, include_fusion=
             'alertPublications': len(alert), 'planMessages': sum(map(len, records['longitudinalPlan'].values()))}
   if include_fusion:
     result['fusion'] = fusion
+  if include_stops:
+    result['stops'] = _stop_trace(records, include_rows)
   if include_pedals:
     result['pedals'] = _pedal_trace(index, include_rows)
   # A qlog has the same event schema. Never infer a clear drive from a
@@ -351,14 +419,14 @@ def _recover_tail(data, services):
   return events, {'completeEvents': count, 'discardedExpandedBytes': len(raw) - end, 'frameVerified': False}
 
 
-def analyze_file(path, *, include_rows=False, include_pedals=False, include_fusion=False, allow_truncated=False):
+def analyze_file(path, *, include_rows=False, include_pedals=False, include_fusion=False, include_stops=False, allow_truncated=False):
   from openpilot.starpilot.flm.log_decode import MAX_COMPRESSED_BYTES, TruncatedLogFrame, decode_full_rlog_segment
   path = Path(path).resolve(strict=True)
   if not path.is_file() or path.suffix not in ('.zst', '.bz2'):
     raise ValueError('Expected a local .zst or .bz2 segment')
   with path.open('rb') as f:
     data = f.read(MAX_COMPRESSED_BYTES + 1)
-  services = FUSION_SERVICES if include_fusion else SERVICES
+  services = FUSION_SERVICES if include_fusion or include_stops else SERVICES
   partial = None
   try:
     events = decode_full_rlog_segment(data, path.suffix[1:], cancelled=lambda: False, retain=services)
@@ -366,7 +434,7 @@ def analyze_file(path, *, include_rows=False, include_pedals=False, include_fusi
     if not allow_truncated or path.suffix != '.zst':
       raise
     events, partial = _recover_tail(data, services)
-  report = analyze(events, include_rows=include_rows, include_pedals=include_pedals, include_fusion=include_fusion)
+  report = analyze(events, include_rows=include_rows, include_pedals=include_pedals, include_fusion=include_fusion, include_stops=include_stops)
   if partial is not None:
     report.update(coverage='truncatedZstdPrefix', partial=partial)
   report['sha256'] = hashlib.sha256(data).hexdigest()
@@ -378,12 +446,13 @@ def main():
   parser.add_argument('rlog', type=Path)
   parser.add_argument('--rows', action='store_true', help='Include per-read evidence. Keep the report private.')
   parser.add_argument('--fusion', action='store_true', help='Compare the primary radar and camera estimates for each FCW plan.')
+  parser.add_argument('--stops', action='store_true', help='Check virtual obstacle movement during committed stops.')
   parser.add_argument('--pedals', action='store_true', help='Check SCC12 returns during pedal input independently of FCW.')
   parser.add_argument('--allow-truncated', action='store_true', help='Inspect complete records from an unverified, truncated zstd tail.')
   args = parser.parse_args()
   try:
     report = analyze_file(args.rlog, include_rows=args.rows, include_pedals=args.pedals,
-                          include_fusion=args.fusion, allow_truncated=args.allow_truncated)
+                          include_fusion=args.fusion, include_stops=args.stops, allow_truncated=args.allow_truncated)
   except (OSError, ValueError) as exc:
     parser.error(str(exc))
   print(json.dumps(report, sort_keys=True, allow_nan=False))

@@ -466,3 +466,83 @@ class TestFusion(unittest.TestCase):
       plan = data[1].logMonoTime = data[-4].logMonoTime = 70 + age
       data[-4].starpilotLongitudinalPlan.sourcePlanMonoTime = plan
       self.assertEqual(analyze(data, include_fusion=True)['fusion'][0]['status'], status)
+
+
+def stop_sample(i, obstacle, episode=90_000_000):
+  stamp = 100_000_000 + 50_000_000 * i
+  model = stamp - 10_000_000
+  a = NS(version=1, decisionVersion=1, solverStatus=0, carStateMonoTime=model + 5, carControlMonoTime=model + 6,
+         sampleMonoTime=model + 7, stopObstacle=obstacle, cruiseCandidate=-.5, mpcTarget=-.4, modelActive=False)
+  return [
+    event('longitudinalPlan', stamp, aTarget=-.5, fcw=False, modelMonoTime=model),
+    event('starpilotLongitudinalPlan', stamp, sourcePlanMonoTime=stamp, version=1, driveStartMonoTime=1,
+          forceStopEpisodeMonoTime=episode, modelMonoTime=model, sonataApproach=a),
+    event('modelV2', model, frameId=i, big=False, position=NS(x=list(range(33)), y=[0.] * 33), velocity=NS(x=[8.] * 33)),
+    event('carState', model + 5, canValid=True, canTimeout=False, vEgo=10., brakePressed=False, gasPressed=False),
+    event('carControl', model + 6, enabled=True, longActive=True, cruiseControl=NS(override=False)),
+  ]
+
+
+class TestStopTrace(unittest.TestCase):
+  def test_shift_is_relative_to_ego_travel(self):
+    data = [sample()[0]] + stop_sample(0, 60.) + stop_sample(1, 59.5) + stop_sample(2, 62.)
+    self.assertNotIn('stops', analyze(data))
+    report = analyze(data, include_stops=True)['stops']
+    self.assertNotIn('rows', report)
+    self.assertEqual(report['counts'], {'paired': 3, 'comparisons': 2})
+    self.assertEqual(report['largestShift'], 3.)
+    rows = analyze(data, include_stops=True, include_rows=True)['stops']['rows']
+    self.assertEqual([r['shift'] for r in rows], [None, 0., 3.])
+    self.assertIsNone(rows[0]['modelCandidate'])
+    self.assertEqual((rows[0]['horizon'], rows[0]['endSpeed']), (32., 8.))
+
+  def test_no_shift_across_missing_or_inconsistent_evidence(self):
+    for change in (
+      lambda x: x.pop(1),
+      lambda x: x.append(x[2]),
+      lambda x: setattr(x[3], 'valid', False),
+      lambda x: setattr(x[3].carState, 'gasPressed', True),
+      lambda x: setattr(x[3].carState, 'canTimeout', True),
+      lambda x: setattr(x[3].carState, 'vEgo', float('nan')),
+      lambda x: setattr(x[1].starpilotLongitudinalPlan.sonataApproach, 'sampleMonoTime', 130_000_000),
+      lambda x: setattr(x[1].starpilotLongitudinalPlan.sonataApproach, 'solverStatus', 1),
+      lambda x: setattr(x[4].carControl.cruiseControl, 'override', True),
+      lambda x: setattr(x[1].starpilotLongitudinalPlan.sonataApproach, 'decisionVersion', 0),
+      lambda x: setattr(x[1].starpilotLongitudinalPlan.sonataApproach, 'stopObstacle', -1.),
+      lambda x: setattr(x[1].starpilotLongitudinalPlan, 'forceStopEpisodeMonoTime', 0),
+      lambda x: setattr(x[1].starpilotLongitudinalPlan, 'forceStopEpisodeMonoTime', 140_000_000),
+      lambda x: setattr(x[0].longitudinalPlan, 'modelMonoTime', 1),
+      lambda x: setattr(x[2].modelV2, 'big', True),
+      lambda x: x[2].modelV2.position.x.__setitem__(22, 1.),
+      lambda x: x[2].modelV2.velocity.x.__setitem__(32, float('nan')),
+    ):
+      middle = stop_sample(1, 63.)
+      change(middle)
+      data = [sample()[0]] + stop_sample(0, 60.) + middle + stop_sample(2, 64.)
+      self.assertIsNone(analyze(data, include_stops=True)['stops']['largestShift'])
+
+  def test_skipped_frame_and_stale_plan(self):
+    first = stop_sample(0, 60.)
+    later = stop_sample(2, 64.)
+    result = analyze([sample()[0]] + first + later, include_stops=True)['stops']
+    self.assertEqual(result, {'counts': {'paired': 2}, 'largestShift': None})
+    later[0].logMonoTime = later[1].logMonoTime = later[1].starpilotLongitudinalPlan.sourcePlanMonoTime = 340_000_001
+    self.assertEqual(analyze([sample()[0]] + later, include_stops=True)['stops']['counts'], {'unverifiedSource': 1})
+
+  def test_wire_decoding_preserves_model_and_candidate_sources(self):
+    records = [sample()[0]] + stop_sample(0, 60.) + stop_sample(1, 65.)
+    source = records[2].starpilotLongitudinalPlan.sonataApproach
+    source.modelActive, source.modelCandidate = True, -.25
+    payload = bytearray()
+    for record in records:
+      name = record.which()
+      event_data = log.Event.new_message(valid=True, logMonoTime=record.logMonoTime)
+      fields = {k: vars(v) if isinstance(v, NS) else v for k, v in vars(getattr(record, name)).items()}
+      event_data.init(name).from_dict(fields)
+      payload.extend(event_data.to_bytes())
+    with TemporaryDirectory() as root:
+      path = Path(root) / 'segment.bz2'
+      path.write_bytes(bz2.compress(payload))
+      result = analyze_file(path, include_stops=True, include_rows=True)['stops']
+    self.assertEqual(result['rows'][0]['modelCandidate'], -.25)
+    self.assertEqual(result['largestShift'], 5.5)
