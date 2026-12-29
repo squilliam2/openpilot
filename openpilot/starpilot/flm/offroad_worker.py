@@ -1678,10 +1678,11 @@ class OffroadWorker:
       row = None if scope is None else decode(raw).get(NAMESPACE, {}).get(scope.key())
       state.update(scope=scope, raw=raw, row=row)
       from openpilot.starpilot.flm.manual_coordinates import selected_manual
+      from openpilot.starpilot.flm.review_settings import acceptance_cutoffs
       manual = selected_manual(cp, self.params)
       locked = {} if manual is None else {name: value for name, value in manual.values if name in manual.locked}
       state['locked'] = locked
-      state['accepted_at_ns'] = {} if manual is None else dict(manual.accepted_at_ns)
+      state['accepted_at_ns'] = acceptance_cutoffs(cp, self.params, manual)
       state['starting'] = {} if manual is None else manual.starting_values
       current = dict(ZERO) | state['starting'] if row is None else dict(row['values'])
       if any(current[name] != value for name, value in locked.items()):

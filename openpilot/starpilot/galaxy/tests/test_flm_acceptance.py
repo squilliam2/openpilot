@@ -166,6 +166,57 @@ class TestFindingAcceptance(unittest.TestCase):
         with patch('openpilot.starpilot.galaxy.flm_acceptance.time.time_ns', return_value=cutoff + 1001):
           self.assertEqual(self.accept(target=.01)['value'], .01)
 
+  def test_accepted_zero_keeps_cutoff_when_no_controller_effects_remain(self):
+    from opendbc.car.hyundai.interface import CarInterface
+    from opendbc.car.hyundai.values import CAR
+    from openpilot.starpilot.flm.manual_coordinates import load
+    from openpilot.starpilot.flm.offroad_runtime import current_scope
+    from openpilot.starpilot.flm.offroad_store import KEY
+    from openpilot.starpilot.flm.review_settings import acceptance_cutoffs, review_settings
+    from openpilot.starpilot.lateral.controller_selection import ControllerMode, replace_mode
+
+    self.cp = CarInterface.get_non_essential_params(CAR.HYUNDAI_SONATA_HYBRID)
+    self.cp.carVin = '1G1FZ6S07N4100001'
+    self.params.remove(KEY)
+    context = self.fixture.fixture.context
+    context.value = replace(context.value, cp=self.cp, cp_raw=self.cp.to_bytes())
+    selection = Path(self.params.get_param_path('LateralControllerSelection'))
+    selection.write_bytes(replace_mode(None, self.cp, ControllerMode.SONATA))
+    self.report['vehicle'] = str(self.cp.carFingerprint)
+    details = self.report['current']['details']
+
+    def save(name, baseline, target, wall, now):
+      scope = current_scope(self.cp, self.params)
+      route = {'cp_sha256': scope.cp_sha256, 'source_sha256': self.source, 'completed_wall_ns': wall,
+               'original_start_ns': 1, 'original_end_ns': 101}
+      self.assessment = self.cache.put({'kind': 'completed_assessment', 'assessment': {
+        'route': route, 'vehicle': self.report['vehicle'], 'current_scope': scope.document(),
+        'review_settings_sha256': review_settings(self.cp, self.params), 'recommendation_policy': 'recorded_baseline_v2'}})
+      details['Offroad assessment hash'] = self.assessment
+      details['Recorded coordinate recommendations'] = [[name, baseline, target, 6, 'recorded_provisional_suggestion']]
+      with patch('openpilot.starpilot.galaxy.flm_acceptance.time.time_ns', return_value=now):
+        self.assertEqual(self.accept(name, target)['value'], target)
+
+    left, right = 'ff_gain_left', 'ff_gain_right'
+    save(left, 0., .005, 3000, 5000)
+    save(left, .005, 0., 8000, 10000)
+    self.assertEqual(load(self.cp, 'sonata', self.params), (None, 'not_configured'))
+    self.assertIsNone(selected_manual(self.cp, self.params))
+    self.assertEqual(acceptance_cutoffs(self.cp, self.params, None), {left: 10000})
+    before = self.raw()
+    for wall in (3000, 10100):
+      with self.assertRaisesRegex(ValueError, 'Drive again'):
+        save(left, 0., .005, wall, 15000)
+      self.assertEqual(self.raw(), before)
+    selection.write_bytes(replace_mode(None, self.cp, ControllerMode.STANDARD))
+    self.assertEqual(acceptance_cutoffs(self.cp, self.params, None), {})
+    selection.write_bytes(replace_mode(None, self.cp, ControllerMode.SONATA))
+    save(right, 0., .005, 3000, 15000)
+    self.assertEqual(dict(selected_manual(self.cp, self.params).accepted_at_ns), {left: 10000, right: 15000})
+    save(left, 0., .005, 10101, 16000)
+    self.assertEqual(dict(selected_manual(self.cp, self.params).accepted_at_ns), {left: 16000, right: 15000})
+    self.assertIsNone(self.params.get(KEY))
+
   def test_zero_accepted_value_keeps_cutoff_when_a_different_coordinate_is_reset(self):
     from openpilot.starpilot.flm.manual_coordinates import ManualCoordinates
     from openpilot.starpilot.lateral.torque_settings import FieldChoice, PlatformProfile, parse_document, serialize_document

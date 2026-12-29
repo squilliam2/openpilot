@@ -44,6 +44,33 @@ def review_settings(cp, params):
     return None
 
 
+def acceptance_cutoffs(cp, params, manual, *, profile=None):
+  """Returning the last adjustment to zero clears controller effects but keeps the drive cutoffs."""
+  if manual is not None:
+    return dict(manual.accepted_at_ns)
+  from openpilot.starpilot.flm.manual_coordinates import context
+  from openpilot.starpilot.lateral.controller_selection import read_selection
+  from openpilot.starpilot.lateral.torque_settings import DOCUMENT_KEY, MAX_DOCUMENT_BYTES, parse_document
+  from openpilot.starpilot.saved_source import read_saved
+
+  if profile is None:
+    raw, readable = read_saved(params, DOCUMENT_KEY, MAX_DOCUMENT_BYTES)
+    if not readable:
+      raise ValueError('Unreadable manual coordinate settings')
+    profile = None if raw is None else parse_document(raw).get(str(cp.carFingerprint))
+  saved = None if profile is None else profile.manual_coordinates
+  if saved is None or not saved.accepted_at_ns or any(value for _, value in saved.values):
+    return {}
+  choice = read_selection(params, cp)
+  if choice.source == 'invalid' or profile.active_legacy_flm or cp.lateralTuning.which() != 'torque':
+    return {}
+  tune = cp.lateralTuning.torque
+  if (profile.basis != (float(tune.latAccelFactor), float(tune.latAccelOffset), float(tune.friction))
+      or not saved.matches_context(context(cp, choice.mode, recovered=True))):
+    return {}
+  return dict(saved.accepted_at_ns)
+
+
 def review_evidence_start(assessment):
   """Conservative first original wall timestamp across the recordings used in a review."""
   return verified_start(*review_evidence_bounds(assessment))

@@ -113,7 +113,7 @@ def _review(worker, job):
   from openpilot.starpilot.flm.learned_lifecycle import decode
   from openpilot.starpilot.flm.manual_coordinates import selected_manual
   from openpilot.starpilot.flm.offroad_partial import analyze_partial
-  from openpilot.starpilot.flm.review_settings import review_evidence_start
+  from openpilot.starpilot.flm.review_settings import acceptance_cutoffs, review_evidence_start
   from openpilot.starpilot.flm.offroad_store import KEY, MAX_BYTES as SETTINGS_BYTES, NAMESPACE
   from openpilot.starpilot.flm.offroad_worker import (
     SETTINGS, ZERO, VehicleIdentityUnavailable, observed_profile_reports, recorded_recommendations, recorded_source_contract,
@@ -143,6 +143,7 @@ def _review(worker, job):
 
   with car.CarParams.from_bytes(payload, traversal_limit_in_words=1024 * 1024 // 8) as cp:
     manual = selected_manual(cp, worker.params)
+    cutoffs = acceptance_cutoffs(cp, worker.params, manual)
     try:
       scope = worker.scope_for(cp, worker.params)
     except VehicleIdentityUnavailable:
@@ -183,7 +184,6 @@ def _review(worker, job):
         assessment, worker.root, current, scope, worker.params, selector=selector, raw_observed=observed, permitted=worker.permitted,
       )
   started = review_evidence_start(report)
-  cutoffs = {} if manual is None else dict(manual.accepted_at_ns)
   findings = [row for row in recorded_recommendations(assessment, current, report)
               if row['parameter'] not in locked and row['target'] is not None and started > cutoffs.get(row['parameter'], -1)]
   if preference() != choice or settings() != before or not worker.permitted():

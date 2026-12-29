@@ -6,7 +6,7 @@ from secrets import token_hex
 import time
 
 from openpilot.starpilot.flm.manual_coordinates import ManualCoordinates, context, selected_manual
-from openpilot.starpilot.flm.review_settings import review_configuration_issue, review_evidence_bounds, review_settings, wall_clock_ns
+from openpilot.starpilot.flm.review_settings import acceptance_cutoffs, review_configuration_issue, review_evidence_bounds, review_settings, wall_clock_ns
 from openpilot.starpilot.flm.offroad_cache import AssessmentCache, directory_for_params
 from openpilot.starpilot.flm.offroad_store import KEY, MAX_BYTES, NAMESPACE, RouteScope
 from openpilot.starpilot.flm.offroad_runtime import current_scope
@@ -167,7 +167,7 @@ def accept_finding(settings, reports, payload, *, authorized):
                       and trial['values'][parameter] == reviewed and trial['previous'][parameter] == values[parameter])
     if values[parameter] not in (reviewed, target) and not reviewed_trial:
       raise ValueError('This setting changed since the finding. Review the current value.')
-    cutoffs = {} if previous is None else dict(previous.accepted_at_ns)
+    cutoffs = acceptance_cutoffs(cp, settings.params, previous, profile=profile)
     now = None
     if values[parameter] != target:
       if (previous is not None and parameter in (previous.automatic or ()) and parameter not in cutoffs
@@ -181,7 +181,7 @@ def accept_finding(settings, reports, payload, *, authorized):
         raise ValueError('Check the device clock and refresh the drive review. No setting was changed.')
       cutoffs[parameter] = now
     values[parameter] = target
-    automatic = set(() if previous is None else previous.automatic or ()) | {parameter}
+    automatic = set(() if previous is None else previous.automatic or ()) | {parameter, *cutoffs}
     if active is not None:
       automatic.update(name for name, value in source_values.items() if value != 0 and (previous is None or name not in previous.locked))
     try:
