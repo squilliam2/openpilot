@@ -329,3 +329,49 @@ class TestSonataFcw(unittest.TestCase):
       for version in (1, 2):
         item.feedbackPublication.version = version
         self.assertEqual(analyze(data, include_pedals=True)['pedals']['counts'], {'sendTimes': 1, 'inconsistentCarrier': 1})
+
+  def test_truncated_zstd_is_explicit_offline_only_and_keeps_the_source_hash(self):
+    import hashlib
+    import zstandard as zstd
+
+    e = log.Event.new_message()
+    e.init('carParams')
+    e.valid = True
+    e.carParams.carFingerprint = 'HYUNDAI_SONATA_HYBRID'
+    e.carParams.openpilotLongitudinalControl = True
+    e.carParams.pcmCruise = False
+    body = e.to_bytes()
+    pack = zstd.ZstdCompressor(write_checksum=True).compress
+    with TemporaryDirectory() as root:
+      path = Path(root) / 'tail.zst'
+      good = pack(body)
+      path.write_bytes(good)
+      self.assertNotIn('partial', analyze_file(path, allow_truncated=True))
+      for tail in (b'', body[:5], body[:24]):
+        bad = pack(body + tail)[:-2]
+        path.write_bytes(bad)
+        with self.assertRaises(ValueError):
+          analyze_file(path)
+        report = analyze_file(path, allow_truncated=True)
+        self.assertEqual(report['coverage'], 'truncatedZstdPrefix')
+        self.assertEqual(report['partial'], {'completeEvents': 1, 'discardedExpandedBytes': len(tail), 'frameVerified': False})
+        self.assertEqual(report['sha256'], hashlib.sha256(bad).hexdigest())
+        self.assertEqual(path.read_bytes(), bad)
+      for sample in (good + good, good + good[:-3], good[:-1] + bytes([good[-1] ^ 1]),
+                     pack(body + b'\xff' * 24)[:-2], pack(body + b'\0' * 8)[:-2], pack(body[:12])[:-2], pack(body + body[:12])):
+        path.write_bytes(sample)
+        with self.assertRaises(ValueError):
+          analyze_file(path, allow_truncated=True)
+
+  def test_prefix_counts_words_across_segment_tables_and_stops_at_the_first_short_record(self):
+    import struct
+    from tools.diagnostics.sonata_fcw import _complete_prefix
+    first = struct.pack('<IIQ', 0, 1, 0)
+    second = struct.pack('<IIIIQQ', 1, 1, 1, 0, 1, 2)
+    third = struct.pack('<IIIIQQQ', 2, 1, 1, 1, 1, 2, 3)
+    self.assertEqual(_complete_prefix(first + second + third), (88, 3))
+    for i in range(len(second)):
+      self.assertEqual(_complete_prefix(first + second[:i]), (len(first), 1))
+    for bad in (b'', struct.pack('<II', 0, 0), struct.pack('<II', 0, 2**30), struct.pack('<II', 512, 1)):
+      with self.assertRaises(ValueError):
+        _complete_prefix(bad)

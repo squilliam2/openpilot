@@ -11,6 +11,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import struct
 
 SERVICES = frozenset(('carParams', 'longitudinalPlan', 'controlsState', 'starpilotLateralState', 'carControl',
                       'carState', 'starpilotCarState', 'carOutput', 'sendcan', 'can', 'selfdriveState'))
@@ -256,15 +257,67 @@ def analyze(events, *, include_rows=False, include_pedals=False):
   return result
 
 
-def analyze_file(path, *, include_rows=False, include_pedals=False):
-  from openpilot.starpilot.flm.log_decode import MAX_COMPRESSED_BYTES, decode_full_rlog_segment
+def _complete_prefix(data):
+  """Return the contiguous framed prefix. Never resynchronize after bad data."""
+  from openpilot.starpilot.flm.log_decode import EVENT_TRAVERSAL_WORDS, MAX_MESSAGES
+
+  offset, count = 0, 0
+  while offset + 8 <= len(data):
+    segments = struct.unpack_from('<I', data, offset)[0] + 1
+    if segments > 512 or count >= MAX_MESSAGES:
+      raise ValueError('Invalid or excessive segment table')
+    body = offset + ((segments + 2) // 2) * 8
+    if body > len(data):
+      break
+    words = sum(struct.unpack_from(f'<{segments}I', data, offset + 4))
+    if not 0 < words <= EVENT_TRAVERSAL_WORDS:
+      raise ValueError('Invalid or excessive message')
+    end = body + words * 8
+    if end > len(data):
+      break
+    offset = end
+    count += 1
+  if not count:
+    raise ValueError('No complete messages')
+  return offset, count
+
+
+def _recover_tail(data):
+  """Offline only, after strict decode identified a truncated single zstd frame."""
+  import io
+  import zstandard as zstd
+  from openpilot.starpilot.flm.log_decode import MAX_FULL_RLOG_BYTES, decode_full_rlog_segment
+
+  decoder = zstd.ZstdDecompressor(max_window_size=MAX_FULL_RLOG_BYTES)
+  with decoder.stream_reader(io.BytesIO(data)) as reader:
+    raw = reader.read(MAX_FULL_RLOG_BYTES + 1)
+    if len(raw) > MAX_FULL_RLOG_BYTES or reader.read(1):
+      raise ValueError('Expanded log too large')
+  end, count = _complete_prefix(raw)
+  # In memory only. Retain the same strict record, union and traversal checks
+  # as a normal diagnostic. This cannot restore the missing frame checksum.
+  frame = zstd.ZstdCompressor(level=1).compress(memoryview(raw)[:end])
+  events = decode_full_rlog_segment(frame, 'zst', cancelled=lambda: False, retain=SERVICES)
+  return events, {'completeEvents': count, 'discardedExpandedBytes': len(raw) - end, 'frameVerified': False}
+
+
+def analyze_file(path, *, include_rows=False, include_pedals=False, allow_truncated=False):
+  from openpilot.starpilot.flm.log_decode import MAX_COMPRESSED_BYTES, TruncatedLogFrame, decode_full_rlog_segment
   path = Path(path).resolve(strict=True)
   if not path.is_file() or path.suffix not in ('.zst', '.bz2'):
     raise ValueError('Expected a local .zst or .bz2 segment')
   with path.open('rb') as f:
     data = f.read(MAX_COMPRESSED_BYTES + 1)
-  events = decode_full_rlog_segment(data, path.suffix[1:], cancelled=lambda: False, retain=SERVICES)
+  partial = None
+  try:
+    events = decode_full_rlog_segment(data, path.suffix[1:], cancelled=lambda: False, retain=SERVICES)
+  except TruncatedLogFrame:
+    if not allow_truncated or path.suffix != '.zst':
+      raise
+    events, partial = _recover_tail(data)
   report = analyze(events, include_rows=include_rows, include_pedals=include_pedals)
+  if partial is not None:
+    report.update(coverage='truncatedZstdPrefix', partial=partial)
   report['sha256'] = hashlib.sha256(data).hexdigest()
   return report
 
@@ -274,9 +327,10 @@ def main():
   parser.add_argument('rlog', type=Path)
   parser.add_argument('--rows', action='store_true', help='Include per-read evidence. Keep the report private.')
   parser.add_argument('--pedals', action='store_true', help='Check SCC12 returns during pedal input independently of FCW.')
+  parser.add_argument('--allow-truncated', action='store_true', help='Inspect complete records from an unverified, truncated zstd tail.')
   args = parser.parse_args()
   try:
-    report = analyze_file(args.rlog, include_rows=args.rows, include_pedals=args.pedals)
+    report = analyze_file(args.rlog, include_rows=args.rows, include_pedals=args.pedals, allow_truncated=args.allow_truncated)
   except (OSError, ValueError) as exc:
     parser.error(str(exc))
   print(json.dumps(report, sort_keys=True, allow_nan=False))
