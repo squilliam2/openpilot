@@ -40,7 +40,9 @@ PREIMPORT = (
   'opendbc.car.hyundai.ev9_long_aol',
   'opendbc.car.hyundai.g90_startup',
   'opendbc.car.hyundai.generic_hda2_startup',
+  'opendbc.car.hyundai.ioniq5pe_long_profile',
   'opendbc.car.hyundai.left_paddle',
+  'opendbc.car.hyundai.pe_long_aol',
   'opendbc.car.hyundai.torque_ev_startup',
   'opendbc.car.hyundai.values',
   'opendbc.car.mazda.stock_aol',
@@ -55,6 +57,7 @@ PREIMPORT = (
   'opendbc.car.tesla.preap.cp_cache',
   'opendbc.car.tesla.preap.no_pedal_acc',
   'opendbc.car.tesla.preap.pedal_profile',
+  'opendbc.car.tesla.raven',
   'opendbc.car.tesla.screen_button',
   'opendbc.car.tesla.speed_sync',
   'opendbc.car.tesla.values',
@@ -66,6 +69,7 @@ PREIMPORT = (
   'openpilot.common.params',
   'openpilot.common.swaglog',
   'openpilot.selfdrive.car.startup_panda',
+  'openpilot.selfdrive.controls.lib.volvo_stop_braking',
   'openpilot.selfdrive.controls.radard',
   'openpilot.selfdrive.selfdrived.events',
   'openpilot.starpilot.aol',
@@ -133,6 +137,8 @@ PREIMPORT = (
   'openpilot.starpilot.lateral.learning_preferences',
   'openpilot.starpilot.nostalgia',
   'openpilot.starpilot.saved_source',
+  'openpilot.starpilot.software.zerog_radar',
+  'openpilot.starpilot.zerog',
 )
 
 
