@@ -386,7 +386,7 @@ def fusion_data():
   data.extend([
     event('starpilotLongitudinalPlan', 100, version=1, sourcePlanMonoTime=100, modelMonoTime=90, driveStartMonoTime=5, sonataApproach=a),
     event('radarState', 80, mdMonoTime=70, leadOne=lead, radarErrors=NS(to_dict=dict)),
-    event('modelV2', 70, leadsV3=[NS(x=[8.52], y=[1.], prob=.91)], position=NS(x=list(range(33)), y=[i / 4 for i in range(33)])),
+    event('modelV2', 70, leadsV3=[NS(x=[8.52], y=[1.], prob=.91), NS(x=[10.], y=[2.], prob=.12)], position=NS(x=list(range(33)), y=[i / 4 for i in range(33)])),
     event('modelV2', 90, leadsV3=[]),
   ])
   return data
@@ -411,6 +411,14 @@ class TestFusion(unittest.TestCase):
     self.assertNotEqual(row['status'], 'paired')
     self.assertEqual(set(row), {'plan', 'status'})
     self.assertEqual(report['applications']['positiveReturned'], 1)
+
+  def test_incomplete_lead_slots(self):
+    for count in (0, 1):
+      with self.subTest(count=count):
+        data = fusion_data()
+        del data[-2].modelV2.leadsV3[count:]
+        self.assert_unresolved(data)
+        self.assertEqual(analyze(data, include_fusion=True)['fusion'][0]['status'], 'noCameraPrimary')
 
   def test_exact_source_only(self):
     for i in range(-4, 0):

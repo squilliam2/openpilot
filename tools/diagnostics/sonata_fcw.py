@@ -218,7 +218,8 @@ def _fusion(records, stamp, plan):
   if not (plan.hasLead and lead.present and lead.radar and lead.radarTrackId >= 0):
     return {'status': 'noRadarPrimary'}
   md = model.modelV2
-  if not (len(md.leadsV3) and len(md.leadsV3[0].x) and len(md.leadsV3[0].y)):
+  # radard only evaluates the primary lead when both model slots are present.
+  if not (len(md.leadsV3) > 1 and len(md.leadsV3[0].x) and len(md.leadsV3[0].y)):
     return {'status': 'noCameraPrimary'}
   camera = md.leadsV3[0]
   distance = camera.x[0] - RADAR_TO_CAMERA
