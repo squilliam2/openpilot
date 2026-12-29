@@ -136,7 +136,7 @@ export const CustomizeNav = {
     label(item) { return this.bar && item.path === "/settings" ? "Toggles" : item.name },
     add(path) { if (!this.full && !this.pins.includes(path)) this.pins.push(path) },
     toggleFixed(path) { this.fixed = this.fixed === path ? null : path },
-    reset() { this.pins = this.bar ? [...BAR_DEFAULTS] : []; this.fixed = null },
+    reset() { this.pins = this.bar ? [...BAR_DEFAULTS] : []; this.fixed = this.bar ? BAR_DEFAULTS[0] : null },
     remove(path) {
       this.pins = this.pins.filter(item => item !== path)
       if (this.fixed === path) this.fixed = null
@@ -145,7 +145,7 @@ export const CustomizeNav = {
     save() { if (this.bar) setBarPins(this.pins, this.fixed); else setPins(this.pins); this.$emit("close") },
   },
   template: `<GxDialog labelledby="gx-customize-title" class="gx-customize" @close="$emit('close')">
-    <h3 id="gx-customize-title">{{ bar ? 'Navigation shortcuts' : 'Home shortcuts' }}</h3>
+    <h3 id="gx-customize-title" tabindex="-1" autofocus>{{ bar ? 'Navigation shortcuts' : 'Home shortcuts' }}</h3>
     <p v-if="!bar" class="gx-note">{{ pins.length ? 'Home shows six shortcuts. Your pinned pages come first in this order, and the pages you visit most fill the rest.' : 'Home shows the six pages you visit most. Pin up to six to keep specific ones there instead.' }}</p>
     <label class="gx-sr-only" for="gx-customize-filter">Find a page to pin</label>
     <input id="gx-customize-filter" v-model="filter" class="gx-field" type="search" autocomplete="off" placeholder="Find a page or tool to pin">
