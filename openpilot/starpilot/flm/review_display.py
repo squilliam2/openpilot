@@ -86,7 +86,7 @@ class RestartReview:
     self.selected = None
     self.sources = {}
 
-  def compatible(self, assessment):
+  def compatible(self, digest, assessment):
     from openpilot.starpilot.flm.offroad_store import RouteScope
     from openpilot.starpilot.flm.review_settings import review_configuration_issue
 
@@ -106,11 +106,11 @@ class RestartReview:
     settings = assessment.get('review_settings_sha256')
     if not settings or review_configuration_issue(origin, settings, scope, setup[3]) is not None:
       return False
-    self.sources[assessment['route']['source_sha256']] = origin
+    self.sources[digest] = origin
     return True
 
   def project(self, value):
-    origin = self.sources.get(value.get('source_sha256'))
+    origin = self.sources.get(value.get('assessment_sha256'))
     if origin is None:
       return value
     setup, scope, manual, cutoffs, history = self.selected

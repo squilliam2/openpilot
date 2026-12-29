@@ -162,3 +162,41 @@ def test_newer_valid_finding_after_acceptance_survives_checkpoint_eviction(parke
   for n in range(4, 12):
     fault(f, n)
   assert restore(f).previous['recommendations'] == result['recommendations']
+
+
+def test_unchanged_recording_cannot_lend_a_newer_digest_an_earlier_review_epoch(parked):
+  f = parked
+  name = 'ff_gain_left'
+  before = drive(f, 3, [name])
+  set_value(f, name, 0., accepted=True)
+  f.origin = offroad_runtime.current_scope(f.cp, f.parked)
+  after = drive(f, 3, [name], accepted={name: 2_000_000_000})
+  assert before['source_sha256'] == after['source_sha256'] and before['assessment_sha256'] != after['assessment_sha256']
+  assert restore(f).previous['recommendations'] == after['recommendations']
+  # Editing a second dial must not suppress the first dial's post-acceptance review.
+  set_value(f, 'ff_gain_right', .002, accepted=False)
+  assert restore(f).previous['recommendations'] == after['recommendations']
+
+
+def test_startup_does_not_hold_decoded_windows_across_reads(parked):
+  import weakref
+
+  class Windows:
+    pass
+
+  drive(parked, 1)
+  drive(parked, 2)
+  read = parked.cache.get
+  first = None
+
+  def read_once(key):
+    nonlocal first
+    if first is not None:
+      assert first() is None
+    document = read(key)
+    windows = document['assessment']['unused_windows'] = Windows()
+    first = weakref.ref(windows)
+    return document
+
+  with patch.object(parked.cache, 'get', side_effect=read_once):
+    assert len(restore(parked).previous['recommendations']) == 26

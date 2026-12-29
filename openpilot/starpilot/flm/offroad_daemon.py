@@ -23,7 +23,7 @@ REVIEW_FIELDS = ('completed_route', 'vehicle', 'analysis_counts', 'recorded_trac
 STORED_STATES = ('ready_for_next_drive', 'accepted', 'accepted_after_drive', 'retained_after_drive', 'rolled_back')
 
 
-def _review_source(cache, value):
+def _review_source(cache, value, restart):
   document = cache.get(value['assessment_sha256'])
   source = document['assessment']['route']
   partial = document['kind'] == 'partial_assessment' and value.get('partial_drive') is True
@@ -31,7 +31,9 @@ def _review_source(cache, value):
       or source['source_sha256'] != value.get('source_sha256')):
     raise ValueError('Historical report source changed')
   stamp = source.get('last_intact_wall_ns') if partial else source.get('completed_wall_ns')
-  return (stamp if type(stamp) is int and stamp > 0 else None), document['assessment']
+  # A decoded assessment can contain many windows. Keep only the timestamp and eligibility across reads.
+  compatible = restart is None or restart.compatible(value['assessment_sha256'], document['assessment'])
+  return (stamp if type(stamp) is int and stamp > 0 else None), compatible
 
 
 def checkpoint_review(cache, value, *, original=False, restart=None):
@@ -52,12 +54,10 @@ def checkpoint_review(cache, value, *, original=False, restart=None):
     if not original:
       if signature != value.get('review_revision'):
         return None
-      stamp, assessment = _review_source(cache, review)
-      if stamp is None:
+      stamp, compatible = _review_source(cache, review, restart)
+      if stamp is None or not compatible:
         return None
       if restart is not None:
-        if not restart.compatible(assessment):
-          return None
         review = restart.project(review)
       if revision(cache, 'route-reviews.json') != votes:
         return None
@@ -171,8 +171,8 @@ class StatusReport:
       for index, value in enumerate(decisions):
         if 'assessment_sha256' not in value:
           continue
-        stamp, assessment = _review_source(cache, value)
-        if not restart.compatible(assessment):
+        stamp, compatible = _review_source(cache, value, restart)
+        if not compatible:
           continue
         if stamp is not None:
           ordered.append((stamp, index, value))
