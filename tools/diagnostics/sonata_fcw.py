@@ -15,6 +15,7 @@ import struct
 
 SERVICES = frozenset(('carParams', 'longitudinalPlan', 'controlsState', 'starpilotLateralState', 'carControl',
                       'carState', 'starpilotCarState', 'carOutput', 'sendcan', 'can', 'selfdriveState'))
+FUSION_SERVICES = SERVICES | {'starpilotLongitudinalPlan', 'radarState', 'modelV2'}
 ECHO_NS = 60_000_000
 MAX_LINK_NS = 150_000_000
 
@@ -24,7 +25,7 @@ def _unique(table, key):
   return group[0] if len(group) == 1 and group[0].valid else None
 
 
-def _index(events):
+def _index(events, services):
   records = defaultdict(lambda: defaultdict(list))
   sent, seen = defaultdict(list), defaultdict(list)
   for event in events:
@@ -34,13 +35,15 @@ def _index(events):
         if pkt.address == 0x421 and pkt.src in (128, 192):
           seen[bytes(pkt.dat)].append((stamp, pkt.src, event.valid))
       continue
-    if name not in SERVICES:
+    if name not in services:
       continue
     records[name][stamp].append(event)
     if name == 'sendcan':
       for pkt in event.sendcan:
         if pkt.address == 0x421 and pkt.src == 0:
           sent[bytes(pkt.dat)].append(stamp)
+    elif name == 'starpilotLongitudinalPlan':
+      records['sourcePlans'][event.starpilotLongitudinalPlan.sourcePlanMonoTime].append(event)
     elif name == 'controlsState':
       records['reads'][event.controlsState.longitudinalPlanMonoTime].append(stamp)
     elif name == 'starpilotLateralState':
@@ -186,9 +189,51 @@ def _pedal_trace(index, include_rows):
   return result
 
 
-def analyze(events, *, include_rows=False, include_pedals=False):
+def _fusion(records, stamp, plan):
+  """Compare the primary estimates in the exact model frame named by radarState."""
+  from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA
+  from openpilot.starpilot.longitudinal.sonata_radar import at_distance
+
+  companion = _unique(records['starpilotLongitudinalPlan'], stamp)
+  if not companion or _unique(records['sourcePlans'], stamp) is not companion:
+    return {'status': 'missingOrDuplicateSource'}
+  sp = companion.starpilotLongitudinalPlan
+  a = sp.sonataApproach
+  radar_ns = a.radarStateMonoTime
+  model_ns = plan.modelMonoTime
+  if not (sp.version == a.version == 1 and sp.modelMonoTime == model_ns and
+          plan.deprecated.radarStateMonoTime == radar_ns and
+          0 < sp.driveStartMonoTime < model_ns <= a.sampleMonoTime <= stamp and
+          sp.driveStartMonoTime < radar_ns <= a.sampleMonoTime and _unique(records['modelV2'], model_ns)):
+    return {'status': 'invalidSource'}
+  event = _unique(records['radarState'], radar_ns)
+  if not event or any(event.radarState.radarErrors.to_dict().values()):
+    return {'status': 'unverifiedRadar'}
+  radar = event.radarState
+  paired_ns = radar.mdMonoTime
+  model = _unique(records['modelV2'], paired_ns)
+  if not (model and sp.driveStartMonoTime < paired_ns <= min(radar_ns, model_ns) and stamp - paired_ns <= MAX_LINK_NS):
+    return {'status': 'unverifiedFusionModel'}
+  lead = radar.leadOne
+  if not (plan.hasLead and lead.present and lead.radar and lead.radarTrackId >= 0):
+    return {'status': 'noRadarPrimary'}
+  md = model.modelV2
+  if not (len(md.leadsV3) and len(md.leadsV3[0].x) and len(md.leadsV3[0].y)):
+    return {'status': 'noCameraPrimary'}
+  camera = md.leadsV3[0]
+  distance = camera.x[0] - RADAR_TO_CAMERA
+  offset = lead.yRel + at_distance(md.position, lead.dRel + RADAR_TO_CAMERA)
+  if not (lead.dRel > 0 and distance > 0 and 0 <= camera.prob <= 1 and 0 <= lead.modelProb <= 1 and
+          all(map(math.isfinite, (lead.dRel, distance, offset, camera.y[0])))):
+    return {'status': 'invalidGeometry'}
+  return {'status': 'paired', 'radar': radar_ns, 'planModel': model_ns, 'fusionModel': paired_ns,
+          'fusionModelAgeMs': (stamp - paired_ns) / 1e6, 'dRel': lead.dRel, 'yRel': lead.yRel, 'pathOffset': offset,
+          'cameraDRel': distance, 'cameraYRel': -camera.y[0], 'cameraProb': camera.prob, 'rangeDelta': distance - lead.dRel}
+
+
+def analyze(events, *, include_rows=False, include_pedals=False, include_fusion=False):
   """Inspect exact source clocks. Count each read once and each application separately."""
-  index = _index(events)
+  index = _index(events, FUSION_SERVICES if include_fusion else SERVICES)
   records = index[0]
   params = [e for group in records['carParams'].values() for e in group]
   if not params or any(not (e.valid and e.carParams.carFingerprint == 'HYUNDAI_SONATA_HYBRID' and
@@ -197,7 +242,7 @@ def analyze(events, *, include_rows=False, include_pedals=False):
   alert = [stamp for stamp in records['selfdriveState'] if (e := _unique(records['selfdriveState'], stamp)) and
            e.selfdriveState.alertType.split('/')[0] == 'fcw']
   plans, reads, applications = Counter(), Counter(), Counter()
-  rows = []
+  rows, fusion = [], []
   first = {}
   for stamp in sorted(records['longitudinalPlan']):
     e = _unique(records['longitudinalPlan'], stamp)
@@ -209,6 +254,8 @@ def analyze(events, *, include_rows=False, include_pedals=False):
       continue
     plans['flagged'] += 1
     plans['positiveTarget'] += int(plan.aTarget > 0)
+    if include_fusion:
+      fusion.append(dict(plan=stamp, **_fusion(records, stamp, plan)))
     linked = False
     for t in sorted(set(records['reads'].get(stamp, ()))):
       row = {'plan': stamp, 'target': plan.aTarget, 'read': t, 'applications': []}
@@ -241,6 +288,8 @@ def analyze(events, *, include_rows=False, include_pedals=False):
     first['alertPublication'] = min(alert)
   result = {'plans': dict(plans), 'reads': dict(reads), 'applications': dict(applications), 'first': first,
             'alertPublications': len(alert), 'planMessages': sum(map(len, records['longitudinalPlan'].values()))}
+  if include_fusion:
+    result['fusion'] = fusion
   if include_pedals:
     result['pedals'] = _pedal_trace(index, include_rows)
   # A qlog has the same event schema. Never infer a clear drive from a
@@ -282,7 +331,7 @@ def _complete_prefix(data):
   return offset, count
 
 
-def _recover_tail(data):
+def _recover_tail(data, services):
   """Offline only, after strict decode identified a truncated single zstd frame."""
   import io
   import zstandard as zstd
@@ -297,25 +346,26 @@ def _recover_tail(data):
   # In memory only. Retain the same strict record, union and traversal checks
   # as a normal diagnostic. This cannot restore the missing frame checksum.
   frame = zstd.ZstdCompressor(level=1).compress(memoryview(raw)[:end])
-  events = decode_full_rlog_segment(frame, 'zst', cancelled=lambda: False, retain=SERVICES)
+  events = decode_full_rlog_segment(frame, 'zst', cancelled=lambda: False, retain=services)
   return events, {'completeEvents': count, 'discardedExpandedBytes': len(raw) - end, 'frameVerified': False}
 
 
-def analyze_file(path, *, include_rows=False, include_pedals=False, allow_truncated=False):
+def analyze_file(path, *, include_rows=False, include_pedals=False, include_fusion=False, allow_truncated=False):
   from openpilot.starpilot.flm.log_decode import MAX_COMPRESSED_BYTES, TruncatedLogFrame, decode_full_rlog_segment
   path = Path(path).resolve(strict=True)
   if not path.is_file() or path.suffix not in ('.zst', '.bz2'):
     raise ValueError('Expected a local .zst or .bz2 segment')
   with path.open('rb') as f:
     data = f.read(MAX_COMPRESSED_BYTES + 1)
+  services = FUSION_SERVICES if include_fusion else SERVICES
   partial = None
   try:
-    events = decode_full_rlog_segment(data, path.suffix[1:], cancelled=lambda: False, retain=SERVICES)
+    events = decode_full_rlog_segment(data, path.suffix[1:], cancelled=lambda: False, retain=services)
   except TruncatedLogFrame:
     if not allow_truncated or path.suffix != '.zst':
       raise
-    events, partial = _recover_tail(data)
-  report = analyze(events, include_rows=include_rows, include_pedals=include_pedals)
+    events, partial = _recover_tail(data, services)
+  report = analyze(events, include_rows=include_rows, include_pedals=include_pedals, include_fusion=include_fusion)
   if partial is not None:
     report.update(coverage='truncatedZstdPrefix', partial=partial)
   report['sha256'] = hashlib.sha256(data).hexdigest()
@@ -326,11 +376,13 @@ def main():
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument('rlog', type=Path)
   parser.add_argument('--rows', action='store_true', help='Include per-read evidence. Keep the report private.')
+  parser.add_argument('--fusion', action='store_true', help='Compare the primary radar and camera estimates for each FCW plan.')
   parser.add_argument('--pedals', action='store_true', help='Check SCC12 returns during pedal input independently of FCW.')
   parser.add_argument('--allow-truncated', action='store_true', help='Inspect complete records from an unverified, truncated zstd tail.')
   args = parser.parse_args()
   try:
-    report = analyze_file(args.rlog, include_rows=args.rows, include_pedals=args.pedals, allow_truncated=args.allow_truncated)
+    report = analyze_file(args.rlog, include_rows=args.rows, include_pedals=args.pedals,
+                          include_fusion=args.fusion, allow_truncated=args.allow_truncated)
   except (OSError, ValueError) as exc:
     parser.error(str(exc))
   print(json.dumps(report, sort_keys=True, allow_nan=False))

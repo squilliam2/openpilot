@@ -375,3 +375,86 @@ class TestSonataFcw(unittest.TestCase):
     for bad in (b'', struct.pack('<II', 0, 0), struct.pack('<II', 0, 2**30), struct.pack('<II', 512, 1)):
       with self.assertRaises(ValueError):
         _complete_prefix(bad)
+
+
+def fusion_data():
+  data = sample()
+  plan = data[1].longitudinalPlan
+  plan.hasLead, plan.modelMonoTime, plan.deprecated = True, 90, NS(radarStateMonoTime=80)
+  a = NS(version=1, sampleMonoTime=95, radarStateMonoTime=80)
+  lead = NS(present=True, radar=True, radarTrackId=6, modelProb=.91, dRel=4., yRel=-2.)
+  data.extend([
+    event('starpilotLongitudinalPlan', 100, version=1, sourcePlanMonoTime=100, modelMonoTime=90, driveStartMonoTime=5, sonataApproach=a),
+    event('radarState', 80, mdMonoTime=70, leadOne=lead, radarErrors=NS(to_dict=dict)),
+    event('modelV2', 70, leadsV3=[NS(x=[8.52], y=[1.], prob=.91)], position=NS(x=list(range(33)), y=[i / 4 for i in range(33)])),
+    event('modelV2', 90, leadsV3=[]),
+  ])
+  return data
+
+
+class TestFusion(unittest.TestCase):
+  def test_uses_radar_model_clock_and_camera_origin(self):
+    data = fusion_data()
+    report = analyze(reversed(data), include_fusion=True)
+    row, = report.pop('fusion')
+    self.assertEqual(report, analyze(data))
+    self.assertEqual(row['status'], 'paired')
+    self.assertEqual((row['plan'], row['radar'], row['fusionModel'], row['planModel']), (100, 80, 70, 90))
+    self.assertEqual(row['fusionModelAgeMs'], .00003)
+    self.assertAlmostEqual(row['rangeDelta'], 3.)
+    self.assertAlmostEqual(row['cameraYRel'], -1.)
+    self.assertAlmostEqual(row['pathOffset'], -2. + (4. + 1.52) / 4)
+
+  def assert_unresolved(self, data):
+    report = analyze(data, include_fusion=True)
+    row, = report['fusion']
+    self.assertNotEqual(row['status'], 'paired')
+    self.assertEqual(set(row), {'plan', 'status'})
+    self.assertEqual(report['applications']['positiveReturned'], 1)
+
+  def test_exact_source_only(self):
+    for i in range(-4, 0):
+      for kind in ('absent', 'duplicate', 'invalid', 'shifted'):
+        with self.subTest(i=i, kind=kind):
+          data = fusion_data()
+          if kind == 'absent':
+            data.pop(i)
+          elif kind == 'duplicate':
+            data.append(deepcopy(data[i]))
+          elif kind == 'invalid':
+            data[i].valid = False
+          else:
+            data[i].logMonoTime += 1
+          self.assert_unresolved(data)
+    data = fusion_data()
+    duplicate = deepcopy(data[-4])
+    duplicate.logMonoTime += 1
+    self.assert_unresolved(data + [duplicate])
+
+  def test_invalid_clock_and_geometry(self):
+    for change in (
+      lambda p, s, r, m: setattr(p.deprecated, 'radarStateMonoTime', 79),
+      lambda p, s, r, m: setattr(s, 'sourcePlanMonoTime', 99),
+      lambda p, s, r, m: setattr(s, 'modelMonoTime', 89),
+      lambda p, s, r, m: setattr(s, 'driveStartMonoTime', 70),
+      lambda p, s, r, m: setattr(s.sonataApproach, 'version', 0),
+      lambda p, s, r, m: setattr(s.sonataApproach, 'sampleMonoTime', 101),
+      lambda p, s, r, m: setattr(s.sonataApproach, 'sampleMonoTime', 89),
+      lambda p, s, r, m: setattr(r, 'mdMonoTime', 90),
+      lambda p, s, r, m: setattr(r.radarErrors, 'to_dict', lambda: {'radarFault': True}),
+      lambda p, s, r, m: setattr(r.leadOne, 'radar', False),
+      lambda p, s, r, m: setattr(r.leadOne, 'dRel', float('nan')),
+      lambda p, s, r, m: setattr(m.leadsV3[0], 'x', []),
+      lambda p, s, r, m: setattr(m.leadsV3[0], 'prob', float('inf')),
+      lambda p, s, r, m: m.position.x.__setitem__(10, 4.),
+    ):
+      data = fusion_data()
+      change(data[1].longitudinalPlan, data[-4].starpilotLongitudinalPlan, data[-3].radarState, data[-2].modelV2)
+      self.assert_unresolved(data)
+
+  def test_age_includes_publication_delay(self):
+    for age, status in ((150_000_000, 'paired'), (150_000_001, 'unverifiedFusionModel')):
+      data = fusion_data()
+      plan = data[1].logMonoTime = data[-4].logMonoTime = 70 + age
+      data[-4].starpilotLongitudinalPlan.sourcePlanMonoTime = plan
+      self.assertEqual(analyze(data, include_fusion=True)['fusion'][0]['status'], status)

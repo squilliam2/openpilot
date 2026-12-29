@@ -163,6 +163,8 @@ The report separates planner FCW flags, positive targets, valid reads by control
 
 The audit uses the explicit controls and steering source timestamps, applied evidence, feedback publication and returned actuator output. It requires bounded links of up to 150 ms. For each bus 0 SCC12 send it checks both acceleration fields, the checksum and a unique byte-for-byte return or rejection within 60 ms. `positiveReturned` counts positive mode 1 returns associated with active, positive FCW commands and neither pedal pressed in the two source states. It excludes rejections, overrides and unresolved links. Commands and requests use m/s². Timestamps are monotonic ns.
 
+Add `--fusion` for one comparison per valid, unique FCW plan. It requires matching plan and companion radar timestamps, valid source records and a fusion model published within 150 ms of the plan. Older logs can lack this evidence. `fusionModelAgeMs` measures publication to publication. It excludes camera exposure and inference time. `rangeDelta` is the camera estimate minus the fused range in metres, after the 1.52 m origin correction. Lateral distances are positive to the left. `pathOffset` measures the radar return from the projected path at its own range. A paired row compares the two primary slots. They may describe different objects.
+
 These links describe recorded software and CAN traffic. They cannot identify the physical obstacle, prove braking force or determine whether a warning was warranted. Older recordings and segment boundaries may lack source evidence. Omitted counters are zero. Keep detailed reports private.
 
 The coverage field flags absent, short or widely spaced plans, including decimated qlogs.
