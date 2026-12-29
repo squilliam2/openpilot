@@ -17,7 +17,8 @@ class TrainingResultsHTTPTest(unittest.TestCase):
     self.addCleanup(temporary.cleanup)
     self.root = Path(temporary.name)
     self.access = GalaxyAccessOwner(self.root / 'access')
-    self.results = mock.Mock()
+    # The snapshot-only provider has no implicit display method.
+    self.results = mock.Mock(spec=['snapshot', 'preference', 'download'])
     self.results.snapshot.return_value = {'version': 1, 'current': {'fresh': True, 'progress': {'blocks': 3}}, 'history': []}
     self.parked = mock.Mock(return_value=False)
     self.stats = mock.Mock()
@@ -70,6 +71,20 @@ class TrainingResultsHTTPTest(unittest.TestCase):
     self.parked.assert_not_called()
     assert self.results.snapshot.call_count == 2
 
+  def test_display_history_is_only_in_the_authenticated_response(self):
+    self.results.for_display = mock.Mock(return_value={
+      **self.results.snapshot.return_value, 'historicalReview': {'version': 1, 'groups': []},
+    })
+    assert self.request()[0] == 503
+    self.login()
+    assert self.request(origin='http://foreign.invalid')[0] == 403
+    assert self.request('/api/flm/training-results?extra=1')[0] == 400
+    self.results.for_display.assert_not_called()
+    status, body, headers = self.request()
+    assert status == 200 and body == self.results.for_display.return_value and headers['Cache-Control'] == 'no-store'
+    self.results.for_display.assert_called_once_with()
+    self.results.snapshot.assert_not_called()
+
   def test_long_auto_tune_read_is_authenticated_and_read_only(self):
     path = '/api/flm/longitudinal'
     self.stats.long_auto_tune.return_value = {'profile': None}
@@ -116,7 +131,14 @@ class TrainingResultsHTTPTest(unittest.TestCase):
       status, result, _ = self.request('/api/flm/segment-review', direct=True)
       assert status == 200 and result == {'review': body}
 
+  def test_logout_during_display_discards_history(self):
+    self.results.for_display = mock.Mock()
+    self._logout_during_read(self.results.for_display)
+
   def test_logout_during_snapshot_discards_report(self):
+    self._logout_during_read(self.results.snapshot)
+
+  def _logout_during_read(self, reader):
     self.login()
     entered, release = threading.Event(), threading.Event()
 
@@ -125,7 +147,7 @@ class TrainingResultsHTTPTest(unittest.TestCase):
       release.wait(2)
       return {'privateTrainingDetails': True}
 
-    self.results.snapshot.side_effect = snapshot
+    reader.side_effect = snapshot
     replies = []
     worker = threading.Thread(target=lambda: replies.append(self.request()))
     worker.start()
