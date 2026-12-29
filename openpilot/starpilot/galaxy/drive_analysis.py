@@ -368,14 +368,23 @@ def analysis_budget_seconds(segment_count: int) -> float:
   return min(MAX_ROUTE_ANALYSIS_SECONDS, max(MIN_ROUTE_ANALYSIS_SECONDS, max(segment_count, 0) * SECONDS_PER_SEGMENT))
 
 
+def empty_result(route) -> dict:
+  return {'routeId': route.get('routeId') if isinstance(route, dict) else None,
+          'startTime': None, 'endTime': None, 'distanceMeters': None, 'durationSeconds': None,
+          'engagedSeconds': None, 'engagedPercent': None, 'aolSeconds': None, 'aolPercent': None, 'model': None,
+          'distractedMoments': None, 'unresponsiveMoments': None, 'takeovers': None,
+          'complete': False, 'partial': False, 'reason': None, 'segmentCount': 0, 'analysisVersion': ANALYSIS_VERSION}
+
+
+def route_deadline_seconds(segment_count: int) -> float:
+  # The isolated worker and its parent must allow the same budget for long drives.
+  return analysis_budget_seconds(segment_count)
+
+
 def analyze_route(root: Path, route: dict, *, permitted: Callable[[], bool], prefer_rlog: bool = False,
                   allow_partial: bool = False) -> dict:
   """Return a complete route only when every selected source and sample span is sound."""
-  result = {'routeId': route.get('routeId') if isinstance(route, dict) else None,
-            'startTime': None, 'endTime': None, 'distanceMeters': None, 'durationSeconds': None,
-            'engagedSeconds': None, 'engagedPercent': None, 'aolSeconds': None, 'aolPercent': None, 'model': None,
-            'distractedMoments': None, 'unresponsiveMoments': None, 'takeovers': None,
-            'complete': False, 'partial': False, 'reason': None, 'segmentCount': 0, 'analysisVersion': ANALYSIS_VERSION}
+  result = empty_result(route)
   segment_count = len(route.get('segments', [])) if isinstance(route, dict) else 0
   deadline = time.monotonic() + analysis_budget_seconds(segment_count)
   timed_out = False
