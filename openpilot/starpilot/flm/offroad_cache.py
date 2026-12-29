@@ -383,12 +383,12 @@ class AssessmentCache:
     self._write('inputs.json', json.dumps(rows[-MAX_CHECKPOINTS:], sort_keys=True, separators=(',', ':'), allow_nan=False).encode())
     self._write('latest.json', raw)
 
-  def route_reviews(self):
+  def route_reviews(self, *, maximum=MAX_REVIEWS_BYTES):
     """Compact original votes and bindings. Never a native assessment or a trial receipt."""
     from openpilot.starpilot.galaxy.drive_history import MAX_ROOT_ENTRIES
 
     try:
-      raw = self._read('route-reviews.json', MAX_REVIEWS_BYTES)
+      raw = self._read('route-reviews.json', min(maximum, MAX_REVIEWS_BYTES))
     except FileNotFoundError:
       return {}
     wrapper = json.loads(raw, object_pairs_hook=_pairs)

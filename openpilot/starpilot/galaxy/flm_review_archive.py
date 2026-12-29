@@ -8,7 +8,9 @@ import time
 
 from capnp.lib.capnp import KjException
 from opendbc.car.structs import car
-from openpilot.starpilot.flm.offroad_cache import AssessmentCache, directory_for_params
+from openpilot.starpilot.flm.offroad_cache import (
+  AssessmentCache, MAX_HISTORICAL_BYTES, MAX_HISTORICAL_REVIEWS, _historical_review, directory_for_params,
+)
 from openpilot.starpilot.flm.offroad_display import OBSERVATIONS, read_observations
 from openpilot.starpilot.flm.review_settings import review_settings
 from openpilot.starpilot.flm.runtime_adapter_registry import car_params_digest
@@ -38,8 +40,31 @@ def _identity(params):
 
 
 def _earlier_reviews(cache, identity):
+  yield from _review_rows(cache.historical_reviews().values(), identity)
+
+
+def _prior_index(cache, identity):
+  # An upgrade can start before the first replacement vote. Read only compact,
+  # independently checked per-drive rows from the previous worker. No scan of logs
+  # or raw assessments on a request, even if the historical index doesn't yet exist.
+  reviews = cache.route_reviews(maximum=MAX_HISTORICAL_BYTES)
+  if len(reviews) > MAX_HISTORICAL_REVIEWS:
+    return
+  for route, entry in reviews.items():
+    try:
+      source = entry['binding']['assessment']['current_scope']
+      if source['controller_mode'] != 'sonata' or recorded_law(source['controller_revision']) == current_law():
+        continue
+      clean = _historical_review(entry)
+      if clean is not None and clean['result']['completed_route'] == route:
+        yield from _review_rows((clean,), identity)
+    except HISTORY_ERRORS:
+      continue
+
+
+def _review_rows(records, identity):
   active = current_law()
-  for entry in cache.historical_reviews().values():
+  for entry in records:
     record, result = entry['binding']['assessment'], entry['result']
     scope = record['current_scope']
     law = recorded_law(scope['controller_revision'])
@@ -66,7 +91,8 @@ def _summary(entries, now):
     if not 0 < when <= now or (law, route) in used or (law, source) in used:
       continue
     used.update(((law, route), (law, source)))
-    groups[kind, law].append((when // 1_000_000, partial, rows))
+    if len(groups[kind, law]) < MAX_HISTORICAL_REVIEWS:
+      groups[kind, law].append((when // 1_000_000, partial, rows))
   result = []
   for (kind, law), drives in sorted(groups.items(), key=lambda x: x[1][0][0], reverse=True)[:MAX_GROUPS]:
     latest = {}
@@ -82,7 +108,7 @@ def _summary(entries, now):
 def _revision(cache):
   cache._owned()
   versions = []
-  for name in ('historical-reviews.json', OBSERVATIONS):
+  for name in ('historical-reviews.json', OBSERVATIONS, 'route-reviews.json'):
     try:
       info = (cache.directory / name).lstat()
     except FileNotFoundError:
@@ -117,7 +143,7 @@ class ReviewArchive:
       if not identity:
         return None
       entries = []
-      for source in (_earlier_reviews, _measurements):
+      for source in (_earlier_reviews, _measurements, _prior_index):
         try:
           entries.extend(list(source(cache, identity)))
         except HISTORY_ERRORS:

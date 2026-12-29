@@ -145,3 +145,37 @@ def test_observation_recovery_is_distinct_and_never_replaces_source_review(garag
   (cache.directory / OBSERVATIONS).write_bytes(b'malformed')
   assert owner.for_display()['historicalReview']['groups'] == [review]
   assert 'historicalReview' not in owner.snapshot()
+
+
+def test_prior_worker_index_is_read_only_before_first_replacement(garage):
+  import hashlib
+
+  _, _, owner = garage
+  cache = archive(garage)
+  entry, = cache.historical_reviews().values()
+  (cache.directory / 'historical-reviews.json').unlink()
+  route = entry['result']['completed_route']
+  path = cache.directory / 'route-reviews.json'
+
+  def write(rows):
+    raw = json.dumps(rows, sort_keys=True, separators=(',', ':')).encode()
+    path.write_text(json.dumps({'reviews': rows, 'sha256': hashlib.sha256(raw).hexdigest()}))
+
+  write({route: entry})
+  before = path.read_bytes(), path.stat().st_mtime_ns
+  result = owner.for_display()
+  group, = result['historicalReview']['groups']
+  assert group['kind'] == 'review' and len(group['rows']) == 26 and group['drives'] == 1
+  assert before == (path.read_bytes(), path.stat().st_mtime_ns)
+  assert result['current'] is None and 'retainedReview' not in result
+  assert not cache.historical_reviews()
+  write({'00000001--bbbbaaaabd': entry})
+  assert 'historicalReview' not in owner.for_display()
+  write({route: entry})
+  path.write_bytes(path.read_bytes().replace(b'12345abcd1', b'aaaaaaaaaa'))
+  assert 'historicalReview' not in owner.for_display()
+  write({route: entry})
+  archive(garage)
+  assert owner.for_display()['historicalReview']['groups'] == [group]
+  write({})
+  assert owner.for_display()['historicalReview']['groups'] == [group]
