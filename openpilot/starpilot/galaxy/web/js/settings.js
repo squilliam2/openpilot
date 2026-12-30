@@ -400,14 +400,15 @@ export class SettingsFeed {
     }
   }
 
-  async previewValue(row, value) {
+  async previewValue(row, value, { review = false } = {}) {
     if (!this.active || !this.data?.view || this.pending || (this.request && !this.polling)) return
     this.publish({ status: "updating", data: this.data, pending: null, error: "" })
     const data = await this.run((signal) => post(this.fetcher, "./api/settings/preview",
       { view: this.data.view, row, value }, signal))
     if (data) {
       this.pending = data
-      await this.confirm()
+      if (review) this.publish({ status: "ready", data: this.data, pending: data, error: "" })
+      else await this.confirm()
     }
   }
 

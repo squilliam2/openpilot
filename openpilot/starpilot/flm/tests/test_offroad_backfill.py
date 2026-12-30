@@ -240,3 +240,23 @@ def test_external_power_requires_the_detached_comma_four(tmp_path):
     assert not history_power_ready(sm, params)
     params.put_bool(flag, False, block=True)
   assert history_power_ready(sm, params)
+
+
+def test_unseen_originals_survive_restarts_before_reanalysis_of_older_results(tmp_path, monkeypatch):
+  worker, restart, observed = library(tmp_path, monkeypatch, size=12)
+  # A prior build got through two drives before the device shut down.
+  worker.cache.mark_reviewed({route(n): 'a' * 64 for n in (4, 3)}, older=True)
+  initial = worker.cache.checkpoints()
+  positions = []
+  for expected in (2, 1, 4, 3):
+    worker = restart()
+    worker.on_progress = lambda row: positions.append(row['recording_position'])
+    assert worker.run_once()['completed_route'] == route(12)
+    assert observed[-1] == route(expected)
+    assert positions[-1] == 13 - expected
+    assert worker.cache.checkpoints() == initial
+    if expected == 1:
+      assert worker.parked_analysis_due()
+  assert restart().run_once()['completed_route'] == route(12)
+  assert observed == [route(n) for n in (2, 1, 4, 3)]
+  assert worker.params.get('AutomaticSteeringProfiles') is None

@@ -148,7 +148,7 @@ function report() {
     const latest = 1750000000000, names = SURFACE_NAMES.slice(0, 26)
     if (scenario === 'earlier-steering') {
       const rows = names.map(name => [name, .01, .012, 3, latest, false])
-      value.steeringDrives = Array.from({ length: 16 }, (_, index) =>
+      value.steeringDrives = Array.from({ length: 37 }, (_, index) =>
         [latest - index * 86400000, latest - index * 86400000 - 18000000, 'measurement', false, true,
           index === 1 ? [] : [['ff_gain_left', .02, .025, 5]]])
       value.historicalReview = { version: 1, groups: [{ kind: 'review', sameLaw: false, latest, drives: 2, partial: 1, rows }] }
@@ -170,7 +170,7 @@ function report() {
 function settings() {
   return { page: 'tuning', title: 'Manual tuning', view: 'declared-ui-view', parked,
     rows: [...SURFACE_NAMES.map(coordinate => ({ coordinate, label: coordinate,
-      ...(scenario === 'sonata-directions' && coordinate.startsWith('ff_gain_') ?
+      ...(['sonata-directions', 'earlier-steering'].includes(scenario) && coordinate.startsWith('ff_gain_') ?
         { displayCoordinate: coordinate === 'ff_gain_left' ? 'ff_gain_right' : 'ff_gain_left' } : {}),
       // This highlighted dial uses the published help; other fixture rows stay generic.
       reason: coordinate === 'highway_center_taper_max' ? 'Adds straight-ahead softening at highway speeds. Higher softens small corrections more; lower keeps more steering response. This changes steering feel, not your target position in the lane. Parked only. Manual overrides lock only the changed setting.' :
@@ -834,6 +834,22 @@ try {
   assert.equal(await execute('return !!document.querySelector("[data-role=analysis-progress]")'), false, 'Finished analysis removes processing progress')
   assert.deepEqual(errors, [])
 
+  // History can preview a manual slider, but never auto-confirms a write.
+  steeringController = 'torque'
+  await viewport(360)
+  await change('earlier-steering')
+  const beforePreview = requests.length
+  await click('[data-role=steering-drives] > summary')
+  await click('[data-role=steering-drive] > summary')
+  await click('[data-role=steering-drive] dd button')
+  await until(() => execute('return window.flm.historyDraft && !window.flm.historyBusy'))
+  const preview = 'dialog[aria-labelledby=history-title]'
+  assert.match(await execute('return document.querySelector(arguments[0]).innerText', preview), /Right steering gain.*2.5%.*Save manual value/is)
+  assert.equal(requests.length, beforePreview + 1)
+  assert.equal(requests.at(-1).path, '/api/settings/preview')
+  assert.equal(requests.at(-1).body.row, SURFACE_NAMES.indexOf('ff_gain_left'))
+  await click(preview + ' .gx-dialog__actions button:first-child')
+  assert.equal(requests.length, beforePreview + 1)
   const beforeRolling = requests.length
   steeringController = 'torque'
   for (const width of [360, 1280]) {
@@ -846,9 +862,9 @@ try {
         assert.match(title, /Different Sonata steering version/)
         assert.match(title, /24 of 25 sections/)
         await click('[data-role=steering-drives] > summary')
-        assert.equal(await execute('return window.flm.visibleDrives.length'), 12)
+        assert.equal(await execute('return window.flm.visibleDrives.length'), 32)
         await click('[data-role=steering-drives] > button')
-        assert.equal(await execute('return window.flm.visibleDrives.length'), 16)
+        assert.equal(await execute('return window.flm.visibleDrives.length'), 37)
         await click('[data-role=steering-drive] > summary')
         assert.match(await execute('return document.querySelector("[data-role=steering-drive]").innerText'), /Right steering gain/)
         await layout('drive-history/' + width)
@@ -860,7 +876,8 @@ try {
       assert.equal(rows[0], true)
       assert.equal(rows[1], 26)
       assert.match(rows[2], /Read only/)
-      assert.equal(rows[3], 0)
+      assert.equal(rows[3], name === 'earlier-steering' ? 26 : 0)
+      assert.equal(await execute('return document.querySelectorAll(arguments[0]+" [data-action=accept-finding]").length', selector), 0)
       await layout('review/' + name + '/' + width)
       await change(name, { parked: false })
       assert.equal(await execute('return !!document.querySelector(arguments[0])', selector), false)

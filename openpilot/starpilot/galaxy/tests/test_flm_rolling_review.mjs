@@ -329,19 +329,19 @@ process.exit(0)
   full.reviewScope = 'f'.repeat(32)
   full.savedHistory = { status: 'readable', historicalOnly: true, profiles: [] }
   const end = new Date(2026, 11, 24, 2, 30).getTime()
-  const drives = Array.from({ length: 17 }, (_, i) => {
+  const drives = Array.from({ length: 37 }, (_, i) => {
     const time = end - 86400000 * i
     return [time, time - 18000000, 'measurement', false, true, i === 1 ? [] : [['ff_gain_left', 0, .01, i + 2]]]
   })
   const { vm, root, app } = await mount({ ...full, steeringDrives: drives })
   vm.poller.stop()
   assert.match(vm.analysisProgress.detail, /Recording 4 of 8.*15 older recordings/)
-  assert.equal(vm.visibleDrives.length, 12)
+  assert.equal(vm.visibleDrives.length, 32)
   const history = () => role(root, 'steering-drives')
-  assert.match(text(history()), /Showing 12 of 17.*Right steering gain.*No consistent change/)
+  assert.match(text(history()), /Showing 32 of 37.*Right steering gain.*No consistent change/)
   assert.doesNotMatch(text(history()), /Accept finding/)
-  vm.historyLimit += 12
-  assert.equal(vm.visibleDrives.length, 17)
+  vm.historyLimit += 32
+  assert.equal(vm.visibleDrives.length, 37)
   vm.historyFrom = '2026-12-23'
   assert.equal(vm.visibleDrives.length, 2)
   for (const bad of [[...drives].reverse(), [[end, end + 1, 'measurement', true, false, []]],
@@ -351,5 +351,77 @@ process.exit(0)
     await settle()
     assert(!history())
   }
+  app.unmount()
+}
+
+// A real SettingsFeed preview must not confirm an archived value, even while
+// the original controller's report is unavailable. Match the physical side.
+{
+  const full = fixture('fitting', 'analyzing_last_completed_drive')
+  full.current = null
+  full.preference.sonataController = true
+  full.reviewScope = 'f'.repeat(32)
+  full.savedHistory = { status: 'readable', historicalOnly: true, profiles: [] }
+  const end = new Date(2026, 11, 24, 2, 30).getTime()
+  const sample = ['unwind_taper_left', .0675, .07725, 4]
+  full.steeringDrives = [[end, end - 18000000, 'measurement', false, true, [sample]]]
+  full.historicalReview = { version: 1, groups: [{ kind: 'measurement', sameLaw: false, latest: end,
+    drives: 1, partial: 1, rows: [[...sample, end, true]] }] }
+  const { vm, root, app } = await mount(full)
+  vm.poller.stop()
+  const page = { view: 'saved-view', parked: true, page: 'tuning', rows: [
+    { coordinate: 'unwind_taper_right', displayCoordinate: 'unwind_taper_left', value: '4.0000' },
+    { coordinate: sample[0], displayCoordinate: 'unwind_taper_right', value: '6.7500', step: .25, minimum: -15, maximum: 15,
+      unit: '%', available: true, action: true, learningEligible: true, coordinateLocked: false }] }
+  let previews = 0, saves = 0
+  vm.manualFeed.fetcher = async (url, options) => {
+    const response = body => ({ ok: true, status: 200, json: async () => structuredClone(body) })
+    if (url.includes('pages/tuning')) return response(page)
+    const body = JSON.parse(options.body)
+    if (url.endsWith('/preview')) {
+      assert.deepEqual(body, { view: page.view, row: 1, value: 7.75 })
+      previews++
+      return response({ intent: 'preview-id', proposed: '7.75' })
+    }
+    assert(url.endsWith('/confirm'))
+    assert.deepEqual(body, { intent: 'preview-id', confirmed: true, page: 'tuning' })
+    saves++
+    page.rows[1].value = '7.7500'
+    return response({ saved: true, page })
+  }
+  const review = async (grouped = false) => {
+    report = structuredClone(full)
+    await vm.load()
+    vm.selectView('overview')
+    const drive = (grouped ? vm.reviewHistory : vm.visibleDrives)[0]
+    await vm.reviewHistoryValue(drive, drive.rows[0], grouped)
+    await nextTick()
+  }
+  await review()
+  assert.equal(previews, 1, vm.historyDraft?.error)
+  assert.equal(saves, 0)
+  assert.match(text(root), /earlier steering version.*6.75%.*7.725%.*7.75%/s)
+  vm.cancelHistory()
+  assert.equal(vm.manualState.pending, null)
+  assert.equal(saves, 0)
+  for (const change of [() => { report.preference.parked = false }, () => { report.reviewScope = 'a'.repeat(32) },
+    () => { report.steeringDrives = [] }, () => { vm.manualState.data.rows[1].value = '6.5000' },
+    () => { vm.manualState.data.rows[1].coordinateLocked = true }, () => { vm.manualState.data.rows[1].displayCoordinate = sample[0] }]) {
+    await review()
+    assert(vm.historyDraft.intent)
+    change()
+    await vm.saveHistory()
+    assert(vm.historyDraft.error)
+    assert.equal(saves, 0)
+    vm.cancelHistory()
+  }
+  await review(true)
+  await Promise.all([vm.saveHistory(), vm.saveHistory()])
+  assert.equal(saves, 1)
+  assert.match(vm.manualReadbackText, /saved value confirmed at 7.75%/)
+  assert.equal(vm.acceptedFindings.length, 0)
+  await review()
+  assert.match(vm.historyDraft.error, /already has/)
+  assert.equal(saves, 1)
   app.unmount()
 }

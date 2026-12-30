@@ -98,13 +98,18 @@ def observe_older(worker, latest, active_count, parked_cp):
     if not queue:
       return
     seen = worker.cache.reviewed_inputs(older=True)
-    for offset, route in enumerate(queue, active_count + 1):
+    # A build or settings change invalidates prior fingerprints. Finish
+    # discovering originals before refreshing old results, or frequent
+    # updates can keep restarting history at the same ninth drive. Keep
+    # the logger position for display and the same order within each pass.
+    indexed = sorted(enumerate(queue, active_count + 1), key=lambda item: item[1]['routeId'] in seen)
+    for scanned, (offset, route) in enumerate(indexed, 1):
       if not allowed():
         return
       digest = identity(route)
       route_id = route['routeId']
       if seen.get(route_id) != digest:
-        position = offset
+        position, more = offset, scanned < len(indexed)
         break
     else:
       return
@@ -148,7 +153,7 @@ def observe_older(worker, latest, active_count, parked_cp):
       worker.cache.mark_reviewed({r['routeId']: seen[r['routeId']] for r in queue if r['routeId'] in seen}, older=True)
       # Leave the ordinary daemon polling interval in force while older inputs
       # remain. The long idle delay belongs after the last recording.
-      return position < active_count + len(queue)
+      return more
   except (RouteInputCancelled, LogDecodeCancelled):
     return
   except (OSError, ValueError, TypeError, AttributeError, RuntimeError, KeyError, OverflowError, KjException):
