@@ -21,17 +21,43 @@ class RecentMatch:
     self.track.reset()
     self.anchor = self.image = None
     self.predicted = 0.
-    self.packet = None
+    self.packet = self.pending = None
+    self.delayed = False
+
+  def _prior_match(self, sm, event, now, offset, paired):
+    """A previous model can identify a prior radar sweep, never vote for this one."""
+    old, self.pending = self.pending, None
+    model, state = sm['modelV2'], sm['radarState']
+    stamp = sm.logMonoTime['modelV2']
+    first, second = state.leadOne, state.leadTwo
+    if old is not None and paired:
+      source, frame, captured, probs, packet = old
+      if (state.mdMonoTime == source and source <= sm.logMonoTime['radarState'] <= stamp and
+          model.frameId == frame + 1 and abs(model.timestampEof - captured - 50_000_000) <= 25_000_000 and
+          0 < stamp - source <= MAX_AGE and now + offset - captured <= MAX_AGE and
+          0 <= now - packet.logMonoTime <= MAX_AGE and packet.logMonoTime <= source < event.logMonoTime and
+          probs == (first.modelProb, second.modelProb)):
+        points = [pt for pt in packet.radarTracks.points if pt.trackId == first.radarTrackId]
+        if len(points) == 1:
+          pt = points[0]
+          if all((lead.dRel, lead.yRel, lead.vRel) == (pt.dRel, pt.yRel, pt.vRel) for lead in (first, second)):
+            return source
+    leads = model.leadsV3
+    if len(leads) >= 2 and .5 < leads[0].prob <= 1. and .5 < leads[1].prob <= 1. and event.logMonoTime <= stamp:
+      self.pending = stamp, model.frameId, model.timestampEof, (leads[0].prob, leads[1].prob), event
+    return None
 
   def update(self, sm, event, now, covered, point=None, supported=False, repeated=False):
     state = sm['radarState']
     primary, other = state.leadOne, state.leadTwo
     model, car = sm['modelV2'], sm['carState']
     stamp = sm.logMonoTime['modelV2']
-    matched = (primary.present and other.present and getattr(primary, 'radar', False) and getattr(other, 'radar', False) and
-               primary.radarTrackId == other.radarTrackId > 0 and .5 < primary.modelProb <= 1. and .5 < other.modelProb <= 1. and
-               25. < primary.dRel < 85. and -12. <= primary.vRel <= -2. and state.mdMonoTime == stamp)
-    if not matched and self.anchor is None:
+    paired = (primary.present and other.present and getattr(primary, 'radar', False) and getattr(other, 'radar', False) and
+              primary.radarTrackId == other.radarTrackId > 0 and .5 < primary.modelProb <= 1. and .5 < other.modelProb <= 1. and
+              25. < primary.dRel < 85. and -12. <= primary.vRel <= -2.)
+    matched = paired and state.mdMonoTime == stamp
+    if not matched and self.anchor is None and (event is None or not getattr(model, 'frameId', None)):
+      self.pending = None
       return None
     pair = clock_pair_ns()
     if (pair is None or model.big or model.frameAge or not model.frameId or not car.canValid or car.canTimeout or car.gasPressed or
@@ -40,11 +66,21 @@ class RecentMatch:
       self.clear()
       return None
 
+    source = stamp
+    if matched and self.delayed:
+      self.clear()
+    if not matched and self.anchor is None:
+      source = self._prior_match(sm, event, now, pair[1] - pair[0], paired)
+      if source is None:
+        return None
+      matched = True
+
     # A momentary match to a different, farther object must not replace
     # the continuous track. The current nearest-lead gate still applies.
     if matched and (self.anchor is None or self.anchor[1].track == primary.radarTrackId):
       self.clear()
-      self.anchor = (stamp, Return(primary.radarTrackId, primary.dRel, primary.yRel, primary.vRel))
+      self.delayed = source != stamp
+      self.anchor = (source, Return(primary.radarTrackId, primary.dRel, primary.yRel, primary.vRel))
       self.predicted = primary.dRel
 
     started, anchor = self.anchor

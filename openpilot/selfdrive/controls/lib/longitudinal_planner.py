@@ -19,7 +19,7 @@ from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.personality_accel_boost import PersonalityAccelBoost
-from openpilot.starpilot.longitudinal.encouragement import BOOST_RATE, Encouragement, SonataBoostRelease
+from openpilot.starpilot.longitudinal.encouragement import BOOST_RATE, Encouragement
 from openpilot.starpilot.longitudinal.sonata_approach import SonataApproach
 from openpilot.starpilot.sonata_diagnostics import approach_snapshot, decision_snapshot, write_approach
 from openpilot.starpilot.longitudinal.early_lead_braking import EarlyLeadBraking, eligible as early_lead_eligible
@@ -57,6 +57,7 @@ from openpilot.starpilot.car.ford.stopped_lead import owner_for as ford_stop_own
 from openpilot.starpilot.car.volkswagen.stopped_lead import owner_for as vw_stop_owner
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import STOP_DISTANCE
 from openpilot.starpilot.longitudinal.lead_approach import LeadApproach, LeadApproachKey, project as project_approach
+from openpilot.starpilot.longitudinal.lead_gap_use import camera_lead_ceiling, lead_gap_use_owner
 from openpilot.starpilot.lateral.lane_change_preferences import LaneChangePolicy
 from openpilot.starpilot.car.tesla import dash_speed as tesla_dash_speed
 
@@ -205,14 +206,11 @@ class LongitudinalPlanner:
     self.encouragement = Encouragement()
     self.lead_transition = LeadTransition() if lead_transition_eligible(CP) else None
     self.early_lead_braking = EarlyLeadBraking() if sonata_diagnostics else None
-    self.sonata_boost_release = SonataBoostRelease() if sonata_diagnostics else None
     self.sonata_approach = SonataApproach() if self.early_lead_braking is not None else None
     self.plan_drive_id = 0
     self.sonata_radar_input = (0, 0)
     self.sonata_diagnostic = None
     self._sonata_release_reference = None
-    self.sonata_model_limited = False
-    self.sonata_cruise_since = 0
     self.throttle_gate = ModelThrottleGate()
     self.ioniq6_throttle_gate_enabled = ioniq6_long_eligible(CP)
     self.bolt_regen_preview = CP.carFingerprint in NO_ACC_BOLT_CAR and is_bolt_pedal_profile(CP)
@@ -220,6 +218,7 @@ class LongitudinalPlanner:
     self.kona_distance_handoff = self.force_stop_distance_braking and kona_eligible(CP)
     self.lane_change_gap = LaneChangeGap(slowing_limit=.4 if CP.carFingerprint == HYUNDAI.HYUNDAI_SONATA_HYBRID else None)
     self.lead_approach = LeadApproach(dt, CP.longitudinalActuatorDelay)
+    self.lead_gap_use = lead_gap_use_owner(CP, dt)
 
     self.v_desired_filter = FirstOrderFilter(init_v, 2.0, self.dt)
     self.a_cruise = init_a
@@ -262,15 +261,13 @@ class LongitudinalPlanner:
     if curve_ceiling is not None and curve_provider is not None:
       raise ValueError('choose explicit Curve ceiling or same-cycle provider')
     previous_command = self.output_a_target
-    self.sonata_model_limited = False
-    # The optional boost trim and one-sample coast interpolation affect the published request only.
+    # The one-sample coast interpolation affects the published request only.
     # Keep the solver on the nominal trajectory. Feeding that adjustment
     # back can weaken its first response to a newly acquired braking lead.
     if self._sonata_release_reference is not None:
       self.output_a_target = self._sonata_release_reference
       self._sonata_release_reference = None
     if self.plan_drive_id != drive_id:
-      self.sonata_cruise_since = 0
       self.sonata_override_ns = None
       self.sonata_limiter = None
       self.next_sonata_log_ns = 0
@@ -468,11 +465,18 @@ class LongitudinalPlanner:
         profile_eligible and not reset_state and v_cruise_initialized and not force_decel and self.mpc.solution_status == 0 and
         sm['controlsState'].longControlState == LongCtrlState.pid and not self.force_stop_plan.forcing and not self.force_stop_plan.should_stop):
       self.sonata_approach.align_reference(sm, sample_now_ns, drive_id, self.output_a_target, T_IDXS_MPC, self.mpc.a_prev)
+    mpc_follow = follow if follow is not None else profile_follow
+    lead_brake_scales = (1.0, 1.0)
+    if self.lead_gap_use is not None:
+      mpc_follow, lead_brake_scales = self.lead_gap_use.update(
+        v_ego, (sm['radarState'].leadOne, sm['radarState'].leadTwo), selected_follow,
+        active=not (reset_state or force_decel or self.force_stop_plan.forcing or sm['carState'].gasPressed or sm['carState'].brakePressed))
     self.mpc.update(sm['radarState'], personality=personality,
-                    follow_seconds=follow if follow is not None else profile_follow,
+                    follow_seconds=mpc_follow,
                     acceleration_max=acceleration_cap, faster_takeoffs=faster_takeoffs,
                     extra_stopped_gap_m=stopped_gap, stop_compensation_m=compensation,
-                    stop_line_m=self.force_stop_plan.obstacle_m, modelV2=qualified_model_leads(sm, sample_now_ns, self.model_lead_history))
+                    stop_line_m=self.force_stop_plan.obstacle_m, modelV2=qualified_model_leads(sm, sample_now_ns, self.model_lead_history),
+                    lead_brake_scales=lead_brake_scales)
 
     # MPC has selected the actual follow time for this model cycle. Its solve
     # does not use the Curve cruise cap, so a provider may now evaluate the
@@ -757,27 +761,6 @@ class LongitudinalPlanner:
       self.excess_personality_boost = min(excess, self.excess_personality_boost + BOOST_RATE * self.dt)
       personality_model = output_a_target_e2e + min(scale, 1.0) * bonus + self.excess_personality_boost
       encouraged_model = max(personality_model, encouraged_model)
-    reduced_model = None
-    if self.sonata_boost_release is not None:
-      # Let the launch and pedal handoff settle before changing optional
-      # boost. The hybrid can still be ramping through zero after engagement.
-      if (not e2e_active or reset_state or not profile_eligible or cs.gasPressed or cs.brakePressed or
-          cs.canTimeout or not cs.canValid or sm['controlsState'].longControlState != LongCtrlState.pid):
-        self.sonata_cruise_since = 0
-      elif not self.sonata_cruise_since or not 0 < sample_now_ns - self.last_sonata_sample_ns <= 150_000_000:
-        self.sonata_cruise_since = sample_now_ns
-      settled = self.sonata_cruise_since > 0 and sample_now_ns - self.sonata_cruise_since >= 1_000_000_000
-      # Apply only to optional positive assistance. The model and all stronger candidates retain their full authority.
-      trimmed = self.sonata_boost_release.limit(
-        sm, drive_id=drive_id, now_ns=sample_now_ns, previous=previous_command, model=output_a_target_e2e, request=encouraged_model,
-        blocked=bool(not settled or self.fcw or force_decel or
-                     self.force_stop_plan.forcing or self.force_stop_plan.should_stop or self.force_stop_plan.approach_distance_m or
-                     output_should_stop_mpc or output_should_stop_e2e or cruise_should_stop or self.mpc.solution_status != 0 or
-                     curve.effective_mps is not None or curve_offset < 0. or traffic_mode is not False or
-                     not cs.canValid or cs.canTimeout or cs.gasPressed or cs.brakePressed or cs.leftBlinker or cs.rightBlinker),
-        allow_throttle=self.allow_throttle)
-      if trimmed < encouraged_model:
-        reduced_model = trimmed
     manual_model = self.accel_boost.update(sm, output_a_target_e2e, output_a_target_mpc, self.a_cruise)
     if self.early_lead_braking is not None:
       # AccelBoost remembers gas overrides until disengagement. A previous press must not
@@ -919,6 +902,8 @@ class LongitudinalPlanner:
     if model_y_no_lead_takeoff and not reset_state and not self.output_should_stop and abs(v_ego) <= MIN_ALLOW_THROTTLE_SPEED:
       # Cruise can be preloaded while CEM holds the brakes. Ramp from the published target when it releases.
       output_a_target = min(output_a_target, max(0., a_prev) + float(J_CRUISE_VALS[0]) * self.dt)
+    if self.lead_gap_use is not None:
+      output_a_target = camera_lead_ceiling(v_ego, sm['radarState'].leadOne, output_a_target, a_prev, self.dt)
     release_reference = None
     output_ceiling = 0. if downhill_error is not None else accel_ceiling
     if self.sonata_approach is not None:
@@ -932,15 +917,6 @@ class LongitudinalPlanner:
                     not self.output_should_stop and not self.force_stop_plan.forcing and not self.force_stop_plan.should_stop))
       if self.sonata_approach.eased_release:
         release_reference = before_approach
-      elif (reduced_model is not None and not self.output_should_stop and
-            max(ACCEL_MIN, manual_model, reduced_model) < min(output_a_target, output_ceiling)):
-        # Keep the nominal reference, including any lead limit, for the next MPC iteration.
-        # Publish the lower model demand without changing the lead the solver tracks.
-        release_reference = output_a_target
-        self.sonata_model_limited = True
-        output_a_target = before_approach = max(manual_model, reduced_model)
-        encouraged_model = reduced_model
-        candidates[-1] = winner = (before_approach, LongitudinalPlanSource.e2e, output_should_stop_e2e)
       decision = decision_snapshot(
         self, candidates, winner, solver_target=solver_target, stop_target=stop_target, model_active=e2e_active,
         manual=manual_model, encouraged=encouraged_model, boost_blocked=boost_blocked, convergence_blocked=convergence_blocked,
@@ -961,8 +937,7 @@ class LongitudinalPlanner:
     if self.early_lead_braking is not None:
       # Diagnose held speed and braking after pedal release without changing any planner input.
       # Measure the continuous winning source, independently of the Converge hold timer.
-      published_source = LongitudinalPlanSource.e2e if self.sonata_model_limited else self.mpc.source
-      source = None if reset_state or cs.gasPressed or cs.brakePressed else int(published_source)
+      source = None if reset_state or cs.gasPressed or cs.brakePressed else int(self.mpc.source)
       if source != self.sonata_limiter or not 0 < sample_now_ns - self.last_sonata_sample_ns <= 250_000_000:
         self.sonata_limiter, self.sonata_limiter_since = source, sample_now_ns
       self.last_sonata_sample_ns = sample_now_ns
@@ -973,8 +948,7 @@ class LongitudinalPlanner:
                        "source_s": (sample_now_ns - self.sonata_limiter_since) * 1e-9,
                        "model_hold_s": float(self.encouragement.held_seconds),
                        "gap_mps": float(v_cruise - v_ego), "cruise": float(self.a_cruise),
-                       "mpc": float(output_a_target_mpc),
-                       "model": float(before_approach if self.sonata_model_limited else output_a_target_e2e) if e2e_active else None,
+                       "mpc": float(output_a_target_mpc), "model": float(output_a_target_e2e) if e2e_active else None,
                        "request": float(self.output_a_target),
                        "early": min(float(self.early_lead_braking.ceiling), 9.)})
         self.next_sonata_log_ns = sample_now_ns + 1_000_000_000
@@ -1000,7 +974,7 @@ class LongitudinalPlanner:
     longitudinalPlan.jerks = self.j_desired_trajectory.tolist()
 
     longitudinalPlan.hasLead = sm['radarState'].leadOne.present
-    longitudinalPlan.longitudinalPlanSource = LongitudinalPlanSource.e2e if self.sonata_model_limited else self.mpc.source
+    longitudinalPlan.longitudinalPlanSource = self.mpc.source
     longitudinalPlan.fcw = self.fcw
 
     longitudinalPlan.aTarget = float(self.output_a_target)

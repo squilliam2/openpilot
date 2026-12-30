@@ -170,3 +170,74 @@ def test_image_clock_break_revokes_marker_between_sweeps(crossing, frame_delta, 
   sm.logMonoTime['modelV2'] = now
   assert reader.update(sm, None, now) is None
   assert reader.recent.track.votes == 0
+
+
+def delayed_match(crossing, issue=None):
+  reader, sm, event, pt = crossing
+  model, radar = sm['modelV2'], sm['radarState']
+  car = sm['carState']
+  source = 5_000_000_000
+  sm.logMonoTime = dict.fromkeys(sm, source)
+  event.logMonoTime = source - 30_000_000
+  model.big, model.frameAge, model.frameId = issue == 'remote', int(issue == 'aged'), 1
+  model.timestampEof = source + BOOT_OFFSET - (104_000_000 if issue == 'stale' else 50_000_000)
+  model.leadsV3[0].prob = .54
+  model.leadsV3.append(NS(prob=.62))
+  radar.mdMonoTime = source - 50_000_000
+  radar.leadOne.present = False
+  car.gasPressed = issue == 'gas'
+  if issue == 'duplicate':
+    event.radarTracks.points.append(pt)
+  if issue == 'old_packet':
+    event.logMonoTime = source - 103_000_000
+  if issue != 'unseen':
+    assert reader.update(sm, event, source) is None
+  if issue == 'interrupt':
+    reader.clear()
+
+  now = source + 51_000_000
+  car.gasPressed = model.big = False
+  model.frameId, model.frameAge = (3 if issue == 'skip' else 2), 0
+  model.timestampEof += 100_000_000 if issue == 'capture' else 50_000_000
+  model.leadsV3[0].prob = .46
+  radar.mdMonoTime = source + int(issue == 'wrong_model')
+  sm.logMonoTime = dict.fromkeys(sm, now)
+  sm.logMonoTime['radarState'] = source + (-1 if issue == 'reversed' else 3_000_000)
+  for lead, probability in [(radar.leadOne, .54), (radar.leadTwo, .62)]:
+    lead.present = lead.radar = True
+    lead.modelProb, lead.radarTrackId = probability, pt.trackId
+    lead.dRel, lead.vRel, lead.yRel = pt.dRel, pt.vRel, pt.yRel
+  if issue == 'score':
+    radar.leadTwo.modelProb += .01
+  if issue == 'wrong_raw':
+    radar.leadOne.dRel -= .1
+  if issue == 'different':
+    radar.leadTwo.radarTrackId += 1
+  if issue == 'single':
+    radar.leadTwo.present = False
+  current = NS(trackId=pt.trackId, dRel=pt.dRel - .25, vRel=pt.vRel, yRel=pt.yRel)
+  next_packet = NS(valid=True, logMonoTime=source if issue == 'old_current' else source + 25_000_000,
+                   radarTracks=NS(points=[current], errors=NS(to_dict=dict)))
+  assert reader.update(sm, next_packet, now) is None
+
+
+def test_previous_local_model_needs_the_original_scan_and_four_later_votes(crossing):
+  delayed_match(crossing)
+  reader, sm, _, pt = crossing
+  assert reader.recent.anchor[0] == 5_000_000_000
+  assert reader.recent.track.votes == 0
+  for i in range(2, 19):
+    assert advance(crossing, i) is None
+  assert advance(crossing, 19).track == pt.trackId
+  assert reader.recent.track.votes == 4
+  assert not sm['radarState'].leadOne.present
+
+
+@pytest.mark.parametrize('issue', ['unseen', 'remote', 'aged', 'stale', 'gas', 'duplicate', 'old_packet',
+                                   'interrupt', 'skip', 'capture', 'wrong_model', 'reversed', 'score',
+                                   'wrong_raw', 'different', 'single', 'old_current'])
+def test_previous_match_requires_exact_observed_evidence(crossing, issue):
+  delayed_match(crossing, issue)
+  assert crossing[0].recent.anchor is None
+  for i in range(2, 20):
+    assert advance(crossing, i) is None

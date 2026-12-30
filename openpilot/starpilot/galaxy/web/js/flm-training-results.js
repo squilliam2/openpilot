@@ -339,7 +339,7 @@ export function learningReason(reason, preference = null) {
     return 'Drive analysis is waiting for the vehicle to be offroad.'
   if (reason === 'saved_tune_requires_controller_compatibility_review') return 'Your earlier tune needs a compatibility check. Review a drive with the current steering setup while parked.'
   if (reason === 'waiting_for_new_drive_after_acceptance') return 'Drive again so Auto Learn can review the settings you accepted.'
-  if (reason === 'review_controller_changed') return 'This drive used a different steering controller.'
+  if (reason === 'review_controller_changed') return 'Galaxy could not match the recorded steering setup to the current one. A software update can cause this even when the selected controller stays the same.'
   if (reason === 'review_steering_settings_changed') return 'This drive used different steering settings.'
   if (reason === 'review_vehicle_changed') return 'This drive belongs to a different vehicle.'
   if (reason === 'review_parked_configuration_unavailable') return 'Auto Learn could not verify the steering setup for this drive.'
@@ -684,7 +684,7 @@ export function reviewLimit(route) {
       route.configurationState === 'rolled_back') return null
   const issue = {
     recorded_with_other_sonata_steering: ['Sonata steering history', 'Review available values below. Auto Learn uses matching drives for new findings.'],
-    review_controller_changed: ['Different steering controller', 'Drive with the selected controller, then park for a new review.'],
+    review_controller_changed: ['Steering setup changed', 'Check drive history while parked.'],
     review_steering_settings_changed: ['Steering settings changed', 'Drive with your current settings, then park for a new review.'],
     review_vehicle_changed: ['Different vehicle', 'Review a drive from the connected car.'],
     review_parked_configuration_unavailable: ['Steering setup unverified', 'Check the connected car and steering settings while parked.'],

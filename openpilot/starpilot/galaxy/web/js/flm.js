@@ -88,6 +88,12 @@ function previousSuggestions(page, report, complete) {
   }))
 }
 
+// A settings save changes the review scope. The record alone can keep the
+// same row open and show a receipt, but never authorizes a preview or a save.
+function historyIdentity(scope, ...record) {
+  return { source: JSON.stringify([scope, ...record]), record: JSON.stringify(record) }
+}
+
 function unknownSide(name, preference) {
   return preference?.directionUnknown && /_(left|right)$/.test(name)
 }
@@ -179,8 +185,8 @@ export const FlmPage = {
     visibleDrives() {
       const format = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
       return this.datedDrives.slice(0, this.historyLimit).map(([end, start, kind, sameLaw, partial, rows], index) => ({
-        source: JSON.stringify([this.report.reviewScope, end, start, kind, sameLaw, partial, rows]),
-        key: [this.report.reviewScope, end, kind, index].join('-'),
+        ...historyIdentity(this.report.reviewScope, end, start, kind, sameLaw, partial, rows),
+        key: [end, start, kind, index].join('-'),
         date: start === end ? format.format(end) : format.formatRange(start, end),
         title: kind === 'review' ? 'Saved suggestions' : 'Drive measurements', sameLaw, partial,
         rows: rows.map(([name, base, target, windows]) => {
@@ -194,8 +200,8 @@ export const FlmPage = {
       if (this.mode !== 'local' || this.error) return []
       const date = stamp => new Date(stamp).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
       return archivedDrives(this.report).map((group, index) => ({
-        source: JSON.stringify([this.report.reviewScope, group]),
-        ...group, date: date(group.latest), key: [this.report.reviewScope, group.kind, group.latest, index].join('-'),
+        ...historyIdentity(this.report.reviewScope, group),
+        ...group, date: date(group.latest), key: [group.kind, group.latest, index].join('-'),
         title: group.kind === 'review' ? 'Earlier suggestions' : 'Steering review',
         rows: group.rows.map(([name, base, target, windows, time, partial]) => {
           const coordinate = displayCoordinate(name, this.preference, { sonataController: true })
@@ -628,6 +634,7 @@ export const FlmPage = {
       this.historyBusy = true
       this.historyResult = null
       this.historyDraft = { name: entry.name, label: entry.label, date: entry.date || source.date, source: source.source,
+        record: source.record,
         sameLaw: source.sameLaw, partial: entry.partial ?? source.partial, grouped }
       const draft = this.historyDraft
       try {
@@ -674,12 +681,28 @@ export const FlmPage = {
           return
         }
         this.beginManualWrite([[draft.name, draft.setting.value, '%']])
+        const vehicle = this.preference.vehicle
+        const from = this.historyFrom, limit = this.historyLimit
+        const archive = (from || limit > 32) ? JSON.stringify(this.steeringArchive) : null
         await this.manualFeed.confirm()
         if (this.historyDraft !== draft) return
         const checked = this.manualWrite?.status === 'checked' && this.manualWrite.values[0] === draft.setting.value
-        // Report only the readback. A transport error must not cause a repeat write.
-        this.historyResult = {
-          source: draft.source, name: draft.name, ok: checked, message: this.manualReadbackText || 'Could not verify the saved value. Check Your tune before trying again.',
+        const message = this.manualReadbackText || 'Could not verify the saved value. Check Your tune before trying again.'
+        // Drain any poll started before the save. Then read the new scope before
+        // enabling another Review. Never retry a write or rebind the intent.
+        if (this.reportRead) await this.reportRead
+        if (this.historyDraft !== draft) return
+        await this.load()
+        await this.$nextTick()
+        if (this.historyDraft !== draft) return
+        if (this.preference?.vehicle === vehicle && this.preference?.sonataController && this.preference.parked) {
+          if (archive && archive === JSON.stringify(this.steeringArchive)) {
+            this.historyFrom = from
+            this.historyLimit = limit
+          }
+          const current = (draft.grouped ? this.reviewHistory : this.visibleDrives)
+            .find(item => item.record === draft.record && item.rows.some(row => row.name === draft.name && row.label === draft.label))
+          this.historyResult = { source: current?.source, name: draft.name, ok: checked, message }
         }
         this.cancelHistory()
       } finally { this.historyBusy = false }
@@ -839,6 +862,7 @@ export const FlmPage = {
             <p v-if="offroad?.overall?.routes?.length" class="gx-tuner__caption" data-role="reviewed-routes">{{ offroad.overall.drives }} {{ offroad.overall.drives === 1 ? 'drive' : 'drives' }} reviewed · {{ offroad.overall.withFindings }} with findings. Newest drives first · <template v-for="(row, index) in offroad.overall.routes" :key="row.route">{{ index ? ', ' : '' }}{{ row.route }}<template v-if="row.found"> (findings)</template></template></p></div>
           <div class="gx-tuner__drive-actions"><button v-if="review.saved.length" type="button" class="gx-btn gx-btn--tonal" @click="selectView('tune')">{{ review.historical ? 'View earlier saved values' : 'View saved change' }}<i class="bi bi-arrow-right" aria-hidden="true"></i></button><button v-if="review.count" type="button" class="gx-btn gx-btn--tonal gx-tuner__review-button" data-action="view-findings" @click="selectView('tune')">{{ review.saved.length ? 'View other findings' : 'View ' + review.count + (review.count === 1 ? ' finding' : ' findings') }}<i class="bi bi-arrow-right" aria-hidden="true"></i></button></div>
         </section>
+        <p v-if="historyResult && !historyResult.source" class="gx-tuner__caption" role="status">{{ historyResult.message }}</p>
         <details v-for="(group, index) in reviewHistory" :key="group.key" :open="index === 0 && group.rows.length > 0 && group.rows.length <= 6" class="gx-card gx-tuner__section gx-tuner__disclosure gx-disclosure" data-role="earlier-steering">
           <summary>{{ group.title }} · {{ group.drives }} {{ group.drives === 1 ? 'drive' : 'drives' }} · {{ group.rows.length }} {{ group.rows.length === 1 ? 'setting' : 'settings' }}</summary>
           <p class="gx-tuner__caption">Through {{ group.date }}<template v-if="group.partial"> · {{ group.partial }} incomplete</template></p>

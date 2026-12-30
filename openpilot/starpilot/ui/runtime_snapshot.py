@@ -58,7 +58,7 @@ from openpilot.starpilot.ui.unified_speed_presentation import (displayed_adjuste
                                                               positive, retaining_limit)
 from openpilot.starpilot.ui.onroad_stopped_timer import StoppedTimer
 from openpilot.starpilot.speed_limits.vision.stop_observation import StopConfirmation
-from openpilot.starpilot.ui.sonata_slowdown import SlowdownNotice
+from openpilot.starpilot.ui.sonata_slowdown import SlowdownNotice, SlowdownQueue
 from openpilot.starpilot.ui.onroad_lane_alerts import lateral_lane_alert, turn_notice
 from openpilot.starpilot.ui.onroad_camera import ReverseDriverCamera
 from openpilot.starpilot.navigation.wire import SteadyDistance
@@ -439,6 +439,7 @@ class RuntimeSnapshotAdapter:
   def __init__(self, ui_state: Any, galaxy_access: GalaxyAccessOwner | None = None,
                bluetooth_powered: Callable[[], str | bool] | None = None,
                *, home_stats: Callable[[bool], DriveStatsData | None] | None = None,
+               slowdown_queue: SlowdownQueue | None = None,
                mono_clock: Callable[[], int] = time.monotonic_ns,
                boot_clock: Callable[[], int] = _boot_time_ns):
     self.ui_state = ui_state
@@ -489,7 +490,7 @@ class RuntimeSnapshotAdapter:
     self._slowdown_since = None
     self._rolling_episode: tuple[int, int] | None = None
     self._rolling_visible = False
-    self._slowdown_notice = SlowdownNotice()
+    self._slowdown_notice = SlowdownNotice(slowdown_queue)
     self._last_stop_plan: _SonataStopPlan | None = None
     self._slowdown_last = None
     self._drive_mode_notice = DriveModeNotice(ui_state.params)

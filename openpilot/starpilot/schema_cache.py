@@ -37,10 +37,13 @@ CONTRACTS = {
 }
 CACHE_KEYS = frozenset(CONTRACTS)
 
-# CarParams saved just before hyundaiCameraRadarTracks @78 left the schema (4e5b8f2aef). It was the newest field and no
-# later field uses its place, so today's reader sees every other value as it was saved. Only the two records that name
-# the last car may be read this way: the learned steering values need them once. CarParamsCache is still rebuilt.
-FORMER_CAR_PARAMS = frozenset({"7aa3443366905df59d506e1286a1e6f1597d1509c054ba81e23c62df5b6f43aa"})
+# Read the previous vehicle only. Neither removing the unused final radar field
+# nor appending gwm @41 to SafetyModel changed any existing value or field slot.
+# CarParamsCache still requires the current schema for fresh identification.
+FORMER_CAR_PARAMS = frozenset({
+  "7aa3443366905df59d506e1286a1e6f1597d1509c054ba81e23c62df5b6f43aa",  # before hyundaiCameraRadarTracks @78 was removed
+  "719302f232801088c819e29cc53c31d59a5cbd0f381cf3913ce15899f30e284e",  # before gwm @41 was added
+})
 FORMER_READABLE_KEYS = frozenset({"CarParamsPersistent", "CarParamsPrevRoute"})
 
 

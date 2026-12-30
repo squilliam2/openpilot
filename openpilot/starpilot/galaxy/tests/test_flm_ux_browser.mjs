@@ -17,6 +17,7 @@ const screenshots = [], checks = [], requests = [], errors = [], contrastResults
 const targetIndex = SURFACE_NAMES.indexOf('highway_center_taper_max')
 const running = child => child.exitCode === null && child.signalCode === null
 assert.equal(running({ exitCode: null, signalCode: 'SIGTERM' }), false, 'A signal-reaped child must not be awaited for a second exit')
+let reviewRevision = 0
 let scenario = 'ideas', parked = true, saveError = false, reportError = false, pending = null
 let steeringController = 'torque'
 let freshReports = [], freshOverride = null, lastReportFresh = true
@@ -143,7 +144,7 @@ function report() {
   if (scenario === 'earlier-steering' || scenario === 'review-restart') {
     value.vehicle = value.preference.vehicle = 'HYUNDAI_SONATA_HYBRID'
     value.preference.sonataController = true
-    value.reviewScope = 'c'.repeat(32)
+    value.reviewScope = reviewRevision.toString(16).padStart(32, 'c')
     value.savedHistory = { status: 'readable', historicalOnly: true, profiles: [] }
     const latest = 1750000000000, names = SURFACE_NAMES.slice(0, 26)
     if (scenario === 'earlier-steering') {
@@ -253,6 +254,7 @@ const server = createServer(async (req, res) => {
           if (manual[name] === 0) manualLocks.delete(name)
           else manualLocks.add(name)
         }
+        reviewRevision++
         pending = null; return json({ saved: true, page: settings() })
       }
     }
@@ -859,6 +861,8 @@ try {
   assert.equal(requests.at(-1).path, '/api/settings/confirm')
   assert.equal(await execute('return window.flm.view'), 'overview')
   assert.match(await execute('return document.querySelector("[data-role=history-result]").innerText'), /Right steering gain.*2.5%/i)
+  assert.equal(await execute('return window.flm.report.reviewScope'), reviewRevision.toString(16).padStart(32, 'c'))
+  assert(await execute('return document.querySelector("[data-role=steering-drive]").open'))
   await click('[data-role=steering-drive] > summary')
   await click('[data-role=steering-drives] > summary')
   manual.ff_gain_left = 0

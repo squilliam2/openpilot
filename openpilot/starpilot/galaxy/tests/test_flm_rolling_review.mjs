@@ -305,7 +305,7 @@ for (const [observations, checked, total] of [[41448, 7, 8], [143454, 24, 25]]) 
 }
 
 for (const [reason, title] of [
-  ['review_controller_changed', 'Different steering controller'], ['review_steering_settings_changed', 'Steering settings changed'],
+  ['review_controller_changed', 'Steering setup changed'], ['review_steering_settings_changed', 'Steering settings changed'],
   ['review_vehicle_changed', 'Different vehicle'], ['review_parked_configuration_unavailable', 'Steering setup unverified'],
   ['vehicle_identity_unavailable', 'Vehicle identity unverified'],
 ]) {
@@ -385,6 +385,16 @@ for (const [reason, title] of [
     assert.deepEqual(body, { intent: 'preview-id', confirmed: true, page: 'tuning' })
     saves++
     page.rows[1].value = '7.7500'
+    // A pre-save poll can still be in flight when the device confirms.
+    const old = structuredClone(report)
+    const read = globalThis.fetch
+    globalThis.fetch = async () => {
+      await new Promise(resolve => setTimeout(resolve, 20))
+      return response(old)
+    }
+    vm.load()
+    globalThis.fetch = read
+    report.reviewScope = 'b'.repeat(32)
     return response({ saved: true, page })
   }
   const review = async (grouped = false) => {
@@ -424,6 +434,9 @@ for (const [reason, title] of [
   assert.equal(saves, 1)
   assert.equal(vm.historyResult.ok, true)
   assert.match(vm.historyResult.message, /saved value confirmed at 7.75%/)
+  assert.equal(vm.report.reviewScope, 'b'.repeat(32))
+  assert.equal(vm.historyResult.source, vm.reviewHistory[0].source)
+  assert.notEqual(vm.historyResult.source, old.source)
   assert.equal(vm.view, 'overview')
   assert.equal(vm.manualFeed.active, false)
   assert.equal(vm.acceptedFindings.length, 0)
@@ -475,6 +488,8 @@ for (const [reason, title] of [
     const preview = previews.at(-1)
     page.rows[preview.row].value = preview.value.toFixed(4)
     page.view = 'view-' + saves.length
+    // Each settings write retires the display token, even on this same controller.
+    report.reviewScope = String(saves.length).repeat(32)
     return response({ saved: true, page })
   }
   const buttons = item => item.type === 'button' ? [item] : item.children.flatMap(buttons)
@@ -504,6 +519,13 @@ for (const [reason, title] of [
     assert.equal(vm.historyDraft, null)
     assert.equal(vm.acceptedFindings.length, 0)
     assert.equal(vm.historyResult.ok, true)
+    assert.equal(vm.report.reviewScope, report.reviewScope)
+    assert.equal(vm.historyResult.source, vm.reviewHistory[0].source)
+    if (i === cases.length - 1) {
+      await vm.load()
+      await nextTick()
+      assert.equal(vm.historyResult?.ok, true)
+    }
     assert.equal(vm.manualWrite.values[0], expected)
     assert.equal(vm.view, "overview")
     assert.equal(vm.manualFeed.active, false)

@@ -1,6 +1,7 @@
 """Compatibility follows steering consumers, not unrelated platform discovery."""
 from dataclasses import replace
 import hashlib
+import json
 from pathlib import Path
 from shutil import copyfile
 from types import SimpleNamespace
@@ -93,11 +94,77 @@ def copy_sources(directory, brand):
     copyfile(src, dest)
 
 
+def restore_reviewed_inputs(directory):
+  # These tests exercise the exact historical GM and Hyundai transitions.
+  # Reproduce the changed files from 7deee3a006 with verified line replacements
+  # on temporary copies, even on a shallow checkout with no Git history.
+  edits = json.loads((Path(__file__).parent / 'fixtures/steering_sources_7deee3a006.json').read_text())
+  for name, patch in edits.items():
+    path = directory / name
+    if not path.exists():
+      continue  # Each vehicle copies only its selected steering sources.
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() == patch['expected']:
+      continue
+    assert hashlib.sha256(data).hexdigest() == patch['source'], name
+    lines = data.decode().splitlines(keepends=True)
+    for start, end, text in reversed(patch['edits']):
+      lines[start:end] = [text]
+    restored = ''.join(lines).encode()
+    assert hashlib.sha256(restored).hexdigest() == patch['expected'], name
+    path.write_bytes(restored)
+
+
+def reviewed_hyundai_tree(directory):
+  brand = Path(compatibility._HYUNDAI_CONTROLLER).with_name('interface.py')
+  copy_sources(directory, brand)
+  restore_reviewed_inputs(directory)
+  return brand
+
+
+@pytest.fixture
+def reviewed_hyundai(tmp_path, monkeypatch):
+  from openpilot.starpilot.flm.runtime_adapter_registry import implementation_revision
+
+  reviewed_hyundai_tree(tmp_path)
+
+  def archived_revision(root, control, brand, names, native, **options):
+    return revision(tmp_path, tmp_path / control.relative_to(root), tmp_path / brand.relative_to(root), names, native, **options)
+
+  implementation_revision.cache_clear()
+  monkeypatch.setattr(compatibility, 'revision', archived_revision)
+  try:
+    yield
+  finally:
+    implementation_revision.cache_clear()
+
+
+def test_live_sonata_sources_require_new_review(tmp_path):
+  from openpilot.starpilot.flm.sonata_law import current_law, named, recorded_law
+
+  brand = Path(compatibility._HYUNDAI_CONTROLLER).with_name('interface.py')
+  copy_sources(tmp_path, brand)
+
+  def key(classic):
+    return revision(tmp_path, tmp_path / TORQUE, tmp_path / brand, ('torque', 'hyundai'), 'native', classic_sonata=classic)
+
+  live = key(True)
+  # Later changes exceed the scope of the old exception. The recorded
+  # Sonata selection remains identifiable even without that exception.
+  assert live == key(False)
+  assert recorded_law(named(live, 'sonata')) == current_law()
+  assert recorded_law(named(live, 'starpilot')) == ''
+  restore_reviewed_inputs(tmp_path)
+  assert key(True) != live
+  assert key(True) != key(False)
+
+
 def reviewed_gm_tree(directory):
   # The Card review was specific to 0a39081751. Reconstruct that exact file
   # in the test fixture before exercising both historical keys. The later
   # Tahoe addition must remain unreviewed in the real source tree.
   copy_sources(directory, Path(compatibility._GM_VALUES).with_name('interface.py'))
+  restore_reviewed_inputs(directory)
   path = directory / compatibility._GM_VALUES
   tahoe = """  CHEVROLET_TAHOE_CC = GMPlatformConfig(
     [GMCommunityCarDocs("Chevrolet Tahoe (CC) 2016", "Cruise control; configuration-specific installation")],
@@ -191,8 +258,7 @@ def test_gm_review_does_not_alias_unreviewed_source(tmp_path):
 
 
 def test_hyundai_review_preserves_only_the_exact_scc12_change(tmp_path):
-  brand = Path(compatibility._HYUNDAI_CONTROLLER).with_name('interface.py')
-  copy_sources(tmp_path, brand)
+  brand = reviewed_hyundai_tree(tmp_path)
   controller = tmp_path / compatibility._HYUNDAI_CONTROLLER
   current = controller.read_bytes()
   assert hashlib.sha256(current).hexdigest() == compatibility._HYUNDAI_AFTER_HOLD
@@ -231,8 +297,7 @@ def test_hyundai_review_preserves_only_the_exact_scc12_change(tmp_path):
 
 
 def test_classic_sonata_review_is_bound_to_all_reviewed_sources(tmp_path):
-  brand = Path(compatibility._HYUNDAI_CONTROLLER).with_name('interface.py')
-  copy_sources(tmp_path, brand)
+  brand = reviewed_hyundai_tree(tmp_path)
   for path, (_, after) in compatibility._SONATA_UNRELATED.items():
     assert hashlib.sha256((tmp_path / path).read_bytes()).hexdigest() == after
 
@@ -256,7 +321,7 @@ def test_classic_sonata_review_is_bound_to_all_reviewed_sources(tmp_path):
 
 
 @pytest.mark.parametrize('order', [('standard', 'sonata', 'starpilot', 'sonata'), ('sonata', 'standard', 'starpilot')])
-def test_implementation_cache_keeps_selected_sonata_distinct_from_other_torque_modes(order):
+def test_implementation_cache_keeps_selected_sonata_distinct_from_other_torque_modes(order, reviewed_hyundai):
   from opendbc.car.car_helpers import interfaces
   from opendbc.car.hyundai.values import CAR
   from openpilot.starpilot.flm.controller_replay import SelectedControllerFactory
@@ -283,7 +348,7 @@ def test_implementation_cache_keeps_selected_sonata_distinct_from_other_torque_m
 
 
 @pytest.mark.parametrize('change', ['no_safety', 'canfd', 'blended', 'other_model', 'not_hybrid'])
-def test_sonata_compatibility_requires_classic_hybrid_and_nonblended_safety(change):
+def test_sonata_compatibility_requires_classic_hybrid_and_nonblended_safety(change, reviewed_hyundai):
   from opendbc.car import structs
   from opendbc.car.car_helpers import interfaces
   from opendbc.car.hyundai.values import CAR, HyundaiFlags, HyundaiSafetyFlags
@@ -317,6 +382,8 @@ def test_only_reviewed_sonata_entry_yield_retains_other_profiles(tmp_path, make,
 
   brand = Path(f'opendbc_repo/opendbc/car/{make}/interface.py')
   copy_sources(tmp_path, brand)
+  if make == 'hyundai':
+    restore_reviewed_inputs(tmp_path)
   policy = tmp_path / compatibility._SONATA_POLICY
   current = policy.read_bytes()
   assert hashlib.sha256(current).hexdigest() == compatibility._SONATA_AFTER_ENTRY

@@ -28,6 +28,7 @@ from opendbc.car.subaru.values import CAR as SUBARU_CAR, FROGGER_ANGLE_SIBLINGS
 from opendbc.car.tesla.values import TeslaSafetyFlags
 from opendbc.car.tesla.preap.aol import no_pedal_acc_qualified
 from opendbc.car.vehicle_model import VehicleModel
+from opendbc.car.volkswagen.long_aol import mqb_long_owns_cruise
 from opendbc.car.volvo.values import CAR as VOLVO_CAR, volvo_c1_stock_acc_owns_cruise
 from openpilot.selfdrive.controls.lib.drive_helpers import clip_curvature
 from openpilot.selfdrive.controls.lib.highway_correction_gain import HighwayCorrectionGain, read_gain
@@ -52,6 +53,7 @@ from openpilot.starpilot.lateral.model_turn_assist import (
 from openpilot.starpilot.lateral.sonata_lane_damping import SonataLaneDamping, switched_on as lane_damping_on
 from openpilot.starpilot.lateral.sonata_turn_assist import SonataTurnAssist
 from openpilot.starpilot.sonata_diagnostics import write_steering
+from openpilot.starpilot.lateral.takeoff_guard import TakeoffGuard
 from openpilot.starpilot.lateral.turn_unlock import TurnUnlock
 from openpilot.starpilot.lateral.turn_initiation_preferences import TurnInitiationPreference
 from openpilot.starpilot.aol.runtime import (
@@ -124,7 +126,7 @@ def cruise_cancel_requested(cp, cs, cc):
   if not cc.enabled:
     return cp.brand != "volvo" or cp.openpilotLongitudinalControl or not volvo_c1_stock_acc_owns_cruise(
       cp.carFingerprint, cp.pcmCruise, cc.enabled)
-  if cp.pcmCruise:
+  if cp.pcmCruise or (cp.brand == 'volkswagen' and mqb_long_owns_cruise(cp, cs, cc)):
     return False
   # Pre-AP pedal-less ACC adjusts the factory cruise setpoint, so it needs cruise running.
   if cp.brand != 'tesla' or not no_pedal_acc_qualified(cp):
@@ -284,6 +286,7 @@ class Controls:
     self.curvature = 0.0
     self.desired_curvature = 0.0
     self.model_turn_assist = SonataTurnAssist() if self.CP.carFingerprint == HYUNDAI_CAR.HYUNDAI_SONATA_HYBRID else ModelTurnAssist()
+    self.takeoff_guard = TakeoffGuard(self.CP)
     self.turn_unlock = TurnUnlock()
     self.turn_initiation_preferences = TurnInitiationPreference(self.params)
     self.subaru_twitch_guard_armed = False
@@ -849,6 +852,12 @@ class Controls:
           new_desired_curvature = limit_curvature_to_plan(model_v2, new_desired_curvature, v_ego, min_reach=4.0)
       else:
         self.subaru_twitch_guard_armed = update_twitch_guard(False, v_ego, CS.standstill)
+    takeoff_guard = getattr(self, "takeoff_guard", None)
+    if takeoff_guard is not None and takeoff_guard.supported:
+      new_desired_curvature = takeoff_guard.update(
+        model_v2, new_desired_curvature, v_ego,
+        active=bool(CC.latActive and model_checks_ok and not self.sm.valid['lateralManeuverPlan']),
+        standstill=CS.standstill, blinker=bool(CS.leftBlinker or CS.rightBlinker), steering_pressed=CS.steeringPressed)
     kona_tau = getattr(self, "kona_smoothing", 0.)
     from openpilot.starpilot.car.subaru.smoothing import seconds as subaru_smooth_seconds, control_maximum
 

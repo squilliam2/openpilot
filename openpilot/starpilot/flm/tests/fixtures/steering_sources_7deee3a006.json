@@ -1,0 +1,295 @@
+{
+  "openpilot/starpilot/lateral/hkg_vehicle_policy.py": {
+    "source": "644bbc1037eb44b0e76777018395958fc3f76a9ef66cdaf0bf6e50db4ccc5f31",
+    "expected": "5bafef3e99731e5a42a014a78cd3b038f7e17d13611a5ff430f0d540a91dbd94",
+    "edits": [
+      [
+        77,
+        80,
+        ""
+      ],
+      [
+        87,
+        90,
+        "    self.ev6_road_path = FirstOrderFilter(0., .14, parent.dt, initialized=False) if ev6_hda1 else None\n"
+      ],
+      [
+        120,
+        125,
+        ""
+      ],
+      [
+        146,
+        147,
+        ""
+      ],
+      [
+        151,
+        152,
+        ""
+      ],
+      [
+        165,
+        182,
+        ""
+      ],
+      [
+        214,
+        216,
+        ""
+      ],
+      [
+        224,
+        229,
+        ""
+      ],
+      [
+        233,
+        234,
+        ""
+      ],
+      [
+        235,
+        240,
+        "      # Positive curvature is a right turn here. Fade the extra feedforward\n      # as the bend tightens, preserving the bank-adjusted base and feedback.\n      if self.ev6_stock_curve and self.ev6_curve_active and speed > 23. and value > 0. and ff_scale > 1.:\n        demand = min(setpoint, self.future_lateral_accel)\n        if demand > 1.6:\n          weight = min(1., (speed - 23.) / 4., (demand - 1.6) / .6)\n"
+      ],
+      [
+        280,
+        281,
+        ""
+      ],
+      [
+        330,
+        332,
+        "    if self.ioniq_5_arc:\n      return error * (1. - .60 * self.ioniq_5_arc)\n"
+      ],
+      [
+        385,
+        396,
+        "        # Ease shallow corrections without adding delay to steering reversals.\n        scale *= 1. - .36 * self.ev6_hda1_weight\n"
+      ]
+    ]
+  },
+  "opendbc_repo/opendbc/car/hyundai/carcontroller.py": {
+    "source": "f8b2ca775006e38d7a057ebee9628b0d64f84d40612ce71f06d6fa1ff31aedf5",
+    "expected": "f78d3e80a881fea40c3b2783de508cfc73cc7a2f0602b57ec59709f93640d7ea",
+    "edits": [
+      [
+        171,
+        172,
+        ""
+      ],
+      [
+        559,
+        561,
+        "      can_sends.extend(self.blended_longitudinal.commands(self.frame, CC, CS, accel, stopping, set_speed_in_units))\n"
+      ]
+    ]
+  },
+  "opendbc_repo/opendbc/car/hyundai/carstate.py": {
+    "source": "a7544f0a9b037932d24b9272142c7ed5d21ffd28f0efdae90b0855362481e80d",
+    "expected": "a2c57d26418714b2ae5b9e5e979810312e95b31cfb95b7991500990892b42f5f",
+    "edits": [
+      [
+        1,
+        2,
+        "from opendbc.car.hyundai.generic_hda2_startup import carnival_local_can, carnival_long\n"
+      ],
+      [
+        191,
+        193,
+        ""
+      ],
+      [
+        823,
+        824,
+        "    elif CP.deprecated.enableBsm and CP.carFingerprint == CAR.KIA_CARNIVAL_2025 and carnival_local_can(CP):\n"
+      ],
+      [
+        877,
+        878,
+        "    elif carnival_long(CP):\n"
+      ]
+    ]
+  },
+  "opendbc_repo/opendbc/car/hyundai/interface.py": {
+    "source": "185a87be1f83b8e486894a783de99ea4dccc6da7f155ae8e0fc85825bc4b837e",
+    "expected": "d7abec159b986e796d4f50447c8e2e0530e961adf6c644b063f53c4b5dd75caa",
+    "edits": [
+      [
+        232,
+        239,
+        "      # The Middle East Sorento uses the ADAS ECU for steering and retains factory SCC.\n      if candidate == CAR.KIA_SORENTO_2024 and any(fw.ecu == Ecu.fwdCamera and fw.fwVersion == SORENTO_MES_CAMERA_FW for fw in car_fw):\n        ret.alphaLongitudinalAvailable = False\n        if (lka_steering and fingerprint[CAN.ECAN].get(0x1AA) == 16 and 0x1CF not in fingerprint[CAN.ECAN] and\n            not ret.flags & HyundaiFlags.HYBRID):\n"
+      ],
+      [
+        240,
+        250,
+        "        else:\n"
+      ],
+      [
+        258,
+        259,
+        "      # ICE cars do not have 0x130; GEARS message on 0x40 or 0x70 instead\n"
+      ]
+    ]
+  },
+  "opendbc_repo/opendbc/car/hyundai/generic_hda2_startup.py": {
+    "source": "af3b0fdfaae3babb20cc07d260bad32407f69998783c86066607cb5fb68b73fe",
+    "expected": "36f0a60855d0f5fdc3c1df9dd8675346284a67e65a91c4c6a20633beba9e0129",
+    "edits": [
+      [
+        43,
+        55,
+        ""
+      ],
+      [
+        56,
+        58,
+        ""
+      ],
+      [
+        75,
+        79,
+        "  def __init__(self, ack_ns=0):\n"
+      ],
+      [
+        81,
+        82,
+        "    self.frozen = False\n"
+      ],
+      [
+        92,
+        101,
+        ""
+      ],
+      [
+        123,
+        124,
+        "          self.frozen = True\n"
+      ],
+      [
+        135,
+        137,
+        ""
+      ],
+      [
+        147,
+        148,
+        "  return carnival_long(cp) or (supported(cp) and qualified_long(cp))\n"
+      ],
+      [
+        166,
+        167,
+        "  if carnival_long(cp):\n"
+      ],
+      [
+        188,
+        191,
+        "    self.carnival_can = CarnivalLocalCan() if carnival_local_can(cp) else None\n"
+      ],
+      [
+        225,
+        228,
+        "    if self.cp.carFingerprint == CAR.KIA_CARNIVAL_2025 and self.cp.deprecated.enableBsm:\n"
+      ],
+      [
+        230,
+        235,
+        "    if (rear_lost or local.conflict or local.frozen or not 0 <= now_ns - local.ack_ns <= 500_000_000 or\n        any(now_ns - local.last.get(addr, (local.ack_ns, b''))[0] > age for addr, (_, age) in local.streams.items()) or\n"
+      ],
+      [
+        242,
+        243,
+        "      self._wait_for_stock(self.ci)\n"
+      ],
+      [
+        244,
+        253,
+        "  def _wait_for_stock(self, ci):\n"
+      ],
+      [
+        257,
+        258,
+        "      self.carnival_can = CarnivalLocalCan()\n"
+      ],
+      [
+        274,
+        276,
+        ""
+      ],
+      [
+        329,
+        330,
+        "          self.carnival_can = CarnivalLocalCan(self.floor_ns)\n"
+      ],
+      [
+        346,
+        349,
+        "      if (self.disable_attempted and (self.conditions_rejected or selective_failed) and\n          carnival_long(ci.CP) and\n          ci.CS.out.gearShifter == CarState.GearShifter.park and ci.CS.out.standstill):\n"
+      ]
+    ]
+  },
+  "opendbc_repo/opendbc/safety/modes/hyundai.h": {
+    "source": "102dd38314af2c1a5f0da452cc0fbc4e3fc4dc034d8e66d58dc2c91a06242bc7",
+    "expected": "b60224a06eb2c3f6e77817f4cc9f6ff977a4c8ee951a2cdf560b70025c9ea23b",
+    "edits": [
+      [
+        705,
+        706,
+        "  // Palisade HDA II: retain the original neutral frame, or allow only motion with no radar target.\n"
+      ],
+      [
+        719,
+        725,
+        ""
+      ],
+      [
+        727,
+        729,
+        "          (GET_BYTES_LE(msg, 14, 2) != 65535U) || (GET_BYTES_LE(msg, 16, 2) != status) ||\n          (msg->data[18] != (0x80U | (speed / 100U))) || (GET_BYTES_LE(msg, 19, 4) != 0xFFE003FFU) ||\n"
+      ]
+    ]
+  },
+  "opendbc_repo/opendbc/safety/modes/hyundai_canfd.h": {
+    "source": "806e93e432636846fd6c7c56cfa2d610e495c3abdb29b249319ecf597f89bf5a",
+    "expected": "071f146c263590baf71b2b141a5665d42d18f4af2e1b8f133db429ff09de700e",
+    "edits": [
+      [
+        2038,
+        2039,
+        ""
+      ],
+      [
+        2244,
+        2245,
+        "  hyundai_canfd_torque_ev_long = (param == 0x0015U) || (param == 0x0095U) || (torque_long_aol_requested && GET_FLAG(param, 16U) && !carnival_long_requested) || gv60_long_requested;\n"
+      ],
+      [
+        2546,
+        2547,
+        "      } else if (carnival_long_requested) {\n"
+      ]
+    ]
+  },
+  "opendbc_repo/opendbc/car/gm/values.py": {
+    "source": "7f46adb486dd0cbaaf0672eebdc051b53b68c443a5f801745c965540d4cf2ddc",
+    "expected": "a55bcabdc23585245d5da8f274402c317425923fd2c2760bf5ca2e3f284ab476",
+    "edits": [
+      [
+        136,
+        137,
+        ""
+      ],
+      [
+        306,
+        307,
+        "  \"\"\"Exact radar-qualified gateway owner, independently of the startup speed choice.\"\"\"\n"
+      ],
+      [
+        315,
+        324,
+        "    return (cp.brand == 'gm' and cp.networkLocation == CarParams.NetworkLocation.gateway and\n            not cp.pcmCruise and\n            not cp.passive and not cp.dashcamOnly and not cp.notCar and not cp.radarUnavailable and\n            control_flags(cp) == 0 and\n            len(cp.safetyConfigs) == 1 and cp.safetyConfigs[0].safetyModel == CarParams.SafetyModel.gm and\n            gm_control_word(cp) in (\n              int(GMSafetyFlags.EV | GMSafetyFlags.VOLT_GATEWAY_LONG),\n              int(GMSafetyFlags.EV | GMSafetyFlags.VOLT_GATEWAY_LONG | GMSafetyFlags.VOLT_GATEWAY_ALT_BRAKE),\n              0x4084, 0xC084))\n"
+      ]
+    ]
+  }
+}
