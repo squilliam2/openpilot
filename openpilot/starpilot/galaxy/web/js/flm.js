@@ -98,13 +98,13 @@ export const FlmPage = {
   props: { initialView: { type: String, default: "overview" }, mode: { type: String, required: true }, unauthorized: { type: Function, required: true },
     go: { type: Function, default: path => { window.location.hash = path } } },
   data: () => ({ report: null, reportDetailsOmitted: false, reportOmitted: [], error: "", loading: false, request: null, receivedAt: 0, now: 0, bluetooth: bluetoothConnection(),
-    historyDraft: null, historyBusy: false,
+    historyDraft: null, historyBusy: false, historyResult: null,
     manualState: { status: "idle", data: null, pending: null, error: "" }, manualResetRequested: false, manualWrite: null,
     logBusy: false, logError: '', logNotice: '', logRequest: null, receivedReportAt: null,
     findingDraft: null, findingBusy: false, findingPhase: '', findingError: '', findingNotice: '', acceptedFindings: [], previousSuggestions: [], reportRead: null,
     historyFrom: '', historyLimit: 32, headerOffset: 88, view: "overview", group: "balance", showAllHistory: false, groups: SURFACE_GROUPS }),
   watch: {
-    'report.reviewScope'() { this.historyFrom = ''; this.historyLimit = 32 },
+    'report.reviewScope'() { this.historyResult = null; this.historyFrom = ''; this.historyLimit = 32 },
     'steeringArchive.length'(count) { if (!count) { this.historyFrom = ''; this.historyLimit = 32 } },
     initialView(view) { this.selectView(view) }, mode() {
       this.cancelHistory()
@@ -170,7 +170,7 @@ export const FlmPage = {
     },
     FRICTION_NAMES() { return FRICTION_NAMES },
     steeringArchive() {
-      return this.mode === 'local' && this.choiceLive ? steeringDrives(this.report) : []
+      return this.mode === 'local' && !this.error ? steeringDrives(this.report) : []
     },
     datedDrives() {
       const since = this.historyFrom ? new Date(this.historyFrom + 'T00:00:00').getTime() : 0
@@ -182,7 +182,7 @@ export const FlmPage = {
         source: JSON.stringify([this.report.reviewScope, end, start, kind, sameLaw, partial, rows]),
         key: [this.report.reviewScope, end, kind, index].join('-'),
         date: start === end ? format.format(end) : format.formatRange(start, end),
-        title: kind === 'review' ? 'Earlier suggestions' : 'Recorded measurements', sameLaw, partial,
+        title: kind === 'review' ? 'Saved suggestions' : 'Drive measurements', sameLaw, partial,
         rows: rows.map(([name, base, target, windows]) => {
           const coordinate = displayCoordinate(name, this.preference, { sonataController: true })
           return { name, coordinate, target, label: PARAMETER_LABELS[coordinate] || readable(coordinate), windows,
@@ -196,7 +196,7 @@ export const FlmPage = {
       return archivedDrives(this.report).map((group, index) => ({
         source: JSON.stringify([this.report.reviewScope, group]),
         ...group, date: date(group.latest), key: [this.report.reviewScope, group.kind, group.latest, index].join('-'),
-        title: group.kind === 'review' ? 'Earlier suggestions' : 'Recorded steering checks',
+        title: group.kind === 'review' ? 'Earlier suggestions' : 'Steering review',
         rows: group.rows.map(([name, base, target, windows, time, partial]) => {
           const coordinate = displayCoordinate(name, this.preference, { sonataController: true })
           return { name, coordinate, target, label: PARAMETER_LABELS[coordinate] || readable(coordinate), windows, date: date(time), partial,
@@ -600,7 +600,7 @@ export const FlmPage = {
     // confirmed slider edit uses the existing parked settings intent and readback.
     historySetting(draft) {
       const data = this.manualState.data
-      if (!this.activePage || this.view !== 'tune' || this.mode !== 'local' || !this.choiceLive || this.reviewIncomplete ||
+      if (!this.activePage || this.view !== 'overview' || this.mode !== 'local' || !this.choiceLive || this.reviewIncomplete ||
           !this.manualFeed?.active || this.manualState.status !== 'ready' || this.manualState.error ||
           !data?.view || data.page !== 'tuning' || data.parked !== true || this.preference?.valid !== true ||
           !this.preference.sonataController || !this.preference.enabled || !this.preference.parked) return null
@@ -609,7 +609,7 @@ export const FlmPage = {
       const index = data.rows.findIndex(item => item.coordinate === draft.name)
       const row = data.rows[index]
       if (!entry || !row?.available || !row.action || row.unit !== '%' || row.coordinateLocked || !row.learningEligible ||
-          !this.selectedGroup.names.includes(row.coordinate) || settingControl(row) !== 'slider' ||
+          !this.navigationGroups.some(area => area.names.includes(row.coordinate)) || settingControl(row) !== 'slider' ||
           manualDisplayCoordinate(row) !== entry.coordinate || this.manualLabel(row) !== entry.label) return null
       const bounds = numericBounds(row), recorded = entry.target * 100
       if (!Number.isFinite(recorded) || recorded < bounds.min - 1e-9 || recorded > bounds.max + 1e-9) return null
@@ -620,22 +620,30 @@ export const FlmPage = {
     cancelHistory() {
       if (this.historyDraft && this.manualFeed?.pending && !this.manualResetRequested) this.manualFeed.cancel()
       this.historyDraft = null
+      if (this.view !== 'tune' && this.manualFeed?.active) this.manualFeed.stop()
     },
     async reviewHistoryValue(source, entry, grouped = false) {
-      if (this.historyBusy || this.historyDraft || this.findingBusy || this.mode !== 'local' || !this.choiceLive) return
-      const area = this.navigationGroups.find(group => group.names.includes(entry.name))
-      if (!area || FRICTION_NAMES.includes(entry.name)) return
+      if (this.historyBusy || this.historyDraft || this.findingBusy || this.findingDraft || this.mode !== 'local' ||
+          this.view !== 'overview' || FRICTION_NAMES.includes(entry.name)) return
       this.historyBusy = true
-      this.group = area.id
+      this.historyResult = null
       this.historyDraft = { name: entry.name, label: entry.label, date: entry.date || source.date, source: source.source,
         sameLaw: source.sameLaw, partial: entry.partial ?? source.partial, grouped }
       const draft = this.historyDraft
       try {
-        await this.selectView('tune')
+        // A background tab can have a valid history and an expired status.
+        // Refresh in place, then resolve the exact source again before preview.
+        const fresh = await this.load()
+        if (this.historyDraft !== draft) return
+        if (!fresh || !this.choiceLive || !this.preference?.parked || !this.preference.enabled) {
+          draft.error = 'Connect to the parked device with Auto Learn enabled and try again.'
+          return
+        }
+        await this.manualFeed.start('tuning')
         if (this.historyDraft !== draft) return
         const setting = this.historySetting(draft)
         if (!setting || this.manualBusy) {
-          draft.error = 'This setting is unavailable or its context changed. Recheck the steering version and the manual dial while parked.'
+          draft.error = 'The dial is locked, unavailable or has changed. Check the latest drive and dial under Your tune.'
           return
         }
         draft.setting = setting
@@ -666,8 +674,14 @@ export const FlmPage = {
           return
         }
         this.beginManualWrite([[draft.name, draft.setting.value, '%']])
-        this.historyDraft = null
         await this.manualFeed.confirm()
+        if (this.historyDraft !== draft) return
+        const checked = this.manualWrite?.status === 'checked' && this.manualWrite.values[0] === draft.setting.value
+        // Report only the readback. A transport error must not cause a repeat write.
+        this.historyResult = {
+          source: draft.source, name: draft.name, ok: checked, message: this.manualReadbackText || 'Could not verify the saved value. Check Your tune before trying again.',
+        }
+        this.cancelHistory()
       } finally { this.historyBusy = false }
     },
     async saveManual(index, value) {
@@ -757,18 +771,18 @@ export const FlmPage = {
         <button type="button" class="gx-btn" :disabled="findingBusy || !canReviewFindings" @click="acceptFinding">{{ findingPhase === 'checking' ? 'Checking…' : findingBusy ? 'Saving…' : 'Accept finding' }}</button></template></GxDialog>
       <div v-if="view !== 'plots'" class="gx-tuner__connection" role="status"><span class="gx-tuner__status-dot" :data-tone="connectionTone" aria-hidden="true"></span><span>{{ connectionLabel }}</span><span class="gx-tuner__connection-state">{{ connectionState }}</span></div>
       <GxDialog v-if="historyDraft" labelledby="history-title" alert @close="!historyBusy && cancelHistory()">
-        <h3 id="history-title">Review manual starting value</h3>
+        <h3 id="history-title">Review steering value</h3>
         <p>{{ historyDraft.label }} · {{ historyDraft.date }}<template v-if="historyDraft.partial"> · Partial drive</template></p>
-        <p v-if="!historyDraft.sameLaw">This drive used an earlier steering version. Its value has not been validated for the current controller.</p>
+        <p v-if="!historyDraft.sameLaw">Same Sonata controller selection. Steering code changed after this drive. Auto Learn has not validated this value with the current code.</p>
         <template v-if="historyDraft.setting">
-          <p>Current manual dial {{ historyDraft.setting.current }}% · Recorded target {{ historyDraft.setting.recorded }}%</p>
-          <p>Nearest slider value <strong>{{ historyDraft.setting.value }}%</strong><template v-if="historyDraft.setting.value === 0"> · Restores the baseline</template></p>
+          <p>Current dial {{ historyDraft.setting.current }}% · Recorded target {{ historyDraft.setting.recorded }}%</p>
+          <p>Starting value to save <strong>{{ historyDraft.setting.value }}%</strong><template v-if="historyDraft.setting.value === 0"> · Restores the baseline</template></p>
         </template>
         <p v-if="historyDraft.error" role="alert">{{ historyDraft.error }}</p>
         <p v-else-if="historyBusy" role="status">Checking the parked device…</p>
-        <p v-else>Saving replaces this dial’s previous acceptance and sets a starting value for the next drive. Auto Learn can change it. This does not approve a current finding.</p>
+        <p v-else>Accepting sets this dial manually for the next drive and replaces its previous acceptance. Auto Learn can adjust it later. This drive stays out of the current vote.</p>
         <template #actions><button type="button" class="gx-btn gx-btn--text" :disabled="historyBusy" @click="cancelHistory">Cancel</button>
-        <button v-if="historyDraft.intent && !historyDraft.error" type="button" class="gx-btn" :disabled="historyBusy" @click="saveHistory">Save manual value</button></template>
+        <button v-if="historyDraft.intent && !historyDraft.error" type="button" class="gx-btn" :disabled="historyBusy" @click="saveHistory">Accept value</button></template>
       </GxDialog>
       <GxDialog v-if="manualResetRequested && manualState.pending" labelledby="manual-tune-confirm-title" alert @close="cancelManualReset"><h3 id="manual-tune-confirm-title">Reset manual tune?</h3><p>{{ manualState.pending.question }}</p><template #actions><button type="button" class="gx-btn gx-btn--text" @click="cancelManualReset">Cancel</button><button type="button" class="gx-btn gx-btn--danger" @click="confirmManualReset">Reset</button></template></GxDialog>
       <nav class="gx-tuner__tabs gx-tabs gx-segmented" role="tablist" aria-label="Tuner views">
@@ -825,38 +839,39 @@ export const FlmPage = {
             <p v-if="offroad?.overall?.routes?.length" class="gx-tuner__caption" data-role="reviewed-routes">{{ offroad.overall.drives }} {{ offroad.overall.drives === 1 ? 'drive' : 'drives' }} reviewed · {{ offroad.overall.withFindings }} with findings. Newest drives first · <template v-for="(row, index) in offroad.overall.routes" :key="row.route">{{ index ? ', ' : '' }}{{ row.route }}<template v-if="row.found"> (findings)</template></template></p></div>
           <div class="gx-tuner__drive-actions"><button v-if="review.saved.length" type="button" class="gx-btn gx-btn--tonal" @click="selectView('tune')">{{ review.historical ? 'View earlier saved values' : 'View saved change' }}<i class="bi bi-arrow-right" aria-hidden="true"></i></button><button v-if="review.count" type="button" class="gx-btn gx-btn--tonal gx-tuner__review-button" data-action="view-findings" @click="selectView('tune')">{{ review.saved.length ? 'View other findings' : 'View ' + review.count + (review.count === 1 ? ' finding' : ' findings') }}<i class="bi bi-arrow-right" aria-hidden="true"></i></button></div>
         </section>
+        <details v-for="(group, index) in reviewHistory" :key="group.key" :open="index === 0 && group.rows.length > 0 && group.rows.length <= 6" class="gx-card gx-tuner__section gx-tuner__disclosure gx-disclosure" data-role="earlier-steering">
+          <summary>{{ group.title }} · {{ group.drives }} {{ group.drives === 1 ? 'drive' : 'drives' }} · {{ group.rows.length }} {{ group.rows.length === 1 ? 'setting' : 'settings' }}</summary>
+          <p class="gx-tuner__caption">Through {{ group.date }}<template v-if="group.partial"> · {{ group.partial }} incomplete</template></p>
+          <p v-if="group.rows.length" class="gx-tuner__caption">Review each value to compare it with your current dial. You can accept it as a starting value while parked.<template v-if="group.kind === 'measurement'"> These values come from recorded drives.</template></p>
+          <dl v-if="group.rows.length" class="gx-tuner__exact-values">
+            <template v-for="row in group.rows" :key="row.label">
+              <dt>{{ row.label }}<br><small>{{ row.date }} · {{ row.windows }} {{ row.windows === 1 ? 'window' : 'windows' }}<template v-if="row.partial"> · Partial drive</template></small></dt>
+              <dd>{{ row.value }}<br><button v-if="!FRICTION_NAMES.includes(row.name)" type="button" class="gx-btn gx-btn--tonal"
+                  :disabled="historyBusy || findingBusy" @click="reviewHistoryValue(group, row, true)">Review</button><small v-else>Managed by Auto Learn</small>
+                <small v-if="historyResult?.source === group.source && historyResult.name === row.name" role="status" data-role="history-result"><br>{{ historyResult.message }}</small></dd>
+            </template>
+          </dl>
+          <p v-else class="gx-tuner__caption">No consistent change in the verified sections.</p>
+        </details>
         <details v-if="steeringArchive.length" class="gx-card gx-tuner__section gx-tuner__disclosure gx-disclosure" data-role="steering-drives">
           <summary>Steering history by drive · {{ steeringArchive.length }}</summary>
-          <p class="gx-tuner__caption">While parked with enough power, Auto Tune checks older recordings automatically after the latest eight. Review a value to compare it with the current manual dial. Only verified current findings qualify for automatic acceptance. Times are approximate and use this browser’s time zone. Partial drives show the verified portion. Older entries may show only the end time.</p>
+          <p class="gx-tuner__caption">Auto Tune checks older recordings automatically while parked with enough power. Times use your local time zone. Partial drives include only verified sections.</p>
           <label>Filter displayed drives from <input type="date" :value="historyFrom" @change="historyFrom = $event.target.value; historyLimit = 32"></label>
           <p class="gx-tuner__caption">Showing {{ visibleDrives.length }} of {{ datedDrives.length }} matching drives</p>
           <details v-for="drive in visibleDrives" :key="drive.key" class="gx-tuner__disclosure gx-disclosure" data-role="steering-drive">
             <summary>{{ drive.date }} · {{ drive.rows.length }} {{ drive.rows.length === 1 ? 'setting' : 'settings' }}<template v-if="drive.partial"> · Partial</template></summary>
-            <p>{{ drive.title }} · {{ drive.sameLaw ? 'Same steering version' : 'Earlier steering version' }}</p>
+            <p>{{ drive.title }} · {{ drive.sameLaw ? 'Current steering code' : 'Sonata controller · Code updated since drive' }}</p>
             <dl v-if="drive.rows.length" class="gx-tuner__exact-values">
               <template v-for="row in drive.rows" :key="row.label">
                 <dt>{{ row.label }}<br><small>{{ row.windows }} {{ row.windows === 1 ? 'window' : 'windows' }}</small></dt>
                 <dd>{{ row.value }}<br><button v-if="!FRICTION_NAMES.includes(row.name)" type="button" class="gx-btn gx-btn--tonal"
-                  :disabled="historyBusy || findingBusy" @click="reviewHistoryValue(drive, row)">Review value</button></dd>
+                  :disabled="historyBusy || findingBusy" @click="reviewHistoryValue(drive, row)">Review</button><small v-else>Managed by Auto Learn</small>
+                <small v-if="historyResult?.source === drive.source && historyResult.name === row.name" role="status" data-role="history-result"><br>{{ historyResult.message }}</small></dd>
               </template>
             </dl>
             <p v-else class="gx-tuner__caption">No consistent change in the verified sections.</p>
           </details>
           <button v-if="visibleDrives.length < datedDrives.length" type="button" class="gx-btn gx-btn--tonal" @click="historyLimit += 32">Show older drives</button>
-        </details>
-        <details v-for="group in reviewHistory" :key="group.key" class="gx-card gx-tuner__section gx-tuner__disclosure gx-disclosure" data-role="earlier-steering">
-          <summary>{{ group.title }} · {{ group.drives }} {{ group.drives === 1 ? 'drive' : 'drives' }} · {{ group.rows.length }} {{ group.rows.length === 1 ? 'setting' : 'settings' }}</summary>
-          <p class="gx-tuner__caption">Read only for Auto Learn · {{ group.sameLaw ? 'Older recordings' : 'Earlier steering version' }} · Through {{ group.date }}<template v-if="group.partial"> · {{ group.partial }} incomplete</template></p>
-          <p class="gx-tuner__caption" v-if="group.kind === 'review'">These suggestions survived an update. Each value is from the latest drive that suggested it. Current approval requires evidence from the steering version in use.</p>
-          <p class="gx-tuner__caption" v-else>Galaxy checked recorded steering and kept these observations separate from the current tune. You can review individual values as manual starting points.</p>
-          <dl v-if="group.rows.length" class="gx-tuner__exact-values">
-            <template v-for="row in group.rows" :key="row.label">
-              <dt>{{ row.label }}<br><small>{{ row.date }} · {{ row.windows }} {{ row.windows === 1 ? 'window' : 'windows' }}<template v-if="row.partial"> · Partial drive</template></small></dt>
-              <dd>{{ row.value }}<br><button v-if="!FRICTION_NAMES.includes(row.name)" type="button" class="gx-btn gx-btn--tonal"
-                  :disabled="historyBusy || findingBusy" @click="reviewHistoryValue(group, row, true)">Review value</button></dd>
-            </template>
-          </dl>
-          <p v-else class="gx-tuner__caption">No consistent change in the verified sections.</p>
         </details>
         <details v-if="retainedSuggestions.length && !reviewQueue.length" class="gx-card gx-tuner__section gx-tuner__disclosure gx-disclosure" data-role="retained-suggestions">
           <summary>Last verified review · {{ retainedSuggestions.length }} {{ retainedSuggestions.length === 1 ? 'suggestion' : 'suggestions' }}</summary>

@@ -214,7 +214,7 @@ for (const change of ['empty', 'target', 'source', 'unavailable', 'other']) {
   assert.equal(vm.reviewQueue.length, 0)
   assert.equal(vm.canAcceptFindings, false)
   assert.equal(vm.findingDraft, null)
-  assert.match(text(earlier()), /Earlier suggestions.*2 drives.*26 settings.*Read only.*1 incomplete/)
+  assert.match(text(earlier()), /Earlier suggestions.*2 drives.*26 settings.*1 incomplete.*Review each value/)
   assert.match(text(earlier()), /Right steering gain.*1% → 1.2%/)
   assert.doesNotMatch(text(earlier()), /Accept finding/)
   assert(!role(root, 'rolling-review'))
@@ -226,7 +226,7 @@ for (const change of ['empty', 'target', 'source', 'unavailable', 'other']) {
   assert.equal(vm.reviewQueue.length, 0)
   assert.equal(vm.previousSuggestions.length, 2)
   await reload({ ...history, historicalReview: { version: 1, groups: [{ ...old, kind: 'measurement', rows: [] }] } })
-  assert.match(text(earlier()), /Recorded steering checks.*No consistent change/)
+  assert.match(text(earlier()), /Steering review.*No consistent change/)
   for (const group of [{ ...old, rows: [...rows, rows[0]] }, { ...old, sameLaw: true }, { ...old, rows: [['ff_gain_left', 0, .09, 1, latest, false]] },
     { ...old, rows: [['unknown', 0, .01, 1, latest, false]] }, { ...old, partial: 3 }, { ...old, application: true }]) {
     await reload({ ...history, historicalReview: { version: 1, groups: [group] } })
@@ -295,11 +295,11 @@ for (const [observations, checked, total] of [[41448, 7, 8], [143454, 24, 25]]) 
   const { vm, root, app } = await mount(value)
   assert.equal(vm.review.count, 0)
   assert.equal(vm.reviewQueue.length, 0)
-  assert.equal(vm.heroTitle, 'Different Sonata steering version')
+  assert.equal(vm.heroTitle, 'Sonata steering history')
   const card = item => item.props?.['aria-label'] === 'Drive review' ? item : item.children?.map(card).find(Boolean)
   const visible = text(card(root))
   assert(visible.includes('reviewed ' + checked + ' of ' + total + ' sections'))
-  assert.match(visible, /Different Sonata steering version.*cannot count toward.*Drive with the current version, then park/)
+  assert.match(visible, /Sonata steering history.*steering code has changed.*Review available values below/)
   assert.doesNotMatch(visible, /recorded_with_other|nothing you need to do|Accept finding/)
   app.unmount()
 }
@@ -318,8 +318,6 @@ for (const [reason, title] of [
   app.unmount()
 }
 
-console.log('FLM rolling review, log download errors and failed-review header verified on the mounted template')
-process.exit(0)
 
 // Drive history keeps repeated settings, a day boundary and a drive with no change.
 {
@@ -400,7 +398,7 @@ process.exit(0)
   await review()
   assert.equal(previews, 1, vm.historyDraft?.error)
   assert.equal(saves, 0)
-  assert.match(text(root), /earlier steering version.*6.75%.*7.725%.*7.75%/s)
+  assert.match(text(root), /Steering code changed.*6.75%.*7.725%.*7.75%/s)
   vm.cancelHistory()
   assert.equal(vm.manualState.pending, null)
   assert.equal(saves, 0)
@@ -415,13 +413,105 @@ process.exit(0)
     assert.equal(saves, 0)
     vm.cancelHistory()
   }
-  await review(true)
+  vm.now = vm.receivedAt + 5000
+  assert(!vm.choiceLive)
+  const old = vm.reviewHistory[0]
+  await vm.reviewHistoryValue(old, old.rows[0], true)
+  assert(vm.historyDraft.intent, vm.historyDraft.error)
+  assert.equal(vm.view, 'overview')
+  assert.equal(vm.choiceLive, true)
   await Promise.all([vm.saveHistory(), vm.saveHistory()])
   assert.equal(saves, 1)
-  assert.match(vm.manualReadbackText, /saved value confirmed at 7.75%/)
+  assert.equal(vm.historyResult.ok, true)
+  assert.match(vm.historyResult.message, /saved value confirmed at 7.75%/)
+  assert.equal(vm.view, 'overview')
+  assert.equal(vm.manualFeed.active, false)
   assert.equal(vm.acceptedFindings.length, 0)
   await review()
   assert.match(vm.historyDraft.error, /already has/)
   assert.equal(saves, 1)
   app.unmount()
 }
+
+// Four checks in the Dec 28 Sonata summary. A review opens the real SettingsFeed
+// preview. Only a second click can confirm the dial, and each save changes the view.
+{
+  const full = fixture('fitting', 'analyzing_last_completed_drive')
+  full.current = null
+  full.preference.sonataController = true
+  full.savedHistory = { status: 'readable', historicalOnly: true, profiles: [] }
+  full.reviewScope = 'f'.repeat(32)
+  const end = new Date(2026, 11, 28, 17).getTime()
+  // Recorded coordinates use the opposite convention from the physical steering labels.
+  const cases = [
+    ['unwind_taper_left', 'Right unwind taper', 6.75, 7.75, 11, 7.75],
+    ['ff_gain_right', 'Left steering gain', 8.981638, 12.981638, 3, 13],
+    ['turn_in_boost_right', 'Left turn-in boost', 8.725, 9.225, 4, 9.25],
+    ['unwind_taper_right', 'Left unwind taper', 6.25, 6.75, 4, 6.75],
+  ]
+  full.historicalReview = { version: 1, groups: [{ kind: 'measurement', sameLaw: false, latest: end, drives: 7, partial: 7,
+    rows: cases.map(([name, , base, target, count]) => [name, base / 100, target / 100, count, end, true]) }] }
+  const dialog = Page.components.GxDialog
+  Page.components.GxDialog = { render() { return h('div', [...this.$slots.default(), ...this.$slots.actions()]) } }
+  const { vm, root, app } = await mount(full)
+  vm.poller.stop()
+  const page = { view: 'view-0', parked: true, page: 'tuning', rows: [
+    ['ff_gain_left', 'ff_gain_right', 1, -25], ['ff_gain_right', 'ff_gain_left', 8.981638, -25],
+    ['turn_in_boost_left', 'turn_in_boost_right', 2, -10], ['turn_in_boost_right', 'turn_in_boost_left', 8.725, -10],
+    ['unwind_taper_left', 'unwind_taper_right', 6.75, 0], ['unwind_taper_right', 'unwind_taper_left', 6.25, 0],
+  ].map(([coordinate, displayCoordinate, value, minimum]) => ({ coordinate, displayCoordinate, value: value.toFixed(4),
+    unit: '%', minimum, maximum: 25, step: .25, action: true, available: true, coordinateLocked: false, learningEligible: true })) }
+  const previews = [], saves = []
+  vm.manualFeed.fetcher = async (url, options) => {
+    const response = body => ({ ok: true, status: 200, json: async () => structuredClone(body) })
+    if (url.includes('pages/tuning')) return response(page)
+    const body = JSON.parse(options.body)
+    if (url.endsWith('/preview')) {
+      previews.push(body)
+      return response({ intent: 'intent-' + previews.length, proposed: String(body.value) })
+    }
+    assert(url.endsWith('/confirm'))
+    saves.push(body)
+    const preview = previews.at(-1)
+    page.rows[preview.row].value = preview.value.toFixed(4)
+    page.view = 'view-' + saves.length
+    return response({ saved: true, page })
+  }
+  const buttons = item => item.type === 'button' ? [item] : item.children.flatMap(buttons)
+  for (const [i, [name, label, , target, count, expected]] of cases.entries()) {
+    await vm.selectView('overview')
+    await settle()
+    const group = role(root, 'earlier-steering')
+    assert(group)
+    assert.match(text(group), /7 incomplete/)
+    const row = vm.reviewHistory[0].rows[i]
+    assert.deepEqual([row.name, row.label, row.windows], [name, label, count])
+    const review = buttons(group).filter(button => /^Review( value)?$/.test(text(button).trim()))[i]
+    assert(review && !review.props.disabled)
+    await review.props.onClick()
+    await settle()
+    assert.equal(vm.historyDraft?.label, label)
+    assert.equal(vm.historyDraft?.setting?.recorded, target, vm.historyDraft?.error)
+    assert.equal(previews.length, i + 1)
+    assert.deepEqual(previews[i], { view: 'view-' + i, row: [4, 1, 3, 5][i], value: expected })
+    assert.equal(saves.length, i)
+    const accept = buttons(root).find(button => text(button).trim() === 'Accept value')
+    assert(accept && !accept.props.disabled)
+    await accept.props.onClick()
+    await settle()
+    assert.equal(saves.length, i + 1, vm.historyDraft?.error)
+    assert.deepEqual(saves[i], { intent: 'intent-' + (i + 1), confirmed: true, page: 'tuning' })
+    assert.equal(vm.historyDraft, null)
+    assert.equal(vm.acceptedFindings.length, 0)
+    assert.equal(vm.historyResult.ok, true)
+    assert.equal(vm.manualWrite.values[0], expected)
+    assert.equal(vm.view, "overview")
+    assert.equal(vm.manualFeed.active, false)
+  }
+  assert.deepEqual(page.rows.map(row => Number(row.value)), [1, 13, 2, 9.25, 7.75, 6.75])
+  app.unmount()
+  Page.components.GxDialog = dialog
+}
+
+console.log("FLM rolling review, history, parked previews and readback passed")
+process.exit(0)

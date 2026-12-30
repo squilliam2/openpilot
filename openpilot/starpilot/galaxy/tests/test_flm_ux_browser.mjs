@@ -844,12 +844,25 @@ try {
   await click('[data-role=steering-drive] dd button')
   await until(() => execute('return window.flm.historyDraft && !window.flm.historyBusy'))
   const preview = 'dialog[aria-labelledby=history-title]'
-  assert.match(await execute('return document.querySelector(arguments[0]).innerText', preview), /Right steering gain.*2.5%.*Save manual value/is)
+  assert.match(await execute('return document.querySelector(arguments[0]).innerText', preview), /Right steering gain.*2.5%.*Accept value/is)
   assert.equal(requests.length, beforePreview + 1)
   assert.equal(requests.at(-1).path, '/api/settings/preview')
   assert.equal(requests.at(-1).body.row, SURFACE_NAMES.indexOf('ff_gain_left'))
   await click(preview + ' .gx-dialog__actions button:first-child')
   assert.equal(requests.length, beforePreview + 1)
+  // Re-open without leaving Overview and exercise the explicit second click.
+  await click('[data-role=steering-drive] dd button')
+  await until(() => execute('return window.flm.historyDraft?.intent && !window.flm.historyBusy'))
+  await click(preview + ' .gx-dialog__actions button:last-child')
+  await until(() => execute('return window.flm.historyResult?.ok && !window.flm.historyBusy'))
+  assert.equal(requests.length, beforePreview + 3)
+  assert.equal(requests.at(-1).path, '/api/settings/confirm')
+  assert.equal(await execute('return window.flm.view'), 'overview')
+  assert.match(await execute('return document.querySelector("[data-role=history-result]").innerText'), /Right steering gain.*2.5%/i)
+  await click('[data-role=steering-drive] > summary')
+  await click('[data-role=steering-drives] > summary')
+  manual.ff_gain_left = 0
+  manualLocks.delete('ff_gain_left')
   const beforeRolling = requests.length
   steeringController = 'torque'
   for (const width of [360, 1280]) {
@@ -859,7 +872,7 @@ try {
       assert.equal(await execute('return window.flm.reviewQueue.length'), 0)
       if (name === 'earlier-steering') {
         const title = await execute(`return document.querySelector('[aria-label="Drive review"]').innerText`)
-        assert.match(title, /Different Sonata steering version/)
+        assert.match(title, /Sonata steering history/)
         assert.match(title, /24 of 25 sections/)
         await click('[data-role=steering-drives] > summary')
         assert.equal(await execute('return window.flm.visibleDrives.length'), 32)
@@ -875,7 +888,7 @@ try {
         return [group.open, group.querySelectorAll('dt').length, group.innerText, group.querySelectorAll('button').length]`, selector)
       assert.equal(rows[0], true)
       assert.equal(rows[1], 26)
-      assert.match(rows[2], /Read only/)
+      assert.match(rows[2], name === 'earlier-steering' ? /Review each value/ : /Read only/)
       assert.equal(rows[3], name === 'earlier-steering' ? 26 : 0)
       assert.equal(await execute('return document.querySelectorAll(arguments[0]+" [data-action=accept-finding]").length', selector), 0)
       await layout('review/' + name + '/' + width)

@@ -291,7 +291,7 @@ const REASONS = {
   independent_drive_tracking_does_not_support_change: "The separate drive did not support the same adjustment. Your saved tune was kept.",
   no_new_native_feasible_training_step: "No bounded training step passed the original steering-output checks. The saved tune was kept.",
   no_consistent_adjustment_in_completed_drive: "The independent parts of this drive did not support the same adjustment. The saved tune was kept.",
-  recorded_with_other_sonata_steering: "Steering data from another version cannot count toward a new tune.",
+  recorded_with_other_sonata_steering: "The Sonata controller was selected. Its steering code has changed since this drive.",
   more_independent_eligible_tracking_required: "The drive was analyzed. More complete independent steering windows are needed before saving a tune.",
   bounded_trial_configured_for_next_drive: "Auto Learn saved your steering adjustments for the next drive.",
   pooled_agreement_trial_configured_for_next_drive: "Two or more of your drives agreed on this change, so Auto Learn saved it for the next drive. It is rolled back if that drive steers worse.",
@@ -683,7 +683,7 @@ export function reviewLimit(route) {
   if (!route || route.saved || route.retained || route.configurationState === 'ready_for_next_drive' ||
       route.configurationState === 'rolled_back') return null
   const issue = {
-    recorded_with_other_sonata_steering: ['Different Sonata steering version', 'Drive with the current version, then park for a new review.'],
+    recorded_with_other_sonata_steering: ['Sonata steering history', 'Review available values below. Auto Learn uses matching drives for new findings.'],
     review_controller_changed: ['Different steering controller', 'Drive with the selected controller, then park for a new review.'],
     review_steering_settings_changed: ['Steering settings changed', 'Drive with your current settings, then park for a new review.'],
     review_vehicle_changed: ['Different vehicle', 'Review a drive from the connected car.'],
