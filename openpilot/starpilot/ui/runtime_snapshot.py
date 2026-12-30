@@ -58,6 +58,7 @@ from openpilot.starpilot.ui.unified_speed_presentation import (displayed_adjuste
                                                               positive, retaining_limit)
 from openpilot.starpilot.ui.onroad_stopped_timer import StoppedTimer
 from openpilot.starpilot.speed_limits.vision.stop_observation import StopConfirmation
+from openpilot.starpilot.ui.sonata_slowdown import SlowdownNotice
 from openpilot.starpilot.ui.onroad_lane_alerts import lateral_lane_alert, turn_notice
 from openpilot.starpilot.ui.onroad_camera import ReverseDriverCamera
 from openpilot.starpilot.navigation.wire import SteadyDistance
@@ -488,6 +489,7 @@ class RuntimeSnapshotAdapter:
     self._slowdown_since = None
     self._rolling_episode: tuple[int, int] | None = None
     self._rolling_visible = False
+    self._slowdown_notice = SlowdownNotice()
     self._last_stop_plan: _SonataStopPlan | None = None
     self._slowdown_last = None
     self._drive_mode_notice = DriveModeNotice(ui_state.params)
@@ -1182,6 +1184,14 @@ class RuntimeSnapshotAdapter:
       0 < drive_id == display_force_stop.driveStartMonoTime < display_force_stop.modelMonoTime ==
       getattr(display_plan, 'modelMonoTime', None) <= display_force_stop.sourcePlanMonoTime ==
       sm.logMonoTime['longitudinalPlan'] == sm.logMonoTime['starpilotLongitudinalPlan'])
+    # A low-priority visual prompt only. Never displace an alert or a takeover request.
+    check_ahead = (pair is not None and display_long_active and not longitudinal_overridden and
+                   alert == OnroadAlert() and rolling_episode is None and
+                   getattr(cp, 'carFingerprint', '') == 'HYUNDAI_SONATA_HYBRID' and
+                   getattr(cp, 'openpilotLongitudinalControl', False))
+    if self._slowdown_notice.update(drive_key, now_ns, pair[2] if pair else None, sm.logMonoTime,
+                                    display_car, display_control, display_selfdrive, display_model if check_ahead else None):
+      alert = OnroadAlert(AlertSize.SMALL, "Check ahead", "", alert_type="sonataSlowdown/info")
     onroad = OnroadState(weather_location=weather_location, developer_metrics=developer_metrics, stop_sign_observed_ns=stop_observed_ns,
                          engaged=display_lat_active or display_long_active or longitudinal_overridden, camera_available=started,
                          speed_mps=raw_speed, cruise_kph=cruise, resume_kph=resume_kph, speed_limit=observation,

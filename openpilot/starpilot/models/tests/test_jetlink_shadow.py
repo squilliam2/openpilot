@@ -94,6 +94,10 @@ class TestHybridAgreement:
     check = self.agreement(monkeypatch)
     big = FakeBig()
     state, _, _ = joined(big, in_control=True, agree=check, strained=lambda: None)
+    # This test controls the disagreement streak. Wall-clock scheduler
+    # stalls in the runner would independently reset it. Test those in
+    # test_recheck_the_actual_promotion_frame with an explicit stall.
+    monkeypatch.setattr(joining, "time", SimpleNamespace(monotonic=lambda: 100.))
     state._ask_in_control = check.adapter.in_control
     inputs = self.inputs()
     frames(state, joining.SMALL_WARMUP_FRAMES + joining.SHADOW_MIN_FRAMES - 1, inputs)

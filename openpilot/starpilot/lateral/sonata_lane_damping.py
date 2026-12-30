@@ -142,7 +142,15 @@ class SonataLaneDamping:
     self.outward_speed = self.weighted_damping = 0.0
 
   def _past(self, values, seconds):
-    return values[-1 - min(max(round(seconds / self.dt), 0), self.length - 1)]
+    # The lane projection uses the fractional picture age and response delay.
+    # Read both integrated headings on that same time axis. Rounding to a
+    # control tick would make a steady turn look like a change in side speed.
+    steps = min(max(seconds / self.dt, 0.0), self.length - 1)
+    index = int(steps)
+    recent = values[-1 - index]
+    if steps == index:
+      return recent
+    return recent + (steps - index) * (values[-2 - index] - recent)
 
   def _new_picture(self, model, v_ego, delay, age, elapsed):
     """Lane direction, confidence and plan lead from one model output. Raises on missing or broken data."""

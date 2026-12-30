@@ -237,3 +237,97 @@ def test_one_stall_of_the_laptop_does_not_cost_the_large_model():
   state._holds, state._holds_in_a_row = model_state.deque(), 0
   assert [state._note_hold(True) for _ in range(9)] == [None] * 9
   assert "10 frames in a row" in state._note_hold(True)
+
+
+@pytest.mark.parametrize("speed, lateral, holds", [(10.66, 1.70, 4), (10.66, -1.70, 4), (29.55, .02, 4), (31.52, .16, 5)])
+@pytest.mark.parametrize("failure", ["send", "behind"])
+def test_settled_hybrid_loss_keeps_the_bend_until_the_first_warm_camera_frame(clock, monkeypatch, speed, lateral, holds, failure):
+  """The remote model has driven alone. During the first four local inferences
+  a reset history reports nearly zero camera motion, even on a bend."""
+  from openpilot.selfdrive.modeld.modeld import get_action_from_model
+  from openpilot.starpilot.models.jetlink_shadow import PlanAgreement
+
+  monkeypatch.setattr(joining.threading, "Thread", lambda *a, **k: SimpleNamespace(start=lambda: None))
+  answer = curve(lateral, speed=speed)
+  answer["action"][0, 1] = -.6
+  big = DrivingBig(answer)
+  big.get_action_from_model = get_action_from_model
+  big.client.last_reply_frame = 30
+  big.client.waiting_for = lambda: .15
+  big.client.drain = lambda: 0
+
+  class Local(FakeSmall):
+    chestnut = False
+
+    def run(self, bufs, transforms, inputs, after_enqueue=None):
+      self.frames += 1
+      cold = self.frames <= 4
+      out = curve(0. if cold else lateral, speed=speed)
+      out["pose"][0, 0] = .005 if cold else speed
+      out["action"][0, 1] = 0. if cold else -.6
+      return dict(out, who="local", index=self.frames)
+
+  small = Local()
+  small.get_action_from_model = get_action_from_model
+  resets = []
+  state = joining.JoiningModelState(small, None, None, reset_small=lambda: resets.append(small.frames),
+                                    progress=Progress(), log=LOG, in_control=lambda: True, ahead=answer_ahead,
+                                    agree=PlanAgreement(check_actions=True), strained=lambda: None)
+  state._active = state._big = big
+  previous = log.ModelDataV2.Action(desiredCurvature=lateral / speed**2, desiredAcceleration=-.6)
+  inputs = dict(desire(), prev_action=[lateral, -.6], lateral_control_params=[speed, .265], action_t=[LAT_T, .525])
+
+  def tick():
+    nonlocal previous
+    clock["t"] += joining.FRAME_S
+    out = state.run({}, {}, inputs)
+    previous = state.get_action_from_model(out, previous, LAT_T, .525, speed)
+    assert previous.desiredCurvature * speed**2 == pytest.approx(lateral, abs=.001)
+    assert previous.desiredAcceleration == pytest.approx(-.6, abs=.001)
+    assert out["pose"][0, 0] == pytest.approx(speed)
+    return out
+
+  for _ in range(30):
+    assert tick()["who"] == "big"
+  if failure == "behind":
+    big.behind_after = big.driven + holds
+  for k in range(1, holds + 1):
+    big.answer_age = k
+    assert tick()["who"] == "big"
+  assert small.frames == 0 and not resets
+  if failure == "send":
+    big.lost_at = big.driven + 1
+  timestamp = state._answer_at
+  for k in range(1, 5):
+    assert tick()["who"] == "big"
+    assert small.frames == k and state._answer_at == timestamp and state.client is None
+  assert resets == [0]
+  current = tick()
+  assert current["who"] == "local" and current["index"] == 5
+  assert state._active is small and state._answer is None and state._bridge is None
+
+
+def test_a_fresh_fourth_reply_after_three_holds_does_not_trigger_a_hybrid_bridge(driving):
+  from openpilot.starpilot.models.jetlink_shadow import PlanAgreement
+
+  big = DrivingBig(curve(1.7))
+  big.client.last_reply_frame = 30
+  big.client.waiting_for = lambda: .15
+  big.client.drain = lambda: 0
+  resets = []
+  small = FakeSmall()
+  state = joining.JoiningModelState(small, None, None, reset_small=lambda: resets.append(small.frames),
+                                    progress=Progress(), log=LOG, in_control=lambda: True, ahead=answer_ahead,
+                                    agree=PlanAgreement(check_actions=True), strained=lambda: None)
+  state._active = state._big = big
+  for age in (0, 1, 2, 3):
+    big.answer_age = age
+    assert driving.frame(state)[0] == "big"
+  # A reply arriving inside the next normal wait is still in time for
+  # this camera tick. Counting misses alone would switch sources here.
+  big.answer_age = 0
+  big.answer = curve(1.55)
+  who, _, lateral = driving.frame(state)
+  assert who == "big" and lateral == pytest.approx(1.55)
+  assert state._answer_at == state._frame_at and state._big is big
+  assert not resets and not small.frames and state._bridge is None

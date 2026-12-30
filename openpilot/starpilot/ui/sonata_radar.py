@@ -3,19 +3,132 @@ import math
 import time
 
 from openpilot.cereal import log, messaging
-from openpilot.starpilot.longitudinal.sonata_radar import MAX_AGE, ClosingTrack, candidate
+from openpilot.starpilot.curve_speed.host import clock_pair_ns
+from openpilot.starpilot.longitudinal.sonata_radar import MAX_AGE, ClosingTrack, Return, candidate
+
+
+MATCH_HISTORY_NS = 4_000_000_000
+
+
+class RecentMatch:
+  """Use continuous motion of a previously fused return only for the amber strip."""
+
+  def __init__(self):
+    self.track = ClosingTrack()
+    self.clear()
+
+  def clear(self):
+    self.track.reset()
+    self.anchor = self.image = None
+    self.predicted = 0.
+    self.packet = None
+
+  def update(self, sm, event, now, covered, point=None, supported=False, repeated=False):
+    state = sm['radarState']
+    primary, other = state.leadOne, state.leadTwo
+    model, car = sm['modelV2'], sm['carState']
+    stamp = sm.logMonoTime['modelV2']
+    matched = (primary.present and other.present and getattr(primary, 'radar', False) and getattr(other, 'radar', False) and
+               primary.radarTrackId == other.radarTrackId > 0 and .5 < primary.modelProb <= 1. and .5 < other.modelProb <= 1. and
+               25. < primary.dRel < 85. and -12. <= primary.vRel <= -2. and state.mdMonoTime == stamp)
+    if not matched and self.anchor is None:
+      return None
+    pair = clock_pair_ns()
+    if (pair is None or model.big or model.frameAge or not model.frameId or not car.canValid or car.canTimeout or car.gasPressed or
+        not 14. <= car.vEgo <= 42. or any(state.radarErrors.to_dict().values()) or
+        not 0 < model.timestampEof - (pair[1] - pair[0]) <= stamp or now + pair[1] - pair[0] - model.timestampEof > MAX_AGE):
+      self.clear()
+      return None
+
+    # A momentary match to a different, farther object must not replace
+    # the continuous track. The current nearest-lead gate still applies.
+    if matched and (self.anchor is None or self.anchor[1].track == primary.radarTrackId):
+      self.clear()
+      self.anchor = (stamp, Return(primary.radarTrackId, primary.dRel, primary.yRel, primary.vRel))
+      self.predicted = primary.dRel
+
+    started, anchor = self.anchor
+    tr = self.track
+    # Check gaps between measured returns on their own clock. The UI
+    # already checks the age of the incoming packet against the monotonic clock.
+    when = now if event is None else event.logMonoTime
+    if now - started > MATCH_HISTORY_NS or when - (tr.last_change or started) > MAX_AGE:
+      self.clear()
+      return None
+
+    if event is None:
+      # New images can revoke evidence between sweeps, never add votes.
+      if tr.votes:
+        frame, eof, _ = self.image
+        if (model.frameId < frame or model.timestampEof < eof or
+            (model.frameId == frame) != (model.timestampEof == eof)):
+          self.clear()
+          return None
+        current, support = candidate(model, self.packet, car.vEgo, covered)
+        if current != tr.last or not support or not tr.check_camera(model):
+          tr.votes = tr.last_vote = 0
+          self.image = None
+      return tr.last if tr.votes >= 4 and now - tr.last_vote <= MAX_AGE else None
+
+    hits = [p for p in event.radarTracks.points if p.trackId == anchor.track]
+    if len(hits) != 1:
+      self.clear()
+      return None
+    raw = hits[0]
+    observed = Return(raw.trackId, raw.dRel, raw.yRel, raw.vRel)
+    previous = tr.last or anchor
+    # A reused slot or a slowly drifting range can pass pairwise checks.
+    # Compare integrated speed with measured progress from the original match.
+    dt = (event.logMonoTime - (tr.stamp or started)) * 1e-9
+    self.predicted += previous.relative * dt
+    if not (25. < observed.distance < 85. and -12. <= observed.relative <= -2. and car.vEgo + observed.relative > 5. and
+            abs(observed.lateral - anchor.lateral) <= .65 and abs(observed.relative - previous.relative) <= 1.25 and
+            abs(self.predicted - observed.distance) <= .8):
+      self.clear()
+      return None
+
+    # No camera credit from fusion or weak lane lines. Acquire four new
+    # local predictions after both distances pass the normal lane tests.
+    vote = point == observed and supported
+    retain = False
+    if vote:
+      lead = model.leadsV3[0]
+      image = model.frameId, model.timestampEof, (lead.x[0], lead.y[0], lead.v[0])
+      if self.image is not None:
+        frame, eof, old = self.image
+        # Two new sweeps can straddle one local prediction. The same
+        # publication cannot add a vote or extend the original deadline.
+        retain = repeated and self.image == image and now - tr.last_vote <= MAX_AGE
+        vote = not repeated and frame < image[0] and 0 < image[1] - eof <= MAX_AGE and old != image[2]
+      elif repeated:
+        vote = False
+      self.image = image
+    if not vote and not retain:
+      tr.votes = tr.last_vote = 0
+      self.image = None
+    frames = tr.frames
+    self.packet = event.radarTracks if vote or retain else None
+    shown = tr.observe(event.logMonoTime, observed, vote, now=now)
+    if tr.frames == frames + 1:
+      return shown
+    self.clear()
+    return None
 
 
 class SonataRadar:
   def __init__(self):
     self.sock = None
+    self.recent = RecentMatch()
     self.check = ClosingTrack()
     self.last_model_ns = 0
+    self.early = False
     self.visible = None
 
   def clear(self):
+    self.early = False
     self.visible = None
     self.check.reset()
+    self.recent.clear()
 
   def sample(self, sm, cp, enabled):
     if (not enabled or getattr(cp, 'carFingerprint', None) != 'HYUNDAI_SONATA_HYBRID' or
@@ -48,9 +161,12 @@ class SonataRadar:
           return None
         covered = min(covered, lead.dRel)
     if event is None:
+      if self.recent.update(sm, event, now, covered) is None and self.early:
+        self.visible = None
       if (not 0 <= now - self.check.last_change <= MAX_AGE or
           (self.visible is not None and covered <= self.visible.distance + 8.)):
-        self.clear()
+        self.visible = None
+        self.check.reset()
       elif self.check.votes and not self.check.check_camera(sm['modelV2']):
         self.visible = None
       return self.visible
@@ -65,6 +181,10 @@ class SonataRadar:
     model_ns = sm.logMonoTime['modelV2']
     if model_ns < self.last_model_ns:
       self.clear()
-    self.visible = self.check.observe(event.logMonoTime, point, support and model_ns > self.last_model_ns, now=now)
+    vote = support and model_ns > self.last_model_ns
+    usual = self.check.observe(event.logMonoTime, point, vote, now=now)
+    early = self.recent.update(sm, event, now, covered, point, support, repeated=model_ns <= self.last_model_ns)
+    self.early = usual is None and early is not None
+    self.visible = usual or early
     self.last_model_ns = model_ns
     return self.visible

@@ -514,3 +514,24 @@ def test_controlsd_rejects_a_well_formed_picture_when_model_service_checks_fail(
     assert lane.model_ns == accepted
     drive_controls(controls, 5, start=160)
     assert lane.clear_pictures == 1
+
+
+def test_heading_history_interpolates_at_the_requested_time_and_clamps_at_ends():
+  damper = SonataLaneDamping(dt=0.1)
+  values = damper.headings
+  values.extend([0.1, 0.3, 0.6])
+  assert damper._past(values, -0.1) == 0.6
+  assert damper._past(values, 0.0) == 0.6
+  assert damper._past(values, 0.025) == pytest.approx(0.525)
+  assert damper._past(values, 0.1) == 0.3
+  assert damper._past(values, 0.175) == pytest.approx(0.15)
+  assert damper._past(values, 1.0) == damper._past(values, 2.5) == 0.0
+
+
+@pytest.mark.parametrize('side', [-1.0, 1.0])
+@pytest.mark.parametrize('v_ego', [21.13, 26.0])
+def test_steady_bend_does_not_jump_when_exposure_straddles_half_a_tick(side, v_ego):
+  bend = side * 0.75 / v_ego ** 2
+  model = picture(bend=bend, v_ego=v_ego)
+  outputs = [Drive(v_ego).settle(model, frames=650, curvature=bend, model_age_ns=age) for age in (4_999_999, 5_000_001)]
+  assert abs(outputs[0] - outputs[1]) < 1e-7
