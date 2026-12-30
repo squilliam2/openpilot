@@ -320,3 +320,36 @@ for (const [reason, title] of [
 
 console.log('FLM rolling review, log download errors and failed-review header verified on the mounted template')
 process.exit(0)
+
+// Drive history keeps repeated settings, a day boundary and a drive with no change.
+{
+  const full = fixture('fitting', 'analyzing_last_completed_drive', {
+    'Parked analysis progress': ['reading', 2, 5], 'Parked recording queue': [4, 8], 'Older recordings available': 15 })
+  full.preference.sonataController = true
+  full.reviewScope = 'f'.repeat(32)
+  full.savedHistory = { status: 'readable', historicalOnly: true, profiles: [] }
+  const end = new Date(2026, 11, 24, 2, 30).getTime()
+  const drives = Array.from({ length: 17 }, (_, i) => {
+    const time = end - 86400000 * i
+    return [time, time - 18000000, 'measurement', false, true, i === 1 ? [] : [['ff_gain_left', 0, .01, i + 2]]]
+  })
+  const { vm, root, app } = await mount({ ...full, steeringDrives: drives })
+  vm.poller.stop()
+  assert.match(vm.analysisProgress.detail, /Recording 4 of 8.*15 older recordings/)
+  assert.equal(vm.visibleDrives.length, 12)
+  const history = () => role(root, 'steering-drives')
+  assert.match(text(history()), /Showing 12 of 17.*Right steering gain.*No consistent change/)
+  assert.doesNotMatch(text(history()), /Accept finding/)
+  vm.historyLimit += 12
+  assert.equal(vm.visibleDrives.length, 17)
+  vm.historyFrom = '2026-12-23'
+  assert.equal(vm.visibleDrives.length, 2)
+  for (const bad of [[...drives].reverse(), [[end, end + 1, 'measurement', true, false, []]],
+    [[end, end, 'review', true, false, drives[0][5]]], [[end, end, 'measurement', true, false, [['unknown', 0, .01, 3]]]]]) {
+    report = { ...full, steeringDrives: bad }
+    await vm.load()
+    await settle()
+    assert(!history())
+  }
+  app.unmount()
+}

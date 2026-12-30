@@ -135,7 +135,7 @@ class StatusReport:
     # Later checking callbacks may omit progress, but belong to the same active recording.
     if phase == 'checking' and 'analysis_progress' not in value:
       prior_progress = self.current.get('analysis_progress', {})
-      progress.update({key: prior_progress[key] for key in ('recording_position', 'recording_total') if key in prior_progress})
+      progress.update({key: prior_progress[key] for key in ('recording_position', 'recording_total', 'older_available') if key in prior_progress})
     # Do not present an in-flight candidate as a completed, acceptable review.
     # A result carries its own immutable source and qualification decision.
     self.set({**previous, 'status': 'fitting', 'reason': value['reason'], 'retained_analysis': bool(previous),
@@ -447,6 +447,10 @@ class StatusReport:
       ]
     if type(progress) is dict and progress.get('historical') is True and 'Parked recording queue' in details and len(details) < 64:
       details['Historical observation only'] = True
+    elif type(progress) is dict and 'Parked recording queue' in details and len(details) < 64:
+      older = progress.get('older_available')
+      if type(older) is int and 0 < older <= 512:
+        details['Older recordings available'] = older
     if value.get('partial_drive') is True and count('excluded_clock_segments') and len(details) < 64:
       details['Sections excluded for clock timing'] = count('excluded_clock_segments')
     current = {
@@ -645,13 +649,29 @@ def run_parked_analysis(worker, report, *, permission_loss=lambda: None):
   return False
 
 
+def _detached_usb_power(sm):
+  """A comma four removed from the car can run on 5 V. Voltage alone is insufficient."""
+  try:
+    device, peripheral = sm['deviceState'], sm['peripheralState']
+    if (str(device.deviceType) != 'mici' or device.started or str(peripheral.pandaType) != 'cuatro'
+        or not 4750 <= peripheral.voltage <= 5250 or len(sm['pandaStates']) != 1):
+      return False
+    panda = sm['pandaStates'][0]
+    return (str(panda.pandaType) == 'cuatro' and str(panda.harnessStatus) == 'notConnected'
+            and str(panda.safetyModel) == 'noOutput' and not panda.controlsAllowed and not panda.faults
+            and 4750 <= panda.voltage <= 5250 and not panda.heartbeatLost and str(panda.faultStatus) == 'none'
+            and not panda.ignitionLine and not panda.ignitionCan)
+  except (AttributeError, KeyError, IndexError, TypeError, ValueError):
+    return False
+
+
 def history_power_ready(sm, params):
   """Extra load gate only. The normal physical and offroad checks remain mandatory."""
   from openpilot.starpilot.power.offroad_preferences import effective, read_saved
 
   device, peripheral = sm['deviceState'], sm['peripheralState']
   return (str(device.thermalStatus) == 'ok' and str(peripheral.pandaType) != 'unknown'
-          and peripheral.voltage > effective(read_saved(params)).cutoff_tenths * 100
+          and (peripheral.voltage > effective(read_saved(params)).cutoff_tenths * 100 or _detached_usb_power(sm))
           and not params.get_bool('ForcePowerDown') and not params.get_bool('DoShutdown') and not params.get_bool('DoReboot'))
 
 

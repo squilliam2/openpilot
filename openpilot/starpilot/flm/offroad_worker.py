@@ -344,7 +344,7 @@ def recovered_withdrawal(cache, row, assessment, scope):
   ))
 
 
-def pending_routes(root, latest, *, on_skip=None):
+def pending_routes(root, latest, *, on_skip=None, on_inventory=None):
   """Review the latest eight logger counters, including gaps and rollover."""
   name = latest['routeId']
   if type(name) is not str or not LOCAL_ID.fullmatch(name):
@@ -354,6 +354,8 @@ def pending_routes(root, latest, *, on_skip=None):
   else:
     counter = int(name.split('--')[0], 16)
   inventory = route_inventory(root)
+  if on_inventory is not None:
+    on_inventory(inventory)
   if on_skip is not None:
     for row in inventory.get('routeErrors', ()):
       if LOCAL_ID.fullmatch(row['routeId']) and (counter - int(row['routeId'].split('--')[0], 16)) % 2**32 < MAX_CHECKPOINTS:
@@ -1617,7 +1619,17 @@ class OffroadWorker:
       raise ValueError('Logger identity changed during route selection')
     self.pending_latest = latest
     checkpoints = {row['input_fingerprint']: row['result'] for row in self.cache.checkpoints()}
-    queue = pending_routes(self.root, latest, on_skip=self._skip_route)
+    # The active queue deliberately has a short horizon. Expose the much
+    # larger read-only backlog from the same scan without enrolling it.
+    extra = {}
+    def history_count(inventory):
+      from openpilot.starpilot.flm.offroad_backfill import older_routes
+      count = len(older_routes(self.root, latest, inventory=inventory))
+      if count:
+        extra['older_available'] = count
+
+    queue = pending_routes(self.root, latest, on_skip=self._skip_route,
+                           on_inventory=history_count if self.older_permitted is not None and self.on_progress is not None else None)
     reviewed = self.cache.reviewed_inputs()
     self.reviewed_inputs = {route['routeId']: reviewed[route['routeId']] for route in queue if route['routeId'] in reviewed}
     self.backfill_input = False
@@ -1698,7 +1710,7 @@ class OffroadWorker:
     }
     def progress(value):
       if self.on_progress is not None:
-        self.on_progress({**value, 'recording_position': position, 'recording_total': len(queue)})
+        self.on_progress({**value, **extra, 'recording_position': position, 'recording_total': len(queue)})
 
     def retain_input(collected):
       nonlocal retained_input

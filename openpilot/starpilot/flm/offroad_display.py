@@ -9,6 +9,8 @@ from openpilot.starpilot.flm.offroad_store import MAX_ROUTE_STEP
 from openpilot.starpilot.flm.offroad_surface import ROUTE_NAMES, route_bounds
 
 OBSERVATIONS = 'steering-observations.json'
+INTERVALS = 'steering-intervals.json'
+INTERVAL_LIMIT = 96 * 1024
 _SHA = re.compile('[a-f0-9]{64}')
 
 
@@ -54,6 +56,38 @@ def read_observations(cache):
   return entries
 
 
+def read_intervals(cache):
+  """Optional display dates. Never change a past observation or its source fingerprint."""
+  try:
+    body = json.loads(cache._read(INTERVALS, INTERVAL_LIMIT), object_pairs_hook=_pairs)
+    spans = body['spans']
+    if (type(spans) is dict and len(spans) <= MAX_HISTORICAL_REVIEWS and set(body) == {'spans', 'sha256'}
+        and hashlib.sha256(_encode(spans)).hexdigest() == body['sha256']
+        and all(_SHA.fullmatch(key) and type(pair) is list and len(pair) == 2 and all(type(t) is int for t in pair)
+                and 0 < pair[0] < pair[1] < 2**63 for key, pair in spans.items())):
+      return spans
+  except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
+    pass
+  return {}
+
+
+def _save_interval(cache, record, span):
+  try:
+    end, source = record['time'], record['source']
+    if type(span) is not int or not 0 < span < end:
+      return
+    spans = read_intervals(cache)
+    pair = [end - span, end]
+    if spans.get(source) == pair:
+      return
+    spans[source] = pair
+    recent = dict(sorted(spans.items(), key=lambda item: item[1][1], reverse=True)[:MAX_HISTORICAL_REVIEWS])
+    if source in recent:
+      cache._write(INTERVALS, _encode({'spans': recent, 'sha256': hashlib.sha256(_encode(recent)).hexdigest()}), maximum=INTERVAL_LIMIT)
+  except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
+    pass  # The verified end date is sufficient if the optional span cannot be saved.
+
+
 def _save(cache, route, record):
   _validate(route, record)
   entries = read_observations(cache)
@@ -94,6 +128,7 @@ def record_observation(cache, assessment, scope, settings, *, older=False):
               'law': view['law'], 'time': receipt.last_intact_wall_ns if partial else receipt.completed_wall_ns, 'partial': partial,
               'rows': [{k: row[k] for k in ('parameter', 'baseline', 'target', 'whole_windows')} for row in view['rows']]}
     _save(cache, receipt.route_id, record)
+    _save_interval(cache, record, receipt.original_end_ns - receipt.original_start_ns)
     return True
   except (AttributeError, OSError, KeyError, ValueError, TypeError, OverflowError, RuntimeError, RecursionError, ImportError):
     return False

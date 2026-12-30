@@ -31,7 +31,9 @@ def test_gap_and_rollover_do_not_promote_old_or_ambiguous_inputs(tmp_path):
   (root / (route(1) + '--0')).rename(root / ('fffffff8--bbbbbbbbbb--0'))
   recording(root, 2)
   latest = next(row for row in history.route_inventory(root)['routes'] if row['routeId'] == route(0))
-  assert [row['routeId'] for row in pending_routes(root, latest)] == [route(i) for i in (0, -1, -5, -7)]
+  captures = []
+  assert [row['routeId'] for row in pending_routes(root, latest, on_inventory=captures.append)] == [route(i) for i in (0, -1, -5, -7)]
+  assert history.older_routes(root, latest, inventory=captures[0]) == history.older_routes(root, latest)
   assert [row['routeId'] for row in history.older_routes(root, latest)] == [route(-10), route(-11)]
   anchor = {'routeId': None, 'loggerCounter': 0}
   assert history.older_routes(root, anchor) == history.older_routes(root, latest)
@@ -207,3 +209,34 @@ def test_history_survives_a_missing_or_ambiguous_newest_recording_after_restart(
   assert worker.cache.checkpoints() == original
   assert not worker.cache.route_reviews() and not worker.cache.reviewed_inputs()
   assert worker.params.get('AutomaticSteeringProfiles') is None
+
+
+def test_external_power_requires_the_detached_comma_four(tmp_path):
+  params = Params(str(tmp_path))
+  params.put_bool('IsOffroad', True, block=True)
+  Path(params.get_param_path(KEY)).write_bytes(encode(PowerPolicy(True, 2, 125)))
+  panda = log.PandaState.new_message(pandaType='cuatro', harnessStatus='notConnected', safetyModel='noOutput', voltage=5100)
+  device = log.DeviceState.new_message(deviceType='mici', started=False, thermalStatus='ok')
+  peripheral = log.PeripheralState.new_message(pandaType='cuatro', voltage=5100)
+  sm = {'deviceState': device, 'pandaStates': [panda], 'peripheralState': peripheral}
+  for owner, name, bad in (
+    (device, 'deviceType', 'tizi'), (device, 'started', True), (device, 'thermalStatus', 'overheated'),
+    (peripheral, 'pandaType', 'unknown'), (peripheral, 'voltage', 4700), (peripheral, 'voltage', 5300),
+    (peripheral, 'voltage', 11600), (panda, 'harnessStatus', 'normal'), (panda, 'harnessStatus', 'flipped'),
+    (panda, 'ignitionCan', True), (panda, 'ignitionLine', True), (panda, 'controlsAllowed', True),
+    (panda, 'pandaType', 'tres'), (panda, 'safetyModel', 'hyundai'),
+    (panda, 'voltage', 0), (panda, 'voltage', 11600), (panda, 'voltage', 12900),
+    (panda, 'heartbeatLost', True), (panda, 'faultStatus', 'faultTemp'), (panda, 'faultStatus', 'faultPerm'),
+  ):
+    assert history_power_ready(sm, params)
+    old = getattr(owner, name)
+    setattr(owner, name, bad)
+    assert not history_power_ready(sm, params)
+    setattr(owner, name, old)
+  for pandas in ([], [panda, panda], [SimpleNamespace()]):
+    assert not history_power_ready(dict(sm, pandaStates=pandas), params)
+  for flag in ('ForcePowerDown', 'DoShutdown', 'DoReboot'):
+    params.put_bool(flag, True, block=True)
+    assert not history_power_ready(sm, params)
+    params.put_bool(flag, False, block=True)
+  assert history_power_ready(sm, params)

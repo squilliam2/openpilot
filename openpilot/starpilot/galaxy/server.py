@@ -1732,6 +1732,8 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
           self.json(400, {'error': 'Unexpected training-results query'})
           return
         result = getattr(training_results_source, 'for_display', training_results_source.snapshot)()
+        if 'steeringDrives' in result and not self.direct_local():
+          result = {k: v for k, v in result.items() if k != 'steeringDrives'}
         if self.require_session():
           self.json(200, result)
       elif path == '/api/flm/segment-review':

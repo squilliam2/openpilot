@@ -85,6 +85,15 @@ class TrainingResultsHTTPTest(unittest.TestCase):
     self.results.for_display.assert_called_once_with()
     self.results.snapshot.assert_not_called()
 
+  def test_drive_timeline_only_on_a_direct_connection(self):
+    history = {'version': 1, 'groups': []}
+    self.results.for_display = mock.Mock(return_value={**self.results.snapshot.return_value, 'steeringDrives': [], 'historicalReview': history})
+    self.login(direct=True)
+    assert self.request(direct=True)[1]['steeringDrives'] == []
+    status, body, _ = self.request()
+    assert status == 200 and 'steeringDrives' not in body and body['historicalReview'] == history
+    assert 'steeringDrives' in self.results.for_display.return_value
+
   def test_long_auto_tune_read_is_authenticated_and_read_only(self):
     path = '/api/flm/longitudinal'
     self.stats.long_auto_tune.return_value = {'profile': None}

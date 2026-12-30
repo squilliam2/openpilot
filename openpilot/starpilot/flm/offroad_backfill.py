@@ -22,7 +22,7 @@ MAX_OLDER_RECORDINGS = 512
 RETRY_SECONDS = 5 * 60
 
 
-def older_routes(root, latest):
+def older_routes(root, latest, *, inventory=None):
   """Use the same logger order as the active queue. Never fill an eight-counter gap with an older drive."""
   name = latest.get('routeId')
   if name is None:
@@ -36,7 +36,8 @@ def older_routes(root, latest):
     counter = int(name[:8], 16)
   else:
     return []
-  inventory = route_inventory(root)
+  if inventory is None:
+    inventory = route_inventory(root)
   positions = Counter()
   older = []
   for row in (*inventory['routes'], *inventory.get('routeErrors', ())):

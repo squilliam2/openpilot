@@ -448,6 +448,26 @@ export function archivedDrives(report) {
   return valid ? value.groups : []
 }
 
+// A drive can have zero observations. Its time range is the intact portion
+// of that recording. Older cache entries carry only an end timestamp.
+export function steeringDrives(report) {
+  const drives = report?.steeringDrives
+  if (!hasParkedSonataScope(report) || !Array.isArray(drives) || drives.length > 512) return []
+  const names = [...SURFACE_NAMES, ...FRICTION_NAMES]
+  return drives.every((drive, index) => {
+    if (!Array.isArray(drive) || drive.length !== 6) return false
+    const [end, start, kind, sameLaw, partial, rows] = drive
+    return stamp(end) && stamp(start) && start > 0 && start <= end && end <= 9223372036854 &&
+      (!index || end <= drives[index - 1][0]) && typeof sameLaw === 'boolean' && typeof partial === 'boolean' &&
+      (kind === 'measurement' || kind === 'review' && !sameLaw) &&
+      Array.isArray(rows) && (rows.length || kind === 'measurement') && rows.length <= names.length &&
+      new Set(rows.map(row => row?.[0])).size === rows.length && rows.every(row =>
+        Array.isArray(row) && row.length === 4 && names.includes(row[0]) && limitValue(row[1]) && limitValue(row[2]) &&
+        Math.abs(row[1] - row[2]) > 1e-12 && Math.abs(row[1] - row[2]) <= MAX_RECOMMENDATION_STEP + 1e-12 &&
+        stamp(row[3]) && row[3] > 0)
+  }) ? drives : []
+}
+
 export function validCombinedLimitHeld(rows) {
   const names = [...SURFACE_NAMES, ...FRICTION_NAMES]
   return Array.isArray(rows) && rows.length <= names.length && new Set(rows.map(row => row?.[0])).size === rows.length &&
@@ -650,9 +670,12 @@ export function parkedAnalysisProgress(report) {
   const recording = queued && position === 0 ? 'Rechecking with evidence from other drives. ' :
     queued && recordings > 1 ? `Recording ${position} of ${recordings}. ` : ''
   const older = queued && position > 0 && current.details?.['Historical observation only'] === true
+  const available = current.details?.['Older recordings available']
+  const archive = !older && queued && hasParkedSonataScope(report) && Number.isSafeInteger(available) && available > 0 && available <= 512
+    ? ' · ' + available + (available === 1 ? ' older recording' : ' older recordings') + ' found. History runs separately after this queue when parked power permits.' : ''
   return { phase, label: older ? 'Reviewing an older recording' : labels[phase], completed: counted ? done : null, total: counted ? total : null,
     percent: counted && phase === 'reading' && done < total ? done / total * 100 : null,
-    detail: recording + detail + (older ? ' · History only. This check cannot change the current tune.' : '') }
+    detail: recording + detail + (older ? ' · History only. This check cannot change the current tune.' : archive) }
 }
 
 // A successfully read drive can still be ineligible for the active tune.

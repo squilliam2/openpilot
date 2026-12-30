@@ -12,7 +12,7 @@ import { PlotGraph, PlotsPage, chartGeometry } from "./plots.js"
 import { trainingReportForDisplay, readable, detailText, surfaceRows, coordinateText, trackingView, measurementText, validTrackingValues, trackingPlotView, sourceSeconds, validLearningPreference, SURFACE_GROUPS, tunerStatus, learningReason, sourceCaptureCounts, historyTitle, offroadView, FRICTION_NAMES, offroadCoordinateEvidence, recommendationText } from "./flm-training-results.js"
 
 import { reviewModel, displayCoordinate, manualDisplayCoordinate, dialPercent, ideaStatus, ideaExplanation, ideaValue, ideaHeading, curvePointLabel, ideaDetails, coordinateStatus } from "./flm-review.js"
-import { archivedDrives, retainedRows, parkedAnalysisProgress, UNSUPPORTED_TRAINING_REPORT } from './flm-training-results.js'
+import { archivedDrives, steeringDrives, retainedRows, parkedAnalysisProgress, UNSUPPORTED_TRAINING_REPORT } from './flm-training-results.js'
 
 const VIEWS = ["overview", "tune", "activity", "plots"]
 const GROUP_DESCRIPTIONS = {
@@ -101,8 +101,10 @@ export const FlmPage = {
     manualState: { status: "idle", data: null, pending: null, error: "" }, manualResetRequested: false, manualWrite: null,
     logBusy: false, logError: '', logNotice: '', logRequest: null, receivedReportAt: null,
     findingDraft: null, findingBusy: false, findingPhase: '', findingError: '', findingNotice: '', acceptedFindings: [], previousSuggestions: [], reportRead: null,
-    headerOffset: 88, view: "overview", group: "balance", showAllHistory: false, groups: SURFACE_GROUPS }),
+    historyFrom: '', historyLimit: 12, headerOffset: 88, view: "overview", group: "balance", showAllHistory: false, groups: SURFACE_GROUPS }),
   watch: {
+    'report.reviewScope'() { this.historyFrom = ''; this.historyLimit = 12 },
+    'steeringArchive.length'(count) { if (!count) { this.historyFrom = ''; this.historyLimit = 12 } },
     initialView(view) { this.selectView(view) }, mode() {
       this.request?.abort()
       this.report = null
@@ -163,6 +165,26 @@ export const FlmPage = {
         const coordinate = displayCoordinate(name, this.preference, { sonataController: true })
         return { label: PARAMETER_LABELS[coordinate] || readable(coordinate), value: dialPercent(baseline) + ' → ' + dialPercent(target) }
       })
+    },
+    steeringArchive() {
+      return this.mode === 'local' && this.choiceLive ? steeringDrives(this.report) : []
+    },
+    datedDrives() {
+      const since = this.historyFrom ? new Date(this.historyFrom + 'T00:00:00').getTime() : 0
+      return this.steeringArchive.filter(drive => drive[0] >= since)
+    },
+    visibleDrives() {
+      const format = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+      return this.datedDrives.slice(0, this.historyLimit).map(([end, start, kind, sameLaw, partial, rows], index) => ({
+        key: [this.report.reviewScope, end, kind, index].join('-'),
+        date: start === end ? format.format(end) : format.formatRange(start, end),
+        title: kind === 'review' ? 'Earlier suggestions' : 'Recorded measurements', sameLaw, partial,
+        rows: rows.map(([name, base, target, windows]) => {
+          const coordinate = displayCoordinate(name, this.preference, { sonataController: true })
+          return { label: PARAMETER_LABELS[coordinate] || readable(coordinate), windows,
+            value: dialPercent(base) + ' → ' + dialPercent(target) }
+        }),
+      }))
     },
     reviewHistory() {
       if (this.mode !== 'local' || this.error) return []
@@ -709,6 +731,24 @@ export const FlmPage = {
             <p v-if="offroad?.overall?.routes?.length" class="gx-tuner__caption" data-role="reviewed-routes">{{ offroad.overall.drives }} {{ offroad.overall.drives === 1 ? 'drive' : 'drives' }} reviewed · {{ offroad.overall.withFindings }} with findings. Newest drives first · <template v-for="(row, index) in offroad.overall.routes" :key="row.route">{{ index ? ', ' : '' }}{{ row.route }}<template v-if="row.found"> (findings)</template></template></p></div>
           <div class="gx-tuner__drive-actions"><button v-if="review.saved.length" type="button" class="gx-btn gx-btn--tonal" @click="selectView('tune')">{{ review.historical ? 'View earlier saved values' : 'View saved change' }}<i class="bi bi-arrow-right" aria-hidden="true"></i></button><button v-if="review.count" type="button" class="gx-btn gx-btn--tonal gx-tuner__review-button" data-action="view-findings" @click="selectView('tune')">{{ review.saved.length ? 'View other findings' : 'View ' + review.count + (review.count === 1 ? ' finding' : ' findings') }}<i class="bi bi-arrow-right" aria-hidden="true"></i></button></div>
         </section>
+        <details v-if="steeringArchive.length" class="gx-card gx-tuner__section gx-tuner__disclosure gx-disclosure" data-role="steering-drives">
+          <summary>Steering history by drive · {{ steeringArchive.length }}</summary>
+          <p class="gx-tuner__caption">Read only. This list includes individual checks from earlier steering versions. Times are approximate and use this browser’s time zone. Partial drives show the verified portion. Older entries may show only the end time.</p>
+          <label>Show drives from <input type="date" :value="historyFrom" @change="historyFrom = $event.target.value; historyLimit = 12"></label>
+          <p class="gx-tuner__caption">Showing {{ visibleDrives.length }} of {{ datedDrives.length }} matching drives</p>
+          <details v-for="drive in visibleDrives" :key="drive.key" class="gx-tuner__disclosure gx-disclosure" data-role="steering-drive">
+            <summary>{{ drive.date }} · {{ drive.rows.length }} {{ drive.rows.length === 1 ? 'setting' : 'settings' }}<template v-if="drive.partial"> · Partial</template></summary>
+            <p>{{ drive.title }} · {{ drive.sameLaw ? 'Same steering version' : 'Earlier steering version' }}</p>
+            <dl v-if="drive.rows.length" class="gx-tuner__exact-values">
+              <template v-for="row in drive.rows" :key="row.label">
+                <dt>{{ row.label }}<br><small>{{ row.windows }} {{ row.windows === 1 ? 'window' : 'windows' }}</small></dt>
+                <dd>{{ row.value }}</dd>
+              </template>
+            </dl>
+            <p v-else class="gx-tuner__caption">No consistent change in the verified sections.</p>
+          </details>
+          <button v-if="visibleDrives.length < datedDrives.length" type="button" class="gx-btn gx-btn--tonal" @click="historyLimit += 12">Show older drives</button>
+        </details>
         <details v-for="group in reviewHistory" :key="group.key" class="gx-card gx-tuner__section gx-tuner__disclosure gx-disclosure" data-role="earlier-steering">
           <summary>{{ group.title }} · {{ group.drives }} {{ group.drives === 1 ? 'drive' : 'drives' }} · {{ group.rows.length }} {{ group.rows.length === 1 ? 'setting' : 'settings' }}</summary>
           <p class="gx-tuner__caption">Read only · {{ group.sameLaw ? 'Older recordings' : 'Earlier steering version' }} · Through {{ group.date }}<template v-if="group.partial"> · {{ group.partial }} incomplete</template></p>

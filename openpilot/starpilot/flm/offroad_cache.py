@@ -241,7 +241,7 @@ class AssessmentCache:
     total = count = 0
     for p in self.directory.iterdir():
       if p.name in ('latest.json', 'inputs.json', 'reviewed-inputs.json', 'route-reviews.json', 'historical-reviews.json',
-                    'steering-observations.json', 'last-display.json', 'older-inputs.json'):
+                    'steering-observations.json', 'steering-intervals.json', 'last-display.json', 'older-inputs.json'):
         continue
       if not p.name.endswith('.json'):
         raise ValueError('Unexpected assessment directory contents')

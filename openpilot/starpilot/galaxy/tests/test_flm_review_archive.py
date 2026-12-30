@@ -208,3 +208,34 @@ def test_newer_empty_measurements_preserve_past_suggestions_in_bounded_summary()
   assert len(groups) == MAX_GROUPS
   assert [g['kind'] for g in groups if g['rows']] == ['measurement', 'review']
   assert all(newer['latest'] > older['latest'] for newer, older in zip(groups, groups[1:], strict=False))
+
+
+def test_overnight_history_remains_per_drive_and_cannot_vote(garage):
+  from openpilot.starpilot.flm.offroad_display import INTERVALS, _save, _save_interval
+
+  params, cp, owner = garage
+  cache = AssessmentCache(directory_for_params(params))
+  finish = time.time_ns() - 10**9
+  span = 6 * 3600 * 10**9
+  for i in range(16):
+    record = {'source': f'{i:064x}', 'cp': car_params_digest(cp), 'reset': '0', 'settings': review_settings(cp, params),
+              'law': 'a' * 16, 'time': finish - i * 10**9, 'partial': True,
+              'rows': [{'parameter': 'ff_gain_left', 'baseline': .02, 'target': .022, 'whole_windows': i + 1}] if i != 6 else []}
+    _save(cache, f'{i:08x}--12345abcd1', record)
+    _save_interval(cache, record, span)
+  result = owner.for_display()
+  drives = result['steeringDrives']
+  assert len(drives) == 16 and not drives[6][-1]
+  assert drives[-1][1] == (finish - 15 * 10**9 - span) // 10**6
+  assert drives[0][-1][0][-1] == 1 and drives[-1][-1][0][-1] == 16
+  assert len(result['historicalReview']['groups'][0]['rows']) == 1
+  assert 'steeringDrives' not in owner.snapshot() and '12345abcd1' not in json.dumps(drives)
+  assert not cache.checkpoints() and not cache.route_reviews() and not cache.reviewed_inputs()
+  path = cache.directory / INTERVALS
+  path.chmod(0o666)
+  assert all(row[0] == row[1] for row in owner.for_display()['steeringDrives'])
+  path.chmod(0o600)
+  path.write_bytes(b'invalid')
+  assert len(owner.for_display()['steeringDrives']) == 16
+  params.put('IsOffroad', b'0')
+  assert 'steeringDrives' not in owner.for_display()

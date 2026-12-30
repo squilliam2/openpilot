@@ -9,6 +9,7 @@ from openpilot.starpilot.flm import offroad_worker as worker
 from openpilot.starpilot.flm.offroad_daemon import StatusReport, run_parked_analysis
 from openpilot.starpilot.flm.offroad_findings import ZERO
 from openpilot.starpilot.flm.offroad_store import KEY
+from openpilot.starpilot.flm.sonata_law import named
 from openpilot.starpilot.flm.tests.test_historical_reviews import C, assess, checkpoint
 from openpilot.starpilot.flm.tests.test_overall_review import review  # noqa: F401
 from openpilot.starpilot.flm.training_report import read_report
@@ -16,8 +17,8 @@ from openpilot.starpilot.flm.training_report import read_report
 NAME = 'ff_gain_left'
 
 
-def vote(fixture, n, kind='positive'):
-  value = assess(fixture, n, C, [NAME] if kind in ('positive', 'opposing', 'refused') else [])
+def vote(fixture, n, kind='positive', *, revision=None):
+  value = assess(fixture, n, revision or named('test', 'sonata'), [NAME] if kind in ('positive', 'opposing', 'refused') else [])
   value.update(review_values=ZERO, manual_locked_parameters=[], accepted_at_ns={})
   if kind == 'opposing':
     value['recommendations'][0]['target'] *= -1
@@ -208,3 +209,14 @@ def test_large_review_keeps_all_sources_before_binding_the_failure_copy(review, 
   failed = fault(review, 81)
   assert failed['pending_review']['recommendations'] == active['recommendations']
   assert checkpoint_review(review.cache, review.cache.latest()['result']) is not None
+
+
+@pytest.mark.parametrize('failures', [1, 9])
+def test_restart_never_restores_a_different_steering_law(review, tmp_path, failures):  # noqa: F811
+  earlier = C if C != named('test', 'sonata') else 'test:sonata-0000000000000000'
+  vote(review, 1, revision=earlier)
+  for n in range(2, 2 + failures):
+    fault(review, n)
+  status = StatusReport(path=tmp_path / 'cold.json')
+  status.restore(review.cache)
+  assert not status.previous.get('recommendations')

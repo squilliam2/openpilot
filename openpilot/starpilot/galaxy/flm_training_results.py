@@ -51,7 +51,8 @@ class FlmTrainingResults:
       retained = self._retained.read(self.params, result)
       if (history or retained) and scope == self._review_scope():
         if history:
-          result['historicalReview'] = history
+          result['historicalReview'] = {key: history[key] for key in ('version', 'groups')}
+          result['steeringDrives'] = history['timeline']
         if retained:
           result['retainedReview'] = retained
     return result

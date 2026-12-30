@@ -148,6 +148,9 @@ function report() {
     const latest = 1750000000000, names = SURFACE_NAMES.slice(0, 26)
     if (scenario === 'earlier-steering') {
       const rows = names.map(name => [name, .01, .012, 3, latest, false])
+      value.steeringDrives = Array.from({ length: 16 }, (_, index) =>
+        [latest - index * 86400000, latest - index * 86400000 - 18000000, 'measurement', false, true,
+          index === 1 ? [] : [['ff_gain_left', .02, .025, 5]]])
       value.historicalReview = { version: 1, groups: [{ kind: 'review', sameLaw: false, latest, drives: 2, partial: 1, rows }] }
       value.current.reason = 'recorded_with_other_sonata_steering'
       Object.assign(value.current.details, {
@@ -842,6 +845,14 @@ try {
         const title = await execute(`return document.querySelector('[aria-label="Drive review"]').innerText`)
         assert.match(title, /Different Sonata steering version/)
         assert.match(title, /24 of 25 sections/)
+        await click('[data-role=steering-drives] > summary')
+        assert.equal(await execute('return window.flm.visibleDrives.length'), 12)
+        await click('[data-role=steering-drives] > button')
+        assert.equal(await execute('return window.flm.visibleDrives.length'), 16)
+        await click('[data-role=steering-drive] > summary')
+        assert.match(await execute('return document.querySelector("[data-role=steering-drive]").innerText'), /Right steering gain/)
+        await layout('drive-history/' + width)
+        await click('[data-role=steering-drives] > summary')
       }
       await click(selector + ' summary')
       const rows = await execute(`const group=document.querySelector(arguments[0])

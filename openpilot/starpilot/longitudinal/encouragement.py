@@ -5,6 +5,7 @@ from typing import NamedTuple
 
 from opendbc.car.gm.values import NO_ACC_BOLT_CAR, is_bolt_pedal_profile
 from opendbc.car.hyundai.values import CAR as HYUNDAI_CAR
+from openpilot.cereal import log
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.starpilot.curve_speed.preferences import GENTLE_KEY
 from openpilot.starpilot.saved_source import read_saved
@@ -94,6 +95,15 @@ SONATA_STEADY_RECOVERY_RATE = .28
 # Route 3d 68:33: 5 mph under the set speed behind a lead 64 m ahead and 4.6 mph faster, help then came 3 s later. This car gets
 # it behind any lead that pulls away, in full from this speed on (m/s), and not behind one that does not.
 SONATA_FULL_OPENING_SPEED = 1.
+# On the Sonata, optional boost can still be building when a lead stops
+# pulling away. Keep the initial response, then reserve the higher requests
+# for a lead with enough speed advantage to sustain four seconds of recovery.
+SONATA_RECOVERY_SECONDS = 4.
+SONATA_RECOVERY_FLOOR = .5
+SONATA_MAX_TRIM = .2
+SONATA_RECOVERY_FADE_METERS = 2.
+SONATA_RECOVERY_MIN_PROB = .8
+SONATA_RECOVERY_FULL_PROB = .95
 # Sonata Hybrid (Encouragement._release): help that goes for a reason that is not urgent (the end of a steady road,
 # the fast-recovery extra, a far lead pulling away or closing in slowly) falls at most this fast (m/s^3) instead of in
 # one frame. In the same replays the route-38 code had 18 throttle cuts of more than 0.25 m/s^2 within 0.25 s (up to
@@ -147,6 +157,33 @@ def converge_tune(cp, converge):
 def stock_tune(tune):
   """The stock onset (DEFAULT_TUNE) with the car's own ceilings, for roads that are not steady."""
   return DEFAULT_TUNE._replace(max_boost=tune.max_boost, recovery_extra=tune.recovery_extra, recovery_rate=tune.recovery_rate)
+
+
+def sonata_recovery_ceiling(sm, request, model, target, effective_target):
+  """Trim only positive convergence assistance behind an identified primary."""
+  if not (math.isfinite(request) and request > max(SONATA_RECOVERY_FLOOR, model) and effective_target < target):
+    return request
+  try:
+    car, lead = sm['carState'], sm['radarState'].leadOne
+    if not (lead.present and lead.radar and lead.radarTrackId > 0 and
+            SONATA_RECOVERY_MIN_PROB < lead.modelProb <= 1. and 0. < lead.dRel < DISTANT_LEAD_MIN_GAP and
+            14. <= car.vEgo <= 42. and not (car.steeringPressed or car.leftBlinker or car.rightBlinker) and
+            sm['modelV2'].meta.laneChangeState == log.LaneChangeState.off and
+            all(math.isfinite(x) for x in (lead.vLead, lead.vLeadK, lead.aLeadK, model, target, effective_target))):
+      return request
+    opening = min(lead.vLead, lead.vLeadK) - car.vEgo
+    # Ease out the trim near set speed, and restore normal recovery when
+    # the lead itself is accelerating. Do not reduce the model's request.
+    weight = min(1., (target - effective_target) / SONATA_HYBRID_TUNE.steady_gap)
+    weight *= min(1., max(0., 1. - lead.aLeadK / SONATA_RECOVERY_FLOOR))
+    # Do not change the distant-lead recovery. In feedback replays an
+    # earlier trim there could cause a second burst after the lead slowed.
+    weight *= min(1., (DISTANT_LEAD_MIN_GAP - lead.dRel) / SONATA_RECOVERY_FADE_METERS)
+    weight *= min(1., (lead.modelProb - SONATA_RECOVERY_MIN_PROB) / (SONATA_RECOVERY_FULL_PROB - SONATA_RECOVERY_MIN_PROB))
+    floor = max(model, SONATA_RECOVERY_FLOOR, opening / SONATA_RECOVERY_SECONDS)
+    return request - weight * min(SONATA_MAX_TRIM, max(0., request - floor))
+  except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+    return request
 
 
 def opening_lead(lead, target_speed, follow_seconds):
@@ -284,8 +321,10 @@ class Encouragement:
                              sent >= ceiling)
                             if math.isfinite(accel) and math.isfinite(sent) else None)
       return max(sent, kept)
+    recovery = (sonata_recovery_ceiling(sm, accel, inputs['model_accel'], inputs['target_speed'], effective_target)
+                if tune is SONATA_HYBRID_TUNE else accel)
     limited = self._limit_steady_extra(accel, inputs['model_accel'], inputs['target_speed'], effective_target,
-                                       inputs['now_ns'], self.build_rate * inputs['dt'], ceiling)
+                                       inputs['now_ns'], self.build_rate * inputs['dt'], ceiling, recovery)
     sent = self._release(limited, inputs['model_accel'], inputs['now_ns'], ceiling, release)
     if sent != limited and self._steady_extra is not None:
       # the next steady frame climbs from what was actually sent
@@ -356,7 +395,7 @@ class Encouragement:
     return request
 
   def _limit_steady_extra(self, request: float, model: float, target: float, effective_target: float,
-                          now_ns: int, step: float, ceiling: float) -> float:
+                          now_ns: int, step: float, ceiling: float, recovery: float = math.inf) -> float:
     """Only trim positive, optional Sonata assistance. Never carry a request through a reduction.
 
     step is the most the help may grow this frame: as fast as the boost itself builds, so help that is still building
@@ -383,6 +422,9 @@ class Encouragement:
                        (request >= ceiling and request < old_raw))
         limited = min(request, max(base, old_limited + (0. if withdrawing else step)))
 
+    # Store the original request too, so the existing release limiter
+    # spreads a returning boost even when the lead or its confidence changes.
+    limited = min(limited, recovery)
     self._steady_extra = (now_ns, target, effective_target, request, limited, request >= ceiling)
     return limited
 

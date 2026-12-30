@@ -11,7 +11,7 @@ from opendbc.car.structs import car
 from openpilot.starpilot.flm.offroad_cache import (
   AssessmentCache, MAX_HISTORICAL_BYTES, MAX_HISTORICAL_REVIEWS, _historical_review, directory_for_params,
 )
-from openpilot.starpilot.flm.offroad_display import OBSERVATIONS, read_observations
+from openpilot.starpilot.flm.offroad_display import INTERVALS, OBSERVATIONS, read_intervals, read_observations
 from openpilot.starpilot.flm.review_settings import review_settings
 from openpilot.starpilot.flm.runtime_adapter_registry import car_params_digest
 from openpilot.starpilot.flm.sonata_law import current_law, recorded_law
@@ -83,14 +83,22 @@ def _measurements(cache, identity):
       yield ('measurement', record['law'], route, record['source'], record['time'], record['partial'], record['rows'])
 
 
-def _summary(entries, now):
+def _summary(entries, now, intervals=None):
   # A past cumulative result cannot be inferred from individual votes. For each law,
   # show the last actual per-drive value for each dial, without pooling or averaging.
   groups, used = defaultdict(list), set()
+  timeline = []
+  intervals = intervals or {}
+  active = current_law()
   for kind, law, route, source, when, partial, rows in sorted(entries, key=lambda x: (x[0] == 'review', x[4]), reverse=True):
     if not 0 < when <= now or (law, route) in used or (law, source) in used:
       continue
     used.update(((law, route), (law, source)))
+    # Keep the dates and every dial on each drive, including a drive
+    # that produced no suggestion. Never export a route key or token.
+    start, end = intervals.get(source, (when, when))
+    timeline.append([when // 1_000_000, (start if end == when else when) // 1_000_000, kind, law == active, partial,
+                     [[r['parameter'], r['baseline'], r['target'], r['whole_windows']] for r in rows]])
     if len(groups[kind, law]) < MAX_HISTORICAL_REVIEWS:
       groups[kind, law].append((when // 1_000_000, partial, rows))
   # Keep previous suggestions ahead of reconstructed observations when space is
@@ -109,19 +117,23 @@ def _summary(entries, now):
         latest.setdefault(name, [name, row['baseline'], row['target'], row['whole_windows'], stamp, partial])
     result.append({'kind': kind, 'sameLaw': law == current_law(), 'latest': drives[0][0], 'drives': len(drives),
                    'partial': sum(partial for _, partial, _ in drives), 'rows': list(latest.values())})
-  return {'version': 1, 'groups': result} if result else None
+  timeline.sort(key=lambda drive: drive[0], reverse=True)
+  return {'version': 1, 'groups': result, 'timeline': timeline[:MAX_HISTORICAL_REVIEWS]} if result else None
 
 
 def _revision(cache):
   cache._owned()
   versions = []
-  for name in ('historical-reviews.json', OBSERVATIONS, 'route-reviews.json'):
+  for name in ('historical-reviews.json', OBSERVATIONS, INTERVALS, 'route-reviews.json'):
     try:
       info = (cache.directory / name).lstat()
     except FileNotFoundError:
       versions.append(None)
       continue
     if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+      if name == INTERVALS:
+        versions.append(None)
+        continue
       raise ValueError('Untrusted historical display')
     versions.append((info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns, info.st_mtime_ns))
   return tuple(versions)
@@ -160,7 +172,7 @@ class ReviewArchive:
       # changing. Cache only while the same timestamps remain eligible.
       start = max((row[4] for row in entries if row[4] <= now), default=0)
       end = min((row[4] for row in entries if row[4] > now), default=2**63)
-      view = _summary(entries, now)
+      view = _summary(entries, now, read_intervals(cache))
       if version != _revision(cache) or identity != _identity(params):
         return None
       self._entry = key, view, start, end

@@ -598,12 +598,23 @@ class TestVoltCc(unittest.TestCase):
         'torqueState' if controls.CP.lateralTuning.which() == 'torque' else 'pidState')
       controls.LaC.update = lambda *args, log=lateral_log: (.1, 0., log)
       gas_steering = []
+      eps_active = False
       for tick in range(44):
         now = base + tick * 10_000_000
         disabled = tick >= 40 and override != 'gas'
         brake = tick >= 40 and override == 'brake'
         gas = tick >= 40 and override == 'gas'
-        out = ci.update([(now + offset - 2_000_000, physical_frames(packer, counter=(tick // 3) % 4, brake=brake, gas=gas))])
+        # Simulate healthy feedback for the override case. An always-inactive EPS
+        # correctly trips the steering fault monitor before the pedal event.
+        if sent:
+          for address, data, bus in sent[-1][0]:
+            if address == 0x180 and bus == 0:
+              eps_active = bool(data[0] & 8)
+        status = packer.make_can_msg('PSCMStatus', 0, {'LKATorqueDeliveredStatus': int(eps_active)})
+        frames = physical_frames(packer, counter=(tick // 3) % 4, brake=brake, gas=gas)
+        frames = [status if frame[0] == status[0] and frame[2] == 0 else frame for frame in frames]
+        out = ci.update([(now + offset - 2_000_000, frames)])
+        self.assertFalse(out.steerFaultTemporary)
         controls.sm.data['carState'] = out
         controls.sm['selfdriveState'].enabled = not disabled
         controls.sm['selfdriveState'].active = not disabled
