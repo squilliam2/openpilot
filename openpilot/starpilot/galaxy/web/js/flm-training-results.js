@@ -291,7 +291,7 @@ const REASONS = {
   independent_drive_tracking_does_not_support_change: "The separate drive did not support the same adjustment. Your saved tune was kept.",
   no_new_native_feasible_training_step: "No bounded training step passed the original steering-output checks. The saved tune was kept.",
   no_consistent_adjustment_in_completed_drive: "The independent parts of this drive did not support the same adjustment. The saved tune was kept.",
-  recorded_with_other_sonata_steering: "The Sonata controller was selected. Its steering code has changed since this drive.",
+  recorded_with_other_sonata_steering: "This drive used another version of the Sonata steering. It stays in your list, but only drives with the present version can change the tune.",
   more_independent_eligible_tracking_required: "The drive was analyzed. More complete independent steering windows are needed before saving a tune.",
   bounded_trial_configured_for_next_drive: "Auto Learn saved your steering adjustments for the next drive.",
   pooled_agreement_trial_configured_for_next_drive: "Two or more of your drives agreed on this change, so Auto Learn saved it for the next drive. It is rolled back if that drive steers worse.",
@@ -339,11 +339,11 @@ export function learningReason(reason, preference = null) {
     return 'Drive analysis is waiting for the vehicle to be offroad.'
   if (reason === 'saved_tune_requires_controller_compatibility_review') return 'Your earlier tune needs a compatibility check. Review a drive with the current steering setup while parked.'
   if (reason === 'waiting_for_new_drive_after_acceptance') return 'Drive again so Auto Learn can review the settings you accepted.'
-  if (reason === 'review_controller_changed') return 'Galaxy could not match the recorded steering setup to the current one. A software update can cause this even when the selected controller stays the same.'
-  if (reason === 'review_steering_settings_changed') return 'This drive used different steering settings.'
+  if (reason === 'review_controller_changed') return 'This drive used a different steering controller. Findings need a drive with the current setup.'
+  if (reason === 'review_steering_settings_changed') return 'This drive used different steering settings. Findings need a drive with the current setup.'
   if (reason === 'review_vehicle_changed') return 'This drive belongs to a different vehicle.'
-  if (reason === 'review_parked_configuration_unavailable') return 'Auto Learn could not verify the steering setup for this drive.'
-  if (reason === 'vehicle_identity_unavailable') return 'Auto Learn cannot save changes until it identifies the vehicle.'
+  if (reason === 'review_parked_configuration_unavailable') return 'FLM could not verify the parked steering setup for this drive.'
+  if (reason === 'vehicle_identity_unavailable') return 'This drive was reviewed on its own. Automatic saving is waiting for the car to identify itself.'
   if (reason === "Assessment cache full") return "FLM ran out of space in its review history. The latest analysis could not be saved; this does not mean your saved tune was erased."
   if (Object.hasOwn(REASONS, reason)) return REASONS[reason]
   const pattern = /^observed_(understeer|oversteer|late_turn_in|early_turn_in|unwind_too_slow|unwind_too_fast|low_speed_unwillingness|center_chatter|center_wander|notchy_mid_curve)_(left|right|center)$/.exec(reason)
@@ -406,68 +406,6 @@ function validSuggestionSources(rows) {
 
 // Rows from older drives may omit the source route and number of windows.
 const limitValue = value => typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= .25
-function hasParkedSonataScope(report) {
-  const pref = report?.preference
-  return usesSonataDirections(pref) && pref.enabled === true && pref.parked === true &&
-    (!report.vehicle || report.vehicle === pref.vehicle) && report.savedHistory?.status === 'readable' &&
-    typeof report.reviewScope === 'string' && /^[a-f0-9]{32}$/.test(report.reviewScope)
-}
-
-export function retainedRows(report) {
-  const value = report?.retainedReview, current = report?.current, details = current?.details || {}
-  if (!hasParkedSonataScope(report) || (current !== null && current?.status !== 'fitting' &&
-      !(['collecting', 'unavailable'].includes(current?.status) && current?.reason?.startsWith('waiting_for_'))) ||
-      current?.reason === 'waiting_for_new_drive_after_acceptance' || 'Completed drive analyzed' in details ||
-      'Recorded coordinate recommendations' in details || details['Settings waiting for a new drive'] ||
-      details['Recorded vehicle identity'] === 'unavailable' || !keysAre(value, value?.truncated === true
-        ? ['version', 'rows', 'truncated'] : ['version', 'rows']) || value.version !== 1) return []
-  const rows = value.rows, names = [...SURFACE_NAMES, ...FRICTION_NAMES]
-  return Array.isArray(rows) && rows.length <= names.length && new Set(rows.map(row => row?.[0])).size === rows.length &&
-    rows.every(row => Array.isArray(row) && row.length === 4 && names.includes(row[0]) && limitValue(row[1]) && limitValue(row[2]) &&
-      Math.abs(row[1] - row[2]) > 1e-12 && Math.abs(row[1] - row[2]) <= MAX_RECOMMENDATION_STEP + 1e-12 &&
-      stamp(row[3]) && row[3] > 0) ? rows : []
-}
-
-// Display-only per-drive history, never parsed into offroadView or into an acceptance payload.
-export function archivedDrives(report) {
-  const value = report?.historicalReview
-  if (!hasParkedSonataScope(report) || !keysAre(value, ['version', 'groups']) || value.version !== 1 || !Array.isArray(value.groups) ||
-      !value.groups.length || value.groups.length > 6) return []
-  const names = [...SURFACE_NAMES, ...FRICTION_NAMES]
-  const valid = value.groups.every(group =>
-    keysAre(group, ['kind', 'sameLaw', 'latest', 'drives', 'partial', 'rows']) &&
-    ['review', 'measurement'].includes(group.kind) && typeof group.sameLaw === 'boolean' &&
-    (group.kind !== 'review' || !group.sameLaw) && stamp(group.latest) && group.latest > 0 && group.latest <= 9223372036854 &&
-    stamp(group.drives) && group.drives > 0 && group.drives <= 512 && stamp(group.partial) && group.partial <= group.drives &&
-    Array.isArray(group.rows) && (group.rows.length || group.kind === 'measurement') && group.rows.length <= names.length &&
-    new Set(group.rows.map(row => row?.[0])).size === group.rows.length && group.rows.every(row =>
-      Array.isArray(row) && row.length === 6 && names.includes(row[0]) && limitValue(row[1]) && limitValue(row[2]) &&
-      Math.abs(row[1] - row[2]) > 1e-12 && Math.abs(row[1] - row[2]) <= MAX_RECOMMENDATION_STEP + 1e-12 &&
-      stamp(row[3]) && row[3] > 0 && stamp(row[4]) && row[4] > 0 && row[4] <= group.latest &&
-      typeof row[5] === 'boolean' && (row[5] ? group.partial > 0 : group.drives > group.partial)))
-  return valid ? value.groups : []
-}
-
-// A drive can have zero observations. Its time range is the intact portion
-// of that recording. Older cache entries carry only an end timestamp.
-export function steeringDrives(report) {
-  const drives = report?.steeringDrives
-  if (!hasParkedSonataScope(report) || !Array.isArray(drives) || drives.length > 512) return []
-  const names = [...SURFACE_NAMES, ...FRICTION_NAMES]
-  return drives.every((drive, index) => {
-    if (!Array.isArray(drive) || drive.length !== 6) return false
-    const [end, start, kind, sameLaw, partial, rows] = drive
-    return stamp(end) && stamp(start) && start > 0 && start <= end && end <= 9223372036854 &&
-      (!index || end <= drives[index - 1][0]) && typeof sameLaw === 'boolean' && typeof partial === 'boolean' &&
-      (kind === 'measurement' || kind === 'review' && !sameLaw) &&
-      Array.isArray(rows) && (rows.length || kind === 'measurement') && rows.length <= names.length &&
-      new Set(rows.map(row => row?.[0])).size === rows.length && rows.every(row =>
-        Array.isArray(row) && row.length === 4 && names.includes(row[0]) && limitValue(row[1]) && limitValue(row[2]) &&
-        Math.abs(row[1] - row[2]) > 1e-12 && Math.abs(row[1] - row[2]) <= MAX_RECOMMENDATION_STEP + 1e-12 &&
-        stamp(row[3]) && row[3] > 0)
-  }) ? drives : []
-}
-
 export function validCombinedLimitHeld(rows) {
   const names = [...SURFACE_NAMES, ...FRICTION_NAMES]
   return Array.isArray(rows) && rows.length <= names.length && new Set(rows.map(row => row?.[0])).size === rows.length &&
@@ -669,30 +607,8 @@ export function parkedAnalysisProgress(report) {
     position >= 0 && position <= recordings && recordings > 0 && recordings <= MAX_LOCAL_RECORDINGS
   const recording = queued && position === 0 ? 'Rechecking with evidence from other drives. ' :
     queued && recordings > 1 ? `Recording ${position} of ${recordings}. ` : ''
-  const older = queued && position > 0 && current.details?.['Historical observation only'] === true
-  const available = current.details?.['Older recordings available']
-  const archive = !older && queued && hasParkedSonataScope(report) && Number.isSafeInteger(available) && available > 0 && available <= 512
-    ? ' · ' + available + (available === 1 ? ' older recording' : ' older recordings') + ' found. History runs separately after this queue when parked power permits.' : ''
-  return { phase, label: older ? 'Reviewing an older recording' : labels[phase], completed: counted ? done : null, total: counted ? total : null,
-    percent: counted && phase === 'reading' && done < total ? done / total * 100 : null,
-    detail: recording + detail + (older ? ' · History only. This check cannot change the current tune.' : archive) }
-}
-
-// A successfully read drive can still be ineligible for the active tune.
-export function reviewLimit(route) {
-  if (!route || route.saved || route.retained || route.configurationState === 'ready_for_next_drive' ||
-      route.configurationState === 'rolled_back') return null
-  const issue = {
-    recorded_with_other_sonata_steering: ['Sonata steering history', 'Review available values below. Auto Learn uses matching drives for new findings.'],
-    review_controller_changed: ['Steering setup changed', 'Check drive history while parked.'],
-    review_steering_settings_changed: ['Steering settings changed', 'Drive with your current settings, then park for a new review.'],
-    review_vehicle_changed: ['Different vehicle', 'Review a drive from the connected car.'],
-    review_parked_configuration_unavailable: ['Steering setup unverified', 'Check the connected car and steering settings while parked.'],
-    vehicle_identity_unavailable: ['Vehicle identity unverified', 'Check the vehicle connection before your next drive.'],
-  }
-  if (!Object.hasOwn(issue, route.reason)) return null
-  const [title, next] = issue[route.reason]
-  return { title, next, description: learningReason(route.reason) }
+  return { phase, label: labels[phase], completed: counted ? done : null, total: counted ? total : null,
+    percent: counted && phase === 'reading' && done < total ? done / total * 100 : null, detail: recording + detail }
 }
 
 export function tunerStatus(report, live = false, choiceLive = false, error = "", reportFresh = live) {
@@ -709,8 +625,6 @@ export function tunerStatus(report, live = false, choiceLive = false, error = ""
     return { key: 'waiting-parked', tone: 'muted', title: 'Waiting to analyze your drive', description: learningReason(current.reason) }
   const route = reportFresh && (!preference || preference.parked) ? offroadView(report) : null
   if (route) {
-    const limit = current.status === 'collecting' && reviewLimit(route)
-    if (limit) return { key: 'review-blocked', tone: 'muted', title: limit.title, description: limit.description + ' ' + limit.next }
     if (route.partial && !route.truncatedTail) {
       const allSections = route.partialSegments[0] === route.partialSegments[1]
       const title = allSections ? 'Drive reviewed, ending missing' : 'Part of your drive reviewed'

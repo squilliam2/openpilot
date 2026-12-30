@@ -18,9 +18,7 @@ from openpilot.starpilot.flm import sonata_wander_review as wander_review
 from openpilot.starpilot.flm import sonata_wheel_review as wheel_review
 from openpilot.starpilot.flm.offroad_surface import ROUTE_NAMES as NAMES
 from openpilot.starpilot.flm.learned_lifecycle import decode
-from openpilot.starpilot.flm.offroad_display import record_observation
-from openpilot.starpilot.flm.review_display import manual_snapshot, remember_display
-from openpilot.starpilot.flm.offroad_cache import AssessmentCache, MAX_CHECKPOINTS, review_for_checkpoint, trial_origin, trial_document
+from openpilot.starpilot.flm.offroad_cache import AssessmentCache, MAX_CHECKPOINTS, trial_origin, trial_document
 from openpilot.starpilot.flm.offroad_checks import qualify
 from openpilot.starpilot.flm.offroad_findings import (
   MAX_LISTED_ROUTES as MAX_LISTED_ROUTES, POOLED_MAX_GUARD_COHORTS, POOLED_MIN_DRIVES as POOLED_MIN_DRIVES,
@@ -344,7 +342,7 @@ def recovered_withdrawal(cache, row, assessment, scope):
   ))
 
 
-def pending_routes(root, latest, *, on_skip=None, on_inventory=None):
+def pending_routes(root, latest, *, on_skip=None):
   """Review the latest eight logger counters, including gaps and rollover."""
   name = latest['routeId']
   if type(name) is not str or not LOCAL_ID.fullmatch(name):
@@ -354,8 +352,6 @@ def pending_routes(root, latest, *, on_skip=None, on_inventory=None):
   else:
     counter = int(name.split('--')[0], 16)
   inventory = route_inventory(root)
-  if on_inventory is not None:
-    on_inventory(inventory)
   if on_skip is not None:
     for row in inventory.get('routeErrors', ()):
       if LOCAL_ID.fullmatch(row['routeId']) and (counter - int(row['routeId'].split('--')[0], 16)) % 2**32 < MAX_CHECKPOINTS:
@@ -1409,13 +1405,10 @@ class OffroadWorker:
     on_progress=None,
     prior_provider=None,
     stable_prior_provider=None,
-    older_permitted=None,
   ):
     self.params, self.root = params, log_root
     self.cache = cache if isinstance(cache, AssessmentCache) else AssessmentCache(cache)
     self.permitted, self.assessor, self.checker, self.scope_for = permitted, assessor, checker, scope_for
-    self.older_permitted = older_permitted
-    self.older_retry_after = 0.
     self.source_revision = _assessment_source_revision()
     self.pending_input = None
     self._idle_recording = None
@@ -1537,12 +1530,6 @@ class OffroadWorker:
   def _checkpoint(self, route, fingerprint, result):
     self.cache.remember_review(result)
     if not self.backfill_input:
-      if 'drive_recommendations' in result:
-        from openpilot.starpilot.flm.offroad_daemon import checkpoint_review
-        result = review_for_checkpoint(fingerprint, result)
-        kept = checkpoint_review(self.cache, result, original=True)
-        if kept is not None:
-          result = dict(result, review_revision=kept[1])
       self.cache.checkpoint({'input_fingerprint': fingerprint, 'result': result})
     route_id = route['routeId']
     if isinstance(route_id, str) and LOCAL_ID.fullmatch(route_id) and self.reviewed_inputs.get(route_id) != fingerprint:
@@ -1557,12 +1544,8 @@ class OffroadWorker:
     if self.pending_input is None or isinstance(error, (RouteInputCancelled, LogDecodeCancelled)) or not self.permitted():
       return
     route, fingerprint = self.pending_input
-
-    def unchanged():
-      return (self.permitted() and self._snapshot(route) == fingerprint and logger_marker(self.params) == self.pending_logger
-              and latest_route(self.params, self.root, permitted=self.permitted, inventory_only=True) == self.pending_latest)
-
-    if not unchanged():
+    if (self._snapshot(route) != fingerprint or logger_marker(self.params) != self.pending_logger
+        or latest_route(self.params, self.root, permitted=self.permitted, inventory_only=True) != self.pending_latest):
       return
     if isinstance(error, RouteInputError):
       self._skip_route(error.route_id, error)
@@ -1594,13 +1577,14 @@ class OffroadWorker:
     if self.evidence_bank is not None:
       result['evidence_revision'] = self.evidence_bank.revision()
     if 'assessment_sha256' not in result:
-      from openpilot.starpilot.flm.offroad_daemon import checkpoint_review
-      # Never search backwards for a nonempty review. A later refusal or tie is a decision.
+      from openpilot.starpilot.flm.offroad_daemon import REVIEW_FIELDS
+      # An empty or refused review supersedes the previous suggestions.
       latest = self.cache.latest()
-      if latest is not None and (kept := checkpoint_review(self.cache, latest['result'])) is not None:
-        result['pending_review'], result['review_revision'] = kept
-      if self.cache.latest() != latest or not unchanged():
-        return
+      if latest is not None:
+        previous = latest['result']
+        review = previous.get('pending_review', previous)
+        if type(review) is dict and 'assessment_sha256' in review and review.get('recommendations'):
+          result['pending_review'] = {key: review[key] for key in (*REVIEW_FIELDS, 'status', 'reason') if key in review}
     self._checkpoint(route, fingerprint, result)
     return result
 
@@ -1619,17 +1603,7 @@ class OffroadWorker:
       raise ValueError('Logger identity changed during route selection')
     self.pending_latest = latest
     checkpoints = {row['input_fingerprint']: row['result'] for row in self.cache.checkpoints()}
-    # The active queue deliberately has a short horizon. Expose the much
-    # larger read-only backlog from the same scan without enrolling it.
-    extra = {}
-    def history_count(inventory):
-      from openpilot.starpilot.flm.offroad_backfill import older_routes
-      count = len(older_routes(self.root, latest, inventory=inventory))
-      if count:
-        extra['older_available'] = count
-
-    queue = pending_routes(self.root, latest, on_skip=self._skip_route,
-                           on_inventory=history_count if self.older_permitted is not None and self.on_progress is not None else None)
+    queue = pending_routes(self.root, latest, on_skip=self._skip_route)
     reviewed = self.cache.reviewed_inputs()
     self.reviewed_inputs = {route['routeId']: reviewed[route['routeId']] for route in queue if route['routeId'] in reviewed}
     self.backfill_input = False
@@ -1656,16 +1630,9 @@ class OffroadWorker:
         self._refresh_recording = None
         result = reported_checkpoint(self.cache, [checkpoints[key] for key in fingerprints])
         source_is_latest = result['completed_route'] == latest['routeId'] if 'completed_route' in result else result.get('source_is_latest', True)
-        # Only after the existing eight-counter work (including the newest refresh) has settled.
-        # Never send an older recording down the ordinary trial or failure path.
-        more_history = False
-        if self.older_permitted is not None and time.monotonic() >= self.older_retry_after:
-          from openpilot.starpilot.flm.offroad_backfill import observe_older
-          more_history = observe_older(self, latest, len(queue), parked_cp)
-        if not more_history and marker is not None and marker == self._parked_marker():
+        if marker is not None and marker == self._parked_marker():
           self._idle_recording = (time.monotonic() + IDLE_RESCAN_SECONDS, marker)
         return dict(result, source_is_latest=source_is_latest, skipped_routes=[*result.get('skipped_routes', ()), *self.skipped_routes][:16])
-    display_manual = manual_snapshot(self.params)
     saved, readable = read_saved(self.params, KEY, MAX_BYTES)
     if not readable:
       raise ValueError('Unreadable automatic tuning history')
@@ -1710,7 +1677,7 @@ class OffroadWorker:
     }
     def progress(value):
       if self.on_progress is not None:
-        self.on_progress({**value, **extra, 'recording_position': position, 'recording_total': len(queue)})
+        self.on_progress({**value, 'recording_position': position, 'recording_total': len(queue)})
 
     def retain_input(collected):
       nonlocal retained_input
@@ -2060,9 +2027,8 @@ class OffroadWorker:
         result['saved_adjustments'] = 0
       if not authorized() or read_saved(self.params, KEY, MAX_BYTES) != (expected, True):
         raise RouteInputCancelled('Partial source or settings changed before checkpoint')
-      result = recent_findings(self.cache, [result, *[r['result'] for r in self.cache.checkpoints()]], result)
+      result = recent_findings(self.cache, [result, *[r['result'].get('pending_review', r['result']) for r in self.cache.checkpoints()]], result)
       self._checkpoint(route, self._snapshot(route), result)
-      record_observation(self.cache, assessment, scope, review_settings)
       self.pending_failure_data = None
       return result  # No native fit, trial resolution, evidence-bank insertion or Params write.
     reason = 'more_independent_eligible_tracking_required'
@@ -2394,7 +2360,7 @@ class OffroadWorker:
 
         display = {**recorded, 'status': 'collecting',
                    'assessment_sha256': self.cache.put({'kind': assessment_kind, 'assessment': report})}
-        history = [r['result'] for r in self.cache.checkpoints()]
+        history = [r['result'].get('pending_review', r['result']) for r in self.cache.checkpoints()]
         for proposal in pooled_agreement_proposals(self.cache, display, [display, *history], current, protected, scope, tune_rate().route_step):
           if not allowed_change(proposal):
             continue
@@ -2633,13 +2599,9 @@ class OffroadWorker:
       raise ValueError('Offroad source changed before checkpoint')
     if self.evidence_bank is not None:
       result['evidence_revision'] = self.evidence_bank.revision()
-    result = recent_findings(self.cache, [result, *[r['result'] for r in self.cache.checkpoints()]], result)
+    result = recent_findings(self.cache, [result, *[r['result'].get('pending_review', r['result']) for r in self.cache.checkpoints()]], result)
     completed_fingerprint = self._snapshot(route)
     self._checkpoint(route, completed_fingerprint, result)
-    if not self.backfill_input:
-      remember_display(self.cache, self.params, result, scope, review_settings, parked_cp, current_raw, display_manual)
-    if not saved:
-      record_observation(self.cache, assessment, scope, review_settings)
     if retained_input is not None and completed_fingerprint == fingerprint:
       self._refresh_recording = (fingerprint, retained_input)
     self.pending_failure_data = None

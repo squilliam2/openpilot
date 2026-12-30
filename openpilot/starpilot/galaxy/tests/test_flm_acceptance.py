@@ -47,10 +47,6 @@ class TestFindingAcceptance(unittest.TestCase):
   def raw(self):
     return read_saved(self.params, DOCUMENT_KEY, 16384)[0]
 
-  # This is a coordinate coverage test. Keep its synthetic parked recording at
-  # a known clock, even on hosts whose realtime clock steps during 35 commits.
-  # test_clock_change_during_parked_write_cannot_save_a_future_cutoff covers a rollback.
-  @patch('openpilot.starpilot.galaxy.flm_acceptance.time', SimpleNamespace(time_ns=lambda: 1_780_000_000_000_000_000))
   def test_every_supported_coordinate_can_be_accepted_without_locking_it(self):
     for name in ROUTE_NAMES:
       with self.subTest(name=name):

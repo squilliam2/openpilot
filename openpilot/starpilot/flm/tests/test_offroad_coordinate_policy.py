@@ -1594,6 +1594,25 @@ class TestLatestUsefulDriveReport(unittest.TestCase):
     self.assertEqual(read_saved(self.params, KEY, MAX_BYTES), (None, True))
     return result
 
+  def test_unreadable_drive_does_not_revive_a_review_after_a_vehicle_change(self):
+    from openpilot.starpilot.flm import offroad_worker as module
+    from openpilot.starpilot.flm.offroad_daemon import StatusReport
+
+    blocked = {'status': 'collecting', 'reason': 'review_vehicle_changed', 'completed_route': '00000003--aaaaaaaaaa',
+               'recommendations': []}
+    for result in (self.driving, blocked):
+      self.cache.checkpoint({'input_fingerprint': module._digest(result['completed_route']), 'result': result})
+    route = {'routeId': '00000004--aaaaaaaaaa'}
+    self.worker.pending_latest = route
+    self.worker.pending_input = route, module._digest(route)
+    self.worker.pending_logger = module.logger_marker(self.params)
+    with patch.object(module, 'latest_route', return_value=route), patch.object(self.worker, '_snapshot', side_effect=module._digest):
+      failure = self.worker.record_failure(module.RouteInputError(route['routeId'], 'unreadable'))
+    self.assertNotIn('pending_review', failure)
+    status = StatusReport(path=Path(self.directory) / 'status.json')
+    status.restore(self.cache)
+    self.assertFalse(status.previous)
+
   def test_empty_latest_and_oldest_parked_checkpoint_do_not_erase_five_real_drive_ideas(self):
     from openpilot.starpilot.flm.offroad_daemon import StatusReport
     from openpilot.starpilot.flm.training_report import read_report

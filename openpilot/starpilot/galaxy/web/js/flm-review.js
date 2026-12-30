@@ -1,4 +1,4 @@
-import { FRICTION_NAMES, SURFACE_GROUPS, SURFACE_NAMES, isConsistentSuggestion, learningReason, reviewLimit, usesSonataDirections } from './flm-training-results.js'
+import { FRICTION_NAMES, SURFACE_GROUPS, SURFACE_NAMES, isConsistentSuggestion, learningReason, usesSonataDirections } from './flm-training-results.js'
 
 export function dialPercent(value) {
   if (!Number.isFinite(value)) return 'Not reported'
@@ -152,14 +152,6 @@ export function reviewModel(route, historical = false, updating = false) {
   if (!available && blocked.length) {
     description = 'Your drives supported changes that exceed the combined steering limit with your current tune.'
     next = 'Review the recorded values below.'
-  }
-  const limit = !historical && !updating && (available || !blocked.length) && reviewLimit(route)
-  if (limit) {
-    title = limit.title
-    // Keep section and clock exclusions visible alongside the eligibility decision.
-    description = [route.partial ? description : '', limit.description, limit.next].filter(Boolean).join(' ')
-    next = limit.next
-    tone = 'neutral'
   }
   return { title, description, next, tone, manual, manualGroups, curve, other, findings, saved, areas, count, available, historical }
 }

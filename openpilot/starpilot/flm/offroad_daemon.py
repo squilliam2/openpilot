@@ -23,52 +23,8 @@ REVIEW_FIELDS = ('completed_route', 'vehicle', 'analysis_counts', 'recorded_trac
 STORED_STATES = ('ready_for_next_drive', 'accepted', 'accepted_after_drive', 'retained_after_drive', 'rolled_back')
 
 
-def _review_source(cache, value, restart):
-  document = cache.get(value['assessment_sha256'])
-  source = document['assessment']['route']
-  partial = document['kind'] == 'partial_assessment' and value.get('partial_drive') is True
-  if (document['kind'] != 'completed_assessment' and not partial or source['route_id'] != value.get('completed_route')
-      or source['source_sha256'] != value.get('source_sha256')):
-    raise ValueError('Historical report source changed')
-  stamp = source.get('last_intact_wall_ns') if partial else source.get('completed_wall_ns')
-  # A decoded assessment can contain many windows. Keep only the timestamp and eligibility across reads.
-  compatible = restart is None or restart.compatible(value['assessment_sha256'], document['assessment'])
-  return (stamp if type(stamp) is int and stamp > 0 else None), compatible
-
-
-def checkpoint_review(cache, value, *, original=False, restart=None):
-  """Bind a failed-drive display copy to the same pooled decision, including an empty one."""
-  from openpilot.starpilot.flm.review_display import DISPLAY_ERRORS, revision
-  from openpilot.starpilot.flm.runtime_adapter_registry import digest
-
-  if cache is None:
-    return None
-  prior = value.get('pending_review', value)
-  if (type(prior) is not dict or not prior.get('assessment_sha256') or type(prior.get('recommendations')) is not list
-      or original and 'drive_recommendations' not in prior):
-    return None
-  review = {key: prior[key] for key in (*REVIEW_FIELDS, 'status', 'reason') if key in prior}
-  try:
-    votes = revision(cache, 'route-reviews.json')
-    signature = digest(('parked_review_copy_v1', votes, review))
-    if not original:
-      if signature != value.get('review_revision'):
-        return None
-      stamp, compatible = _review_source(cache, review, restart)
-      if stamp is None or not compatible:
-        return None
-      if restart is not None:
-        review = restart.project(review)
-      if revision(cache, 'route-reviews.json') != votes:
-        return None
-  except DISPLAY_ERRORS:
-    return None
-  return review, signature
-
-
 class StatusReport:
-  def __init__(self, *, path=None, clock_ns=time.monotonic_ns, params=None):
-    self.params = params
+  def __init__(self, *, path=None, clock_ns=time.monotonic_ns):
     self.path = report_path() if path is None else Path(path)
     self.clock_ns = clock_ns
     self.started = self.clock_ns()
@@ -82,11 +38,7 @@ class StatusReport:
   def set(self, value, *, diagnostic_value=None):
     # The eight scheduling checkpoints may predate a completed backfill. A skipped
     # recording must not roll the review back to an earlier vote or mix sources.
-    review = self.previous
-    if not review and 'pending_review' in value:
-      from openpilot.starpilot.flm.review_display import RestartReview
-      if (kept := checkpoint_review(self.review_cache, value, restart=RestartReview(self.params))) is not None:
-        review = kept[0]
+    review = self.previous or value.get('pending_review')
     failed = value.get('status') == 'unavailable' or value.get('reason') == 'skipped_unreadable_historical_drive'
     if (failed and not value.get('assessment_sha256') and type(review) is dict and review.get('assessment_sha256')
         and (not value.get('vehicle') or value['vehicle'] == review.get('vehicle'))):
@@ -135,7 +87,7 @@ class StatusReport:
     # Later checking callbacks may omit progress, but belong to the same active recording.
     if phase == 'checking' and 'analysis_progress' not in value:
       prior_progress = self.current.get('analysis_progress', {})
-      progress.update({key: prior_progress[key] for key in ('recording_position', 'recording_total', 'older_available') if key in prior_progress})
+      progress.update({key: prior_progress[key] for key in ('recording_position', 'recording_total') if key in prior_progress})
     # Do not present an in-flight candidate as a completed, acceptable review.
     # A result carries its own immutable source and qualification decision.
     self.set({**previous, 'status': 'fitting', 'reason': value['reason'], 'retained_analysis': bool(previous),
@@ -144,40 +96,34 @@ class StatusReport:
   def restore(self, cache):
     """Recover historical display data, never a current tune or permission."""
     self.review_cache = cache
-    self.previous = {}
     from types import SimpleNamespace
     from openpilot.starpilot.flm.offroad_worker import _recorded_values, recorded_recommendations, reported_checkpoint
     from openpilot.starpilot.flm.offroad_surface import route_values
-    from openpilot.starpilot.flm.review_display import DISPLAY_ERRORS, RestartReview
 
-    restart = RestartReview(self.params)
     try:
       latest = cache.latest()
       if latest is None or type(latest.get('result')) is not dict:
         return
       result = dict(latest['result'])
-      # A failed drive's copy is display-only. It has no per-drive vote, locks or acceptance cutoffs.
-      # Only use that copy if all eight real decisions have aged out, and never pool it again.
-      decisions = [row['result'] for row in cache.checkpoints() if row['result'].get('status') != 'unavailable']
-      if not decisions:
-        kept = checkpoint_review(cache, result, restart=restart)
-        if kept is not None and cache.latest() == latest:
-          self.previous = kept[0]
-        return
-      if 'assessment_sha256' not in decisions[-1]:
-        return  # A newer parked configuration refusal supersedes older assessments.
-      result = {}
+      if 'assessment_sha256' not in result.get('pending_review', result):
+        return  # A newer refusal must not revive the last successful assessment on restart.
       ordered = []
-      for index, value in enumerate(decisions):
+      for index, row in enumerate(cache.checkpoints()):
+        value = row['result'].get('pending_review', row['result'])
         if 'assessment_sha256' not in value:
           continue
-        stamp, compatible = _review_source(cache, value, restart)
-        if not compatible:
-          continue
-        if stamp is not None:
+        if value is not row['result']:
+          # A failure stores a display copy of an already pooled review. Its saved count must not pool it a second time.
+          value = {key: item for key, item in value.items() if key != 'saved_adjustments'}
+        document = cache.get(value['assessment_sha256'])
+        source = document['assessment']['route']
+        partial = document['kind'] == 'partial_assessment' and value.get('partial_drive') is True
+        if (document['kind'] != 'completed_assessment' and not partial or source['route_id'] != value.get('completed_route')
+            or source['source_sha256'] != value.get('source_sha256')):
+          raise ValueError('Historical report source changed')
+        stamp = source.get('last_intact_wall_ns') if partial else source.get('completed_wall_ns')
+        if type(stamp) is int and stamp > 0:
           ordered.append((stamp, index, value))
-        elif value == latest['result']:
-          result = dict(value)  # Legacy unclocked assessment.
       if ordered:
         result = dict(reported_checkpoint(cache, [value for _, _, value in sorted(ordered, key=lambda row: row[:2], reverse=True)]))
       if result.get('completed_route') and 'recommendations' not in result:
@@ -194,10 +140,8 @@ class StatusReport:
         if baselines and all(values == baselines[0] for values in baselines):
           inputs = SimpleNamespace(groups=groups, diagnostic_groups=assessment.get('diagnostic_groups', ()))
           result['recommendations'] = recorded_recommendations(inputs, baselines[0], assessment)
-      result = restart.project(result)
-      if cache.latest() == latest:
-        self.previous = result
-    except DISPLAY_ERRORS:
+      self.previous = result
+    except (OSError, KeyError, ValueError, TypeError, AttributeError):
       pass  # The normal worker reports unreadable inputs; historical display is optional.
 
   def _review_controller(self, value):
@@ -445,12 +389,6 @@ class StatusReport:
       details['Steering checks after calibration'] = [
         count('calibration_handover_segment'), count('calibration_tracking_windows'), count('calibration_wheel_checks'),
       ]
-    if type(progress) is dict and progress.get('historical') is True and 'Parked recording queue' in details and len(details) < 64:
-      details['Historical observation only'] = True
-    elif type(progress) is dict and 'Parked recording queue' in details and len(details) < 64:
-      older = progress.get('older_available')
-      if type(older) is int and 0 < older <= 512:
-        details['Older recordings available'] = older
     if value.get('partial_drive') is True and count('excluded_clock_segments') and len(details) < 64:
       details['Sections excluded for clock timing'] = count('excluded_clock_segments')
     current = {
@@ -649,32 +587,6 @@ def run_parked_analysis(worker, report, *, permission_loss=lambda: None):
   return False
 
 
-def _detached_usb_power(sm):
-  """A comma four removed from the car can run on 5 V. Voltage alone is insufficient."""
-  try:
-    device, peripheral = sm['deviceState'], sm['peripheralState']
-    if (str(device.deviceType) != 'mici' or device.started or str(peripheral.pandaType) != 'cuatro'
-        or not 4750 <= peripheral.voltage <= 5250 or len(sm['pandaStates']) != 1):
-      return False
-    panda = sm['pandaStates'][0]
-    return (str(panda.pandaType) == 'cuatro' and str(panda.harnessStatus) == 'notConnected'
-            and str(panda.safetyModel) == 'noOutput' and not panda.controlsAllowed and not panda.faults
-            and 4750 <= panda.voltage <= 5250 and not panda.heartbeatLost and str(panda.faultStatus) == 'none'
-            and not panda.ignitionLine and not panda.ignitionCan)
-  except (AttributeError, KeyError, IndexError, TypeError, ValueError):
-    return False
-
-
-def history_power_ready(sm, params):
-  """Extra load gate only. The normal physical and offroad checks remain mandatory."""
-  from openpilot.starpilot.power.offroad_preferences import effective, read_saved
-
-  device, peripheral = sm['deviceState'], sm['peripheralState']
-  return (str(device.thermalStatus) == 'ok' and str(peripheral.pandaType) != 'unknown'
-          and (peripheral.voltage > effective(read_saved(params)).cutoff_tenths * 100 or _detached_usb_power(sm))
-          and not params.get_bool('ForcePowerDown') and not params.get_bool('DoShutdown') and not params.get_bool('DoReboot'))
-
-
 def _run():
   from openpilot.common.hardware.hw import Paths
   from openpilot.starpilot.drive_state.evidence import PhysicalSource
@@ -693,7 +605,7 @@ def _run():
   previous = {sig: signal.signal(sig, stop) for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
   sm = None
   restart = False
-  report = StatusReport(params=params)
+  report = StatusReport()
   try:
     report.diagnostics = DiagnosticState(params)
     from openpilot.starpilot.flm.offroad_source import record_drive
@@ -784,7 +696,6 @@ def _run():
             Paths.log_root(),
             cache,
             permitted=permitted,
-            older_permitted=lambda: history_power_ready(sm, params),
             on_analysis=lambda: report.analyzing({'status': 'fitting', 'reason': 'analyzing_last_completed_drive'}),
             on_progress=on_progress,
             on_assessment=lambda a: report.analyzing(

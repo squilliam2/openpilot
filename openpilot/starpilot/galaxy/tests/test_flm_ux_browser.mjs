@@ -17,7 +17,6 @@ const screenshots = [], checks = [], requests = [], errors = [], contrastResults
 const targetIndex = SURFACE_NAMES.indexOf('highway_center_taper_max')
 const running = child => child.exitCode === null && child.signalCode === null
 assert.equal(running({ exitCode: null, signalCode: 'SIGTERM' }), false, 'A signal-reaped child must not be awaited for a second exit')
-let reviewRevision = 0
 let scenario = 'ideas', parked = true, saveError = false, reportError = false, pending = null
 let steeringController = 'torque'
 let freshReports = [], freshOverride = null, lastReportFresh = true
@@ -141,28 +140,6 @@ function report() {
       ['ff_gain_left', 0, .01, 10, 'observed_understeer_left'], ['ff_gain_right', 0, -.01, 12, 'observed_oversteer_right'],
     ]
   }
-  if (scenario === 'earlier-steering' || scenario === 'review-restart') {
-    value.vehicle = value.preference.vehicle = 'HYUNDAI_SONATA_HYBRID'
-    value.preference.sonataController = true
-    value.reviewScope = reviewRevision.toString(16).padStart(32, 'c')
-    value.savedHistory = { status: 'readable', historicalOnly: true, profiles: [] }
-    const latest = 1750000000000, names = SURFACE_NAMES.slice(0, 26)
-    if (scenario === 'earlier-steering') {
-      const rows = names.map(name => [name, .01, .012, 3, latest, false])
-      value.steeringDrives = Array.from({ length: 37 }, (_, index) =>
-        [latest - index * 86400000, latest - index * 86400000 - 18000000, 'measurement', false, true,
-          index === 1 ? [] : [['ff_gain_left', .02, .025, 5]]])
-      value.historicalReview = { version: 1, groups: [{ kind: 'review', sameLaw: false, latest, drives: 2, partial: 1, rows }] }
-      value.current.reason = 'recorded_with_other_sonata_steering'
-      Object.assign(value.current.details, {
-        'Analysis decision': value.current.reason, 'Recorded coordinate recommendations': [], 'Recorded suggestion assessments': [],
-        'Drive analysis is partial': true, 'Partial drive segments': [24, 25], 'Final log segment truncated': true,
-      })
-    } else {
-      value.current = null
-      value.retainedReview = { version: 1, truncated: true, rows: names.map(name => [name, 0, .002, 6]) }
-    }
-  }
   lastReportFresh = value.current?.fresh === true
   assert.equal(validTrainingResults(value), scenario !== 'analysis-reading-optional-detail',
     'Only the optional-detail fixture should fail strict report validation')
@@ -171,7 +148,7 @@ function report() {
 function settings() {
   return { page: 'tuning', title: 'Manual tuning', view: 'declared-ui-view', parked,
     rows: [...SURFACE_NAMES.map(coordinate => ({ coordinate, label: coordinate,
-      ...(['sonata-directions', 'earlier-steering'].includes(scenario) && coordinate.startsWith('ff_gain_') ?
+      ...(scenario === 'sonata-directions' && coordinate.startsWith('ff_gain_') ?
         { displayCoordinate: coordinate === 'ff_gain_left' ? 'ff_gain_right' : 'ff_gain_left' } : {}),
       // This highlighted dial uses the published help; other fixture rows stay generic.
       reason: coordinate === 'highway_center_taper_max' ? 'Adds straight-ahead softening at highway speeds. Higher softens small corrections more; lower keeps more steering response. This changes steering feel, not your target position in the lane. Parked only. Manual overrides lock only the changed setting.' :
@@ -254,7 +231,6 @@ const server = createServer(async (req, res) => {
           if (manual[name] === 0) manualLocks.delete(name)
           else manualLocks.add(name)
         }
-        reviewRevision++
         pending = null; return json({ saved: true, page: settings() })
       }
     }
@@ -836,70 +812,8 @@ try {
   assert.equal(await execute('return !!document.querySelector("[data-role=analysis-progress]")'), false, 'Finished analysis removes processing progress')
   assert.deepEqual(errors, [])
 
-  // History can preview a manual slider, but never auto-confirms a write.
-  steeringController = 'torque'
-  await viewport(360)
-  await change('earlier-steering')
-  const beforePreview = requests.length
-  await click('[data-role=steering-drives] > summary')
-  await click('[data-role=steering-drive] > summary')
-  await click('[data-role=steering-drive] dd button')
-  await until(() => execute('return window.flm.historyDraft && !window.flm.historyBusy'))
-  const preview = 'dialog[aria-labelledby=history-title]'
-  assert.match(await execute('return document.querySelector(arguments[0]).innerText', preview), /Right steering gain.*2.5%.*Accept value/is)
-  assert.equal(requests.length, beforePreview + 1)
-  assert.equal(requests.at(-1).path, '/api/settings/preview')
-  assert.equal(requests.at(-1).body.row, SURFACE_NAMES.indexOf('ff_gain_left'))
-  await click(preview + ' .gx-dialog__actions button:first-child')
-  assert.equal(requests.length, beforePreview + 1)
-  // Re-open without leaving Overview and exercise the explicit second click.
-  await click('[data-role=steering-drive] dd button')
-  await until(() => execute('return window.flm.historyDraft?.intent && !window.flm.historyBusy'))
-  await click(preview + ' .gx-dialog__actions button:last-child')
-  await until(() => execute('return window.flm.historyResult?.ok && !window.flm.historyBusy'))
-  assert.equal(requests.length, beforePreview + 3)
-  assert.equal(requests.at(-1).path, '/api/settings/confirm')
-  assert.equal(await execute('return window.flm.view'), 'overview')
-  assert.match(await execute('return document.querySelector("[data-role=history-result]").innerText'), /Right steering gain.*2.5%/i)
-  assert.equal(await execute('return window.flm.report.reviewScope'), reviewRevision.toString(16).padStart(32, 'c'))
-  assert(await execute('return document.querySelector("[data-role=steering-drive]").open'))
-  await click('[data-role=steering-drive] > summary')
-  await click('[data-role=steering-drives] > summary')
-  manual.ff_gain_left = 0
-  manualLocks.delete('ff_gain_left')
   const beforeRolling = requests.length
   steeringController = 'torque'
-  for (const width of [360, 1280]) {
-    await viewport(width)
-    for (const [name, selector] of [['earlier-steering', '[data-role=earlier-steering]'], ['review-restart', '[data-role=retained-suggestions]']]) {
-      await change(name)
-      assert.equal(await execute('return window.flm.reviewQueue.length'), 0)
-      if (name === 'earlier-steering') {
-        const title = await execute(`return document.querySelector('[aria-label="Drive review"]').innerText`)
-        assert.match(title, /Sonata steering history/)
-        assert.match(title, /24 of 25 sections/)
-        await click('[data-role=steering-drives] > summary')
-        assert.equal(await execute('return window.flm.visibleDrives.length'), 32)
-        await click('[data-role=steering-drives] > button')
-        assert.equal(await execute('return window.flm.visibleDrives.length'), 37)
-        await click('[data-role=steering-drive] > summary')
-        assert.match(await execute('return document.querySelector("[data-role=steering-drive]").innerText'), /Right steering gain/)
-        await layout('drive-history/' + width)
-        await click('[data-role=steering-drives] > summary')
-      }
-      await click(selector + ' summary')
-      const rows = await execute(`const group=document.querySelector(arguments[0])
-        return [group.open, group.querySelectorAll('dt').length, group.innerText, group.querySelectorAll('button').length]`, selector)
-      assert.equal(rows[0], true)
-      assert.equal(rows[1], 26)
-      assert.match(rows[2], name === 'earlier-steering' ? /Review each value/ : /Read only/)
-      assert.equal(rows[3], name === 'earlier-steering' ? 26 : 0)
-      assert.equal(await execute('return document.querySelectorAll(arguments[0]+" [data-action=accept-finding]").length', selector), 0)
-      await layout('review/' + name + '/' + width)
-      await change(name, { parked: false })
-      assert.equal(await execute('return !!document.querySelector(arguments[0])', selector), false)
-    }
-  }
   await viewport(360);await change('analysis-rolling')
   assert.equal(await execute('return window.flm.review.title'), 'Suggestions so far')
   assert.equal(await execute('return window.flm.reviewQueue.length'), hints.length)
