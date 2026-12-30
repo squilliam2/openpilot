@@ -397,7 +397,7 @@ class NativeSettingsTests(unittest.TestCase):
     self.assertIs(layout._large_panels[Destination.DEVICE].panel, self.device)
     self.assertIs(layout._large_panels[Destination.SOFTWARE].panel, self.software)
     self.assertIs(layout._large_panels[Destination.TOGGLES].panel, toggles)
-    self.assertEqual(toggles._scroller._items[2].title, 'Safe Mode')
+    self.assertEqual([item.title for item in toggles._scroller._items], [str(index) for index in range(9)])
     self.assertFalse(any(item.title == 'Right Hand Driving' for item in toggles._scroller._items),
                      'RHD belongs to the native toggle owner, not an inserted N/A placeholder')
     self.assertEqual(self.device._scroller._items[0].title, 'Galaxy')

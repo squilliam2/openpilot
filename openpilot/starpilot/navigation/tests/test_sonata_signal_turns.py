@@ -33,6 +33,7 @@ class Drive:
     self.owner = TurnIntent(params, interfaces[CAR.HYUNDAI_SONATA_HYBRID].get_non_essential_params(CAR.HYUNDAI_SONATA_HYBRID))
     self.owner.guidance.sample(START - 1)
     self.now, self.right = START, right
+    self.idle_status = None
     self.turn = log.Desire.turnRight if right else log.Desire.turnLeft
 
   def frame(self, mph, *, forecast=True, accel=0., stop=False, signal=True, model_stop=False, desire=log.Desire.none, end=None,
@@ -49,6 +50,11 @@ class Drive:
     sm.valid = sm.alive = dict.fromkeys(SERVICES, True)
     sm.logMonoTime = dict.fromkeys(SERVICES, self.now)
     sm.recv_time = dict.fromkeys(SERVICES, self.now / 1e9)
+    if self.idle_status is not None:
+      service = 'starpilotNavigation'
+      sm[service] = NS(navigation=NS(version=2, status=self.idle_status, controlValid=False, startedMonoTime=1, frameMonoTime=self.now))
+      sm.valid[service] = True
+      sm.logMonoTime[service] = self.now
     args = {'supported': True, 'model_stop': model_stop}
     if not forecast:
       self.owner.signal_model.reset()
@@ -186,3 +192,18 @@ def test_a_stop_with_the_hazard_lights_on_ends_too(tmp_path, right):
   assert drive.starts(40, 0, forecast=False, model_stop=True, stop=True, **both) == 0
   assert drive.starts(5, 1, model_stop=True) == 0
   assert drive.starts(40, 3) == 1
+
+
+@SIDES
+@pytest.mark.parametrize('status', ['noDestination', 'disabled', 'routing'])
+def test_idle_navigation_observes_sonata_stop_without_lateral_authority(tmp_path, right, status):
+  drive = Drive(tmp_path, right)
+  drive.owner.auto_drive = NS(sample=lambda now_ns: True)
+  drive.idle_status = 'noDestination'
+  assert drive.starts(10, 3, forecast=False, model_stop=True, brakePressed=True) == 0
+  assert drive.owner.signal_stop_hold
+  drive.idle_status = status
+  assert drive.starts(20, 0, stop=True, model_stop=True, brakePressed=True) == 0
+  assert drive.owner.signal_stop_completed == (status != 'routing')
+  assert drive.starts(10, 4, forecast=False) == 0
+  assert drive.starts(30, 4) == int(status != 'routing')

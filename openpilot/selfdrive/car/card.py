@@ -1,5 +1,6 @@
 from openpilot.starpilot.gps.publisher import CarGpsPublisher
 #!/usr/bin/env python3
+import json
 import os
 import time
 import threading
@@ -200,6 +201,7 @@ class Car(VehicleKeepalive):
         self.pm.sock['aolIntentWire'] = messaging.pub_sock('aolIntentWire')
 
     honda_cluster_camera = None
+    radar_fingerprint = None
     self.kona_radar_capture = False
     self.adas_interceptor_probe = None
     if CI is None:
@@ -225,7 +227,8 @@ class Car(VehicleKeepalive):
       camera_family = 0
 
       def pre_create_hook(cp, candidate, fingerprints, car_fw):
-        nonlocal honda_cluster_camera, camera_family
+        nonlocal honda_cluster_camera, camera_family, radar_fingerprint
+        radar_fingerprint = fingerprints
         if cp.brand == 'hyundai':
           from opendbc.car.hyundai.radar_interface import camera_radar_track_family
           camera_family = camera_radar_track_family(cp, fingerprints, car_fw)
@@ -310,7 +313,7 @@ class Car(VehicleKeepalive):
             self.ioniq6_restore_callbacks = None
         cp = startup_preferences.prepare(cp, fingerprints=fingerprints)
         startup_requested = alpha_long_allowed
-        if candidate in (HYUNDAI_CAR.KIA_CARNIVAL_2025, HYUNDAI_CAR.KIA_CARNIVAL_HEV_4TH_GEN) and not REPLAY:
+        if candidate in (HYUNDAI_CAR.KIA_CARNIVAL_2025, HYUNDAI_CAR.KIA_CARNIVAL_HEV_4TH_GEN, HYUNDAI_CAR.KIA_SORENTO_2024) and not REPLAY:
           from openpilot.starpilot.car.hyundai import carnival_startup
           cp, startup_requested = carnival_startup(cp, startup_requested, self.can_callbacks[0])
         if candidate == HYUNDAI_CAR.KIA_EV6_2025:
@@ -355,7 +358,7 @@ class Car(VehicleKeepalive):
     if os.environ.get("STARPILOT_ZEROG_SLOT") and self.CP.radarUnavailable:
       from openpilot.starpilot.software.zerog_radar import connect
       from openpilot.starpilot.zerog import ROOT
-      self.zerog_radar = connect(self.CP, ROOT)
+      self.zerog_radar = connect(self.CP, ROOT, radar_fingerprint)
 
     if (self.CP.carFingerprint == HYUNDAI_CAR.HYUNDAI_PALISADE_2023 and self.CP.openpilotLongitudinalControl and
         not self.CP.radarUnavailable and getattr(self.RI, "gv70", False)):
@@ -1415,6 +1418,7 @@ class Car(VehicleKeepalive):
     decoder = getattr(self, "zerog_radar", None)
     if decoder is not None:
       if RD is not None and (RD.errors.canError or RD.errors.radarFault or RD.errors.wrongConfig or RD.errors.radarUnavailableTemporary):
+        decoder.vehicle_fault()
         return RD
       return decoder.update(can_list, self.RI.v_ego, self.zerog_can_valid)
     return RD
@@ -1725,7 +1729,7 @@ class Car(VehicleKeepalive):
           self.publish_sendcan([], valid=False)
           return
         # The driver may have shifted out of Park during initialization. Leave factory ADAS untouched.
-        if (isinstance(classic, GenericHDA2Startup) and self.CP.carFingerprint == HYUNDAI_CAR.KIA_CARNIVAL_2025 and
+        if (isinstance(classic, GenericHDA2Startup) and (classic.sorento or self.CP.carFingerprint == HYUNDAI_CAR.KIA_CARNIVAL_2025) and
             (not CS.standstill or CS.gearShifter != car.CarState.GearShifter.park)):
           self.publish_sendcan([], valid=False)
           return
@@ -1738,7 +1742,7 @@ class Car(VehicleKeepalive):
           if self.CP.carFingerprint == HYUNDAI_CAR.KIA_CARNIVAL_2025:
             from openpilot.starpilot.car.hyundai import carnival_request_snapshot
             self.carnival_request = carnival_request_snapshot(CS, getattr(self, "_deferred_radar_can", None), request_ns)
-          cloudlog.error("Carnival takeover unconfirmed, waiting for factory cruise in Park")
+          cloudlog.error("HDA II takeover unconfirmed, waiting for factory cruise in Park")
           self.publish_sendcan([], valid=False)
           return
       elif mixed is not None and mixed.pending_target:
@@ -1998,9 +2002,11 @@ class Car(VehicleKeepalive):
           try:
             carnival_stock_hold().touch(mode=0o600)
           except OSError:
-            cloudlog.exception("Cannot hold Carnival on stock cruise for this ignition")
+            cloudlog.exception("Cannot hold HDA II on stock cruise for this ignition")
             owner.stock_monitor = None
           else:
+            if getattr(owner, "carnival_failure", None):
+              self.carnival_request = json.dumps(owner.carnival_failure)
             if getattr(self, "carnival_request", None):
               try:
                 with carnival_stock_hold().open("r+") as hold:
@@ -2067,7 +2073,13 @@ class Car(VehicleKeepalive):
     # Stays on card's core 4 at its RT priority: this thread shares card's GIL, so on a slower or preemptible core it
     # stalls the 100 Hz loop past AOL's 30 ms carState lease (commIssue, routes 97/98). Handoff 0.43
     next_cruise_read = 0.0
+    takeover_fallback = None
+    if not REPLAY and getattr(getattr(getattr(self, 'CI', None), 'CS', None), 'canfd_radar', None) is not None:
+      from openpilot.starpilot.car.honda.takeover_fallback import TakeoverFallback
+      takeover_fallback = TakeoverFallback(self.params)
     while not evt.is_set():
+      if takeover_fallback is not None:
+        takeover_fallback.update(self.CI.CS)
       settings_worker = getattr(self, 'conditional_settings_worker', None)
       if settings_worker is not None:
         settings_worker.refresh(time.monotonic_ns())

@@ -34,7 +34,7 @@ class TestCoherentOutput(unittest.TestCase):
     from jetlink.openpilot.warp import COHERENT_WRITEBACK
     for api in ('iface', 'legacy'):
       with self.subTest(api=api):
-        output = Mock(device='QCOM', nbytes=64)
+        output = Mock(device='QCOM', nbytes=64, _base=None)
         memory = SimpleNamespace(meta=[SimpleNamespace(flags=COHERENT_WRITEBACK)])
         events = []
         device, alloc, free = self._device(api, memory, events)
@@ -53,7 +53,7 @@ class TestCoherentOutput(unittest.TestCase):
     for api in ('iface', 'legacy'):
       for flags in (0, COHERENT_WRITEBACK & ~(1 << 31), COHERENT_WRITEBACK & ~(3 << 26)):
         with self.subTest(api=api, flags=flags):
-          output = Mock(device='QCOM', nbytes=64)
+          output = Mock(device='QCOM', nbytes=64, _base=None)
           memory = SimpleNamespace(meta=[SimpleNamespace(flags=flags)])
           device, alloc, free = self._device(api, memory)
           with patch('tinygrad.device.Device', {'QCOM': device}), self.assertRaisesRegex(RuntimeError, 'kept back'):

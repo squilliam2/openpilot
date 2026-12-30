@@ -43,15 +43,25 @@ def validate_payload(name, raw):
   if name.startswith((".zerog-extensions/", "extension/")):
     name = "openpilot/starpilot/galaxy/web/assets/" + name.rsplit("/", 1)[-1]
   if not media_file(name):
-    return validate_text(name, raw)
+    validate_text(name, raw)
+    if name.startswith("openpilot/starpilot/galaxy/") and name.endswith(".py"):
+      from openpilot.starpilot.software import zerog_system
+      if zerog_system.is_handler(name):
+        zerog_system.check_handler_source(name, raw)
+    return
 
   import io
-  import wave
-  from PIL import Image
+  audio = name.endswith(".wav")
+  if audio:
+    import wave
+    format_error = wave.Error
+  else:
+    from PIL import Image
+    format_error = Image.DecompressionBombError
   try:
     if len(raw) > 6 * 1024**2:
       raise ValueError("Asset exceeds 6 MiB")
-    if name.endswith(".wav"):
+    if audio:
       with wave.open(io.BytesIO(raw)) as sound:
         frames = sound.getnframes()
         if (sound.getparams()[:3] != (1, 2, 48000) or not 0 < frames <= 480000 or
@@ -65,7 +75,7 @@ def validate_payload(name, raw):
         image.verify()
       with Image.open(io.BytesIO(raw), formats=formats) as image:
         image.load()
-  except (ValueError, OSError, SyntaxError, EOFError, wave.Error, Image.DecompressionBombError) as exc:
+  except (ValueError, OSError, SyntaxError, EOFError, format_error) as exc:
     raise ValueError(f"Invalid module asset in {name}: {exc}") from exc
 
 

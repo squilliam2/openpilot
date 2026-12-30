@@ -56,7 +56,8 @@ def context(tmp_path):
 def test_exact_catalog_and_missing_vs_saved_off(context):
   params, _ = context
   assert RETIRED_MODE_ACTION == 5
-  assert sorted(ACTIONS.values()) == [n for n in range(17) if n != RETIRED_MODE_ACTION]
+  assert sorted(ACTIONS.values()) == [n for n in range(18) if n != RETIRED_MODE_ACTION]
+  assert ACTIONS["Cruise Only"] == 17
   assert ACTIONS["Toggle Screen Off"] == SCREEN_OFF_ACTION
   assert len(KEYS) == 15
   assert capture(params)['DistanceButtonControl'] == 1

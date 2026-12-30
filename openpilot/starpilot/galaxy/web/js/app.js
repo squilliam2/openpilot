@@ -15,7 +15,7 @@ import { bootScreenMode, dismissBootScreen, showBootScreen, showRestartScreen } 
 import { GxNotice } from "./notice.js"
 import { createApp, reactive, defineAsyncComponent } from "../vendor/vue/vue.esm-browser.js"
 import { route, navigate, navigateBack, ensureBackEntry, setRouteLeaveGuard, startRouter } from "./router.js"
-import { loadStarBoard, applyStarBoard } from "./starboard.js"
+import { loadStarBoard, clearStarBoard, moduleSurfaces } from "./starboard.js"
 import { loadCatalog } from "./startup.js"
 window.addEventListener("beforeinstallprompt", rememberInstallPrompt)
 installDisclosureMotion()
@@ -103,11 +103,10 @@ const auth = new LocalAuth({ publish: (update) => {
   Object.assign(authState, update)
   if (update.status === "authenticated") {
     prefetchSettingsPages(() => auth.expired())
-    loadStarBoard().then(surfaces => { authState.surfaces = surfaces || [] })
+    loadStarBoard()
   } else if (["login", "gateway_login", "setup_required", "unavailable", "checking"].includes(update.status)) {
     clearSettingsPages()
-    authState.surfaces = []
-    applyStarBoard(null)
+    clearStarBoard()
   }
   if (update.status === "unavailable") scheduleReconnect()
 } })
@@ -116,12 +115,12 @@ const auth = new LocalAuth({ publish: (update) => {
 
 createApp({
   components: { ModulePanels, FavoritesPage, AppDownloadReminder, ControlsCategorySelector, CustomizeNav, BarShortcuts, Home, Logs, SoftwarePage, NavigationPage, ModelsPage, SettingsPage, SettingsRecoveryPage, ToggleSearch, SaveFeedback, RestartNeeds, FlmPage, LongAutoTunePage, LocalRecordingsPage, SentryEventsPage, VasmPage, PipPage, LiveCameraPage, DrivingPage, DevicePreferencesPage, BluetoothPage, ControllersPage, StarPortPage, SpotifyPage, LongitudinalCurvesPage, OnroadLayoutPage, ZeroGPage, GalaxyPage, NetworksPage, DevicePicker, DeviceState },
-  data: () => ({ state, authState, authForm, route, NAV, CONTROL_CATEGORIES, MOBILE_CATEGORIES, restingCategory: "", routeDirection: 1, updateRestart, deviceRestart, nextLayoutLeavePresentation: "inline" }),
+  data: () => ({ state, authState, authForm, route, NAV, CONTROL_CATEGORIES, MOBILE_CATEGORIES, routeDirection: 1, updateRestart, deviceRestart, nextLayoutLeavePresentation: "inline" }),
   computed: {
     moduleSurface() {
-      if (!this.authState.surfaces?.length || this.authState.status !== "authenticated") return ""
+      if (!moduleSurfaces.value.length || this.authState.status !== "authenticated") return ""
       const target = route.path === "/model_laboratory" ? "galaxy.models" : "galaxy." + (route.path.split("/")[1] || "home")
-      return this.authState.surfaces.includes(target) ? target : ""
+      return moduleSurfaces.value.includes(target) ? target : ""
     },
     visibleTools() { return state.tools.filter(tool => tool.visibility !== "authenticated" ||
       (state.monitorMode === "local" && authState.status === "authenticated")).sort((a, b) =>
@@ -172,7 +171,7 @@ createApp({
     else state.pageError = "This page could not finish loading."
     return false
   },
-  watch: { barCategory(id) { if (id) this.restingCategory = id },
+  watch: {
     'route.path'(path, previous) {
     state.barsHidden = false
     this.scrollBars?.reset(window.scrollY)
@@ -247,7 +246,6 @@ createApp({
     sessionExpired() { if (initializing) return; auth.expired(); initialize() },
   },
   mounted() {
-    try { this.restingCategory ||= localStorage.getItem("gx-controls-category") || "" } catch {}
     this.scrollBars = createScrollBars(window.scrollY)
     this.onPageScroll = () => {
       const blocked = scrollBarsBlocked(state, document)
@@ -391,12 +389,12 @@ createApp({
       </div></Transition></div></main>
       <nav class="gx-bottom-bar" aria-label="Primary navigation">
         <button type="button" class="gx-bottom-bar__home" :class="{active: route.path === '/'}" :aria-current="route.path === '/' ? 'page' : null" aria-label="Home" @click="go('/')"><i class="bi" :class="route.path === '/' ? 'bi-house-fill' : 'bi-house'" aria-hidden="true"></i></button>
-        <ControlsCategorySelector v-if="state.monitorMode === 'local' && authState.status === 'authenticated'" :categories="MOBILE_CATEGORIES" :selected="mobileCategoryId(barCategory)" :resting="mobileCategoryId(restingCategory)" :disabled="!!barPage?.busy" @select="selectBarCategory"
-          @edit="state.customize = 'bar'" v-slot="{ toggle }">
-          <BarShortcuts :destinations="destinations" :current="barPath" @go="openBarShortcut" @more="toggle" @edit="state.customize = 'bar'" />
+        <ControlsCategorySelector v-if="state.monitorMode === 'local' && authState.status === 'authenticated'" :categories="MOBILE_CATEGORIES" :selected="mobileCategoryId(barCategory)" :disabled="!!barPage?.busy" @select="selectBarCategory"
+          :destinations="destinations" v-slot="{ toggle, open, close, edit }">
+          <BarShortcuts :destinations="destinations" :current="barPath" :open="open" @go="close(); openBarShortcut($event)" @more="toggle" @edit="edit" />
         </ControlsCategorySelector>
       </nav>
-      <CustomizeNav v-if="state.customize" :bar="state.customize === 'bar'" :destinations="destinations" @close="state.customize = ''" />
+      <CustomizeNav v-if="state.customize" :destinations="destinations" @close="state.customize = ''" />
       <SaveFeedback />
     </div>
   `,

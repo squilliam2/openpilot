@@ -19,12 +19,16 @@ from openpilot.starpilot.galaxy import zerog_trust as trust
 from openpilot.starpilot.galaxy.zerog_source import BOARD_MAIN, check_board_startup, controller, git, validate_payload, validate_text as validate_text
 from openpilot.starpilot.software import zerog_compat as compat, zerog_registry as registry, zerog_system, zerog_radar, zerog_hooks
 from openpilot.starpilot.software import zerog_extensions as extensions, zerog_policy as policy
-from openpilot.starpilot.zerog import MAX_STATE, ROOT, read_state, safe_mode, start_attempt, sync_dir
+from openpilot.starpilot.zerog import MAX_STATE, ROOT, boot, read_state, safe_mode, sync_dir
 
 DBC = "opendbc_repo/opendbc"
 PROVIDER_MESSAGE = "Requires Konik. Select it in Data & Connections, then reboot while parked before enabling this module."
 MAX_SOURCE = 8 * 1024 * 1024
 MAX_SYSTEM_SOURCE = 32 * 1024 * 1024
+
+
+class BuildUnavailable(ValueError):
+  """A local build problem is not evidence that a package conflicts with a release."""
 
 
 def require(condition, message):
@@ -103,8 +107,8 @@ def validate_port(item):
             "A hook needs no release pin, replacements or firmware")
   if radar:
     fields.add("radar")
-    require(not system and type(rule["radar"]) is int and rule["radar"] == 1 and not rule.get("firmware") and
-            not item.get("requires") and not item.get("base"), "Radar API 1 needs no release pins, replacements or firmware")
+    require(not system and type(rule["radar"]) is int and rule["radar"] in (1, 2) and not rule.get("firmware") and
+            not item.get("requires") and not item.get("base"), "Use Radar API 1 or 2 without release pins, replacements or firmware")
   if system and "safetyMode" in rule:
     fields.add("safetyMode")
     require(type(rule["safetyMode"]) is str and bool(rule.get("firmware")), "A new safety mode requires Panda firmware")
@@ -141,7 +145,8 @@ def validate_port(item):
   require(not any(p.endswith(".wav") and p in item.get("requires", {}) for p in paths), "Add a new sound instead of replacing a release alert")
   accepts = zerog_system.supported if system else supported
   require(paths and all(accepts(path, bool(images)) for path in paths), "Unsupported external port file or missing firmware receipt")
-  require(all(p in item.get("requires", {}) for p in paths if p == BOARD_MAIN or (not system and controller(p))),
+  # Library additions are checked against the exact target tree before extraction.
+  require(all(p in item.get("requires", {}) for p in paths if p == BOARD_MAIN or (not system and controller(p) and "/lib/" not in p)),
           "Pin each shared controller and board startup file to the release")
   return rule
 
@@ -193,7 +198,8 @@ def check_slot(root, item, *, repo=None, target=None):
   require(re.fullmatch("[a-f0-9]{64}", slot) and all(i["slot"] == slot for i in items), "Invalid port slot")
   folder = root / "ports" / slot
   checksum = zerog_system.digest if any(r.get("system") for r in rules) else tree_digest
-  require(folder.is_dir() and not folder.is_symlink() and checksum(folder) == slot, "Port files changed or are missing")
+  if not folder.is_dir() or folder.is_symlink() or checksum(folder) != slot:
+    raise BuildUnavailable("Port files changed or are missing")
   marker = folder / ".zerog-modules"
   combined = len(items) > 1 or any(i.get("builtFor") for i in items)
   require((marker.read_bytes() if marker.exists() else None) == (receipt(items) if combined else None),
@@ -209,20 +215,27 @@ def check_slot(root, item, *, repo=None, target=None):
   return folder
 
 
-def run_child(args, cwd, env, allowed, timeout, *, private=False):
+def run_child(args, cwd, env, allowed, timeout, *, private=False, diagnostics=None):
   with tempfile.TemporaryFile() as log:
     with subprocess.Popen(args, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True) as process:
       try:
         end = time.monotonic() + timeout
         while process.poll() is None:
           require(allowed(), "Build stopped. Check parked state and sign-in.")
-          require(time.monotonic() < end, "Port build timed out")
+          if time.monotonic() >= end:
+            raise BuildUnavailable("Port build timed out. Retry while parked.")
           time.sleep(.2)
         if process.returncode:
           if private:
             raise ValueError("Module request failed")
           log.seek(max(0, log.tell() - 1024))
-          print(log.read().decode(errors="replace"), file=sys.stderr)
+          detail = log.read().decode(errors="replace")
+          print(detail, file=sys.stderr)
+          # Only surface diagnostics the parent prepared for this build.
+          if diagnostics and process.returncode == os.EX_DATAERR:
+            key = detail.rstrip().rpartition("\n")[2]
+            if key in diagnostics:
+              raise diagnostics[key]
           raise ValueError("Port checks or Panda build failed. The previous install is unchanged.")
       finally:
         if process.poll() is None:
@@ -369,8 +382,8 @@ def build_panda(work, env, allowed, profile):
   return hashlib.sha256(image.read_bytes()).hexdigest()
 
 
-def source_bytes(root, item, entry, get, allowed, package_get=None):
-  # A merged file is never a valid input to the next build. Keep the reviewed originals.
+def source_bytes(root, item, entry, get, allowed, package_get=None, *, installed=None):
+  # Only an exact copy of the reviewed input can repair the cache. Never reapply a merged file.
   from openpilot.starpilot.galaxy.zerog import digest, raw_url, save
   cache = root / "inputs"
   cache.mkdir(mode=0o700, exist_ok=True)
@@ -378,10 +391,18 @@ def source_bytes(root, item, entry, get, allowed, package_get=None):
   require(not cache.is_symlink() and re.fullmatch("[0-9a-f]{64}", sha), "Invalid module input")
   path = cache / sha
   require(not path.is_symlink() and allowed(), "Check ZeroG storage and stay parked.")
-  if path.is_file() and path.stat().st_size == entry["size"]:
-    raw = path.read_bytes()
+  for candidate in (path, installed):
+    if candidate is None or not candidate.is_file() or candidate.stat().st_size != entry["size"]:
+      continue
+    if candidate != path and candidate.resolve() != candidate.absolute():
+      continue
+    raw = candidate.read_bytes()
     if len(raw) == entry["size"] and digest(raw) == sha:
+      if candidate != path:
+        save(path, raw, allowed)
       return raw
+  if installed is not None:
+    raise BuildUnavailable(f'Missing original files for {item["name"]}. Rebuild it in ZeroG before updating.')
   url = raw_url(item, f'modules/{item["id"]}/files/{entry["path"]}')
   raw = package_get(item, url, entry["size"]) if package_get else get(url, entry["size"])
   require(len(raw) == entry["size"] and digest(raw) == sha, "Port download failed its integrity check")
@@ -509,26 +530,40 @@ def stage(root, item, get, allowed, *, rebuild=False, profile=None, others=(), r
         files.setdefault(name, []).append((package, entry))
   require(all(provider_ready(i) for i in items), PROVIDER_MESSAGE)
   # Each local action belongs to its original module, even when handlers share a filename.
-  handlers = files.get(zerog_system.MODULE_API, [])
-  if len(handlers) > 1:
-    require(len({i["id"] for i, _ in handlers}) == len(handlers), "Two Galaxy handlers use the same module ID")
-    del files[zerog_system.MODULE_API]
-    for package, entry in handlers:
-      files[zerog_system.handler_path(package["manifest"])] = [(package, entry)]
+  handlers = files.pop(zerog_system.MODULE_API, [])
+  require(len({i["id"] for i, _ in handlers}) == len(handlers), "Two Galaxy handlers use the same module ID")
+  diagnostics = {}
+  for package, entry in handlers:
+    path = zerog_system.handler_path(package["manifest"]) if len(handlers) > 1 else zerog_system.MODULE_API
+    files[path] = [(package, entry)]
+    reason = f'{package["name"]} needs a synchronous handle(action, data) function in module_api.py.'
+    diagnostics[path] = compat.PackageConflict([package], reason, zerog_system.MODULE_API)
   require(len(modes) <= 1, "Conflicting SafetyModel numbers. Register the modes in a combined release.")
   mode = next(iter(modes), None)
   rebuild = (rebuild and not system and not radars and not hooks and not extended) or bool(images)
   ports = root / "ports"
   ports.mkdir(mode=0o700, exist_ok=True)
-  require(not ports.is_symlink() and shutil.disk_usage(ports).free > 256 * 1024**2, "Free at least 256 MB before building")
-  if system:
-    require(shutil.disk_usage(ports).free > 6 * 1024**3, "Free at least 6 GB before building a system package")
+  if ports.is_symlink():
+    raise BuildUnavailable("Check ZeroG storage before building.")
+  free = shutil.disk_usage(ports).free
+  if system and free <= 6 * 1024**3:
+    raise BuildUnavailable("Free at least 6 GB before building a system package.")
+  if free <= 256 * 1024**2:
+    raise BuildUnavailable("Free at least 256 MB before building.")
   with tempfile.TemporaryDirectory(dir=ports) as tmp:
     work = Path(tmp)
     dest = work / "slot"
     dest.mkdir()
     trees = [DBC, "panda", "upstream-sync.json"] if rebuild else [DBC]
-    trees.extend(name for name in files if controller(name))
+    if not system:
+      for name, contributions in files.items():
+        if not controller(name):
+          continue
+        if all(name in pkg.get("requires", {}) for pkg, _ in contributions):
+          trees.append(name)
+        else:
+          with compat.checking(*(pkg for pkg, _ in contributions), path=name):
+            require(not reader("ls-tree", head, "--", name), "Port must pin each file it replaces")
     if any(name.startswith("openpilot/starpilot/car/") for name in files):
       trees.append("openpilot/starpilot/car")
     if system:
@@ -551,35 +586,44 @@ def stage(root, item, get, allowed, *, rebuild=False, profile=None, others=(), r
         expected = pin["onto"] if pin else package["requires"].get(name)
         adapt = original and expected and compat.rebuildable(package)
         require(expected == original or (adapt and package["base"] != head), f"Port replacement base changed for {name}")
-        data = source_bytes(root, package, entry, get, allowed, package_get)
+        installed = ports / package["slot"] / name if target else None
+        data = source_bytes(root, package, entry, get, allowed, package_get, installed=installed)
         if adapt:
           published = release_source(root, repo, package, name, base, original, get, allowed)
           if expected != original:
-            data = merge_file(repo, work, name, published, base, data, f'Cannot merge {name} for {package["name"]} with StarPilot.')
+            with compat.checking(package, path=name):
+              data = merge_file(repo, work, name, published, base, data, f'Cannot merge {name} for {package["name"]} with StarPilot.')
         if pin:
           prefix = data[:pin["prefixBytes"]]
           require(git(repo, "hash-object", "--stdin", data=prefix).decode().strip() == package["requires"][name],
                   "Expected an append-only change")
           data = base + data[len(prefix):]
           require(hashlib.sha256(data).hexdigest() == pin["sha256"], "Unreviewed port merge")
-        validate_payload(name, data)
-        policy.review(name, base, data)
-        owners.append(package["name"])
+        with compat.checking(package, path=entry["path"] if name in diagnostics else name):
+          validate_payload(name, data)
+          policy.review(name, base, data)
+          if name == registry.SCHEMA:
+            registry.number(package.get("port", {}).get("safetyMode"), base, data)
+          if name == BOARD_MAIN and not package.get("port", {}).get("system"):
+            check_board_startup(base, data)
+        owners.append(package)
+        if len(owners) == 1:
+          raw = data
+        else:
+          names = " + ".join(owner["name"] for owner in owners)
+          conflict = f"Cannot merge {name} for {names}. Disable one module or use compatible versions."
+          with compat.checking(*owners, path=name):
+            raw = merge_file(repo, work, name, base, raw, data, conflict)
+      with compat.checking(*owners, path=name):
+        if len(contributions) > 1:
+          validate_payload(name, raw)
+          policy.review(name, base, raw)
         if name == registry.SCHEMA:
-          registry.number(package.get("port", {}).get("safetyMode"), base, data)
-        if name == BOARD_MAIN and not package.get("port", {}).get("system"):
-          check_board_startup(base, data)
-        conflict = f'Cannot merge {name} for {" + ".join(owners)}. Disable one module or use compatible versions.'
-        raw = merge_file(repo, work, name, base, raw, data, conflict)
-      if len(contributions) > 1:
-        validate_payload(name, raw)
-        policy.review(name, base, raw)
-      if name == registry.SCHEMA:
-        model = registry.number(mode, base, raw)
-      if system and name in (BOARD_MAIN, zerog_system.MANAGER):
-        zerog_system.check_replacement(name, base, raw)
-      elif name == BOARD_MAIN:
-        check_board_startup(base, raw)
+          model = registry.number(mode, base, raw)
+        if system and name in (BOARD_MAIN, zerog_system.MANAGER):
+          zerog_system.check_replacement(name, base, raw)
+        elif name == BOARD_MAIN:
+          check_board_startup(base, raw)
       path.parent.mkdir(parents=True, exist_ok=True)
       path.write_bytes(raw)
     release = repo
@@ -607,7 +651,8 @@ def stage(root, item, get, allowed, *, rebuild=False, profile=None, others=(), r
         extensions.stage(extended, dest, hook_source, env, run_child, allowed)
       for package in hooks:
         code = dest / zerog_hooks.location(package["manifest"])
-        skipped = zerog_hooks.check(package["port"]["targets"], code.read_bytes(), hook_source)
+        with compat.checking(package):
+          skipped = zerog_hooks.check(package["port"]["targets"], code.read_bytes(), hook_source)
         if skipped:
           package["skippedHooks"] = sorted(skipped)
         else:
@@ -620,7 +665,8 @@ def stage(root, item, get, allowed, *, rebuild=False, profile=None, others=(), r
       if rule.get("radar"):
         directory = dest / zerog_radar.location(package["manifest"])
         for platform in rule["platforms"]:
-          run_child([sys.executable, "-B", zerog_radar.__file__, str(directory), platform, json.dumps(package.get("settingValues", {})), "check"],
+          run_child([sys.executable, "-B", zerog_radar.__file__, str(directory), platform, json.dumps(package.get("settingValues", {})),
+                     "check", str(rule["radar"])],
                     dest, env, allowed, 10)
     changed = json.dumps([name for name in files if name.endswith(".py") and not name.startswith((".zerog-radar/", ".zerog-hooks/", ".zerog-extensions/"))])
     for dashcam in set(platforms.values()) or ({False} if system or not (hooks or extended) else set()):
@@ -629,7 +675,7 @@ def stage(root, item, get, allowed, *, rebuild=False, profile=None, others=(), r
       if system:
         expected = model if any(r.get("safetyMode") and r["dashcam"] == dashcam for r in rules) else None
         check.extend([changed, json.dumps(expected)])
-      run_child(check, dest, env, allowed, 45)
+      run_child(check, dest, env, allowed, 45, diagnostics=diagnostics)
     if rebuild:
       if images:
         deps = safety_dependencies(repo, head, work, allowed)
@@ -674,11 +720,30 @@ def stage(root, item, get, allowed, *, rebuild=False, profile=None, others=(), r
         package.pop("combined", None)
       if not rebuild:
         package.pop("build", None)
+    if files:
+      sync_dir(root / "inputs")
     path = ports / slot
     if path.exists():
-      check_slot(root, selection(items), repo=repo, target=head)
-    else:
-      os.replace(dest, path)
+      try:
+        check_slot(root, selection(items), repo=repo, target=head)
+        return
+      except BuildUnavailable:
+        # A damaged pending build can hash to the same destination on every retry.
+        if not target or not allowed() or not disposable_build(root, target, slot):
+          raise
+        os.replace(path, work / "damaged")
+    os.replace(dest, path)
+    sync_dir(ports)
+
+
+def disposable_build(root, target, slot):
+  state = read_state(root)
+  meta = state.get("native", {})
+  pending = meta.get("prepared", {})
+  path = root / "ports" / slot
+  return (pending.get("target") == target and pending.get("slot") == slot and path.is_dir() and not path.is_symlink()
+          and slot not in (os.getenv("STARPILOT_ZEROG_SLOT"), meta.get("trial"), (meta.get("good") or {}).get("slot"))
+          and all(item.get("slot") != slot for item in state["installed"]))
 
 
 def needs_update(state, target):
@@ -735,19 +800,25 @@ def prepare_update(repo, target, parked, progress, *, root=ROOT):
   items = copy.deepcopy(members(current))
 
   def offline(*args):
-    raise ValueError("Missing original files. Rebuild the module in ZeroG before updating.")
+    raise BuildUnavailable("Missing original files. Rebuild the module in ZeroG before updating.")
 
   try:
     stage(root, items[0], offline, parked, others=items[1:], repo=repo, target=target)
   except (ValueError, OSError, subprocess.SubprocessError) as error:
     if not parked():
       raise ValueError("ZeroG: Build interrupted. Park and retry the update.") from error
-    reason = str(error)[:240] if isinstance(error, ValueError) else "Could not build for this release"
-    conflicts = []
-    for package in items:
-      paths = [f["path"] for f in package["files"] if f["path"] in reason]
-      conflicts.append({"source": package["source"], "id": package["id"], "name": package["name"], "reason": reason, "paths": paths[:6]})
-    compat.report_conflicts(reader, target, root, state, [c for c in conflicts if c["paths"]] or conflicts)
+    if isinstance(error, BuildUnavailable):
+      raise ValueError(f"ZeroG: {error}") from error
+    if not isinstance(error, ValueError):
+      raise ValueError("ZeroG: Couldn't prepare the update. Check storage and retry while parked.") from error
+    affected, paths = items, []
+    if isinstance(error, compat.PackageConflict):
+      affected = error.items
+      if error.path:
+        paths = [error.path]
+    conflicts = [{"source": i["source"], "id": i["id"], "name": i["name"], "reason": str(error)[:240], "paths": paths}
+                 for i in affected]
+    compat.report_conflicts(reader, target, root, state, conflicts)
     raise
   require(parked() and state == read_state(root), "ZeroG: Module settings or parked state changed. Retry the update.")
   meta["prepared"] = {"slot": items[0]["slot"], "previous": current["slot"], "tree": items[0]["tree"], "target": target}
@@ -860,17 +931,15 @@ def confirm(root, slot, board_count=None):
 if __name__ == "__main__":
   if sys.argv[1] in ("check", "system"):
     system = sys.argv[1] == "system"
-    preflight(json.loads(sys.argv[2]), json.loads(sys.argv[3]), system, json.loads(sys.argv[4]) if system else (), json.loads(sys.argv[5]) if system else None)
+    try:
+      preflight(json.loads(sys.argv[2]), json.loads(sys.argv[3]), system,
+                json.loads(sys.argv[4]) if system else (), json.loads(sys.argv[5]) if system else None)
+    except zerog_system.InvalidHandler as error:
+      sys.stdout.flush()
+      print(error, error.path, sep="\n", file=sys.stderr)
+      sys.exit(os.EX_DATAERR)
   elif sys.argv[1] == "safety":
     safety_tests(json.loads(sys.argv[2]), json.loads(sys.argv[3]) if len(sys.argv) > 3 else None)
   elif sys.argv[1] == "boot":
-    with compat.exclusive(ValueError):
-      token = start_attempt(ROOT)
-      active = activate(ROOT)
-      if token:
-        item = selected(read_state(ROOT)) if active else None
-        if item and item["slot"] == active.name:
-          port = item.get("port", {})
-          print(token, active.name, "panda" if port.get("firmware") else "release", "system" if port.get("system") else "overlay")
-        else:
-          print(token)
+    if selection_line := boot(ROOT):
+      print(selection_line)

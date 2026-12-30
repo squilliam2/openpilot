@@ -21,7 +21,8 @@ ROUTES = Path('/proc/net/route')
 # nothing; the modem's interfaces are cellular. The gadget's usb0 never
 # carries the default route: the comma serves the Jetson's network
 WIFI_PREFIXES = ('wlan', 'eth', 'en')
-CELL_PREFIXES = ('rmnet', 'wwan', 'ccmni', 'ppp')
+# Bluetooth PAN and the Galaxy phone uplink also consume the phone's data plan.
+CELL_PREFIXES = ('rmnet', 'wwan', 'ccmni', 'ppp', 'bnep', 'spuplink')
 
 # route_kind()'s answers
 WIFI, CELL, NONE, UNKNOWN = 'wifi', 'cell', 'none', 'unknown'

@@ -81,3 +81,11 @@ def test_a_run_waiting_for_wifi_is_unfinished_not_failed(monkeypatch):
   monkeypatch.setattr(link, "ensure", ensure)
   assert run.provision() is False
   assert progress.reports[-1] == "waiting" and "failed" not in progress.reports
+
+
+@pytest.mark.parametrize('interface', ['bnep0', 'bnep12', 'spuplink0'])
+def test_model_fetch_waits_on_a_phone_uplink(models, monkeypatch, interface):
+  monkeypatch.setattr(network, 'default_route', lambda routes=None: interface)
+  with pytest.raises(fetch.NotAllowed):
+    models.fetch_shipped_model(block=fetch.network_block)
+  assert models.attempts == []

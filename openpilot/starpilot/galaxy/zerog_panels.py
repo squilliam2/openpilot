@@ -33,6 +33,7 @@ def service_status(path):
 
 def panels(root=ROOT):
   result = []
+  plans = None
   for item in running(root):
     cfg = ext.spec(item)
     values = item.get("settingValues", {})
@@ -42,9 +43,18 @@ def panels(root=ROOT):
     dynamic = bool(cfg.get("service")) and ext.enabled(cfg["service"], values)
     status = service_status(path) if dynamic else ({"status": "Disabled"} if cfg.get("service") else {})
     data = services.read(path) if status.get("status") == "Running" else {}
+    workers = []
+    for name, worker in cfg.get("workers", {}).items():
+      enabled = ext.enabled(worker, values)
+      metrics = service_status(services.worker_path(path.parent, item, name)) if enabled else {"status": "Disabled"}
+      workers.append({"name": name, "mode": worker["mode"], **metrics})
+      dynamic |= enabled
     keys = {v.get(k) for v in views for k in ("key", "chart")}
-    plan = json.loads((ext.folder(root, item).parent / "index.json").read_bytes())[manifest]
-    result.append({"manifest": manifest, "dynamic": dynamic, "name": item["name"], "views": views, "status": status, "plan": plan,
+    # All running modules belong to the same verified slot.
+    if plans is None:
+      plans = json.loads((ext.folder(root, item).parent / "index.json").read_bytes())
+    result.append({"manifest": manifest, "dynamic": dynamic, "workers": workers, "name": item["name"], "views": views, "status": status,
+                   "plan": plans[manifest],
                    "data": {k: v for k, v in data.items() if k in keys}})
   return result
 

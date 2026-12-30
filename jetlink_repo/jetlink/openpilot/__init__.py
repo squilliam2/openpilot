@@ -147,7 +147,7 @@ class Jetlink:
     # modeld only calls prepare once. jetlinkd can still be creating the USB
     # endpoints on its first step. Prepare the warp on schedule, then let the
     # background joiner wait for the owner without blocking the small model.
-    if not gadget.link_configured():
+    if self._mode() != 'wifi' and not gadget.link_configured():
       if self._mode() != 'usb':
         self._log.warning("jetlink: no usable gadget (%s), staying on the small model",
                           gadget.gadget_error() or 'not set up')

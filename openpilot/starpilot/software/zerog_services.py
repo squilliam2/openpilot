@@ -77,17 +77,44 @@ def output(value):
 
 class Context:
   """Local storage is explicit. Event data and last output stay in memory."""
-  def __init__(self, root, base, item, items):
+  def __init__(self, root, base, item, items, *, worker_name=None):
+    from openpilot.starpilot.software.zerog_plan import optional_versions
+    self.optional = optional_versions(item, items)
     self.settings = dict(item.get("settingValues", {}))
+    self._private = {r["id"]: ext.secret_file(root, item, r["id"]) for r in item.get("settings", []) if r["type"] == "secret"}
+    self._topics = [] if worker_name else ext.spec(item).get("service", {}).get("publish", [])
+    if worker_name:
+      from openpilot.starpilot.software.zerog_snapshots import Snapshots
+      self.snapshots = Snapshots(root, item, worker_name)
+    self.outbox = {}
     self.libraries = ext.libraries(base, item, items)
     self.files = base / ext.location(item["manifest"])
     self.state = {}
     self.storage = None
     if "storage" in ext.spec(item)["access"]:
       import hashlib
-      key = hashlib.sha256(encode([item["source"], item["id"]])).hexdigest()
+      identity = [item["source"], item["id"]]
+      if worker_name:
+        identity.append(worker_name)
+      key = hashlib.sha256(encode(identity)).hexdigest()
       self.storage = root / "storage" / key
       self.state = read(self.storage)
+
+  def secret(self, key):
+    path = self._private[key]
+    try:
+      if not path.parent.is_symlink() and not path.is_symlink() and path.stat().st_size <= 4096:
+        return path.read_text()
+    except FileNotFoundError:
+      pass
+    return None
+
+  def emit(self, topic, data):
+    if topic not in self._topics:
+      raise ValueError("Undeclared message topic")
+    self.outbox[topic] = output(data)
+    if len(encode(self.outbox)) > 1024:
+      raise ValueError("Keep messages under 1 KiB per batch")
 
   def save(self):
     if self.storage is None:
@@ -96,7 +123,55 @@ class Context:
     write(self.storage, encode(self.state))
 
 
-def worker(root, slot, manifest, link):
+def linux_peak_kib(pid):
+  # ru_maxrss can include the supervisor's footprint before exec. VmHWM belongs to the current image.
+  for line in Path(f"/proc/{pid}/status").read_bytes().splitlines():
+    if line.startswith(b"VmHWM:"):
+      _, value, unit = line.split()
+      if unit == b"kB" and value.isdigit():
+        return int(value)
+  raise ValueError("Worker memory information unavailable")
+
+
+def reply(link, elapsed, limited, *, data=None, messages=None, steps=None):
+  usage = resource.getrusage(resource.RUSAGE_SELF)
+  peak = linux_peak_kib("self") if sys.platform == "linux" else usage.ru_maxrss // (1024 if sys.platform == "darwin" else 1)
+  link.sendall(encode({"data": data, "messages": messages or {}, "dataLimited": limited, "steps": steps,
+                       "elapsed": elapsed, "rss": peak, "cpu": round(usage.ru_utime + usage.ru_stime, 6)}))
+
+
+def run_steps(link, step, context, interval, budget):
+  """Run on the child's own clock. Only heartbeat replies cross the supervisor socket."""
+  import select
+  due = steps = peak = denied = 0
+  first = True
+  if not link.recv(PACKET):
+    return
+  # A stalled supervisor cannot renew permission to keep running in the current mode.
+  expires = time.monotonic() + TIMEOUT
+  while (start := time.monotonic()) < expires:
+    if start >= due:
+      step(context)
+      elapsed = time.monotonic() - start
+      if elapsed >= TIMEOUT:
+        raise TimeoutError("Worker step timed out")
+      steps += 1
+      peak = max(peak, int(elapsed * 1e6))
+      # Skip missed periods. Do not run catch-up batches after a slow step.
+      due = start + interval if elapsed < interval else start + elapsed + interval
+    if not first:
+      if not select.select([link], [], [], max(0., min(due, expires) - time.monotonic()))[0]:
+        continue
+      if not link.recv(PACKET):
+        return
+      expires = time.monotonic() + TIMEOUT
+    first = False
+    reply(link, peak, bool(budget and budget.denied != denied), steps=steps)
+    denied = budget.denied if budget else 0
+    peak = 0
+
+
+def worker(root, slot, manifest, link, *, metered=False, worker_name=None):
   if hasattr(os, "sched_setscheduler"):
     os.sched_setscheduler(0, os.SCHED_OTHER, os.sched_param(0))
   os.nice(10)
@@ -109,12 +184,22 @@ def worker(root, slot, manifest, link):
   items = ext.active(root, slot)
   item = next(i for i in items if i["manifest"] == manifest)
   base = root / "ports" / slot
+  budget = None
   if "network" not in ext.spec(item)["access"]:
     def local_only(event, args):
       if event == "socket.__new__" and args[1] in (socket.AF_INET, socket.AF_INET6):
         raise PermissionError("This service has no network access")
     sys.addaudithook(local_only)
-  context = Context(root, base, item, items)
+  elif metered:
+    from openpilot.starpilot.software import zerog_meter
+    budget = zerog_meter.install(root, write)
+  context = Context(root, base, item, items, worker_name=worker_name)
+  if worker_name:
+    cfg = ext.spec(item)["workers"][worker_name]
+    if not ext.enabled(cfg, context.settings):
+      return
+    module = ext.code_module(base, item, items, "worker_" + worker_name)
+    return run_steps(link, module.step, context, cfg.get("intervalMs", 1000) / 1000, budget)
   module = ext.code_module(base, item, items, "service")
   sounds = ext.spec(item).get("sounds", {})
   player = None
@@ -123,29 +208,43 @@ def worker(root, slot, manifest, link):
       start = time.monotonic_ns()
       data = json.loads(raw)
       result = None
+      context.outbox.clear()
+      denied = budget.denied if budget else 0
       for event, payload in data.items():
-        value = module.handle(event, payload, context)
+        previous = budget.denied if budget else 0
+        try:
+          value = module.handle(event, payload, context)
+        except OSError:
+          # HTTP clients can wrap a quota error. Keep local callbacks alive when a transfer was refused.
+          if not budget or budget.denied == previous:
+            raise
+          continue
         if value is not None:
           result = output(value)
         if event in sounds and (player is None or player.poll() is not None):
           player = subprocess.Popen(["aplay", "-q", str(base / ext.location(manifest) / sounds[event].removeprefix("extension/"))])
-      usage = resource.getrusage(resource.RUSAGE_SELF)
-      link.sendall(encode({"data": result, "elapsed": (time.monotonic_ns() - start) // 1000,
-                           "rss": usage.ru_maxrss // (1024 if sys.platform == "darwin" else 1),
-                           "cpu": round(usage.ru_utime + usage.ru_stime, 6)}))
+      reply(link, (time.monotonic_ns() - start) // 1000, bool(budget and budget.denied != denied), data=result, messages=context.outbox)
   finally:
     if player is not None and player.poll() is None:
       player.kill()
       player.wait()
 
 
+def worker_path(directory, item, name):
+  return directory / (item["manifest"] + "-" + name)
+
+
 class Service:
-  def __init__(self, item, directory, root=ROOT):
-    self.root, self.item = root, item
-    self.config = ext.spec(item)["service"]
+  def __init__(self, item, directory, root=ROOT, *, worker_name=None):
+    self.root, self.item, self.worker_name = root, item, worker_name
+    cfg = ext.spec(item)
+    self.config = dict(cfg["workers"][worker_name], events=["tick"], period=1) if worker_name else cfg["service"]
     self.events = set(self.config["events"])
+    self.outbox = {}
+    self.filters = {tuple(pair) for pair in self.config.get("can", [])}
     self.network = "network" in ext.spec(item)["access"]
-    self.path = directory / item["manifest"]
+    self.metered = False
+    self.path = worker_path(directory, item, worker_name) if worker_name else directory / item["manifest"]
     self.child = self.link = None
     self.deadline = self.next_tick = self.next_report = 0.
     self.failed = False
@@ -168,11 +267,15 @@ class Service:
     env = {k: v for k, v in os.environ.items() if k in ("PYTHONPATH", "PATH", "LD_LIBRARY_PATH", "LANG", "VIRTUAL_ENV")}
     env.update(PYTHONNOUSERSITE="1", OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1", PYTHONDONTWRITEBYTECODE="1")
     args = [sys.executable, "-B", "-m", __name__, str(self.root), self.item["slot"], self.item["manifest"], str(peer.fileno())]
+    if self.worker_name:
+      args.append("--worker=" + self.worker_name)
+    if self.metered:
+      args.append("--metered")
     with peer:
       self.child = subprocess.Popen(args, env=env, pass_fds=(peer.fileno(),), start_new_session=True, stdin=subprocess.DEVNULL,
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     self.next_check = now + 1
-    self.metrics["calls"] = self.metrics["maxUs"] = 0
+    self.metrics.update(calls=0, maxUs=0, peakKiB=0, cpuPercent=0.)
     self.cpu_start = None
     self.next_report = 0.
 
@@ -188,7 +291,10 @@ class Service:
       self.link.close()
       self.link = None
     self.deadline = 0.
+    if self.worker_name:
+      self.next_tick = 0.
     self.pending.clear()
+    self.outbox.clear()
 
   def fail(self, reason, now):
     self.failed = True
@@ -200,6 +306,7 @@ class Service:
       self.report(reason, now)
 
   def measure(self, cpu, rss, now):
+    self.metrics["peakKiB"] = max(rss, self.metrics.get("peakKiB", 0))
     if rss > RSS_KB:
       self.fail("Memory limit", now)
       return
@@ -207,7 +314,7 @@ class Service:
       self.cpu_start, self.window_start = cpu, now
     elapsed = now - self.window_start
     usage = max(0., 100 * (cpu - self.cpu_start) / max(.1, elapsed))
-    self.metrics.update(peakKiB=max(rss, self.metrics.get("peakKiB", 0)), cpuPercent=round(usage, 2))
+    self.metrics["cpuPercent"] = round(usage, 2)
     if elapsed >= 10:
       if usage > 10:
         self.fail("CPU limit", now)
@@ -219,7 +326,7 @@ class Service:
     if sys.platform == "linux" and now >= self.next_check:
       fields = Path(f"/proc/{self.child.pid}/stat").read_bytes().rsplit(b") ", 1)[1].split()
       cpu = (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
-      self.measure(cpu, int(fields[21]) * (os.sysconf("SC_PAGE_SIZE") // 1024), now)
+      self.measure(cpu, linux_peak_kib(self.child.pid), now)
 
   def collect(self, now):
     if not self.child or self.failed:
@@ -244,17 +351,27 @@ class Service:
     if self.failed:
       return
     self.deadline = 0.
+    messages = packet.get("messages", {})
+    if (type(messages) is not dict or len(encode(messages)) > 1024 or
+        any(name not in self.config.get("publish", ()) for name in messages)):
+      raise ValueError("Invalid service message")
+    for name, data in messages.items():
+      self.outbox[name] = output(data)
     self.metrics["calls"] += 1
+    if self.worker_name:
+      self.metrics["steps"] = packet["steps"]
+    if self.network:
+      self.metrics["dataLimited"] = bool(packet.get("dataLimited"))
     self.metrics["maxUs"] = max(self.metrics["maxUs"], int(packet["elapsed"]))
     if packet["data"] is not None:
       value = encode(output(packet["data"]))
       if value != self.last:
         write(self.path, value)
         self.last = value
-    if now >= self.next_report:
+    if self.metrics["calls"] == 1 or now >= self.next_report:
       self.report("Running", now)
 
-  def send(self, changes, driving, now, *, online=False):
+  def send(self, changes, driving, now, *, online=False, metered=False):
     if self.failed:
       return
     mode = self.config.get("mode", "always")
@@ -267,20 +384,41 @@ class Service:
       if self.metrics.get("ready") != ready or now >= self.next_report:
         self.metrics["ready"] = ready
         self.report(self.metrics["status"], now)
-    if paused:
+    # Re-open network services when the transport changes so an existing socket cannot carry over.
+    changed = self.network and self.metered != metered
+    if changed:
+      self.metered = metered
+      self.metrics.pop("dataLimited", None)
+    if paused or changed:
       if self.child:
         self.stop()
         self.path.unlink(missing_ok=True)
         self.last = None
         self.report("Waiting", now)
-      return
+      if paused:
+        return
     if "startup" in self.events and self.child is None:
       self.pending["startup"] = {}
     if "tick" in self.events and now >= self.next_tick:
       self.next_tick = now + self.config.get("period", 5)
       self.pending["tick"] = {"time": now}
     for name, data in changes.items():
-      if name in self.events:
+      if name == "can":
+        self.pending.pop("can", None)
+        frames = [data[pair] for pair in self.filters if pair in data]
+        if frames:
+          self.pending["can"] = {"frames": frames}
+      elif name == "message":
+        latest = self.pending.get("message", {}).copy()
+        for key in self.config.get("subscribe", []):
+          pair = self.item["source"], key
+          if pair in data:
+            batch = {**latest, key: data[pair]}
+            if len(encode(batch)) <= 2048:
+              latest = batch
+        if latest:
+          self.pending["message"] = latest
+      elif name in self.events:
         self.pending[name] = data
     if "action" in self.events and driving is False:
       request = self.path.with_suffix(".request")
@@ -312,7 +450,7 @@ class Events:
     self.requested = set(events)
     self.driving = self.last_driving = self.engaged = None
     self.last_power = 0.
-    self.online = False
+    self.online = self.metered = False
     self.streams = {"power"}
     if self.requested & {"engage", "disengage"}:
       self.streams.add("controls")
@@ -334,9 +472,11 @@ class Events:
       if event == "power":
         stamp = sm.logMonoTime[topic] / 1e9
         if not 0 <= now - stamp <= 3:
-          self.online, self.driving = False, None
+          self.online, self.metered, self.driving = False, False, None
           continue
-        self.online = policy.unmetered(sm[topic])
+        device = sm[topic]
+        self.online = str(getattr(device, "networkType", "")) in ("wifi", "ethernet", "cell2G", "cell3G", "cell4G", "cell5G")
+        self.metered = self.online and not policy.unmetered(device)
         driving = bool(data["started"])
         # Missing data pauses workers. Only a confirmed state change starts or ends a trip.
         if self.last_driving != driving:
@@ -352,13 +492,45 @@ class Events:
         changes[event] = data
     if now - self.last_power > 3 or not sm.valid["deviceState"] or not sm.alive["deviceState"]:
       self.driving = None
-      self.online = False
+      self.online = self.metered = False
     return changes
+
+
+def can_sample(sock, wanted, now):
+  from openpilot.cereal import messaging
+  frames = {}
+  for _ in range(48):
+    packet = messaging.recv_one_or_none(sock)
+    if packet is None:
+      break
+    if not packet.valid or not 0 <= now - packet.logMonoTime <= 350_000_000:
+      continue
+    for frame in packet.can:
+      pair = (frame.src, frame.address)
+      if pair in wanted and len(frame.dat) <= 64:
+        frames[pair] = {"bus": pair[0], "address": pair[1], "data": frame.dat.hex(), "timestamp": packet.logMonoTime}
+  return frames
+
+
+def sample_messages(services):
+  data = {}
+  for service in services:
+    if service.outbox:
+      for name, fields in service.outbox.items():
+        data[service.item["source"], service.item["id"] + "/" + name] = fields
+      service.outbox.clear()
+  return data
 
 
 def supervise(services, sm, events, root):
   import select
-  interval = .25 if len(events.topics) > 1 else 1.
+  filters = set().union(*(s.filters for s in services))
+  if filters:
+    from openpilot.cereal import messaging
+    can = messaging.sub_sock("can", conflate=False)
+  messages = any(s.config.get("publish") for s in services)
+  workers = any(s.worker_name for s in services)
+  interval = .25 if len(events.topics) > 1 or filters or messages or workers else 1.
   next_sample = 0.
   while any(not s.failed for s in services):
     now = time.monotonic()
@@ -369,18 +541,38 @@ def supervise(services, sm, events, root):
       sm.update(0)
       now = time.monotonic()
       changes = events.sample(sm, now)
+      if filters:
+        changes["can"] = can_sample(can, filters, time.monotonic_ns())
+      if messages:
+        changes["message"] = sample_messages(services)
+      if workers and ("onroad" in changes or "offroad" in changes):
+        # Stop workers from the previous phase before starting the next group.
+        services.sort(key=lambda s: s.config.get("mode") == ("driving" if events.driving else "parked"))
       next_sample = now + interval
     links = []
     for service in services:
       try:
         service.collect(now)
         if sample:
-          service.send(changes, events.driving, now, online=events.online)
+          service.send(changes, events.driving, now, online=events.online, metered=events.metered)
         if service.deadline:
           links.append(service.link)
       except (ValueError, TypeError, OSError, KeyError, IndexError, OverflowError, RecursionError):
         service.fail("Worker error", now)
     select.select(links, [], [], max(0., next_sample - time.monotonic()))
+
+
+def configured(items, directory, root=ROOT):
+  services = []
+  for item in items:
+    cfg = ext.spec(item)
+    settings = item.get("settingValues", {})
+    if cfg.get("service") and ext.enabled(cfg["service"], settings):
+      services.append(Service(item, directory, root))
+    for name, worker_cfg in cfg.get("workers", {}).items():
+      if ext.enabled(worker_cfg, settings):
+        services.append(Service(item, directory, root, worker_name=name))
+  return services
 
 
 def main():
@@ -389,7 +581,7 @@ def main():
   directory = current()
   directory.mkdir(mode=0o700, exist_ok=True)
   items = ext.active(ROOT, slot)
-  services = [Service(i, directory) for i in items if (cfg := ext.spec(i).get("service")) and ext.enabled(cfg, i.get("settingValues", {}))]
+  services = configured(items, directory)
   if not services:
     return
   events = Events(set.union(*(s.events for s in services)))
@@ -403,4 +595,5 @@ def main():
 
 if __name__ == "__main__":
   with socket.socket(fileno=int(sys.argv[4])) as channel:
-    worker(Path(sys.argv[1]), sys.argv[2], sys.argv[3], channel)
+    name = next((arg.removeprefix("--worker=") for arg in sys.argv[5:] if arg.startswith("--worker=")), None)
+    worker(Path(sys.argv[1]), sys.argv[2], sys.argv[3], channel, metered="--metered" in sys.argv[5:], worker_name=name)

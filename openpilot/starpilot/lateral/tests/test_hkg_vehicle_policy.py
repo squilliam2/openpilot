@@ -544,12 +544,16 @@ def test_ev6_hda1_earlier_shallow_response_only_at_road_speeds(speed, direction)
     return policy.feedforward_context(target, target, 0., 0., speed) / scale
 
   step(0.)
-  for _ in range(15):
+  for frame in range(15):
     response = direction * step(direction * .3)
+    if speed == 19. and frame == 5:
+      assert direction * policy.ev6_road_path.x > .15
   if speed == 14.:
     assert response == pytest.approx(.3)
   else:
     highway = .3 + policy.ev6_hda1_weight * (direction * policy.ev6_hda1_path.x - .3)
+    if speed == 30.:
+      assert .11 < response < .13
     if speed == 19.:
       assert highway < response <= highway + .08 + 1e-9
     else:
@@ -558,3 +562,38 @@ def test_ev6_hda1_earlier_shallow_response_only_at_road_speeds(speed, direction)
   assert direction * step(-.05 * direction) <= 0.
   step(direction)
   assert not policy.ev6_road_path.initialized and not policy.ev6_hda1_path.initialized
+
+
+@pytest.mark.parametrize('direction', [-1., 1.])
+def test_ioniq_5_hda2_straight_feedback(monkeypatch, direction):
+  from types import SimpleNamespace
+
+  from opendbc.car import gen_empty_fingerprint
+  from openpilot.starpilot.lateral.hkg_vehicle_policy import HKGShapedTorquePolicy
+
+  fp = gen_empty_fingerprint()
+  fp[2][0x50] = 16
+  fp[1][0x1cf] = 8
+  ci = interfaces[CAR.HYUNDAI_IONIQ_5]
+  cp = ci.get_params(CAR.HYUNDAI_IONIQ_5, fp, [], False, False, False)
+  policy = LatControlTorque(cp.as_reader(), ci(cp), .01, controller_mode=ControllerMode.STARPILOT).starpilot_extension.policy
+  assert policy.ioniq_5_hda2
+  monkeypatch.setattr(HKGShapedTorquePolicy, 'update', lambda *args: None)
+
+  def step(target=.12, jerk=.3, speed=27., active=True, pressed=False, signal=False, limited=False):
+    cs = SimpleNamespace(vEgo=speed, steeringPressed=pressed, leftBlinker=signal, rightBlinker=False)
+    policy.update(active, cs, None, None, False, direction * target / speed**2, limited, .3)
+    policy.feedforward_context(direction * target, direction * target, jerk, 0., speed)
+    return policy.pid_error_context(.1, direction * target, speed), policy.friction_context(direction * target, jerk, 0., speed)[0]
+
+  for _ in range(150):
+    assert step(jerk=0.)[0] == .1
+  baseline = step()
+  for reset in (dict(pressed=True), dict(signal=True), dict(speed=12.), dict(active=False), dict(limited=True), dict(target=.6)):
+    for i in range(150):
+      step(jerk=.3 if i % 100 < 50 else -.3)
+    error, threshold = step()
+    assert 0. < error < baseline[0]
+    assert threshold > baseline[1]
+    step(**reset)
+    assert step() == baseline

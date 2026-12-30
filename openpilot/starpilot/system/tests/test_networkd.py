@@ -89,6 +89,7 @@ class FakeDhcp:
     self.iface, self.metric, self.local, self.bound = iface, metric, local, ""
     self.sock, self.peer = socket.socketpair()
     self.next_send, self.expires = 0.0, float("inf")
+    self.opts = {6: socket.inet_aton("172.20.10.1")}
 
   def step(self):
     if self.answers:
@@ -104,6 +105,7 @@ class World:
     self.radio = radio = Radio()
     self.ran: list[tuple[str, ...]] = []
     self.stop = False
+    self.interfaces = [(1, "lo"), (5, "wlan0")]
     self.keyfiles = tmp_path / "keyfiles"
     sys_net = tmp_path / "net"
     for path in (self.keyfiles, sys_net / "wlan0", sys_net / "aa0"):
@@ -136,7 +138,7 @@ class World:
     monkeypatch.setattr(nd, "run", self.run)
     monkeypatch.setattr(nd.shutil, "chown", lambda *args: None)
     monkeypatch.setattr(nd.os.path, "exists", lambda path: real_exists(str(path).replace("/sys/class/net", str(sys_net))))
-    monkeypatch.setattr(nd.socket, "if_nameindex", lambda: [(1, "lo"), (5, "wlan0")])
+    monkeypatch.setattr(nd.socket, "if_nameindex", lambda: self.interfaces)
     monkeypatch.setattr(nd.select, "select", lambda r, w, x, timeout: real_select(r, w, x, min(timeout, 0.01)))
     monkeypatch.setattr(nd, "CAR_LOST_TIMEOUT", 0.2)
     monkeypatch.setattr(nd, "CAR_BSSID_TIMEOUT", 0.2)
@@ -430,3 +432,27 @@ def test_saved_hotspot_credential_survives_networkd_upgrade(tmp_path, monkeypatc
   assert nd.hotspot_password() == saved
   assert path.read_bytes() == unchanged
   assert len(nd.read_keyfiles()) == 1
+
+
+def test_pan_lease_priority_and_release_belong_to_the_requesting_client(world, tmp_path):
+  bnep = tmp_path / "net" / "bnep0"
+  bnep.mkdir()
+  (bnep / "carrier").write_text("1\n")
+  world.interfaces.append((8, "bnep0"))
+  client = world.start()
+  other = world.client()
+  assert client.state()["pan"]["iface"] == ""
+  assert "bnep0" not in world.networkd.leases
+
+  assert client.request("pan", "bnep0", False)["pan"]["owned"] is True
+  assert client.wait(lambda state: state["pan"]["bound"], 2)
+  assert client.state()["pan"]["dns"] == ["172.20.10.1"]
+  assert world.networkd.leases["bnep0"].metric == nd.PAN_STANDBY_METRIC
+  assert other.request("pan", "bnep0", True)["pan"]["owned"] is False
+  assert client.request("pan", "bnep0", True)["pan"]["preferred"] is True
+  assert world.networkd.leases["bnep0"].metric == nd.PAN_ACTIVE_METRIC
+  client.close()
+  assert other.wait(lambda state: state["pan"]["iface"] == "", 2)
+  assert "bnep0" not in world.networkd.leases
+  assert ("ip", "-4", "route", "flush", "dev", "bnep0") in world.ran
+  other.close()
