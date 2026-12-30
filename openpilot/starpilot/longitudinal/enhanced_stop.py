@@ -242,6 +242,8 @@ class EnhancedStop:
     self.waypoint_holding = False
     self.waypoint_episode_ns = 0
     self.waypoint_accel = 0.
+    self.sign_release = None
+    self.sign_tapered = False
     self.waypoint_stopping = False
     self.waypoint_lead_yield = False
     self._clear_sign_estimate()
@@ -341,6 +343,8 @@ class EnhancedStop:
     self.waypoint_holding = False
     self.waypoint_episode_ns = 0
     self.waypoint_accel = 0.
+    self.sign_release = None
+    self.sign_tapered = False
     self.waypoint_stopping = False
 
   def _clear_standstill(self):
@@ -366,6 +370,7 @@ class EnhancedStop:
     return self.timer + SIGN_CONFIRM_STEP_S >= STOP_COMMIT_TIME_S
 
   def _waypoint_stop(self, frame: StopFrame, now: int, dt: float, brake_lag_s: float | None = None) -> StopPlan | None:
+    release, self.sign_release = self.sign_release, None
     self.waypoint_lead_yield = False
     speed = max(0., frame.speed_mps)
     was_holding = self.waypoint_holding
@@ -458,18 +463,47 @@ class EnhancedStop:
       target = min(target, -.65)
     model_accel = frame.model_acceleration_mps2
     model_accel = min(0., model_accel) if math.isfinite(model_accel) else 0.
+    assist = None
     if -.85 < model_accel < 0. and speed > 3. and not (frame.lead_present or frame.tracking_lead):
       # Start easing in when the model's approach braking is mild.
       closing_speed = max(0., speed - math.sqrt(.7 * distance))
-      target = min(target, model_accel - .48 * min(1., speed - 3., closing_speed))
+      assist = model_accel - .48 * min(1., speed - 3., closing_speed)
+      if assist < target:
+        target = assist
+      else:
+        assist = None
     close = max(0., 1. - distance / 5.)
     braking_floor = max(-MODEL_SIGN_APPROACH_DECEL, -1.2 - .4 * speed, model_accel - 1.35 - .65 * close)
     target = max(target, braking_floor, -speed / .6)
     previous_target = min(self.waypoint_accel, model_accel)
     self.waypoint_accel = max(target, previous_target - MODEL_SIGN_BRAKING_JERK * dt)
+    request = self.waypoint_accel
+    # Sonata: crossing -.85 can remove up to .48 m/s² of sign assistance
+    # in a single frame, even while the model is braking more firmly.
+    # Release just that supplement at its build rate. Keep the ordinary
+    # distance controller's state independent of the release.
+    if (brake_lag_s is not None and projected is not None and speed > 3. and
+        not (frame.lead_present or frame.tracking_lead or frame.secondary_lead or
+             (frame.blinker and abs(frame.steering_angle_deg) >= 25.))):
+      # A blinker may already be on for the stop. Do not carry pressure
+      # across a change of intent or a gap in observations.
+      if release is not None and release[1] == frame.blinker and dt <= 1.5 * DT_MDL:
+        if model_accel <= -.85:
+          self.sign_tapered = True
+        if self.sign_tapered and (model_accel <= -.85 or assist is not None):
+          eased = release[0] + MODEL_SIGN_BRAKING_JERK * dt
+          if assist is not None:
+            # If the model recrosses the threshold, never exceed the
+            # supplement it requests now. Do not rearm on oscillation.
+            eased = max(eased, assist)
+          if eased < min(request, model_accel):
+            request = eased
+            self.sign_release = (request, frame.blinker)
+      if not self.sign_tapered and assist is not None and request < model_accel:
+        self.sign_release = (request, frame.blinker)
     return StopPlan(model_ns=now, forcing=True, should_stop=self.waypoint_stopping,
                     tracked_distance_m=distance, episode_ns=self.waypoint_episode_ns,
-                    model_sign_accel=self.waypoint_accel)
+                    model_sign_accel=request)
 
   def step(self, frame: StopFrame, tune: StopTune, offset_ft: int = 0) -> StopPlan:
     now = frame.model_ns

@@ -341,13 +341,19 @@ class PathMarkers:
       box = bounds(self._radar_strip)
       # Keep this distinct from the white lead and red stop markers. Draw
       # no numeric range or speed suggesting that the planner selected it.
-      if lead.box is None or box.y > lead.box.y + lead.box.height + 2:
-        draw_polygon(self._rect, self._radar_strip, rl.Color(255, 184, 55, 235))
+      gap = math.inf if lead.box is None else box.y - lead.box.y - lead.box.height
+      # On the compact wide camera, a much nearer return can project
+      # less than two pixels below the lead. Keep the white line intact
+      # and show just the amber text if the lines cannot be separated.
+      room = self._rect.y + self._rect.height - box.y - box.height - 2 * self.LINE_PX[1]
+      if gap > 2 or (gap >= 0 and room >= self.LEAD_INFO_FONT * (1 + self.UNIT_SCALE) * FONT_SCALE):
+        if gap > 2:
+          draw_polygon(self._rect, self._radar_strip, rl.Color(255, 184, 55, 235))
         # A distant strip can be just a few pixels wide. Give its label
         # enough space to remain legible, still centered on the return.
         width = max(80., box.width)
         label = rl.Rectangle(box.x + (box.width - width) / 2, box.y, width, box.height)
-        self._draw_lead_info(label, "Radar only", 1., lead.box)
+        self._draw_lead_info(label, "Radar only", 1., lead.box, amber=gap <= 2)
         advisory = True
     if lead.box is None or lead.strip is None:
       return
@@ -359,7 +365,7 @@ class PathMarkers:
     if text and not advisory:
       self._draw_lead_info(lead.box, text, min(lead.label_opacity, alpha / LEAD_OPACITY[True][0]), stop.box)
 
-  def _draw_lead_info(self, line: rl.Rectangle, text: str, alpha: float, avoid: rl.Rectangle | None):
+  def _draw_lead_info(self, line: rl.Rectangle, text: str, alpha: float, avoid: rl.Rectangle | None, *, amber=False):
     """The number over a smaller unit, as large as fits the path under the lead line (LEAD_INFO_MIN to LEAD_INFO_FONT); centered
     below the line, or above it when there's no room or it would cover the stop line. Fades out below TEXT_MIN."""
     font, gap, rect = gui_app.font(FontWeight.SEMI_BOLD), self.LINE_PX[1], self._rect
@@ -382,9 +388,10 @@ class PathMarkers:
         rl.Rectangle(center - width / 2, y, width, height), avoid)):
       y = line.y - gap - height
     a, o = int(255 * alpha), max(1, round(size / 30))  # outline grows with the text so it holds over bright road
+    color = rl.Color(255, 184, 55, a) if amber else rl.Color(255, 255, 255, a)
     for label, label_size, label_width in lines:
       x = center - label_width / 2
       for dx, dy in ((-o, -o), (0, -o), (o, -o), (-o, 0), (o, 0), (-o, o), (0, o), (o, o)):
         rl.draw_text_ex(font, label, rl.Vector2(x + dx, y + dy), label_size, 0, rl.Color(0, 0, 0, a))
-      rl.draw_text_ex(font, label, rl.Vector2(x, y), label_size, 0, rl.Color(255, 255, 255, a))
+      rl.draw_text_ex(font, label, rl.Vector2(x, y), label_size, 0, color)
       y += label_size * FONT_SCALE

@@ -11,7 +11,8 @@ import numpy as np
 from openpilot.cereal import log
 from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA
 from openpilot.starpilot.conditional_mode.ui_action import fresh_service
-from openpilot.starpilot.longitudinal.early_lead_braking import BUILD_RATE, MAX_BRAKING
+from openpilot.starpilot.curve_speed.host import clock_pair_ns
+from openpilot.starpilot.longitudinal.early_lead_braking import BUILD_RATE, FRAME_NS, MAX_BRAKING
 from openpilot.starpilot.longitudinal.follow_distance import COMFORT_BRAKE, STOP_DISTANCE
 from openpilot.starpilot.longitudinal.sonata_radar import MAX_AGE, ClosingTrack, at_distance, candidate_search, centered
 
@@ -37,6 +38,18 @@ def in_path(model, lead):
   return centered(offset, left, right)
 
 
+def _local_lead(model):
+  # Jetlink can publish a held prediction with an advancing camera ID
+  # and capture time. Restrict the one-tick hold to local predictions.
+  if model.big or model.frameAge or not model.leadsV3:
+    return None
+  lead = model.leadsV3[0]
+  if not (lead.x and lead.y and lead.v):
+    return None
+  position = (lead.x[0], lead.y[0], lead.v[0])
+  return position if all(math.isfinite(value) for value in position) else None
+
+
 class SonataApproach:
   def __init__(self):
     self.track = ClosingTrack()
@@ -54,6 +67,7 @@ class SonataApproach:
     self.fused_stage = self.raw_stage = 'inactive'
     self.raw_search = 'skipped'
     self.fused_confirmed = self.raw_confirmed = False
+    self._raw_coast = self._coast_resume = None
     self.entered = 0
     self.responding = False
 
@@ -155,6 +169,25 @@ class SonataApproach:
       # A previously read radar packet cannot increase the evidence count.
       if point is None or point != self.track.last:
         self.track.reset()
+      elif support and self._raw_coast is not None:
+        # One planner update may fall just before the next radar sweep.
+        # Require a new camera match and recent measured range progress.
+        # Do not refresh any radar timestamp or add a vote.
+        model = sm['modelV2']
+        _, frame, eof, previous_lead = self._raw_coast
+        lead = _local_lead(model)
+        if lead is None or lead == previous_lead:
+          return False
+        # Camera capture is BOOTTIME, publications are MONOTONIC.
+        pair = clock_pair_ns()
+        if pair is None or sm['carState'].canTimeout:
+          return False
+        offset = pair[1] - pair[0]
+        return (frame > 0 and model.frameId == frame + 1 and
+                0 < eof < model.timestampEof and self.drive < eof - offset and
+                0 <= self.model + offset - eof <= MAX_AGE and model.timestampEof <= model_ns + offset and
+                now + offset - model.timestampEof <= MAX_AGE and
+                now - self.track.last_vote <= MAX_AGE and now - self.track.progress <= 1.5 * FRAME_NS)
       return False
     seen = self.track.observe(stamp, point, support and model_ns > self.model, now=now)
     if seen is not None:
@@ -214,7 +247,10 @@ class SonataApproach:
       radar_ns, model_ns = sm.logMonoTime['radarState'], sm.logMonoTime['modelV2']
       self.fused_stage = 'repeated'
       hard = radar_ns > self.radar and self._braking_lead(sm, car.vEgo, radar_ns)
+      repeated = self._raw_coast is not None and sm.logMonoTime.get('radarTracks') == self.track.stamp
       near = self._closer_return(sm, now, car.vEgo, model_ns)
+      prior_coast, self._raw_coast = self._raw_coast, None
+      resume, self._coast_resume = self._coast_resume, None
       self.fused_confirmed, self.raw_confirmed = hard, near
       self.radar, self.model = radar_ns, model_ns
       if hard:
@@ -238,7 +274,24 @@ class SonataApproach:
       # selected by the planner. Never brake on raw radar alone.
       if (near and sm['selfdriveState'].experimentalMode and -COAST_LIMIT < target < -.02 and
           -3.5 <= model.action.desiredAcceleration <= -.05 and previous < 0.):
-        return min(target, max(-COAST_LIMIT, previous - BUILD_RATE * dt))
+        if repeated:
+          # Only preserve our own immediately preceding coast. A repeat
+          # cannot start, deepen or renew it, or delay a stronger request.
+          if previous == prior_coast[0] and previous < target:
+            held = max(previous, target - BUILD_RATE * dt)
+            self._coast_resume = (held, target)
+            return held
+          return target
+        # Resume the ramp from the unmodified target. A held sample
+        # must not compound into additional braking on the next sweep.
+        if resume is not None and previous == resume[0]:
+          previous = resume[1]
+        ceiling = max(-COAST_LIMIT, previous - BUILD_RATE * dt)
+        if ceiling < target:
+          lead = _local_lead(model)
+          if lead is not None:
+            self._raw_coast = (ceiling, model.frameId, model.timestampEof, lead)
+          return ceiling
     except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError):
       self.reset()
       self.fused_stage = 'invalidInput'

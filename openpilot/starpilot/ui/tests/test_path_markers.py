@@ -483,3 +483,40 @@ def test_distant_label_needs_a_continuous_bright_far_lead_before_the_cutoff(ui, 
   run(renderer, messages(lead(101., v=1.)), markers=labels)
   run(renderer, messages(lead(96., v=1.)), markers=labels)
   assert renderer._lead.label_opacity == 1.
+
+
+@pytest.mark.parametrize('case', ['clear', 'no_room', 'overlap', 'stop', 'hidden'])
+def test_compact_radar_text_when_distinct_ranges_project_too_close(monkeypatch, case):
+  renderer = Renderer()
+  renderer.LINE_PX = small_model.ModelRenderer.LINE_PX
+  renderer.LEAD_LINE_PX = small_model.ModelRenderer.LEAD_LINE_PX
+  renderer.LEAD_INFO_FONT = small_model.ModelRenderer.LEAD_INFO_FONT
+  renderer._rect = rl.Rectangle(0, 0, 476, 240)
+  # Compact wide camera. The white and amber lines would be just
+  # over one pixel apart despite the 30 m difference in range.
+  horizon = 205. if case == 'no_room' else 100.
+  renderer._car_space_transform = np.array([[238., -446., 0.], [horizon, 0., 446.], [1., 0., 0.]], dtype=np.float32)
+  radar = NS(distance=60. if case == 'overlap' else 49., lateral=-.2)
+  monkeypatch.setattr(renderer._radar_check, 'sample', lambda sm, cp, enabled: radar if enabled else None)
+  monkeypatch.setattr(pm, 'draw_polygon', Mock())
+  monkeypatch.setattr(pm.gui_app, 'font', lambda *_: object())
+  monkeypatch.setattr(pm, 'measure_text_cached', lambda _font, label, size: NS(x=size * len(label) / 2, y=size))
+  draw = Mock()
+  monkeypatch.setattr(pm.rl, 'draw_text_ex', draw)
+  markers = replace(SHOWN, info_mode=LeadInfoMode.SPEED, metric=False, indicator=case != 'hidden', stop_committed=case == 'stop')
+  run(renderer, messages(lead(79.)), frames=4, markers=markers)
+  renderer._draw_markers()
+  if case == 'hidden':
+    assert not draw.called and not pm.draw_polygon.called
+    return
+  assert renderer._lead.info.dRel == 79.
+  pm.draw_polygon.assert_called_once()
+  assert pm.draw_polygon.call_args.args[1] is renderer._lead.strip
+  amber = [call.args for call in draw.call_args_list if call.args[5].g == 184]
+  if case == 'clear':
+    assert [a[1] for a in amber] == ['Radar', 'only']
+    assert not any(call.args[5].g == 255 for call in draw.call_args_list)
+    assert amber[0][2].y > renderer._lead.box.y + renderer._lead.box.height
+    assert amber[-1][2].y + amber[-1][3] * pm.FONT_SCALE < renderer._rect.height
+  else:
+    assert not amber

@@ -93,5 +93,96 @@ class SonataSignBrakingTests(unittest.TestCase):
         self.assertTrue(-MODEL_SIGN_APPROACH_DECEL - 1e-9 <= plan.model_sign_accel <= 0.)
 
 
+class SonataSignReleaseTests(unittest.TestCase):
+  @staticmethod
+  def approaching():
+    owner = EnhancedStop()
+    for tick in range(16):
+      plan = owner.step(frame(tick, 5.6, 24. - .28 * tick, model_acceleration_mps2=-.847), SONATA)
+    return owner, plan.model_sign_accel
+
+  def test_mild_sign_assistance_releases_progressively_as_model_braking_builds(self):
+    owner, previous = self.approaching()
+    self.assertAlmostEqual(previous, -1.327)
+    ordinary = EnhancedStop()
+    for tick in range(16):
+      ordinary.step(frame(tick, 5.6, 24. - .28 * tick, model_acceleration_mps2=-.847), SONATA)
+    ordinary.sign_release = None
+    for tick in range(16, 24):
+      speed = 5.6 - .05 * (tick - 16)
+      model = -.865 - .01 * (tick - 16)
+      sample = frame(tick, speed, 24. - .28 * tick, model_acceleration_mps2=model)
+      plan = owner.step(sample, SONATA)
+      control = ordinary.step(sample, SONATA)
+      self.assertEqual(replace(plan, model_sign_accel=None), replace(control, model_sign_accel=None))
+      self.assertAlmostEqual(owner.waypoint_accel, ordinary.waypoint_accel)
+      self.assertLessEqual(plan.model_sign_accel, control.model_sign_accel)
+      request = min(model, plan.model_sign_accel)
+      self.assertLessEqual(request - previous, .09001)
+      if tick == 16:
+        self.assertAlmostEqual(request, -1.237)
+      previous = request
+    self.assertEqual(plan, control)
+    self.assertIsNone(owner.sign_release)
+
+  def test_signalled_approach_and_recross_do_not_restart_the_ramp(self):
+    owner = EnhancedStop()
+    requests = []
+    for tick, model in enumerate([-.84] * 7 + [-.86, -.66, -.66, -.86, -.86, -.86, -.86]):
+      plan = owner.step(frame(tick, 7. - .05 * tick, 40. - .35 * tick, model_acceleration_mps2=model,
+                              blinker=True, steering_angle_deg=-2.), SONATA)
+      requests.append(min(model, plan.model_sign_accel))
+    self.assertAlmostEqual(requests[6], -1.32)
+    self.assertAlmostEqual(requests[7], -1.23)
+    self.assertAlmostEqual(requests[8], -1.14)
+    self.assertAlmostEqual(requests[9], -1.05)
+    self.assertIsNone(owner.sign_release)
+    self.assertTrue(owner.sign_tapered)
+
+  def test_model_release_and_turn_clear_an_active_taper(self):
+    for changes in (dict(model_acceleration_mps2=0.), dict(model_acceleration_mps2=math.nan),
+                    dict(model_acceleration_mps2=-.9, blinker=True, steering_angle_deg=25.)):
+      owner, _ = self.approaching()
+      owner.step(frame(16, 5.6, 19., model_acceleration_mps2=-.85), SONATA)
+      self.assertIsNotNone(owner.sign_release)
+      plan = owner.step(frame(17, 5.6, 18.5, **changes), SONATA)
+      self.assertIsNone(owner.sign_release)
+      self.assertEqual(plan.model_sign_accel, owner.waypoint_accel)
+
+  def test_a_stronger_model_request_ends_the_release(self):
+    owner, _ = self.approaching()
+    plan = owner.step(frame(16, 5.6, 19., model_acceleration_mps2=-1.6), SONATA)
+    self.assertGreaterEqual(plan.model_sign_accel, -1.6)
+    self.assertIsNone(owner.sign_release)
+
+  def test_no_extension_across_a_change_of_scene_or_missing_evidence(self):
+    for changes in (dict(blinker=True), dict(secondary_lead=True), dict(lead_present=True), dict(tracking_lead=True),
+                    dict(driving_in_curve=True), dict(perception_available=False), dict(slow_point_m=None),
+                    dict(pedal_override=True), dict(resume_requested=True), dict(enabled=False)):
+      with self.subTest(changes=changes):
+        owner, _ = self.approaching()
+        control, _ = self.approaching()
+        control.sign_release = None
+        sample = frame(16, 5.6, 19., model_acceleration_mps2=-.85, **changes)
+        self.assertEqual(owner.step(sample, SONATA), control.step(sample, SONATA))
+        self.assertIsNone(owner.sign_release)
+
+  def test_does_not_carry_across_gaps_low_speed_or_other_tunes(self):
+    for tick, speed, tune in ((18, 5.6, SONATA), (16, 3., SONATA), (16, 5.6, StopTune())):
+      owner, _ = self.approaching()
+      control, _ = self.approaching()
+      control.sign_release = None
+      f = frame(tick, speed, 19., model_acceleration_mps2=-.85)
+      self.assertEqual(owner.step(f, tune), control.step(f, tune))
+      self.assertIsNone(owner.sign_release)
+
+  def test_distance_braking_and_no_model_braking_do_not_prime_release(self):
+    for value, distance in ((-.8, 2.), (-1., 20.), (0., 20.), (math.nan, 20.)):
+      owner = EnhancedStop()
+      for tick in range(16):
+        owner.step(frame(tick, 5.6, distance, model_acceleration_mps2=value), SONATA)
+        self.assertIsNone(owner.sign_release)
+
+
 if __name__ == '__main__':
   unittest.main()

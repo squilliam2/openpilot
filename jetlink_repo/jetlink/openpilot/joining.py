@@ -191,6 +191,10 @@ class JoiningModelState:
     # now (None while it is not), asked before a shadow starts and every frame
     # of one; without it only modeld's dropped frames are watched
     self._agree = agree
+    # Some adapters also qualify the pose and the very frame that would
+    # take over. During that frame the local model still runs in full.
+    self._handover_ready = getattr(agree, 'handover_ready', None)
+    self._shared_last_frame = False
     self._strained = strained
     # ahead(action, outputs, age_s, lat_action_t, v_ego) -> action, the fork's
     # reading of an answer that is age_s old. With it a hand-back is bridged
@@ -524,16 +528,35 @@ class JoiningModelState:
         agreed = bool(self._agree(result, answer, inputs))
       except Exception:
         self._log.exception("jetlink: could not compare the two plans")
+    if self._handover_ready is not None:
+      # The preceding streak is permission to check THIS reply. A held,
+      # missing or divergent reply cannot replace the fresh local result.
+      why, self._promote_why = self._promote_why, None
+      agreed = agreed and self._usable_handover(answer, inputs, result if why is not None else None)
+      if agreed and why is not None:
+        self._promote(why)
+        self._shared_last_frame = True
+        # Leave the bridge cache empty. If the very next frame fails the
+        # local history is current and needs neither a reset nor a bridge.
+        self._announce_ready()
+        return answer
     self._shadow_agreed = self._shadow_agreed + 1 if agreed else 0
     if agreed and self._shadow_frames >= SHADOW_MIN_FRAMES and self._shadow_agreed >= SHADOW_AGREE_FRAMES:
       # this frame is the small model's, published with its action function
-      # and as small: the large model drives from the next (_maybe_swap)
+      # and as small: the large model is considered from the next
       self._promote_why = f"their plans agreed for {self._shadow_agreed} frames in a row"
     elif time.monotonic() - self._shadow_since > SHADOW_MAX_S:
       self._log.warning("jetlink: the plans did not agree in %.0f s of warming up (%d frames)",
                         SHADOW_MAX_S, self._shadow_frames)
       self._end_shadow(DISAGREED)
     return result
+
+  def _usable_handover(self, answer, inputs, local=None) -> bool:
+    try:
+      return bool(self._handover_ready(answer, inputs, local)) and 0 <= time.monotonic() - self._frame_at <= FRAME_S
+    except Exception:
+      self._log.exception("jetlink: could not verify the incoming model")
+      return False
 
   def _strain(self) -> str | None:
     """Why the comma is short of time for a shadow, or None."""
@@ -645,11 +668,25 @@ class JoiningModelState:
                         (done - started) * 1e3, (failed - started) * 1e3,
                         (demoted - failed) * 1e3, (done - demoted) * 1e3)
       return result
+    if self._shared_last_frame:
+      if big.held or not self._usable_handover(result, inputs):
+        self._demote(BEHIND if big.held else BAD_OUTPUT)
+        return self._small.run(bufs, transforms, inputs, None)
+      self._shared_last_frame = False
     if not getattr(big, 'held', False):
       self._output_at = time.monotonic()
     if self._ahead is not None:
       self._answer = result
       self._answer_at = self._frame_at - FRAME_S * getattr(big, 'answer_age', 0)
+    self._announce_ready()
+    if big.behind:
+      # this frame's output is published as it came; its stall is forgiven now
+      self._lagging = True
+      self._handed_over()
+      self._log.warning("jetlink: large model %s, the small model drives from the next", big.behind)
+    return result
+
+  def _announce_ready(self):
     if self._loading:
       # a connected engine can still fail its first inference; only announce
       # readiness after a frame the caller can publish
@@ -658,12 +695,6 @@ class JoiningModelState:
       self._rejoin.set()
       self._record.set()
       self._log.warning("jetlink: large model joined mid-drive, modelV2.big is now true")
-    if big.behind:
-      # this frame's output is published as it came; its stall is forgiven now
-      self._lagging = True
-      self._handed_over()
-      self._log.warning("jetlink: large model %s, the small model drives from the next", big.behind)
-    return result
 
   def _maybe_swap(self, inputs) -> None:
     """Build the large model state from a join that has landed and swap it in,
@@ -674,7 +705,7 @@ class JoiningModelState:
     if self._shadow is not None:
       if not self._in_control:
         self._promote("nothing is in control")
-      elif self._promote_why is not None:
+      elif self._promote_why is not None and self._handover_ready is None:
         # The agreement belongs to the previous frame. A dropped frame,
         # monitoring slowdown or new maneuver can invalidate it right now.
         if self._strain():
@@ -742,7 +773,8 @@ class JoiningModelState:
     with self._lock:
       self._retired = (big, why)
     self._back_off()
-    unanswered = self._ahead is not None and self._answer is None
+    unanswered = self._shared_last_frame or (self._ahead is not None and self._answer is None)
+    self._shared_last_frame = False
     if self._answer is not None:
       # modelV2.big, and with it the driver's notice, changes at _end_bridge
       self._bridge = BRIDGE_FRAMES

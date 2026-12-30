@@ -130,12 +130,33 @@ def _actions_agree(adapter, small, big, inputs) -> bool:
     return False
 
 
+def _handover_pose(answer, inputs) -> bool:
+  """Reject an empty or inconsistent incoming pose before changing models.
+
+  A reset model can report a stationary camera with unusually low
+  uncertainty at road speed. Never turn that into a new observation. At
+  walking speed the camera can legitimately report almost no motion.
+  """
+  if not isinstance(answer, dict) or not _valid_action_inputs(inputs):
+    return False
+  pose, std = (np.asarray(answer.get(key)) for key in ("pose", "pose_stds"))
+  if any(v.shape != (1, ModelConstants.POSE_WIDTH) or v.dtype.kind != "f" or not np.isfinite(v).all() for v in (pose, std)):
+    return False
+  # Match locationd's rejection limits before admitting a new source.
+  if (np.min(std) <= 1e-5 or np.linalg.norm(pose[0, :3]) > 200. or np.linalg.norm(pose[0, 3:]) > 10. or
+      np.linalg.norm(std[0, :3]) > 2000. or np.linalg.norm(std[0, 3:]) > 100.):
+    return False
+  speed = float(inputs["lateral_control_params"][0])
+  return abs(float(pose[0, 0]) - speed) <= max(2.5, .5 * speed)
+
+
 class PlanAgreement:
   """Require valid control evidence and a quiet maneuver input even on the frame that takes over."""
 
   def __init__(self, adapter=None, *, check_actions=False):
     self.adapter = adapter
     self.check_actions = check_actions
+    self.handover_ready = self._handover_ready if check_actions else None
     # the two models' own action functions (modeld's get_action_from_model, each in its own units), given by jetlink's
     # joining as a warm-up starts (bind); the command check of a direct-action model needs them
     self._actions = None
@@ -178,6 +199,27 @@ class PlanAgreement:
         if decode_intent(aol["aolIntentWire"]) is None:
           return False
     return True
+
+  def _handover_ready(self, answer, inputs, local=None) -> bool:
+    if not _handover_pose(answer, inputs):
+      return False
+    if local is None:
+      return True
+    # On the actual switch, even a small difference within the ordinary
+    # agreement tolerance must not ease a local braking request. Compare
+    # what modeld would publish from the same previous action and delays.
+    if any(key in outputs for outputs in (local, answer) for key in COMMAND_HEADS):
+      small_action, big_action = self._actions
+    else:
+      small_action, big_action = self.adapter._small_action, self.adapter.action_function()
+    speed = float(inputs["lateral_control_params"][0])
+    lateral, accel = map(float, inputs["prev_action"])
+    prev = _Previous(lateral / max(1., speed) ** 2, accel)
+    lat_t, long_t = map(float, inputs["action_t"])
+    a = small_action(local, prev, lat_t, long_t, speed)
+    b = big_action(answer, prev, lat_t, long_t, speed)
+    return (np.isfinite((a.desiredAcceleration, b.desiredAcceleration)).all() and a.shouldStop == b.shouldStop and
+            (a.desiredAcceleration >= 0. or b.desiredAcceleration <= a.desiredAcceleration))
 
   def commands_agree(self, small, big, inputs) -> bool:
     """Do the two models command the same curvature and acceleration this frame, each read by its own action function

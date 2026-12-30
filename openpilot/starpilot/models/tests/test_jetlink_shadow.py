@@ -23,7 +23,7 @@ def plan(offset=0.0, yaw_rate=0.0, accel=0.0, speed=30.0):
   out[0, :, Plan.POSITION.start + 1] = offset
   out[0, :, Plan.ORIENTATION_RATE.start + 2] = yaw_rate
   out[0, :, Plan.ACCELERATION.start] = accel
-  return {"plan": out}
+  return {"plan": out, "pose": np.array([[float(speed), 0., 0., 0., 0., 0.]]), "pose_stds": np.full((1, 6), .1)}
 
 
 def desire(index=0):
@@ -108,6 +108,108 @@ class TestHybridAgreement:
     assert state._shadow_agreed == 0 and state._promote_why is None
     frames(state, joining.SHADOW_AGREE_FRAMES, inputs)
     assert frames(state, 1, inputs)[0]["who"] == "big"
+
+  def warm_hybrid(self, joined, monkeypatch):
+    check = self.agreement(monkeypatch)
+    big = FakeBig()
+    state, _, _ = joined(big, in_control=True, agree=check, strained=lambda: None)
+    # Scheduler contention in the test runner is unrelated to the injected stall.
+    monkeypatch.setattr(joining, "time", SimpleNamespace(monotonic=lambda: 100.))
+    state._ask_in_control = check.adapter.in_control
+    state._ahead = check.adapter.answer_ahead
+    resets = []
+    state._reset_small = lambda: resets.append(True)
+    frames(state, joining.SMALL_WARMUP_FRAMES + joining.SHADOW_MIN_FRAMES, self.inputs())
+    assert state._shadow is big and state._promote_why
+    return state, big, resets
+
+  @pytest.mark.parametrize("fault", ["late", "lat", "long", "cold", "nan", "missing", "sigma", "stalled", "empty"])
+  def test_recheck_the_actual_promotion_frame(self, joined, monkeypatch, fault):
+    state, big, resets = self.warm_hybrid(joined, monkeypatch)
+    if fault == "late":
+      big.held_at.add(big.ended + 1)
+    elif fault == "lat":
+      big.answer = plan(yaw_rate=.02)
+    elif fault == "long":
+      big.answer = plan(accel=-.8)
+    elif fault == "cold":
+      big.answer["pose"][0, 0] = .01
+    elif fault == "nan":
+      big.answer["pose_stds"][0, 0] = np.nan
+    elif fault == "missing":
+      del big.answer["pose"]
+    elif fault == "sigma":
+      big.answer["pose_stds"][0, 0] = 0.
+    elif fault == "empty":
+      big.end = lambda **kw: None
+    else:
+      end = big.end
+      def stall(**kw):
+        answer = end(**kw)
+        state._frame_at -= .2
+        return answer
+      big.end = stall
+    n = state._small.frames
+    h = state.handovers
+    result = frames(state, 1, self.inputs())[0]
+    assert result["who"] == "small" and state._small.frames == n + 1
+    assert not resets and state._active is state._small and state.handovers == h
+    assert state._shadow is big and state._shadow_agreed == 0 and state._promote_why is None
+
+  @pytest.mark.parametrize("fault", ["lost", "held", "pose", "strain", "none"])
+  def test_one_frame_after_checked_promotion(self, joined, monkeypatch, fault):
+    state, big, resets = self.warm_hybrid(joined, monkeypatch)
+    n = state._small.frames
+    assert frames(state, 1, self.inputs())[0]["who"] == "big"
+    assert state._active is big and state._small.frames == n + 1
+    assert not big.driven and not big.warming and state._answer is None
+    if fault == "lost":
+      def lost(*args):
+        raise OSError("disconnect")
+      big.run = lost
+    elif fault == "held":
+      big.held = True
+    elif fault == "pose":
+      big.answer["pose"][0, 0] = 0.
+    elif fault == "strain":
+      state.frame_drop_ratio = joining.DROP_LIMIT + .01
+    output = frames(state, 1, self.inputs())[0]
+    if fault == "none":
+      assert output["who"] == "big" and state._answer is output
+      # Beyond the last shared frame the local model must warm up normally.
+      state.frame_drop_ratio = joining.DROP_LIMIT + .01
+      assert frames(state, 1, self.inputs())[0]["who"] == "big"
+      assert resets == [True] and state._bridge == joining.BRIDGE_FRAMES - 1
+    else:
+      assert output["who"] == "small" and state._small.frames == n + 2
+      assert state._active is state._small and not resets and state._bridge is None
+
+  def test_even_small_braking_difference_rechecked_at_takeover(self, joined, monkeypatch):
+    state, big, resets = self.warm_hybrid(joined, monkeypatch)
+    prev = dict(self.inputs(), prev_action=np.array([0., -.6]))
+    big.answer = plan(accel=.1)
+    big.answer["plan"][0, :, Plan.VELOCITY.start] += .1 * jetlink_shadow.T_IDXS
+    assert state._agree(plan(), big.answer, prev)
+    assert frames(state, 1, prev)[0]["who"] == "small"
+    assert not resets and state._shadow is big and state._shadow_agreed == 0
+    big.answer = plan(accel=-.1)
+    big.answer["plan"][0, :, Plan.VELOCITY.start] -= .1 * jetlink_shadow.T_IDXS
+    assert frames(state, joining.SHADOW_AGREE_FRAMES + 1, prev)[-1]["who"] == "big"
+
+  def test_pose_gate_scope_and_bounds(self, monkeypatch):
+    assert self.agreement(monkeypatch, "HYUNDAI_SONATA").handover_ready is None
+    valid = self.agreement(monkeypatch).handover_ready
+    for speed in (15., 30., 45.):
+      assert valid(plan(speed=speed), self.inputs())
+    for speed in (-30., 0., 14., 46., np.nan, np.inf):
+      assert not valid(plan(speed=speed), self.inputs())
+    assert valid(plan(speed=0.), dict(self.inputs(), lateral_control_params=np.array([0., .265])))
+    assert not valid(plan(speed=30.), dict(self.inputs(), lateral_control_params=np.array([0., .265])))
+    assert not valid(plan(), desire())
+    assert not valid(None, self.inputs())
+    for key in ("pose", "pose_stds"):
+      for bad in ([], np.zeros((2, 6)), np.full((1, 6), "str"), np.full((1, 6), 1001.)):
+        assert not valid(dict(plan(), **{key: bad}), self.inputs())
 
   def test_unsupported_or_missing_evidence(self, monkeypatch):
     assert self.agreement(monkeypatch, "") is None
