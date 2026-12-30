@@ -68,6 +68,8 @@ class SonataApproach:
     self.raw_search = 'skipped'
     self.fused_confirmed = self.raw_confirmed = False
     self._raw_coast = self._coast_resume = None
+    self.eased_start = None
+    self.eased_release = False
     self.entered = 0
     self.responding = False
 
@@ -140,6 +142,24 @@ class SonataApproach:
       self.fused_stage = 'lowDemand'
     return fall >= COMFORT_BRAKE and required_decel >= COMFORT_BRAKE
 
+  def _new_local_prediction(self, sm, now, model_ns):
+    # Never carry a coast through held Jetlink output, a stalled prediction
+    # or a gap in local camera capture. Camera uses BOOTTIME, publications
+    # use MONOTONIC.
+    model = sm['modelV2']
+    _, frame, eof, previous_lead = self._raw_coast
+    lead = _local_lead(model)
+    if lead is None or lead == previous_lead:
+      return False
+    pair = clock_pair_ns()
+    if pair is None or sm['carState'].canTimeout:
+      return False
+    offset = pair[1] - pair[0]
+    return (frame > 0 and model.frameId == frame + 1 and
+            0 < eof < model.timestampEof and self.drive < eof - offset and
+            0 <= self.model + offset - eof <= MAX_AGE and model.timestampEof <= model_ns + offset and
+            now + offset - model.timestampEof <= MAX_AGE)
+
   def _closer_return(self, sm, now, speed, model_ns):
     self.raw_stage = 'unavailable'
     self.raw_search = 'skipped'
@@ -173,20 +193,7 @@ class SonataApproach:
         # One planner update may fall just before the next radar sweep.
         # Require a new camera match and recent measured range progress.
         # Do not refresh any radar timestamp or add a vote.
-        model = sm['modelV2']
-        _, frame, eof, previous_lead = self._raw_coast
-        lead = _local_lead(model)
-        if lead is None or lead == previous_lead:
-          return False
-        # Camera capture is BOOTTIME, publications are MONOTONIC.
-        pair = clock_pair_ns()
-        if pair is None or sm['carState'].canTimeout:
-          return False
-        offset = pair[1] - pair[0]
-        return (frame > 0 and model.frameId == frame + 1 and
-                0 < eof < model.timestampEof and self.drive < eof - offset and
-                0 <= self.model + offset - eof <= MAX_AGE and model.timestampEof <= model_ns + offset and
-                now + offset - model.timestampEof <= MAX_AGE and
+        return (self._new_local_prediction(sm, now, model_ns) and
                 now - self.track.last_vote <= MAX_AGE and now - self.track.progress <= 1.5 * FRAME_NS)
       return False
     seen = self.track.observe(stamp, point, support and model_ns > self.model, now=now)
@@ -234,6 +241,7 @@ class SonataApproach:
       return
 
   def limit(self, sm, target, previous, now, drive, *, active, preview_accel=None):
+    self.eased_release = False
     try:
       if self.drive != drive or not 0 < now - self.last <= MAX_AGE:
         self.reset()
@@ -249,6 +257,14 @@ class SonataApproach:
       hard = radar_ns > self.radar and self._braking_lead(sm, car.vEgo, radar_ns)
       repeated = self._raw_coast is not None and sm.logMonoTime.get('radarTracks') == self.track.stamp
       near = self._closer_return(sm, now, car.vEgo, model_ns)
+      # The native plan can remain negative but briefly cross the -.02
+      # onset threshold. Ease out for one tick only when both sensors
+      # advance on the same confirmed approach. One such adjustment per
+      # uninterrupted closing track. Oscillating demand cannot rearm it.
+      release = (near and not hard and not repeated and -.02 <= target < 0. and self.eased_start != self.track.start and
+                 self._raw_coast is not None and previous == self._raw_coast[0] and -COAST_LIMIT <= previous < target and
+                 sm['selfdriveState'].experimentalMode and -3.5 <= model.action.desiredAcceleration <= -.05 and
+                 self.track.last_vote == self.track.progress == self.track.stamp and self._new_local_prediction(sm, now, model_ns))
       prior_coast, self._raw_coast = self._raw_coast, None
       resume, self._coast_resume = self._coast_resume, None
       self.fused_confirmed, self.raw_confirmed = hard, near
@@ -270,6 +286,12 @@ class SonataApproach:
         self.fused_stage = 'limited' if self.responding else 'planStronger'
         return min(target, ceiling)
       self.responding = False
+      if release:
+        self.eased_start = self.track.start
+        self.eased_release = True
+        # Resolve at least half the step now. Even if the next demand
+        # stays weak, this cannot just postpone the entire discontinuity.
+        return min(target, max(previous + BUILD_RATE * dt, (previous + target) * .5))
       # Only reinforce a slowdown already requested by the model AND
       # selected by the planner. Never brake on raw radar alone.
       if (near and sm['selfdriveState'].experimentalMode and -COAST_LIMIT < target < -.02 and

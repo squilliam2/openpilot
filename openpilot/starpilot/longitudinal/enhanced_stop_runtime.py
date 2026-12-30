@@ -77,6 +77,22 @@ def model_slow_point(model, speed: float) -> float | None:
   return None
 
 
+def _sonata_terminal_prediction(model, frame, lead):
+  # At walking speed, tiny reversals around zero can invalidate the
+  # monotonic horizon. Check the whole raw forecast, including the tail.
+  if not (frame.lead_present and not frame.tracking_lead and frame.radar_track_id is not None and lead.modelProb == 0. and
+          15. <= frame.lead_distance_m <= 75. and -5. <= frame.lead_speed_mps <= .5 and
+          not (frame.secondary_lead or frame.sign or frame.sign_pending or frame.resume_requested or frame.pedal_override or
+               frame.blinker or frame.standstill or frame.driving_in_curve) and abs(frame.steering_angle_deg) <= 10. and
+          0. < frame.speed_mps <= 1.5 and frame.acceleration_mps2 is not None and -3.5 <= frame.acceleration_mps2 < 0. and
+          -3.5 <= model.action.desiredAcceleration < -.1):
+    return False
+  x, v = model.position.x, model.velocity.x
+  return (len(x) == len(v) == 33 and abs(x[0]) < .05 and 0. < x[-1] <= 1.5 and all(-.05 <= d <= 1.5 for d in x) and
+          abs(v[0] - frame.speed_mps) <= .35 and all(-.15 <= speed <= 1.6 for speed in v) and
+          all(abs(v[i]) <= .15 for i in range(20, 33)))
+
+
 def _palisade_stop_tail(model, frame, plan, policy):
   # A committed light stop can outlast the monotonic position horizon as predicted speed settles around zero.
   if not (plan.forcing and policy.from_light and plan.episode_ns and frame.model_ns - plan.episode_ns >= 1_000_000_000 and
@@ -393,6 +409,10 @@ class EnhancedStopRuntime:
           offset_ft = 8
         elif model_stop and not (frame.sign or self.policy.sign_confirmed):
           offset_ft = 4
+      if (cp.carFingerprint == 'HYUNDAI_SONATA_HYBRID' and state.experimentalMode and traffic_mode is False and
+          not self.vision_only and offset_ft == 0 and self.plan.should_stop and self.plan.forcing and
+          self.plan.episode_ns == self.policy.episode_ns and _sonata_terminal_prediction(model, frame, lead)):
+        frame = replace(frame, radar_beyond_stop=True)
       self.plan = self.policy.step(frame, tune, offset_ft)
       if cp.carFingerprint == 'HYUNDAI_PALISADE_2023' and _palisade_stop_tail(model, frame, self.plan, self.policy):
         self.plan = replace(self.plan, should_stop=True)

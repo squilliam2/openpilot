@@ -131,3 +131,108 @@ def test_published_frame_metadata_alone_cannot_prove_a_new_prediction(case):
   if case == 'gap':
     model.frameId += 1
   assert step(owner, following, now, previous=previous) == -.1
+
+
+def test_fresh_closing_return_eases_one_negative_threshold_crossing_only():
+  owner, _, previous = coasting()
+  result = step(owner, *scene(20), previous=previous, target=-.017)
+  assert owner.raw_stage == 'confirmed'
+  assert result == pytest.approx((previous - .017) * .5)
+  assert step(owner, *scene(21), previous=result, target=-.017) == -.017
+
+
+@pytest.mark.parametrize('case', ['wrong_previous', 'no_support', 'same_range', 'same_image', 'age', 'big', 'next_drive',
+                                  'driver', 'can_timeout', 'no_clock', 'accelerating', 'same_prediction', 'new_track', 'crossing'])
+def test_soft_release_still_requires_both_live_sources(monkeypatch, case):
+  owner, old, previous = coasting()
+  sm, now = scene(20)
+  model, point = sm['modelV2'], sm['radarTracks'].points[0]
+  match case:
+    case 'wrong_previous':
+      previous += .02
+    case 'no_support':
+      model.leadsV3[0].prob = .1
+    case 'same_range':
+      point.dRel = old['radarTracks'].points[0].dRel
+    case 'same_image':
+      model.frameId -= 1
+    case 'age':
+      model.frameAge = 1
+    case 'big':
+      model.big = True
+    case 'driver':
+      sm['carState'].gasPressed = True
+    case 'can_timeout':
+      sm['carState'].canTimeout = True
+    case 'no_clock':
+      monkeypatch.setattr('openpilot.starpilot.longitudinal.sonata_approach.clock_pair_ns', lambda: None)
+    case 'accelerating':
+      model.action.desiredAcceleration = .02
+    case 'same_prediction':
+      model.leadsV3[0].x = [old['modelV2'].leadsV3[0].x[0]]
+    case 'new_track':
+      point.trackId += 1
+    case 'crossing':
+      point.yRel = 1.5
+  assert step(owner, sm, now, target=-.017, previous=previous, drive=2 if case == 'next_drive' else 1) == -.017
+
+
+@pytest.mark.parametrize('target', [0., .1, -.5, -2., -3.5])
+def test_new_scan_never_extends_into_acceleration_or_clips_stronger_braking(target):
+  owner, _, previous = coasting()
+  assert step(owner, *scene(20), previous=previous, target=target) == target
+
+
+@pytest.mark.parametrize('dips', [1, 2, 3])
+def test_repeated_crossings_cannot_ratchet_an_ongoing_coast(dips):
+  owner, _, previous = coasting()
+  original_start = owner.track.start
+  for n in range(18):
+    release = n % (1 + dips) == 0
+    target = -.017 if release else -.021
+    result = step(owner, *scene(n + 20), previous=previous, target=target)
+    assert owner.track.start == original_start
+    if release:
+      assert result == pytest.approx((previous + target) * .5 if not n else target)
+    elif n > dips:
+      assert result >= -.017 - .035 * dips - 1e-8
+    previous = result
+
+
+@pytest.mark.parametrize('distance', [14., 36., 72., None])
+def test_one_output_adjustment_does_not_weaken_the_next_solve(distance, monkeypatch):
+  import numpy as np
+  from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
+  from openpilot.starpilot.longitudinal.tests.test_sonata_hybrid_traffic import sonata
+
+  base, changed = [LongitudinalPlanner(sonata(), init_v=30.) for _ in range(2)]
+  owner = changed.sonata_approach
+  limit = owner.limit
+
+  def first_tick(sm, target, previous, now, drive, **kwargs):
+    # Inject a single interpolation at the approach boundary. All native
+    # planning, including the next lead acquisition, runs in both instances.
+    assert limit(sm, target, previous, now, drive, **kwargs) == target
+    owner.eased_release = True
+    return target - .12
+
+  with monkeypatch.context() as patch:
+    patch.setattr(owner, 'limit', first_tick)
+    sm, now = scene(0)
+    for p in (base, changed):
+      p.update(sm, now_ns=now, drive_id=1)
+    assert changed.output_a_target == pytest.approx(base.output_a_target - .12)
+    assert changed.v_desired_filter.x == base.v_desired_filter.x
+  for i in range(1, 12):
+    sm, now = scene(i)
+    if distance is not None:
+      lead = sm['radarState'].leadOne
+      lead.present = lead.radar = True
+      lead.radarTrackId, lead.modelProb = 20, .99
+      lead.dRel = distance - .9 * (i - 1)
+      lead.vRel, lead.vLead, lead.vLeadK, lead.aLeadK = -18., 12., 12., -3.
+    for p in (base, changed):
+      p.update(sm, now_ns=now, drive_id=1)
+    assert changed.output_a_target == base.output_a_target
+    assert changed.v_desired_filter.x == base.v_desired_filter.x
+    np.testing.assert_array_equal(changed.mpc.a_solution, base.mpc.a_solution)

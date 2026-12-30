@@ -641,3 +641,67 @@ class NudgePreferences:
         except (OSError, RuntimeError, TypeError, ValueError):
           self.boost_strengths[name] = self.boost_scales[name] = 0.0
     return self.enabled
+
+
+class SonataBoostRelease:
+  """Retire optional boost toward a slowing model. Never ask for more slowing than the unboosted model."""
+
+  def __init__(self):
+    self.reset()
+
+  def reset(self):
+    self.drive = self.stamp = self.trigger = 0
+    self.recovering = False
+    self.withheld = 0.
+    self.big = None
+
+  def limit(self, sm, *, drive_id, now_ns, previous, model, request, blocked, allow_throttle):
+    from openpilot.starpilot.conditional_mode.ui_action import fresh_service
+
+    try:
+      if (blocked or not 0 < drive_id < now_ns or not all(math.isfinite(x) for x in (previous, model, request)) or
+          (model >= MIN_BRIEF_COAST_ACCEL and not self.withheld) or
+          not all(fresh_service(sm, key, drive_id, now_ns, 150_000_000) for key in ('modelV2', 'carState', 'radarState'))):
+        self.reset()
+        return request
+      md = sm['modelV2']
+      stamp = sm.logMonoTime['modelV2']
+      v = sm['carState'].vEgo
+      predicted = md.meta.disengagePredictions.brakePressProbs
+      speeds = md.velocity.x
+      if not (len(predicted) > 1 and 0. <= predicted[1] <= 1. and len(speeds) == ModelConstants.IDX_N and
+              math.isfinite(v) and v > 8. and abs(speeds[0] - v) < 2. and math.isfinite(speeds[20]) and speeds[20] >= 0. and
+              md.meta.laneChangeState == log.LaneChangeState.off):
+        self.reset()
+        return request
+      elapsed = stamp - self.stamp
+      continuous = drive_id == self.drive and md.big == self.big and 0 < elapsed <= 150_000_000
+      self.stamp, self.drive, self.big = stamp, drive_id, md.big
+      if not continuous:
+        self.trigger = 0
+        self.recovering = False
+        self.withheld = 0.
+        if elapsed <= 0:
+          return request
+      dt = min(.05, elapsed * 1e-9) if continuous else .05
+      if model >= MIN_BRIEF_COAST_ACCEL:
+        self.trigger = 0
+        self.recovering = False
+        # When the model asks for acceleration, restore that demand immediately,
+        # but limit the return of any optional assistance withheld in the last frame.
+        self.withheld = max(0., min(request - model, self.withheld - HELP_RELEASE_RATE * dt))
+        return min(request, max(model, request - self.withheld))
+      # A transient recovery in the gas forecast must not immediately restore the bias.
+      if (previous > 0. or not allow_throttle) and predicted[1] >= .4 and speeds[20] < speeds[0] - MAX_STEADY_SPEED_DROP:
+        self.trigger = stamp
+      pending = self.trigger > 0 and 0 <= stamp - self.trigger <= 500_000_000
+      if pending or self.recovering:
+        cap = max(model, request + model, previous + (-1. if pending else BOOST_RATE) * dt)
+        self.recovering = request > cap
+        # Carry at most 0.2 s of gradual boost recovery into a genuine pull-away.
+        self.withheld = max(0., min(.2 * HELP_RELEASE_RATE, request - cap))
+        return min(request, cap)
+      self.withheld = 0.
+    except (AttributeError, KeyError, IndexError, TypeError, ValueError, OverflowError):
+      self.reset()
+    return request

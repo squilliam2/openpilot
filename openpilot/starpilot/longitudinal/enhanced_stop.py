@@ -181,6 +181,7 @@ class StopFrame:
   secondary_lead: bool = False
   invalid_launch_path: bool = False
   auto_resume_signs: bool = False
+  radar_beyond_stop: bool = False
 
 
 @dataclass(frozen=True)
@@ -557,7 +558,15 @@ class EnhancedStop:
     rolling_queue_clear = self._rolling_queue_clear(frame, now, tune)
     if lead and self._sign_outranks_lead(frame, speed):
       lead = False
-    if lead and not rolling_queue_clear and self.standstill_reason not in ('sign', 'manual'):
+    # When the model still ends at rest just ahead, a distant radar-only
+    # return must not turn an existing terminal light stop back into creep.
+    # This cannot acquire or rearm a stop. The lead still blocks acquisition
+    # below and remains available to the MPC and collision checks.
+    finishing = (frame.radar_beyond_stop and self.forcing and self.from_light and self.stop_requested and
+                 0 < self.episode_ns <= now - 1_000_000_000 and dt <= 1.5 * DT_MDL and
+                 not self.sign_confirmed and self.queue_line is None and not self.waypoint_sign_ns and
+                 0. <= self.distance <= 6. and frame.lead_distance_m >= self.distance + 2 * QUEUE_CLEAR_M)
+    if lead and not finishing and not rolling_queue_clear and self.standstill_reason not in ('sign', 'manual'):
       queue_sign_ns, queue_line = self.queue_sign_ns, self.queue_line
       rolling_queue_track, rolling_queue_source_ns = self.rolling_queue_track, self.rolling_queue_source_ns
       override_until_ns = self.override_until_ns

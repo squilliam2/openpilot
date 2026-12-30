@@ -247,6 +247,12 @@ class Runtime(NamedTuple):
   checkpoint: str | None = None
 
 
+class _BridgeRuntime(Runtime):
+  """Same four tuple fields. The alert can see a confirmed hand-back before modelV2.big falls."""
+  __slots__ = ()
+  switching = True
+
+
 def runtime() -> Runtime:
   """The joining model's state, whether the big model drives now and which
   model it is, from modeld's runtime record (gadget.MODELD); Runtime() without
@@ -264,7 +270,12 @@ def runtime() -> Runtime:
     def text(key: str, shown: bool = True) -> str | None:
       value = record.get(key)
       return value if shown and isinstance(value, str) else None
-    return Runtime(text('state'), active, text('sha256', active), text('checkpoint', active))
+    # A late answer alone is never a hand-back. Ignore old, malformed or future hints.
+    since = record.get('bridge_at')
+    switching = (active and record.get('active') is True and text('state') == 'running' and type(since) is float and
+                 0 < record.get('last_output_at', 0.) <= record['at'] and 0 < since <= record['at'] <= time.monotonic() < since + OUTPUT_FRESH)
+    kind = _BridgeRuntime if switching else Runtime
+    return kind(text('state'), active, text('sha256', active), text('checkpoint', active))
   except (TypeError, KeyError):
     return Runtime()
 

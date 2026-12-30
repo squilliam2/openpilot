@@ -158,6 +158,41 @@ def test_engaging_during_the_hand_back_is_no_big_model_failure(driving, clock, m
     assert status.runtime().active
 
 
+def test_only_a_fresh_confirmed_bridge_carries_a_warning_hint(driving, clock, monkeypatch):
+  big = DrivingBig(curve(2.), lost_at=3)
+  state, _ = driving(big)
+  monkeypatch.setattr(status, "time", SimpleNamespace(monotonic=lambda: clock["t"]))
+  monkeypatch.setattr(status.gadget, "owner_alive", lambda record: True)
+  monkeypatch.setattr(status.gadget, "pid_alive", lambda pid: True)
+  monkeypatch.setattr(status.gadget, "read_record", lambda path: record)
+  driving.frame(state)
+  big.answer_age = 1
+  driving.frame(state)
+  record = state._runtime(1, {}, {}, False)
+  assert record["held"] and not getattr(status.runtime(), "switching", False)
+  for index in range(joining.BRIDGE_FRAMES):
+    assert driving.frame(state)[1]
+    record = state._runtime(1, {}, {}, False)
+    view = status.runtime()
+    assert view.active and view.switching and len(view) == 4
+    assert record["bridge_at"] == pytest.approx(clock["t"] - index * joining.FRAME_S)
+  original = record.copy()
+  for marker in (False, None, "old", float("nan"), float("inf"), -1., clock["t"] + .001, clock["t"] - .3):
+    record["bridge_at"] = marker
+    view = status.runtime()
+    assert view.active and not getattr(view, "switching", False)
+  for field, invalid in [('active', 'true'), ('stopping', True), ('state', 'joining'), ('last_output_at', clock['t'] + .01)]:
+    record = {**original, field: invalid}
+    assert not getattr(status.runtime(), 'switching', False)
+  record = original
+  assert not driving.frame(state)[1]
+  record = state._runtime(1, {}, {}, False)
+  assert not getattr(status.runtime(), "switching", False)
+  clock["t"] += .1
+  record = original
+  assert not getattr(status.runtime(), "switching", False)
+
+
 def test_without_the_forks_reading_the_small_model_drives_at_once(driving):
   state, resets = driving(DrivingBig(curve(2.), lost_at=2), ahead=None)
   assert driving.frame(state)[0] == "big"

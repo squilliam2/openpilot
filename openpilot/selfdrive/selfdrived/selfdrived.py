@@ -1705,6 +1705,8 @@ class SelfdriveD:
       self.AM.alerts.pop(HONDA_ACC_FALLBACK, None)
     if getattr(self, 'jetlink_link_lost', False):
       alerts.append(jetlink_lost_alert())
+    elif getattr(self, 'jetlink_switch_warning', False) and self.CP.carFingerprint == 'HYUNDAI_SONATA_HYBRID':
+      alerts.append(jetlink_lost_alert(switching=True))
     if (self.CP.brand == 'ford' or getattr(self, 'hkg_angle_steering', False)) and CS.steeringPressed:
       # Saturation is already ignored during override; retire its held presentation too.
       alerts = [alert for alert in alerts if alert.alert_type != 'steerSaturated/warning']

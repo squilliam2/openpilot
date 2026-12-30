@@ -115,10 +115,13 @@ def update_jetlink_swaps(owner, in_control, state=None):
   events. `state` is the joining model's; without it jetlink reads modeld's runtime record, and a gap in it holds
   the last state rather than reading as a switch."""
   model_ok = owner.sm.seen['modelV2'] and owner.sm.alive['modelV2'] and owner.sm.valid['modelV2']
+  owner.jetlink_switch_warning = False
   was_big = getattr(owner, '_jetlink_last_model_big', False)
   if model_ok:
     owner._jetlink_last_model_big = bool(owner.sm['modelV2'].big)
   big = getattr(owner, '_jetlink_last_model_big', False)
+  if model_ok and not big:
+    owner._jetlink_switch_warned = False
   if state is None:
     # Own one bounded public-runtime poll instead of duplicating the vendor
     # tracker's poll or reaching into its private cache. A missing record is
@@ -151,6 +154,11 @@ def update_jetlink_swaps(owner, in_control, state=None):
     state = runtime.state if runtime_valid and runtime is not None else 'none'
     if model_ok and big and runtime_valid and runtime is not None and state == 'running' and runtime.active:
       owner._jetlink_model_provenance = True
+      # A fresh record can precede the first small output. Only offer the early
+      # warning on this poll. The normal tracker still owns all switch events.
+      if (in_control and was_big and (ticks == 0 or unproven > 0) and getattr(runtime, 'switching', False) is True and
+          not getattr(owner, '_jetlink_switch_warned', False)):
+        owner.jetlink_switch_warning = owner._jetlink_switch_warned = True
     model_ok = model_ok and runtime_valid
   swap = owner.jetlink_swaps.update(model_ok, big, in_control, state=state)
   # No engaging for the second after a swap, but only if nothing was in control when it began. A no-entry event also turns
@@ -167,12 +175,13 @@ def update_jetlink_swaps(owner, in_control, state=None):
   return swap
 
 
-def jetlink_lost_alert():
+def jetlink_lost_alert(*, switching=False):
   """The Jetlink big model left while in control: the small model drives on and nothing disengages."""
   from openpilot.selfdrive.selfdrived.events import Alert, Priority
-  alert = Alert("Big Model Lost", "Using small model", log.SelfdriveState.AlertStatus.userPrompt,
+  detail = "Switching to small model" if switching else "Using small model"
+  alert = Alert("Big Model Lost", detail, log.SelfdriveState.AlertStatus.userPrompt,
                 log.SelfdriveState.AlertSize.mid, Priority.MID, car.CarControl.HUDControl.VisualAlert.steerRequired,
-                log.SelfdriveState.AudibleAlert.warningSoft, .2)
+                log.SelfdriveState.AudibleAlert.warningSoft, .3 if switching else .2)
   # Its own event type, not ET.WARNING: update_alerts clears every ET.WARNING while only always-on lateral is steering
   alert.alert_type, alert.event_type = 'jetlinkLinkLost/warning', 'jetlinkLinkLost'
   return alert

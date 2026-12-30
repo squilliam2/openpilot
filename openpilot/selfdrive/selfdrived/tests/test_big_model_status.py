@@ -244,6 +244,28 @@ class TestJetlinkSwaps(unittest.TestCase):
       drive.jetlink_hooks.runtime = lambda: SimpleNamespace(state=state, active=big)
     return [update_jetlink_swaps(drive, jetlink_in_control(drive)) for _ in range(ticks)]
 
+  def test_early_warning_does_not_change_swaps_or_events(self):
+    for engaged in (False, True):
+      drives = [jetlink_drive(), jetlink_drive()]
+      counters = [0, 0]
+      for tick in range(220):
+        big = tick < 164
+        early = tick in (140, 160)
+        states = []
+        for index, drive in enumerate(drives):
+          drive.events.clear()
+          drive.sm['modelV2'].big = big
+          def read(index=index, early=early, big=big, counters=counters):
+            counters[index] += 1
+            return SimpleNamespace(state='running' if big else 'retrying', active=big, switching=bool(index and early))
+          drive.jetlink_hooks.runtime = read
+          swap = update_jetlink_swaps(drive, engaged)
+          states.append((swap, drive.jetlink_link_lost, drive.jetlink_settling, list(drive.events.names)))
+          self.assertEqual(drive.jetlink_switch_warning, bool(index and tick == 140 and engaged))
+        self.assertEqual(states[0], states[1])
+      self.assertEqual(counters[0], counters[1])
+      self.assertEqual(drives[1].jetlink_link_lost, engaged)
+
   def test_swap_in_refuses_engaging_then_settles(self):
     drive = jetlink_drive()
     self.swaps(drive, 10, 'ready', False)

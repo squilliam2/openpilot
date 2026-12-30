@@ -207,6 +207,32 @@ class TestForceStopAlert(unittest.TestCase):
 
 
 class TestJetlinkLinkLostAlert(unittest.TestCase):
+  def test_other_vehicles_keep_normal_handback_alert_timing(self):
+    drive, cs = fixture()
+    drive.jetlink_switch_warning = True
+    with patch('openpilot.selfdrive.selfdrived.selfdrived.time.monotonic_ns', return_value=NOW):
+      drive.update_alerts(cs)
+      self.assertNotEqual(getattr(drive.AM.current_alert, 'alert_type', None), 'jetlinkLinkLost/warning')
+
+  def test_jetlink_transition_warns_before_the_small_model_drives(self):
+    drive, cs = fixture()
+    drive.CP.carFingerprint = 'HYUNDAI_SONATA_HYBRID'
+    drive.jetlink_switch_warning = True
+    with patch('openpilot.selfdrive.selfdrived.selfdrived.time.monotonic_ns', return_value=NOW):
+      drive.update_alerts(cs)
+      self.assertEqual(drive.AM.current_alert.alert_type, 'jetlinkLinkLost/warning')
+      self.assertEqual(drive.AM.current_alert.alert_text_2, 'Switching to small model')
+      drive.jetlink_switch_warning = False
+      for _ in range(23):
+        drive.sm.frame += 1
+        drive.update_alerts(cs)
+        self.assertEqual(drive.AM.current_alert.alert_text_2, 'Switching to small model')
+      drive.sm.frame += 1
+      drive.jetlink_link_lost = True
+      drive.update_alerts(cs)
+      self.assertEqual(drive.AM.current_alert.alert_type, 'jetlinkLinkLost/warning')
+      self.assertEqual(drive.AM.current_alert.alert_text_2, 'Using small model')
+
   def test_a_jetlink_hand_back_shows_big_model_lost(self):
     drive, cs = fixture()
     drive.jetlink_link_lost = True

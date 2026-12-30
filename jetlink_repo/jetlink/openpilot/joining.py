@@ -217,6 +217,7 @@ class JoiningModelState:
     self._answer_at = 0.0
     self._frame_at = 0.0
     self._bridge: int | None = None
+    self._bridge_at = 0.
     self._active = small
     self._connect = connect
     self._build = build
@@ -776,7 +777,8 @@ class JoiningModelState:
     unanswered = self._shared_last_frame or (self._ahead is not None and self._answer is None)
     self._shared_last_frame = False
     if self._answer is not None:
-      # modelV2.big, and with it the driver's notice, changes at _end_bridge
+      # Keep modelV2.big until _end_bridge. Report the confirmed transition separately.
+      self._bridge_at = self._frame_at
       self._bridge = BRIDGE_FRAMES
     else:
       self._active = self._small
@@ -1072,6 +1074,7 @@ class JoiningModelState:
       kinds.clear()
       kinds[swapped_at] = gadget.link_kind()
     return {'pid': pid, 'at': time.monotonic(), 'stopping': stopping, 'state': state,
+            'bridge_at': self._bridge_at if self._bridge is not None else None,
             'handovers': self._handovers, 'active': big is not None and self._active is big,
             'last_output_at': self._output_at, 'held': bool(getattr(big, 'held', False)),
             'sha256': sha, 'name': self._name_of(sha, names) if sha else None,
