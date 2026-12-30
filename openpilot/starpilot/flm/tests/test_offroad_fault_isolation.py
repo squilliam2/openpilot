@@ -24,12 +24,14 @@ from openpilot.starpilot.flm.tests import test_offroad_coordinate_policy as fixt
 from openpilot.starpilot.galaxy.drive_history import DriveHistory
 
 
-def recording(root, counter, *, corrupt=False, closed=True, segment=0):
+def recording(root, counter, *, corrupt=False, closed=True, segment=0, hybrid=False):
   """A real compressed Cereal recording with explicitly inactive steering."""
   name = f'{counter:08x}--aaaaaaaaaa'
   folder = root / (name + '--' + str(segment))
   folder.mkdir(parents=True)
   cp = structs.CarParams.new_message(carFingerprint='declared-fault-isolation', steerControlType='torque')
+  if hybrid:
+    cp.brand, cp.carFingerprint = 'hyundai', 'HYUNDAI_SONATA_HYBRID'
   cp.lateralTuning.init('torque')
   cp.carVin = '1HGCM82633A004352'
   messages = [log.Event.new_message(logMonoTime=1_000_000_000, valid=True, carParams=cp).to_bytes()]
@@ -248,6 +250,83 @@ class TestRouteFaultIsolation(unittest.TestCase):
       self.assertNotEqual(result['reason'], 'review_controller_changed')
       self.assertEqual(result['completed_route'], name)
       self.assertIsNone(params.get(KEY))
+
+  def test_hybrid_review_resumes_through_first_recording_without_extending_automatic_history(self):
+    from dataclasses import replace
+    from openpilot.starpilot.flm.offroad_cache import MAX_CHECKPOINTS
+    from openpilot.starpilot.flm.runtime_adapter_registry import car_params_digest
+    from openpilot.starpilot.schema_cache import put_cache
+
+    with tempfile.TemporaryDirectory() as directory:
+      root = Path(directory) / 'logs'
+      rows = [recording(root, counter, hybrid=True) for counter in range(0x45, 0x56)]
+      params, worker = self.setup_worker(directory, rows[-1][0])
+      cp = next(e.carParams.as_builder() for e in log.Event.read_multiple_bytes(bz2.decompress(rows[-1][2])) if e.which() == 'carParams')
+      put_cache(params, 'CarParamsPersistent', cp, block=True)
+      source_scope = replace(scope(), cp_sha256=car_params_digest(cp))
+      worker.scope_for = lambda *_: source_scope
+      progress = []
+      worker.on_progress = progress.append
+      expected = [name for name, _, _ in reversed(rows[1:])]
+      for name in expected[:MAX_CHECKPOINTS]:
+        self.assertEqual(worker.run_once()['completed_route'], name)
+      checkpoints = worker.cache.checkpoints()
+      self.assertEqual(len(checkpoints), MAX_CHECKPOINTS)
+      history = worker.evidence_bank.revision()
+      for name in expected[MAX_CHECKPOINTS:]:
+        # Reopening the worker must not start over or displace the automatic checkpoints.
+        worker = OffroadWorker(params, root, worker.cache, permitted=lambda: True, scope_for=lambda *_: source_scope, on_progress=progress.append)
+        result = worker.run_once()
+        self.assertEqual(result['completed_route'], name)
+        self.assertFalse(result['configuration_changed'])
+        self.assertEqual(worker.cache.checkpoints(), checkpoints)
+        self.assertEqual(worker.evidence_bank.revision(), history)
+      self.assertEqual(set(worker.cache.reviewed_inputs()), set(expected))
+      self.assertEqual(set(worker.cache.route_reviews()), set(expected))
+      self.assertTrue(any(p.get('recording_position') == p.get('recording_total') == 16 for p in progress))
+      final = worker.run_once()
+      self.assertEqual(final['completed_route'], expected[0])
+      self.assertEqual(final['overall_review']['drives_reviewed'], 16)
+      self.assertIsNone(params.get(KEY))
+
+  def test_missing_recent_counters_do_not_make_older_drives_automatic(self):
+    from openpilot.starpilot.flm import offroad_worker as module
+    with tempfile.TemporaryDirectory() as directory:
+      root = Path(directory) / 'logs'
+      older, _, _ = recording(root, 0x46)
+      recent, _, _ = recording(root, 0x55)
+      params, worker = self.setup_worker(directory, recent)
+      with patch.object(module, '_sonata_history_start', return_value=0x46):
+        self.assertEqual(worker.run_once()['completed_route'], recent)
+        checkpoint = worker.cache.latest()
+        self.assertEqual(worker.run_once()['completed_route'], older)
+        self.assertEqual(worker.cache.checkpoints(), [checkpoint])
+        self.assertEqual(worker.run_once()['completed_route'], recent)
+        self.assertIsNone(params.get(KEY))
+
+  def test_extended_history_does_not_choose_ambiguous_or_imported_originals(self):
+    from openpilot.starpilot.flm import offroad_worker as module
+    route = fixtures.TestCompletedDriveBacklog.route
+    latest, duplicate = route(0x55), route(0x48)
+    inventory = {'routes': [latest, route(0x56), route(0x45), route(0x46), duplicate, route(0x47),
+                            dict(duplicate, routeId='00000048--bbbbbbbbbb', segments=[{'files': {'rlog': False}}]),
+                            dict(route(0x49), routeId='0000000000000000|00000049--aaaaaaaaaa')],
+                 'routeErrors': [{'routeId': route(0x47)['routeId'], 'reason': 'duplicate'}]}
+    with patch.object(module, 'route_inventory', return_value=inventory):
+      self.assertEqual(module.pending_routes('.', latest, history_start=0x46), [latest, route(0x46)])
+      self.assertEqual(module.pending_routes('.', latest), [latest])
+
+  def test_history_extension_requires_a_parked_sonata_hybrid(self):
+    from openpilot.starpilot.flm.offroad_worker import _sonata_history_start
+    from openpilot.starpilot.schema_cache import put_cache
+    with tempfile.TemporaryDirectory() as directory:
+      params = Params(directory)
+      for changes in ({'brand': 'honda'}, {'carFingerprint': 'HYUNDAI_SONATA'}, {'notCar': True}, {'passive': True}, {'dashcamOnly': True}):
+        cp = structs.CarParams.new_message(**dict({'brand': 'hyundai', 'carFingerprint': 'HYUNDAI_SONATA_HYBRID'}, **changes))
+        put_cache(params, 'CarParamsPersistent', cp, block=True)
+        self.assertIsNone(_sonata_history_start((params.get('CarParamsPersistent'), True)))
+      for snapshot in ((None, True), (b'unreadable', True), (None, False)):
+        self.assertIsNone(_sonata_history_start(snapshot))
 
   def test_drives_of_another_parked_setup_are_each_read_once(self):
     from dataclasses import replace

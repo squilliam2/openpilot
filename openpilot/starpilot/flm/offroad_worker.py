@@ -342,42 +342,68 @@ def recovered_withdrawal(cache, row, assessment, scope):
   ))
 
 
-def pending_routes(root, latest, *, on_skip=None):
-  """Review the latest eight logger counters, including gaps and rollover."""
-  name = latest['routeId']
-  if type(name) is not str or not LOCAL_ID.fullmatch(name):
-    if type(latest.get('loggerCounter')) is not int:
-      return [latest]
-    counter = latest['loggerCounter']
-  else:
-    counter = int(name.split('--')[0], 16)
+def _sonata_history_start(snapshot):
+  """The first Dec 23 drive on this Sonata's local logger. File dates can change on copy."""
+  from capnp.lib.capnp import KjException
+  from opendbc.car.structs import car
+  from openpilot.starpilot.flm.sonata_calibration import HYBRID
+  from openpilot.starpilot.schema_cache import inspect_cache
+
+  raw, readable = snapshot
+  if readable and raw is not None:
+    try:
+      payload = inspect_cache('CarParamsPersistent', raw).payload
+      if payload is not None:
+        with car.CarParams.from_bytes(payload, traversal_limit_in_words=1024 * 1024 // 8) as cp:
+          if cp.brand == 'hyundai' and cp.carFingerprint == HYBRID and not (cp.notCar or cp.passive or cp.dashcamOnly):
+            return 0x46
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, KjException):
+      pass
+  return None
+
+
+def _logger_counter(route):
+  name = route['routeId']
+  if type(name) is str and LOCAL_ID.fullmatch(name):
+    return int(name[:8], 16)
+  return route.get('loggerCounter')
+
+
+def pending_routes(root, latest, *, on_skip=None, history_start=None):
+  """Newest first. Older local originals may contribute to manual review only."""
+  counter = _logger_counter(latest)
+  if type(counter) is not int or not 0 <= counter < 2**32:
+    return [latest]
+  depth = MAX_CHECKPOINTS
+  if history_start is not None and 0 <= counter - history_start < 2**31:
+    depth = max(depth, counter - history_start + 1)
   inventory = route_inventory(root)
-  if on_skip is not None:
-    for row in inventory.get('routeErrors', ()):
-      if LOCAL_ID.fullmatch(row['routeId']) and (counter - int(row['routeId'].split('--')[0], 16)) % 2**32 < MAX_CHECKPOINTS:
-        on_skip(row['routeId'], row['reason'])
+  # Count all local identities before filtering missing rlogs. Even a qlog-only
+  # duplicate means we cannot identify which original owns that counter.
   candidates = []
-  for error in inventory.get('routeErrors', ()):
-    if LOCAL_ID.fullmatch(error['routeId']):
-      distance = (counter - int(error['routeId'].split('--')[0], 16)) % 2**32
-      if 0 < distance < MAX_CHECKPOINTS:
-        candidates.append((distance, error['routeId'], {'routeId': error['routeId'], 'segments': [], 'selection_error': error['reason']}))
-  for route in inventory['routes']:
+  for route in (*inventory['routes'], *inventory.get('routeErrors', ())):
     if not LOCAL_ID.fullmatch(route['routeId']):
       continue
-    distance = (counter - int(route['routeId'].split('--')[0], 16)) % 2**32
-    if 0 < distance < MAX_CHECKPOINTS:
-      if any(s['files']['rlog'] for s in route.get('segments', ())):
-        candidates.append((distance, route['routeId'], route))
-      elif on_skip is not None:
-        on_skip(route['routeId'], 'Original dense recording is incomplete')
-  counts = Counter(distance for distance, _, _ in candidates)
-  ambiguous = {distance for distance, count in counts.items() if count > 1}
-  if on_skip is not None:
-    for distance, name, _ in candidates:
-      if distance in ambiguous:
-        on_skip(name, 'Ambiguous logger counter')
-  return [latest] + [route for distance, _, route in sorted(candidates) if distance not in ambiguous]
+    distance = (counter - _logger_counter(route)) % 2**32
+    if distance >= depth:
+      continue
+    if 'reason' in route:
+      if on_skip is not None:
+        on_skip(route['routeId'], route['reason'])
+      route = {'routeId': route['routeId'], 'segments': [], 'selection_error': route['reason']}
+    if distance:
+      candidates.append((distance, route))
+  counts = Counter(distance for distance, _ in candidates)
+  queue = [latest]
+  for distance, route in sorted(candidates, key=lambda item: item[0]):
+    if counts[distance] > 1:
+      if on_skip is not None:
+        on_skip(route['routeId'], 'Ambiguous logger counter')
+    elif 'selection_error' in route or any(s['files']['rlog'] for s in route.get('segments', ())):
+      queue.append(route)
+    elif on_skip is not None:
+      on_skip(route['routeId'], 'Original dense recording is incomplete')
+  return queue
 
 
 def _wander_curve_regression(trial, groups, scope_key):
@@ -1549,7 +1575,7 @@ class OffroadWorker:
       return
     if isinstance(error, RouteInputError):
       self._skip_route(error.route_id, error)
-      if self.evidence_bank is not None:
+      if self.evidence_bank is not None and not self.backfill_input:
         try:
           self.evidence_bank.exclude((error.route_id,), permitted=self.permitted)
         except RouteInputCancelled:
@@ -1603,14 +1629,15 @@ class OffroadWorker:
       raise ValueError('Logger identity changed during route selection')
     self.pending_latest = latest
     checkpoints = {row['input_fingerprint']: row['result'] for row in self.cache.checkpoints()}
-    queue = pending_routes(self.root, latest, on_skip=self._skip_route)
+    queue = pending_routes(self.root, latest, on_skip=self._skip_route, history_start=_sonata_history_start(parked_cp))
     reviewed = self.cache.reviewed_inputs()
     self.reviewed_inputs = {route['routeId']: reviewed[route['routeId']] for route in queue if route['routeId'] in reviewed}
     self.backfill_input = False
     fingerprints = []
     for position, route in enumerate(queue, start=1):
       fingerprint = self._snapshot(route)
-      if position <= MAX_CHECKPOINTS:
+      # Missing counters must never promote an older recording into the automatic window.
+      if position == 1 or (_logger_counter(latest) - _logger_counter(route)) % 2**32 < MAX_CHECKPOINTS:
         fingerprints.append(fingerprint)
         if fingerprint not in checkpoints:
           break
@@ -1671,7 +1698,7 @@ class OffroadWorker:
 
     if self.on_analysis is not None:
       self.on_analysis()
-    options: dict[str, Any] = {} if self.evidence_bank is None else {
+    options: dict[str, Any] = {} if self.evidence_bank is None or self.backfill_input else {
       'evidence_bank': self.evidence_bank, 'history_identity': self._history_identity,
       'fresh_history_after': lambda: max(state.get('accepted_at_ns', {}).values(), default=0),
     }
@@ -2010,14 +2037,15 @@ class OffroadWorker:
         }
       if conflicts:
         report['counts']['center_conflicting_settings'] = recorded['analysis_counts']['center_conflicting_settings'] = len(conflicts)
-    if provisional_only:
+    if provisional_only or self.backfill_input:
+      # Keep the original receipt and votes, but never start or resolve a trial with an older drive.
       recommendations = recorded['recommendations']
-      result = {**recorded, 'status': 'collecting', 'reason': 'partial_drive_provisional_only',
-                'partial_drive': True, 'partial_segments': [len(assessment.receipt.decoded_segments), len(assessment.receipt.segments)],
-                'omitted_segments': [list(row) for row in assessment.receipt.omitted_segments[:MAX_LISTED_OMISSIONS]],
+      reason = ('recorded_tracking_suggestion_not_yet_qualified_for_automatic_application' if recommendations else
+                EARLIER_LAW if other_law_drive(assessment, scope.document()) else 'no_consistent_adjustment_in_completed_drive')
+      result = {**recorded, 'status': 'collecting', 'reason': 'partial_drive_provisional_only' if provisional_only else reason,
                 'configuration_changed': False, 'actual_application_proven': False, 'road_improvement_confirmed': False,
-                'recommendations': recommendations, 'recommendation_count': len(recommendations),
-                'assessment_sha256': self.cache.put({'kind': 'partial_assessment', 'assessment': report})}
+                'recommendation_count': len(recommendations),
+                'assessment_sha256': self.cache.put({'kind': assessment_kind, 'assessment': report})}
       if waiting and not recommendations:
         result['reason'] = 'waiting_for_new_drive_after_acceptance'
       if row is not None:
@@ -2026,7 +2054,7 @@ class OffroadWorker:
       else:
         result['saved_adjustments'] = 0
       if not authorized() or read_saved(self.params, KEY, MAX_BYTES) != (expected, True):
-        raise RouteInputCancelled('Partial source or settings changed before checkpoint')
+        raise RouteInputCancelled('Review source or settings changed before checkpoint')
       result = recent_findings(self.cache, [result, *[r['result'].get('pending_review', r['result']) for r in self.cache.checkpoints()]], result)
       self._checkpoint(route, self._snapshot(route), result)
       self.pending_failure_data = None
