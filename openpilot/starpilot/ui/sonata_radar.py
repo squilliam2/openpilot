@@ -4,10 +4,49 @@ import time
 
 from openpilot.cereal import log, messaging
 from openpilot.starpilot.curve_speed.host import clock_pair_ns
-from openpilot.starpilot.longitudinal.sonata_radar import MAX_AGE, ClosingTrack, Return, candidate
+from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA
+from openpilot.starpilot.longitudinal.sonata_radar import MAX_AGE, ClosingTrack, Return, at_distance, candidate, centered
 
 
 MATCH_HISTORY_NS = 4_000_000_000
+CAR_STATE_MAX_AGE_NS = 50_000_000
+
+
+def _path_support(model, point, anchor, points, speed, covered):
+  """An advisory only. One uncertain boundary needs a closer, accelerating approach on the anchored track."""
+  probs, lines = model.laneLineProbs, model.laneLines
+  if not (len(lines) == len(probs) == 4 and model.leadsV3 and
+          .5 <= probs[1] <= 1. and .5 <= probs[2] <= 1. and min(probs[1], probs[2]) < .8 <= max(probs[1], probs[2])):
+    return False
+  d, y, v = point.distance, point.lateral, point.relative
+  lead = model.leadsV3[0]
+  if not (d < min(anchor.distance, covered - 8., -14. * v) and v < anchor.relative and abs(y) <= 4. and
+          lead.x and lead.y and lead.v and .25 <= lead.prob <= 1. and d + 8. < lead.x[0] - RADAR_TO_CAMERA < 2.3 * d and
+          abs(y + lead.y[0]) < 1.25 and abs(speed + v - lead.v[0]) < 3.5):
+    return False
+  # Retain both boundaries at both ranges. Require the tighter path
+  # centering used for a lead without strong lane lines.
+  distance = d + RADAR_TO_CAMERA
+  offset = y + at_distance(model.position, distance)
+  left, right = at_distance(lines[1], distance) + y, at_distance(lines[2], distance) + y
+  if not (abs(offset) <= .35 and centered(offset, left, right)):
+    return False
+  # Mando halves lateral offsets for vision matching. Reject a bearing
+  # outside the lane even if that compressed offset lands on the path.
+  if not left + y < 0. < right + y:
+    return False
+  left, right = at_distance(lines[1], lead.x[0]), at_distance(lines[2], lead.x[0])
+  if not (2.8 <= right - left <= 4.25 and left + .9 < lead.y[0] < right - .9):
+    return False
+  # Never paint through another plausible nearer return.
+  for p in points:
+    if not math.isfinite(p.dRel):
+      return False
+    if 0. < p.dRel < d:
+      path = at_distance(model.position, p.dRel + RADAR_TO_CAMERA)
+      if not math.isfinite(path + p.yRel) or min(abs(p.yRel + path), abs(2. * p.yRel + path)) <= .8:
+        return False
+  return True
 
 
 class RecentMatch:
@@ -101,7 +140,8 @@ class RecentMatch:
           self.clear()
           return None
         current, support = candidate(model, self.packet, car.vEgo, covered)
-        if current != tr.last or not support or not tr.check_camera(model):
+        if not ((current == tr.last and support and tr.check_camera(model)) or
+                _path_support(model, tr.last, anchor, self.packet.points, car.vEgo, covered)):
           tr.votes = tr.last_vote = 0
           self.image = None
       return tr.last if tr.votes >= 4 and now - tr.last_vote <= MAX_AGE else None
@@ -123,9 +163,9 @@ class RecentMatch:
       self.clear()
       return None
 
-    # No camera credit from fusion or weak lane lines. Acquire four new
-    # local predictions after both distances pass the normal lane tests.
-    vote = point == observed and supported
+    # Require four new local predictions. A prior match never supplies votes.
+    vote = ((point == observed and supported) or
+            _path_support(model, observed, anchor, event.radarTracks.points, car.vEgo, covered))
     retain = False
     if vote:
       lead = model.leadsV3[0]
@@ -135,7 +175,11 @@ class RecentMatch:
         # Two new sweeps can straddle one local prediction. The same
         # publication cannot add a vote or extend the original deadline.
         retain = repeated and self.image == image and now - tr.last_vote <= MAX_AGE
-        vote = not repeated and frame < image[0] and 0 < image[1] - eof <= MAX_AGE and old != image[2]
+        vote = not repeated and frame < image[0] and image[1] > eof and old != image[2]
+        if vote and image[1] - eof > MAX_AGE:
+          # A gap retires every previous vote. This fresh, independently
+          # supported prediction is the first of four required again.
+          tr.votes = tr.last_vote = 0
       elif repeated:
         vote = False
       self.image = image
@@ -182,9 +226,14 @@ class SonataRadar:
       return None
 
   def update(self, sm, event, now):
-    services = ('modelV2', 'radarState', 'carState')
+    services = ('modelV2', 'radarState')
     car, state = sm['carState'], sm['radarState']
-    if (not sm.all_checks(list(services)) or not all(0 <= now - sm.logMonoTime[k] <= MAX_AGE for k in services)
+    # The compact UI samples the 100 Hz carState once per draw. Its
+    # observed rate can be below 40 Hz even with a fresh sample every frame.
+    # For this display only, require a valid CAN sample within one radar period.
+    if (not sm.valid['carState'] or not sm.alive['carState'] or not car.canValid or car.canTimeout or
+        not 0 < sm.logMonoTime['carState'] <= now <= sm.logMonoTime['carState'] + CAR_STATE_MAX_AGE_NS or
+        not sm.all_checks(list(services)) or not all(0 <= now - sm.logMonoTime[k] <= MAX_AGE for k in services)
         or car.leftBlinker or car.rightBlinker or car.standstill or car.steeringPressed or car.brakePressed
         or sm['modelV2'].meta.laneChangeState != log.LaneChangeState.off):
       self.clear()
@@ -199,7 +248,8 @@ class SonataRadar:
     if event is None:
       if self.recent.update(sm, event, now, covered) is None and self.early:
         self.visible = None
-      if (not 0 <= now - self.check.last_change <= MAX_AGE or
+      selected = self.recent.track if self.early else self.check
+      if (not 0 <= now - selected.last_change <= MAX_AGE or
           (self.visible is not None and covered <= self.visible.distance + 8.)):
         self.visible = None
         self.check.reset()

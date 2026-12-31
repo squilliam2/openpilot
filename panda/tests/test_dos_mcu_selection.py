@@ -36,7 +36,7 @@ def production_panda(tmp_path):
   return env['Panda'], env, mcu
 
 
-@pytest.mark.parametrize('hardware,expected', [(b'\x06', 'F4'), (b'\x07', 'H7'), (b'\x09', 'H7'), (b'\x0a', 'H7')])
+@pytest.mark.parametrize('hardware,expected', [(b'\x03', 'F4'), (b'\x06', 'F4'), (b'\x07', 'H7'), (b'\x09', 'H7'), (b'\x0a', 'H7')])
 def test_detected_hardware_selects_exact_firmware_and_dfu_config(tmp_path, hardware, expected):
   cls, env, mcu = production_panda(tmp_path)
   panda = cls()
@@ -45,10 +45,10 @@ def test_detected_hardware_selects_exact_firmware_and_dfu_config(tmp_path, hardw
   assert panda.get_mcu_type() == getattr(mcu, expected)
   panda.get_dfu_serial()
   env['PandaDFU'].st_serial_to_dfu_serial.assert_called_once_with(panda._serial, getattr(mcu, expected))
-  assert panda.is_internal() == (hardware != b'\x07')
+  assert panda.is_internal() == (hardware in (b'\x06', b'\x09', b'\x0a'))
 
 
-@pytest.mark.parametrize('hardware', [b'\x00', b'\x03', b'\xff'])
+@pytest.mark.parametrize('hardware', [b'\x00', b'\x04', b'\xff'])
 def test_unknown_hardware_never_defaults_to_h7(tmp_path, hardware):
   cls, _, _ = production_panda(tmp_path)
   panda = cls()

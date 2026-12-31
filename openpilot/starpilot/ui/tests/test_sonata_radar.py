@@ -19,9 +19,11 @@ def scene():
   model = NS(laneLines=[line(-5), line(-1.75), line(1.75), line(5)], laneLineProbs=[.3, .98, .98, .3],
              meta=NS(laneChangeState=log.LaneChangeState.off), position=line(0.),
              leadsV3=[NS(x=[98.], y=[0.], v=[25.], prob=.48)])
-  car = NS(vEgo=30., leftBlinker=False, rightBlinker=False, standstill=False, brakePressed=False, steeringPressed=False)
+  car = NS(vEgo=30., canValid=True, canTimeout=False, leftBlinker=False, rightBlinker=False, standstill=False, brakePressed=False, steeringPressed=False)
   sm = State(modelV2=model, carState=car, radarState=NS(leadOne=NS(present=True, dRel=95.), leadTwo=NS(present=False)))
   sm.good = True
+  sm.valid = dict.fromkeys(sm, True)
+  sm.alive = dict.fromkeys(sm, True)
   pt = NS(trackId=14, dRel=60., yRel=0., vRel=-5.)
   event = NS(valid=True, radarTracks=NS(points=[pt], errors=NS(to_dict=lambda: {'canError': False})))
   return sm, event, pt
@@ -152,3 +154,35 @@ def test_other_vehicles_and_disabled_view_do_not_subscribe(monkeypatch):
   assert reader.sample(None, cp, False) is None
   cp.radarUnavailable = True
   assert reader.sample(None, cp, True) is None
+
+
+@pytest.mark.parametrize('fault', ['stale', 'future', 'invalid', 'dead', 'canInvalid', 'timeout', 'modelRate', 'radarRate'])
+def test_compact_display_requires_fresh_car_state_between_radar_scans(fault):
+  sm, event, _ = scene()
+  reader = sr.SonataRadar()
+  # With the display draining its inbox at 25 Hz only carState misses
+  # the transport's expected rate. Keep both perception rate checks.
+  slow = {'carState'}
+  sm.all_checks = lambda names: not slow.intersection(names)
+  for i in range(16):
+    tick(reader, sm, event, i)
+  shown = reader.visible
+  assert shown is not None
+  now = event.logMonoTime + sr.CAR_STATE_MAX_AGE_NS
+  assert reader.update(sm, None, now) == shown
+  if fault == 'stale':
+    now += 1
+  elif fault == 'future':
+    sm.logMonoTime['carState'] = now + 1
+  elif fault == 'invalid':
+    sm.valid['carState'] = False
+  elif fault == 'dead':
+    sm.alive['carState'] = False
+  elif fault == 'canInvalid':
+    sm['carState'].canValid = False
+  elif fault == 'timeout':
+    sm['carState'].canTimeout = True
+  else:
+    slow.add('modelV2' if fault == 'modelRate' else 'radarState')
+  assert reader.update(sm, None, now) is None
+  assert reader.check.votes == reader.recent.track.votes == 0

@@ -247,12 +247,16 @@ def turn_speed(maneuver, min_steer_speed: float, slowdown_percent: int = DEFAULT
 _declined: list = [None]
 
 
+def declines_turn(cs, direction: int, distance: float) -> bool:
+  return bool(direction and cs.leftBlinker != cs.rightBlinker and (cs.rightBlinker if direction < 0 else cs.leftBlinker) and
+              math.isfinite(distance) and 0 <= distance <= TURN_OVERRIDE_RANGE_M)
+
+
 def declined(nav, cs, distance: float) -> bool:
   """The driver signalled away from the routed turn near it, so the route stops slowing the car for that turn."""
   step, key = nav.instruction, maneuver_key(nav)
   direction = route_direction(step) if kind_of(step) in TURN_KINDS else 0
-  if (direction and cs.leftBlinker != cs.rightBlinker and (cs.rightBlinker if direction < 0 else cs.leftBlinker) and
-      math.isfinite(distance) and 0 <= distance <= TURN_OVERRIDE_RANGE_M):
+  if declines_turn(cs, direction, distance):
     _declined[0] = key
   return _declined[0] == key
 
@@ -381,6 +385,9 @@ def turn_cue(sm, CP, now_ns: int, *, turn_initiation: bool = True, auto_drive: b
     cs, cc, instruction = sm['carState'], sm['carControl'], nav.instruction
     distance = instruction_distance(nav, instruction, cs.vEgo, now_ns, advance=True)
     kind = kind_of(instruction)
+    if (auto_drive and kind in TURN_KINDS and getattr(CP, 'carFingerprint', None) == 'HYUNDAI_SONATA_HYBRID' and
+        _cue_override.signal_declined(maneuver_key(nav), cs, route_direction(instruction), distance)):
+      return ''
     lane = lane_suggestion(nav, instruction, cs, cc, distance, model, now_ns) if auto_drive else 0
     if lane:
       return 'laneLeft' if lane < 0 else 'laneRight'
@@ -432,6 +439,14 @@ class RouteOverride:
     self.steer_since = None
     self.armed = False
     self.cancelled = False
+    self.declined_turn = None
+
+  def signal_declined(self, key, cs, direction: int, distance: float) -> bool:
+    # An opposite signal can remove the planner's turn slowdown before steering
+    # overrides arm. Remember that maneuver independently in the model and UI.
+    if declines_turn(cs, direction, distance):
+      self.declined_turn = key
+    return self.declined_turn == key
 
   def update(self, key, cs, now_ns: int, direction: int, turn: bool, distance: float | None) -> bool:
     if key != self.key:
@@ -579,7 +594,8 @@ class TurnIntent:
     self.observe_override(cs, now_ns, distance)
     if not (math.isfinite(cs.vEgo) and cs.vEgo >= 0 and step.distanceMeters >= 0 and 0 <= distance <= horizon):
       return current_desire
-    if (self.held_for_stop(sm, nav, now_ns, model_stop, on_route=True) or stop_ahead or self.override.cancelled or
+    declined_turn = self.sonata_hybrid and turn and self.override.signal_declined(self.key, cs, direction, distance)
+    if (self.held_for_stop(sm, nav, now_ns, model_stop, on_route=True) or stop_ahead or self.override.cancelled or declined_turn or
         not sm['carControl'].latActive or cs.standstill or cs.vEgo <= 0 or (cs.leftBlindspot if direction < 0 else cs.rightBlindspot)):
       return current_desire
     if distance > max(6. * cs.vEgo, 35. if turn else KEEP_DISTANCE_M):

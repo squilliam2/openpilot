@@ -20,7 +20,7 @@ def crossing(monkeypatch):
   return reader, sm, event, pt
 
 
-def advance(crossing, i, issue=None, *, clear_at=16):
+def advance(crossing, i, issue=None, *, clear_at=16, camera_delay=50_000_000):
   reader, sm, event, pt = crossing
   stamp = 5_000_000_000 + 50_000_000 * i
   sm.logMonoTime = dict.fromkeys(sm, stamp)
@@ -33,7 +33,7 @@ def advance(crossing, i, issue=None, *, clear_at=16):
     lead.modelProb, lead.radarTrackId = .54, pt.trackId
     lead.dRel, lead.vRel, lead.yRel = pt.dRel, pt.vRel, pt.yRel
   model.big, model.frameAge, model.frameId = False, 0, i + 1
-  model.timestampEof = stamp + BOOT_OFFSET - 50_000_000
+  model.timestampEof = stamp + BOOT_OFFSET - camera_delay
   model.leadsV3[0].x = [98. - .15 * i]
   model.laneLineProbs[2] = .5 if i < clear_at else .98
   if issue == 'single':
@@ -241,3 +241,73 @@ def test_previous_match_requires_exact_observed_evidence(crossing, issue):
   assert crossing[0].recent.anchor is None
   for i in range(2, 20):
     assert advance(crossing, i) is None
+
+
+@pytest.mark.parametrize('side', [-1, 1])
+def test_persistent_closing_on_uncertain_boundary_is_advisory_only(crossing, side):
+  reader, sm, event, pt = crossing
+  for i in range(15):
+    pt.vRel = -5. - .01 * i
+    if side < 0:
+      sm['modelV2'].laneLineProbs[1] = .5
+    shown = advance(crossing, i, clear_at=100 if side > 0 else 0)
+    assert (shown is not None) == (i == 14)
+  assert not sm['radarState'].leadOne.present and not sm['radarState'].leadTwo.present
+  assert reader.early and reader.check.last_change == 0
+  assert reader.update(sm, None, event.logMonoTime + 22_000_000) == shown
+  assert reader.update(sm, None, event.logMonoTime + 155_000_000) is None
+
+
+@pytest.mark.parametrize('issue', ['constant', 'both', 'other', 'adjacent', 'moving_out', 'ambiguous', 'distant', 'release', 'unknown'])
+def test_incomplete_lane_rejects_weak_or_competing_observations(crossing, issue):
+  reader, sm, event, pt = crossing
+  model = sm['modelV2']
+  for i in range(31):
+    pt.vRel = -5. if issue == 'constant' else -5. - .01 * i
+    if issue == 'both':
+      model.laneLineProbs[1] = .5
+    elif issue == 'unknown' and i == 1:
+      event.radarTracks.points.append(NS(trackId=9, dRel=42., yRel=float('nan'), vRel=-3.))
+    elif issue == 'other' and i == 1:
+      event.radarTracks.points.append(NS(trackId=9, dRel=42., yRel=.2, vRel=-3.))
+    elif issue == 'adjacent':
+      pt.yRel = 1.8
+      model.leadsV3[0].y = [-1.8]
+      model.position.y = [-1.8] * 33
+      for line, offset in zip(model.laneLines, (-5., -1.75, 1.75, 5.), strict=True):
+        line.y = [offset - 1.8] * 33
+    elif issue == 'moving_out':
+      model.position.y = [.5] * 33
+    elif issue == 'ambiguous':
+      model.laneLines[2].y = [.5] * 33
+    elif issue == 'distant':
+      model.leadsV3[0].v = [30.]
+    elif issue == 'release':
+      sm['carState'].gasPressed = i > 5
+    assert advance(crossing, i, clear_at=100) is None
+
+
+def test_recent_match_loses_boundary_between_sweeps(crossing):
+  reader, sm, event, pt = crossing
+  for i in range(15):
+    pt.vRel = -5. - .01 * i
+    shown = advance(crossing, i, clear_at=100)
+  assert shown is not None
+  sm['modelV2'].laneLineProbs[2] = .49
+  assert reader.update(sm, None, event.logMonoTime + 20_000_000) is None
+  assert reader.recent.track.votes == 0
+
+
+def test_fresh_image_after_gap_starts_over_with_one_vote(crossing):
+  reader, sm, event, pt = crossing
+  for i in range(9):
+    pt.vRel = -5. - .01 * i
+    assert advance(crossing, i, clear_at=11) is None
+  assert reader.recent.track.votes >= 4
+  # Radar gap of exactly 150 ms, camera gap one nanosecond longer.
+  # No credit from the earlier frames and no loss of the new one.
+  for i in range(11, 15):
+    pt.vRel = -5. - .01 * i
+    shown = advance(crossing, i, clear_at=11, camera_delay=49_999_999)
+    assert reader.recent.track.votes == i - 10
+    assert (shown is not None) == (i == 14)
