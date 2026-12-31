@@ -23,6 +23,7 @@ from openpilot.starpilot.galaxy.setting_descriptions import description
 from openpilot.starpilot.galaxy.settings_mode import read_mode, save_mode
 from openpilot.starpilot.galaxy.restart_needs import PendingRestarts, tracked as restart_tracked
 from openpilot.starpilot.galaxy.localization_settings import LocalizationSettingsOwner
+from openpilot.starpilot.system.starport.settings import UPLOADS_PARAM
 from openpilot.starpilot.ui.controller_feature import SETUP_ACTION, SETUP_QUESTION
 from openpilot.starpilot.ui.vehicle_bool import VEHICLE_BOOL_KEYS, confirmation_question as vehicle_question
 from openpilot.starpilot.ui.conditional_feature import confirmation_question as conditional_question
@@ -535,9 +536,11 @@ def _projection(row: FeatureRow, default_level: SettingLevel = SettingLevel.SIMP
           **({"acceptedFindingValue": row.accepted_finding_value} if row.accepted_finding_value is not None else {}),
           **({"displayCoordinate": row.display_coordinate} if row.display_coordinate and row.key.startswith("torque:surface:") else {}),
           **({"coordinateLocked": row.coordinate_locked} if row.coordinate_locked is not None else {}),
+          **({"tuningReview": row.tuning_review} if row.tuning_review else {}),
           **({"learningEligible": row.learning_eligible} if row.learning_eligible is not None else {}),
           "heading": is_heading(row.key), "collapsed": bool(row.collapsed),
           **({"status": True} if row.status else {}),
+          **({"confirmOn": True} if row.key == UPLOADS_PARAM else {}),
           **({"links": [{"label": label, "url": url} for label, url in row.links if url.startswith("https://")]} if row.links else {}),
           **({"previewSound": row.key} if row.key in SOUND_SPECS else {})}
 
@@ -604,7 +607,7 @@ def _question(row: FeatureRow, request: FeatureSettingsRequest) -> str:
     return (f"Save {row.label.lower()} as {request.value}? Personalities set to Use global preset follow this choice; " +
             "explicit personality overrides stay unchanged.")
   if key == "torque:surface:reset":
-    return "Remove the thirty manual overrides for this vehicle? Saved Auto Learn history is kept."
+    return "Clear accepted findings, manual overrides and restored tuning values for this vehicle? Auto Learn history and calibration stay unchanged."
   if key == "torque_gain_rebase":
     return "Apply the saved steering response to the selected controller and current vehicle tune? Friction and other models stay unchanged."
   if key == "torque_rebase":
@@ -622,6 +625,9 @@ def _question(row: FeatureRow, request: FeatureSettingsRequest) -> str:
     return lane_change_question(request)
   if key in VEHICLE_BOOL_KEYS:
     return tesla_vehicle_text.question(request) or vehicle_question(request)
+  if key == UPLOADS_PARAM and request.value == "On":
+    return ("Turn on qlog uploads while StarPort is showing? Only qlogs upload; videos and other files still wait. " +
+            "Uploading shares the processor with StarPort, so the car screen may stutter or be unavailable.")
   if key == "ToyotaAutoHold":
     return f"Set automatic brake hold to {request.value}? The next startup configures the required brake-hold safety permissions."
   value = f"{request.value} {row.unit}".rstrip()
@@ -658,9 +664,11 @@ class SettingsGateway:
 
   def diagnostics(self) -> dict:
     """Read the same bounded, non-secret presentation used by driving settings."""
+    from openpilot.starpilot.galaxy.zerog import support_rows
+    modules = support_rows()
     with self.lock:
       ctx = self.context.sample()
-      sections = []
+      sections = [{"title": "ZeroG", "rows": modules}] if modules else []
       for page in ("torque", "torque/developer", "lane", "lane_change", "aol", "profiles", "slc", "curve"):
         state = self._state(page, ctx)
         sections.append({"title": state.title,

@@ -134,6 +134,7 @@ class FeatureRow:
   disabled_reason: str = ""
   action_reasons: tuple[str, ...] = ()
   display_coordinate: str = field(default="", compare=False, repr=False)  # Presentation only. Writes use key.
+  tuning_review: str = ""
 
 
 @dataclass(frozen=True)

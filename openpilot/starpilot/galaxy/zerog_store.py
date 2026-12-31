@@ -23,22 +23,21 @@ def download():
 
 
 def resource(url, limit):
-  from openpilot.starpilot.software.zerog_policy import Connection, CONNECTION
+  from openpilot.starpilot.galaxy import zerog as zg
+  from openpilot.starpilot.software.zerog_policy import Connection
   connection = Connection()
-  if not connection.allowed():
-    raise ValueError(CONNECTION)
+  zg.download_step(connection)
   with urlopen(url, timeout=6) as response:
     if not response.geturl().startswith("https://"):
       raise ValueError("Insecure catalog redirect")
     data = bytearray()
-    while connection.allowed():
-      chunk = response.read(min(65536, limit + 1 - len(data)))
+    while True:
+      chunk = zg.download_step(connection, response, min(65536, limit + 1 - len(data)))
       if not chunk:
         return bytes(data)
       data.extend(chunk)
       if len(data) > limit:
         raise ValueError("Catalog too large")
-    raise ValueError(CONNECTION)
 
 
 def verify(raw):
@@ -73,6 +72,8 @@ def parse_source(row):
   host, project, branch = zg.source_ref(row["host"], row["project"] + "@" + row["branch"])
   zg.require(branch and re.fullmatch(zg.REV, row["commit"]))
   source = {"host": host, "project": project, "branch": branch, "commit": row["commit"], "id": trust.key(host, project, branch)}
+  if type(row.get("issuesEnabled")) is bool:
+    source["issuesEnabled"] = row["issuesEnabled"]
   source = zg.parse_catalog(source, row["index"])
   for pkg in source["packages"]:
     images = row["pictures"].get(pkg["id"], [])
@@ -112,5 +113,7 @@ def refresh(root: Path, revision, allowed):
     zg.save(root / CACHE, raw, allowed)
     zg.sync_dir(root)
     return (*catalog, raw)
+  except zg.DownloadBlocked:
+    raise
   except (ImportError, HTTPException, OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError):
     raise zg.Invalid("Couldn’t update the ZeroG catalog. Showing saved packages.") from None

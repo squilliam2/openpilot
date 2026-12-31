@@ -170,6 +170,12 @@ def accept_finding(settings, reports, payload, *, authorized):
     cutoffs = acceptance_cutoffs(cp, settings.params, previous, profile=profile)
     now = None
     if values[parameter] != target:
+      manual = origin.get('manual_sonata_review')
+      if manual:
+        from openpilot.starpilot.flm.review_settings import compatible_review_values
+        _, end = document.get('compact_bounds', review_evidence_bounds(origin))
+        if not compatible_review_values(manual['values'], values, cutoffs, end):
+          raise ValueError('The steering settings changed. Review the updated suggestions before accepting.')
       if (previous is not None and parameter in (previous.automatic or ()) and parameter not in cutoffs
           and origin.get('recommendation_policy') != 'recorded_baseline_v2'):
         raise ValueError('Refresh the drive review before accepting another change to this setting.')

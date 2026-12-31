@@ -487,3 +487,12 @@ for (const invalid of [0, -1, true, 23, 1.5]) {
 const manySections = { current: { status: 'fitting', details: { 'Parked analysis progress': ['reading', 175, 334] } } }
 assert.equal(parkedAnalysisProgress(manySections).total, 334)
 assert.equal(parkedAnalysisProgress(manySections).completed, 175)
+
+const cumulative = structuredClone(reviewed)
+cumulative.current.details['Overall review'] = [18, 11]
+const historyRows = cumulative.current.details['Overall review routes'] = Array.from({ length: 18 }, (_, i) =>
+  [(0x57 - i).toString(16).padStart(8, '0') + '--aaaaaaaaaa', i < 11])
+assert(validTrainingResults(cumulative))
+assert.equal(offroadView(cumulative).overall.routes.at(-1).route, '00000046--aaaaaaaaaa')
+historyRows.push(...Array.from({ length: 47 }, (_, i) => ['extra' + i, false]))
+assert(!validTrainingResults(cumulative))

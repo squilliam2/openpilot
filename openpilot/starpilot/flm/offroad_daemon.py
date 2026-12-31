@@ -330,7 +330,7 @@ class StatusReport:
         # Which drives (routes) the overall review counted, newest first, and whether each one found something.
         routes = overall.get('routes', ())
         details['Overall review routes'] = [[str(row[0]), bool(row[2])] for row in routes
-                                            if type(row) in (list, tuple) and len(row) == 3 and type(row[0]) is str][:16]
+                                            if type(row) in (list, tuple) and len(row) == 3 and type(row[0]) is str][:64]
     proposal = value.get('suggestion')
     if proposal is not None:
       details['Full surface coordinates'] = [[n, proposal['values'][n]] for n in NAMES]
@@ -591,7 +591,7 @@ def _run():
   from openpilot.common.hardware.hw import Paths
   from openpilot.starpilot.drive_state.evidence import PhysicalSource
   from openpilot.starpilot.drive_state.owner import DriveStateOwner, Mode
-  from openpilot.starpilot.flm.offroad_cache import directory_for_params
+  from openpilot.starpilot.flm.offroad_cache import AssessmentCache, directory_for_params
   from openpilot.starpilot.flm.diagnostic_state import ACTIVE, DiagnosticState
   from openpilot.starpilot.storage import starpilot_storage_root
 
@@ -651,12 +651,13 @@ def _run():
       report.analyzing({'status': 'fitting', 'reason': reason, 'analysis_progress': progress})
       report.publish()
 
-    cache = directory_for_params(params)
+    cache_path = directory_for_params(params)
+    cache = None
     worker = None
     next_analysis = 0.0
     while not stopped:
       if not params.get_bool('IsOffroad'):
-        if worker is not None:
+        if worker is not None or cache is not None:
           restart = True
           break
         report.set({'enabled': True, 'status': 'collecting', 'reason': 'recording_for_offroad_analysis'})
@@ -686,6 +687,13 @@ def _run():
             report.set({'status': 'collecting', 'reason': reason})
       elif time.monotonic() >= next_analysis:
         if worker is None:
+          # Keep the last completed review visible from the first parked update.
+          # Recheck permission after reading it, before publishing or starting work.
+          if cache is None and cache_path.is_dir():
+            cache = AssessmentCache(cache_path)
+            report.restore(cache)
+            if not parked():
+              continue
           report.analyzing({'status': 'fitting', 'reason': 'loading_parked_analysis'})
           report.publish()
           from openpilot.starpilot.flm.offroad_worker import OffroadWorker
@@ -694,7 +702,7 @@ def _run():
           worker = OffroadWorker(
             params,
             Paths.log_root(),
-            cache,
+            cache if cache is not None else cache_path,
             permitted=permitted,
             on_analysis=lambda: report.analyzing({'status': 'fitting', 'reason': 'analyzing_last_completed_drive'}),
             on_progress=on_progress,
@@ -710,7 +718,8 @@ def _run():
             ),
             on_recommendations=lambda value: report.analyzing({**value, 'reason': 'checking_recorded_steering_recommendations'}),
           )
-          report.restore(worker.cache)
+          if cache is None:
+            report.restore(worker.cache)
         interrupted = None
         hardwared = _hardwared_process(sm, time.monotonic())
         hardwared_pid = hardwared.pid if hardwared is not None and hardwared.running and hardwared.pid > 0 else None

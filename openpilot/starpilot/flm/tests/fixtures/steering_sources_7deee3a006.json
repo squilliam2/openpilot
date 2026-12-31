@@ -134,7 +134,7 @@
     ]
   },
   "opendbc_repo/opendbc/car/hyundai/generic_hda2_startup.py": {
-    "source": "af3b0fdfaae3babb20cc07d260bad32407f69998783c86066607cb5fb68b73fe",
+    "source": "157fef6649fe63035919f9ebe11b789034fd0ad62a1fcaaa8de3fcd6487e93f9",
     "expected": "36f0a60855d0f5fdc3c1df9dd8675346284a67e65a91c4c6a20633beba9e0129",
     "edits": [
       [
@@ -204,27 +204,32 @@
       ],
       [
         244,
-        253,
+        254,
         "  def _wait_for_stock(self, ci):\n"
       ],
       [
-        257,
         258,
+        259,
         "      self.carnival_can = CarnivalLocalCan()\n"
       ],
       [
-        274,
-        276,
+        275,
+        277,
         ""
       ],
       [
-        329,
-        330,
+        322,
+        323,
+        ""
+      ],
+      [
+        331,
+        332,
         "          self.carnival_can = CarnivalLocalCan(self.floor_ns)\n"
       ],
       [
-        346,
-        349,
+        348,
+        351,
         "      if (self.disable_attempted and (self.conditions_rejected or selective_failed) and\n          carnival_long(ci.CP) and\n          ci.CS.out.gearShifter == CarState.GearShifter.park and ci.CS.out.standstill):\n"
       ]
     ]
@@ -289,6 +294,17 @@
         315,
         324,
         "    return (cp.brand == 'gm' and cp.networkLocation == CarParams.NetworkLocation.gateway and\n            not cp.pcmCruise and\n            not cp.passive and not cp.dashcamOnly and not cp.notCar and not cp.radarUnavailable and\n            control_flags(cp) == 0 and\n            len(cp.safetyConfigs) == 1 and cp.safetyConfigs[0].safetyModel == CarParams.SafetyModel.gm and\n            gm_control_word(cp) in (\n              int(GMSafetyFlags.EV | GMSafetyFlags.VOLT_GATEWAY_LONG),\n              int(GMSafetyFlags.EV | GMSafetyFlags.VOLT_GATEWAY_LONG | GMSafetyFlags.VOLT_GATEWAY_ALT_BRAKE),\n              0x4084, 0xC084))\n"
+      ]
+    ]
+  },
+  "openpilot/starpilot/flm/manual_coordinates.py": {
+    "source": "209ccf8bdba89fa94880afcb9057ad5eae637cd5b9256c52797efb3b3a985fd0",
+    "expected": "a1024799582fe0573225f216221f0ce7d95b9a5e9085aa33a35f9566d876dd0c",
+    "edits": [
+      [
+        243,
+        245,
+        ""
       ]
     ]
   }

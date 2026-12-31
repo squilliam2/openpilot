@@ -361,7 +361,7 @@ class AssessmentCache:
         old['binding']['assessment']['route']['last_intact_wall_ns'] > receipt['last_intact_wall_ns']):
       return
     fields = ('current_scope', 'vehicle', 'review_settings_sha256', 'recommendation_policy', 'steering_calibration', 'wander_coordinates',
-              'straight_conflicts', 'wander_bands')
+              'straight_conflicts', 'wander_bands', 'manual_sonata_review')
     from openpilot.starpilot.flm.review_settings import review_evidence_bounds
     binding = {k: assessment[k] for k in fields if k in assessment}
     binding['first_evidence_ns'], binding['last_evidence_ns'] = review_evidence_bounds(assessment)

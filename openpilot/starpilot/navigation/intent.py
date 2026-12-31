@@ -69,7 +69,12 @@ def navigation_idle(sm, now_ns: int) -> bool:
     nav = navigation_state(sm[SERVICE])
     stamp = sm.logMonoTime[SERVICE]
     return (sm.valid[SERVICE] and sm.alive[SERVICE] and nav is not None and
-            nav.status in ('noDestination', 'disabled') and not nav.controlValid and
+            not nav.controlValid and (nav.status in ('noDestination', 'disabled') or
+              (nav.status == 'waitingForLocation' and nav.enabled and nav.source == 'savedPreview' and
+               nav.sessionId and nav.revision and not nav.locationMonoTime and not nav.observationMonoTime and
+               not nav.instruction.maneuverType and not nav.instruction.maneuverModifier and
+               not sm['carState'].steeringPressed and not sm['carState'].steeringDisengage and
+               abs(sm['carState'].steeringAngleDeg) < ARM_ANGLE_DEG)) and
             0 < sm['deviceState'].startedMonoTime == nav.startedMonoTime <= nav.frameMonoTime <= stamp <= now_ns <= nav.frameMonoTime + MAX_AGE_NS)
   except (KeyError, AttributeError, TypeError):
     return False
@@ -407,8 +412,8 @@ def turn_cue(sm, CP, now_ns: int, *, turn_initiation: bool = True, auto_drive: b
   return ''
 
 
-def opposing_steer(cs, direction: int, turn: bool) -> bool:
-  return bool(cs.steeringPressed and not (turn and cs.steeringTorque * -direction > 0))
+def opposing_steer(cs, direction: int) -> bool:
+  return bool(cs.steeringPressed and not cs.steeringTorque * -direction > 0)
 
 
 def instant_override(cs, direction: int, turn: bool) -> bool:
@@ -432,7 +437,7 @@ class RouteOverride:
     if key != self.key:
       self.key, self.neutral_since, self.steer_since, self.armed, self.cancelled = key, None, None, False, False
     instant = instant_override(cs, direction, turn)
-    steering = opposing_steer(cs, direction, turn)
+    steering = opposing_steer(cs, direction)
     if not self.armed:
       if instant or cs.steeringPressed or not abs(cs.steeringAngleDeg) < ARM_ANGLE_DEG:
         self.neutral_since = None
@@ -583,7 +588,7 @@ class TurnIntent:
       return current_desire
     if turn and cs.vEgo < 14 and within_turn_window(cs.vEgo, distance):
       self.route_desire = log.Desire.turnLeft if direction < 0 else log.Desire.turnRight
-    elif not turn and 0 < distance <= KEEP_DISTANCE_M:
+    elif not turn and 0 < distance <= KEEP_DISTANCE_M and not (cs.rightBlinker if direction < 0 else cs.leftBlinker):
       self.route_desire = log.Desire.keepLeft if direction < 0 else log.Desire.keepRight
     return self.route_desire
 

@@ -49,7 +49,7 @@ def wander_speeds(name):
 def recent_findings(cache, results, display, *, automatic=False, vote_bounds=None):
   """Keep compatible provisional findings; never merge save decisions or evidence counts."""
   from openpilot.starpilot.flm.offroad_surface import route_bounds, route_values
-  from openpilot.starpilot.flm.review_settings import review_evidence_bounds, same_review_controller, verified_start
+  from openpilot.starpilot.flm.review_settings import compatible_review_values, review_evidence_bounds, same_review_controller, verified_start
 
   latest = results[0]
   if latest.get('status') not in ('collecting', 'ready_for_next_drive', 'accepted_after_drive', 'retained_after_drive', 'rolled_back'):
@@ -63,7 +63,7 @@ def recent_findings(cache, results, display, *, automatic=False, vote_bounds=Non
       original = cache.get(digest)
       # Retain only the identity fields during this pass, not whole decoded reports.
       keys = ('current_scope', 'route', 'review_settings_sha256', 'vehicle', 'recommendation_policy', 'steering_calibration', 'wander_coordinates',
-              'straight_conflicts', 'wander_bands')
+              'straight_conflicts', 'wander_bands', 'manual_sonata_review')
       summary = {k: original['assessment'][k] for k in keys if k in original['assessment']}
       summary['first_evidence_ns'], summary['last_evidence_ns'] = review_evidence_bounds(original['assessment'])
       documents[digest] = {'kind': original['kind'], 'assessment': summary}
@@ -169,6 +169,12 @@ def recent_findings(cache, results, display, *, automatic=False, vote_bounds=Non
     if 'drive_recommendations' in value:
       groups.insert(0, ('drive_recommendations', 'drive_recommendation_assessments', 'drive_recommendation_sources'))
     rows_with_keys = []
+    if not automatic:
+      # Use only original votes. A pooled copy can differ from the source
+      # and must never qualify a change, even after checkpoint rotation.
+      manual = binding(value['assessment_sha256'])['assessment'].get('manual_sonata_review')
+      if manual and compatible_review_values(manual['values'], current, latest.get('accepted_at_ns', {}), checkpoint_stamp):
+        rows_with_keys.extend((row, '', '') for row in manual['rows'])
     for row_key, link_key, source_key in groups:
       group = value.get(row_key, ())
       if type(group) in (list, tuple):
@@ -195,6 +201,11 @@ def recent_findings(cache, results, display, *, automatic=False, vote_bounds=Non
         if links:
           origin['partial_drive'] = binding(links[0][1])['kind'] == 'partial_assessment'
         origin_scope, origin_partial, origin_stamp, origin_settings, origin_vehicle, origin_policy, origin_tail = source(origin)
+        original = binding(origin['assessment_sha256'])['assessment'].get('manual_sonata_review')
+        if row['reason'] == MANUAL_SONATA and link_key:
+          continue  # Never use a previously pooled estimate as another vote.
+        if original and (automatic or not compatible_review_values(original['values'], current, latest.get('accepted_at_ns', {}), origin_stamp)):
+          continue
         cutoff = latest.get('accepted_at_ns', {}).get(name)
         if cutoff is not None:
           # Include every pooled source. An older index without chronology cannot prove freshness.
@@ -341,7 +352,15 @@ def recent_findings(cache, results, display, *, automatic=False, vote_bounds=Non
       support.append([name, len(up), len(down), 'conflicting'])
       continue
     low, high = route_bounds(name)
-    delta = median(entry[0] for entry in major)
+    if not automatic and current_scope.controller_mode == 'sonata' and current_vehicle == 'HYUNDAI_SONATA_HYBRID':
+      # Rebuild the running estimate in drive order. Only original targets
+      # relative to the actual driven value count, once per recording. An
+      # unaccepted estimate must never be treated as the car's applied tune.
+      delta = 0.
+      for count, entry in enumerate(reversed(major), 1):
+        delta += (entry[0] - delta) / count
+    else:
+      delta = median(entry[0] for entry in major)
     target = round(max(low, min(high, current[name] + max(-MAX_ROUTE_STEP, min(MAX_ROUTE_STEP, delta)))), 12)
     if not 1e-12 < abs(target - current[name]):
       continue
@@ -355,7 +374,9 @@ def recent_findings(cache, results, display, *, automatic=False, vote_bounds=Non
     target = limited
     # Evidence is the newest agreeing drive's own windows: drives are never summed into stronger evidence.
     row = dict(newest[1], target=target)
-    if any(entry[1]['reason'] == TRACKING_ONLY for entry in major):
+    if any(entry[1]['reason'] == MANUAL_SONATA for entry in major):
+      row['reason'] = MANUAL_SONATA
+    elif any(entry[1]['reason'] == TRACKING_ONLY for entry in major):
       row['reason'] = TRACKING_ONLY
     elif any(entry[4] and not entry[2].get('truncated_tail') for entry in major):
       row['reason'] = 'partial_drive_provisional_only'
@@ -380,15 +401,16 @@ def recent_findings(cache, results, display, *, automatic=False, vote_bounds=Non
               recommendation_assessments=[assessments[row['parameter']] for row in rows],
               combined_limit_held=held,
               overall_review={'drives_reviewed': len(listed), 'drives_with_findings': len(contributing), 'coordinates': support,
-                              # newest first; bounded so the stored review stays small (Galaxy lists the newest 16)
+                              # newest first; bounded so the stored review stays small
                               'routes': [[route, reviewed[route], route in contributing] for route in listed[:MAX_LISTED_ROUTES]]})
 
 
 POOLED_POLICY = 'pooled_agreement_v1'
 POOLED_MIN_DRIVES = 2
 POOLED_MAX_GUARD_COHORTS = 4
+MANUAL_SONATA = 'matched_sonata_settings_manual_review'
 TRACKING_ONLY = 'center_wander_unverified_tune'
-POOLED_REFUSALS = (TRACKING_ONLY, 'conflicting_recorded_candidates', 'heldout_profile_does_not_support_training_step',
+POOLED_REFUSALS = (MANUAL_SONATA, TRACKING_ONLY, 'conflicting_recorded_candidates', 'heldout_profile_does_not_support_training_step',
                    'controller_checks_did_not_support_change', 'partial_drive_provisional_only')
 
 

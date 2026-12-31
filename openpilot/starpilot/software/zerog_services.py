@@ -81,7 +81,7 @@ class Context:
     from openpilot.starpilot.software.zerog_plan import optional_versions
     self.optional = optional_versions(item, items)
     self.settings = dict(item.get("settingValues", {}))
-    self._private = {r["id"]: ext.secret_file(root, item, r["id"]) for r in item.get("settings", []) if r["type"] == "secret"}
+    self._private = ext.secret_files(root, item)
     self._topics = [] if worker_name else ext.spec(item).get("service", {}).get("publish", [])
     if worker_name:
       from openpilot.starpilot.software.zerog_snapshots import Snapshots
@@ -101,13 +101,12 @@ class Context:
       self.state = read(self.storage)
 
   def secret(self, key):
-    path = self._private[key]
+    paths = self._private[key]
     try:
-      if not path.parent.is_symlink() and not path.is_symlink() and path.stat().st_size <= 4096:
-        return path.read_text()
+      path = ext.saved_secret(paths)
+      return path.read_text() if path else None
     except FileNotFoundError:
-      pass
-    return None
+      return None
 
   def emit(self, topic, data):
     if topic not in self._topics:
@@ -499,8 +498,7 @@ class Events:
           self.online, self.metered, self.driving = False, False, None
           continue
         device = sm[topic]
-        self.online = str(getattr(device, "networkType", "")) in ("wifi", "ethernet", "cell2G", "cell3G", "cell4G", "cell5G")
-        self.metered = self.online and not policy.unmetered(device)
+        self.online, self.metered = policy.network_status(device)
         driving = bool(data["started"])
         # Missing data pauses workers. Only a confirmed state change starts or ends a trip.
         if self.last_driving != driving:

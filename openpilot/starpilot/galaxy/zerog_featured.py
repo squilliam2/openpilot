@@ -52,7 +52,11 @@ def selected_index(index, wanted):
     if modules:
       groups.append({"format": group["format"], "modules": modules})
   if groups:
-    return {"name": index["name"], **groups[0], "editions": groups[1:]}
+    result = {"name": index["name"], **groups[0], "editions": groups[1:]}
+    for field in ("categories", "discord", "issues"):
+      if isinstance(index.get(field), dict):
+        result[field] = {key: value for key, value in index[field].items() if key in wanted}
+    return result
   return None
 
 
@@ -116,8 +120,10 @@ def refresh(root: Path, previous, allowed, fetch, approved, snapshot):
       ids = sorted(wanted) if wanted is not None else None
       try:
         source = zg.resolve_source(*spec, get)
+        zg.check_issues(source, get)
         if old and old["commit"] == source["commit"] and old["selection"] == ids and old["branch"] == source["branch"]:
-          rows.append(old)
+          # Tracker settings can change without a new commit.
+          rows.append({**old, **source})
           continue
         index = selected_index(zg.decode(get(zg.raw_url(source, "zerog.json"), 256 * 1024)), wanted)
         if not index:
@@ -125,6 +131,8 @@ def refresh(root: Path, previous, allowed, fetch, approved, snapshot):
         catalog = zg.read_catalog(source.copy(), index, get)
         pictures = {p["id"]: p["pictures"] for p in catalog["packages"] if p["pictures"]}
         rows.append(dict(source, spec=spec, selection=ids, index=index, pictures=pictures))
+      except zg.DownloadBlocked:
+        raise
       except ERRORS:
         failed.append(spec[1])
         if not previous:
@@ -141,5 +149,7 @@ def refresh(root: Path, previous, allowed, fetch, approved, snapshot):
     zg.save(root / CACHE, raw, allowed)
     zg.sync_dir(root)
     return sources, digest, failed
+  except zg.DownloadBlocked:
+    raise
   except ERRORS:
     raise zg.Invalid("Couldn’t refresh featured packages. Showing saved listings.") from None

@@ -1,5 +1,7 @@
 """ZeroG catalogs. Only locally approved native ports may run."""
 import base64
+import errno
+from functools import lru_cache
 import hashlib
 import io
 import json
@@ -24,6 +26,7 @@ from openpilot.starpilot.ui.brand import DISPLAY_VERSION
 from openpilot.starpilot.zerog import MAX_STATE, ROOT, read_state, safe_mode, sync_dir
 
 SLUG = r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}"
+DISCORD = r"(?!.*\.\.)[a-z0-9_.]{2,32}"
 REV = r"[0-9a-f]{40}"
 MODEL_REPOSITORY = re.compile(r"https://(?:huggingface[.]co|raw[.]githubusercontent[.]com)(?:/[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}){2,10}")
 LIMITS = {"vehicle.json": 1024, "theme.json": 16384, "engage.wav": 300000, "sticker.png": 800000, "models.json": 1024}
@@ -31,6 +34,10 @@ LOCK = threading.Lock()
 
 
 class Invalid(ValueError):
+  pass
+
+
+class DownloadBlocked(Invalid):
   pass
 
 
@@ -94,17 +101,44 @@ class NoRedirect(HTTPRedirectHandler):
     return None
 
 
+@lru_cache(maxsize=1)
+def download_budget(root):
+  from openpilot.starpilot.software.zerog_meter import Budget
+  require(not root.is_symlink(), "Invalid ZeroG directory")
+  root.mkdir(mode=0o700, parents=True, exist_ok=True)
+  return Budget(root, lambda path, data: save(path, data, lambda: True), downloads=True)
+
+
+def download_step(connection, response=None, size=0):
+  """Check before opening a request and before every read, including network changes."""
+  if not connection.allowed(allow_prime=True):
+    raise DownloadBlocked("Check your comma’s internet connection and try again.")
+  if not connection.prime:
+    return response.read(size) if response is not None else None
+  try:
+    budget = download_budget(ROOT)
+    if response is None:
+      budget.reserve(4096)  # Request and connection setup.
+    elif getattr(response, "length", None) == 0:
+      return b""
+    else:
+      return budget.read(size, response.read)
+  except OSError as error:
+    if error.errno != errno.EDQUOT:
+      raise
+    raise DownloadBlocked("ZeroG reached today’s 8 MiB Prime download limit. Switch your comma to another connection or try again tomorrow.") from None
+
+
 def download(url, limit, allowed, deadline, *, headers=None, connection=None):
   connection = connection or policy.Connection()
-  require(connection.allowed(), policy.CONNECTION)
+  download_step(connection)
   req = Request(url, headers={"User-Agent": "StarPilot-ZeroG/1", **(headers or {})})
   try:
     with build_opener(NoRedirect).open(req, timeout=6) as response:
       output = bytearray()
       while True:
         require(time.monotonic() < deadline and allowed(), "Download stopped. Check parked state and sign-in.")
-        require(connection.allowed(), policy.CONNECTION)
-        chunk = response.read(min(65536, limit + 1 - len(output)))
+        chunk = download_step(connection, response, min(65536, limit + 1 - len(output)))
         if not chunk:
           return bytes(output)
         output.extend(chunk)
@@ -372,18 +406,47 @@ def with_previews(source, get):
   return source
 
 
-def default_branch(host, project, get):
-  branch = label(decode(get(repo_api(host, project), 65536))["default_branch"])
+def issues_enabled(host, metadata):
+  if metadata.get("archived") or metadata.get("disabled"):
+    return False
+  if host == "github":
+    return metadata.get("has_issues") is True
+  if "issues_access_level" in metadata:
+    return metadata["issues_access_level"] == "enabled"
+  return None
+
+
+def check_issues(source, get):
+  # A pinned branch can skip the default branch lookup. Support must never block a valid catalog.
+  if source.get("issuesEnabled") is not None:
+    return
+  host = source["host"]
+  api = repo_api(host, source["project"])
+  try:
+    if host == "github":
+      source["issuesEnabled"] = issues_enabled(host, decode(get(api, 65536)))
+    else:
+      # Anonymous GitLab project responses can omit issues_access_level. An empty tracker is valid.
+      source["issuesEnabled"] = isinstance(json.loads(get(api + "/issues?per_page=1", 131072)), list)
+  except featured.ERRORS:
+    source["issuesEnabled"] = False
+
+
+def default_branch(host, project, get, support=None):
+  info = decode(get(repo_api(host, project), 65536))
+  if support is not None:
+    support["issuesEnabled"] = issues_enabled(host, info)
+  branch = label(info["default_branch"])
   source_ref(host, f"{project}@{branch}")
   return branch
 
 
-def public_ref(host, ref, get):
+def public_ref(host, ref, get, *, support=None):
   host, project, branch = source_ref(host, ref)
   # Older Galaxy versions used owner/branch for owner/ZeroG. Only a missing public repo is ambiguous.
   if project == ref.strip() and not project.endswith("/ZeroG"):
     try:
-      branch = default_branch(host, project, get)
+      branch = default_branch(host, project, get, support)
     except NotFound:
       owner, branch = project.split("/", 1)
       project = owner + "/ZeroG"
@@ -393,21 +456,26 @@ def public_ref(host, ref, get):
 def resolve_source(host, project, branch, get):
   github = host == "github"
   api = repo_api(host, project)
+  source = {"host": host, "project": project}
   if not branch:
-    branch = default_branch(host, project, get)
+    branch = default_branch(host, project, get, source)
   ref = quote(branch, safe="")
   data = decode(get(f"{api}/branches/{ref}" if github else f"{api}/repository/branches/{ref}", 131072))
   commit = data["commit"]["sha" if github else "id"]
   require(re.fullmatch(REV, commit))
-  return {"host": host, "project": project, "branch": branch, "commit": commit, "id": digest(encode([host, project, branch]))[:20]}
+  return dict(source, branch=branch, commit=commit, id=digest(encode([host, project, branch]))[:20])
 
 
-def catalog(host, project, branch, get, *, approval=None):
+def catalog(host, project, branch, get, *, approval=None, support=None):
   source = resolve_source(host, project, branch, get)
   if approval is not None:
     confirm_owner(approval, source)
   index = decode(get(raw_url(source, "zerog.json"), 256 * 1024))
-  return read_catalog(source, index, get)
+  source = read_catalog(source, index, get)
+  if support:
+    source["issuesEnabled"] = support["issuesEnabled"]
+  check_issues(source, get)
+  return source
 
 
 def read_catalog(source, index, get):
@@ -430,6 +498,22 @@ def parse_catalog(source, index):
   require(len(packages) + unsupported <= 64 and len({p["id"] for p in packages}) == len(packages), "Duplicate or excessive module IDs")
   if unsupported:
     source["unsupported"] = unsupported
+  # Browse labels live outside the approved manifest. Ignore unfamiliar labels on older readers.
+  labels = index.get("categories", {})
+  if isinstance(labels, dict):
+    for pkg in packages:
+      values = labels.get(pkg["id"])
+      if isinstance(values, list) and 1 <= len(values) <= 3:
+        known = [name for name in plan.CATEGORIES if name in values]
+        if known:
+          pkg["categories"] = known
+  contacts, issues = index.get("discord"), index.get("issues")
+  for pkg in packages:
+    username = contacts.get(pkg["id"]) if isinstance(contacts, dict) else None
+    if isinstance(username, str) and re.fullmatch(DISCORD, username):
+      pkg["discord"] = username
+    if isinstance(issues, dict) and issues.get(pkg["id"]) is True:
+      pkg["issues"] = True
   source["name"] = label(index["name"])
   source["packages"] = packages
   return source
@@ -644,6 +728,26 @@ def check_inputs(item):
     require(not reason, f'{reason}. Review this module against your installed StarPilot version. {" ".join(paths[:1])}')
 
 
+def support_rows(root=ROOT):
+  """Include saved module IDs and versions only. Reports may be shared publicly."""
+  try:
+    if safe_mode(root):
+      return [{"label": "Recovery", "value": "ZeroG safe mode"}]
+    rows = []
+    for item in read_state(root)["installed"]:
+      if item["enabled"] and item["kind"] != "Source":
+        version = item["version"]
+        if not (re.fullmatch(SLUG, item["id"]) and isinstance(version, str) and len(version) <= 48 and re.fullmatch(plan.VERSION, version)):
+          raise ValueError("Invalid module")
+        rows.append({"label": item["id"], "value": "v" + version + " · enabled"})
+        if len(rows) == 127:
+          rows.append({"label": "More modules", "value": "See ZeroG → Installed"})
+          break
+    return rows
+  except (OSError, ValueError, KeyError, RecursionError):
+    return [{"label": "Module list", "value": "Unavailable"}]
+
+
 def installation(source, pkg, old, *, activate, rebuild=False):
   if old and not rebuild:
     same = old.get("manifest") == pkg["manifest"]
@@ -737,13 +841,28 @@ def isolation(installed):
   return [list(key) for key in pool if key in disabled] if not disabled & pinned else []
 
 
+def migrate_secrets(root, installed):
+  # Run under the transaction lock while the previous manifest is still authoritative.
+  private = root / "private"
+  if not private.is_dir() or private.is_symlink():
+    return
+  moved = False
+  for item in installed:
+    for target, legacy in native.extensions.secret_files(root, item).values():
+      if native.extensions.saved_secret((target, legacy)) == legacy:
+        legacy.rename(target)
+        moved = True
+  if moved:
+    sync_dir(private)
+
+
 def clean(root, state):
   saved = [p for _, items in history.entries(root) for p in items]
   retained = set(state["sources"]) | {v for i in state["installed"] + saved for v in i["assets"].values() if type(v) is str}
   private = root / "private"
   if private.is_dir() and not private.is_symlink():
-    keep_private = {native.extensions.secret_file(root, i, r["id"]) for i in state["installed"]
-                    for r in i.get("settings", []) if r["type"] == "secret"}
+    keep_private = {native.extensions.saved_secret(paths) for item in state["installed"]
+                    for paths in native.extensions.secret_files(root, item).values()}
     for path in private.iterdir():
       if re.fullmatch("[0-9a-f]{64}", path.name) and path not in keep_private:
         path.unlink(missing_ok=True)
@@ -855,12 +974,13 @@ class _Transaction:
         item = lookup(self.state["installed"], payload["id"], payload["source"])
         row = lookup(module_rows(item), payload["key"])
         require(row["type"] == "secret" and valid_setting(row, payload["value"]), "Invalid private setting")
-        path = native.extensions.secret_file(self.root, item, row["id"])
+        path, legacy = native.extensions.secret_files(self.root, item)[row["id"]]
         path.parent.mkdir(mode=0o700, exist_ok=True)
         require(not self.root.is_symlink() and not path.parent.is_symlink() and self.allowed())
         if payload["value"]:
           save(path, payload["value"].encode(), self.allowed)
-        else:
+        legacy.unlink(missing_ok=True)
+        if not payload["value"]:
           path.unlink(missing_ok=True)
         sync_dir(path.parent)
         self.message = "Private field updated. Restart the service to apply."
@@ -937,6 +1057,7 @@ class _Transaction:
 
   def update_source(self, payload):
     auth = None
+    support = {}
     if self.action == "import":
       updated = self.development().catalog()
     elif self.action != "refresh":
@@ -945,7 +1066,7 @@ class _Transaction:
         require(spec[0] == payload["host"], "Select the same provider as the repository URL.")
         auth = spec[0], spec[1], payload["token"]
       else:
-        spec = public_ref(payload["host"], payload["ref"], self.get)
+        spec = public_ref(payload["host"], payload["ref"], self.get, support=support)
     else:
       old = lookup(self.sources, payload["source"])
       require(old["host"] != "local", "Review the new upload under Sources.")
@@ -961,7 +1082,7 @@ class _Transaction:
       require(old["id"] in self.bundled, "Source retired. Remove installed packages first.")
       updated = self.bundled[old["id"]]
     elif self.action != "import":
-      updated = catalog(*spec, repo_get, approval=payload if self.action == "add" else None)
+      updated = catalog(*spec, repo_get, support=support, approval=payload if self.action == "add" else None)
       if auth:
         updated["private"] = True
       if self.action == "add" and payload.get("shared"):
@@ -1165,13 +1286,14 @@ class _Transaction:
         require(len(encode(dict(self.state, native=meta))) + 1024 <= MAX_STATE, "ZeroG storage limit reached")
     require(len(raw) <= MAX_STATE, "ZeroG storage limit reached")
     with compat.exclusive(Invalid):
-      require(encode(read_state(self.root).get("native")) == self.old_native, "Port state changed during startup. Reload ZeroG.")
+      current = read_state(self.root)
+      require(encode(current.get("native")) == self.old_native, "Port state changed during startup. Reload ZeroG.")
       if self.action == "apply":
-        require(read_state(self.root)["installed"] == json.loads(self.previous)
+        require(current["installed"] == json.loads(self.previous)
                 and self.vehicle() == self.selection_vehicle, "Setup changed. Review again.")
         require(all(native.provider_ready(i) for i in self.changes), native.PROVIDER_MESSAGE)
       if self.action == "disableBlocked":
-        require(compat.blocked(self.root, read_state(self.root)) == self.blocked, "Update changed. Check again.")
+        require(compat.blocked(self.root, current) == self.blocked, "Update changed. Check again.")
       if self.old_vehicle and self.state["active"].get("vehicle.json") != self.old_vehicle and self.selection is not None:
         selected = self.selection()
         require(selected.readable and selected.valid and selected.platform != self.old_vehicle["platform"],
@@ -1189,6 +1311,8 @@ class _Transaction:
           self.previous != encode(self.installed) and not self.recovery and not self.state.get("native", {}).get("trial")):
         point = history.remember(self.root, self.previous, self.allowed, pending=True)
       try:
+        if current["installed"] != self.installed:
+          migrate_secrets(self.root, current["installed"])
         save(self.root / "state.json", raw, self.allowed)
       except (OSError, Invalid):
         if point:
@@ -1238,18 +1362,25 @@ class _Transaction:
     self.commit(build)
 
   def response(self):
-    pictures = {(s["id"], p["id"], p["version"]): p["pictures"] for s in self.sources for p in s["packages"]}
+    listings = {(s["id"], p["id"], p["version"]): p for s in self.sources for p in s["packages"]}
     current = [{k: v for k, v in i.items() if k != "assets"} for i in self.installed]
     for item, original in zip(current, self.installed, strict=True):
       item["settings"] = module_rows(original) if item["kind"] != "Source" else []
       item["settingValues"] = module_values(original, original)
       if self.local:
-        item["configured"] = [r["id"] for r in item["settings"] if r["type"] == "secret"
-                              and native.extensions.secret_file(self.root, item, r["id"]).is_file()]
+        item["configured"] = [key for key, paths in native.extensions.secret_files(self.root, item).items()
+                              if native.extensions.saved_secret(paths)]
       item["trusted"] = bool(trust.approval(item, self.entries))
       if item["enabled"] and not self.recovery and item.get("port", {}).get("radar") == 2:
         item["radarReport"] = native.zerog_radar.last_report(item)
-      item["pictures"] = pictures.get((item["source"], item["id"], item["version"]), [])
+      listing = listings.get((item["source"], item["id"], item["version"]))
+      item["pictures"] = listing["pictures"] if listing else []
+      if listing and listing["manifest"] == item["manifest"]:
+        item["categories"] = plan.categories(listing)
+        for key in ("discord", "issues"):
+          item.pop(key, None)
+          if key in listing:
+            item[key] = listing[key]
     for source in self.sources:
       source["default"] = self.catalogs[source["id"]].startswith("default-")
       if source.get("private"):
@@ -1257,6 +1388,7 @@ class _Transaction:
     versions = {(p["source"], p["id"]): p["version"] for p in self.installed if p["enabled"] and p["kind"] != "Source"}
 
     def annotate(pkg, source):
+      pkg["categories"] = plan.categories(pkg)
       if pkg.get("depends") or pkg.get("optionalDepends"):
         pins = {**pkg.get("depends", {}), **pkg.get("optionalDepends", {})}
         pkg["matched"] = [key for key, pin in pins.items() if (source, key) in versions and plan.matches(versions[source, key], pin)]

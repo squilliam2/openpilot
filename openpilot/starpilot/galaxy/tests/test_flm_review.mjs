@@ -310,3 +310,23 @@ assert.equal((FlmPage.template.match(/class="gx-tuner__badge gx-pill" :data-tone
 const longPartial = reviewModel({ ...route, partial: true, truncatedTail: true, partialSegments: [311, 334], clockExclusions: 8 })
 assert.match(longPartial.description, /311 of 334/)
 assert.match(longPartial.description, /8 otherwise intact sections.*clock/)
+
+const matchedReview = { ...route, partial: true, truncatedTail: true, partialSegments: [3, 4], reason: 'no_active_steering',
+  suggestions: [{ ...idea('turn_in_boost_right'), reason: 'matched_sonata_settings_manual_review' }],
+  overall: { drives: 18, withFindings: 10, coordinates: [] } }
+for (const updating of [false, true]) {
+  const result = reviewModel(matchedReview, updating, updating)
+  assert.equal(result.available, 1)
+  assert.match(result.description, /inactive on the latest recording/)
+  assert.match(result.description, /3 of 4/)
+  assert.match(result.description, /10 of 18/)
+  assert.match(result.description, /accept individual values while parked/)
+}
+
+const summary = { report: { vehicle: 'HYUNDAI_SONATA_HYBRID' }, preference: { sonataController: true },
+  offroad: { saved: false }, manualState: { status: 'ready' }, acceptedCount: 0, amount: String,
+  savedSettings: { personal: [...Array.from({ length: 26 }, () => ({ value: .05 })), { value: 0 }] } }
+assert.equal(FlmPage.computed.savedSummary.call(summary), '26 saved settings')
+assert.equal(FlmPage.computed.savedSummary.call({ ...summary, tuningReview: 'Check setup' }), '0 saved')
+assert.equal(FlmPage.computed.overviewTuning.call({ ...summary, view: 'overview', preference: { sonataController: true, parked: true } }), true)
+assert.equal(FlmPage.computed.overviewTuning.call({ ...summary, view: 'overview', preference: { sonataController: true, parked: false } }), false)

@@ -76,6 +76,7 @@ export const FlmPage = {
     headerOffset: 88, view: "overview", group: "balance", showAllHistory: false, groups: SURFACE_GROUPS }),
   watch: {
     initialView(view) { this.selectView(view) }, mode() { this.syncManualControls() },
+    overviewTuning() { this.syncManualControls() },
     'manualState.error'(error, previous) {
       if (error) this.$nextTick(() => {
         const notice = this.$el.querySelector('.gx-tuner__manual-error')
@@ -114,7 +115,7 @@ export const FlmPage = {
       if (reviewPreference(this)?.directionUnknown) return 'This drive’s steering controller could not be verified. Review a drive made with the current setup to confirm the direction.'
       return reviewChanged(this) ? 'These directions describe the controller used for this drive. Review a drive with the selected controller before accepting a change.' : ''
     },
-    canReviewFindings() { return !reviewChanged(this) && !this.error && this.current?.reason !== 'vehicle_identity_unavailable' &&
+    canReviewFindings() { return !this.tuningReview && !reviewChanged(this) && !this.error && this.current?.reason !== 'vehicle_identity_unavailable' &&
       this.current?.details?.['Recorded vehicle identity'] !== 'unavailable' && this.mode === 'local' &&
       this.preference?.valid === true && this.preference.enabled === true &&
       this.preference.parked === true && this.preference.controller === 'torque' && !this.manualBusy },
@@ -145,6 +146,7 @@ export const FlmPage = {
       return { automatic, personal }
     },
     manualActions() { return (this.manualState.data?.rows || []).map((row, index) => ({ row, index })).filter(({ row }) => row.confirm) },
+    tuningReview() { return this.manualActions.find(({ row }) => row.tuningReview)?.row.tuningReview || '' },
     manualBusy() { return settingsBusy(this.manualState) },
     manualErrorText() { return this.manualWrite?.status === 'unconfirmed' ? 'Could not confirm this change was saved. Reconnecting to check the saved values.' : this.manualState.error },
     manualReadbackText() {
@@ -155,8 +157,8 @@ export const FlmPage = {
         return value === target ? `${label}: saved value confirmed at ${value}${unit || ''}.` :
           `${label}: the saved value is ${value}${unit || ''}. The requested ${target}${unit || ''} is not the current saved value.`
       }
-      return values.every((value, i) => value === requests[i][1]) ? 'Reset confirmed: your manual overrides are cleared.' :
-        'Saved values checked. Some manual overrides are still set; the reset is not confirmed.'
+      return !this.manualActions.length && values.every((value, i) => value === requests[i][1]) ? 'Your tuning changes were cleared. Auto Learn history was kept.' :
+        'Some tuning changes are still saved. Check your settings before trying again.'
     },
     connectionLabel() {
       if (this.loading && !this.report) return 'Connecting…'
@@ -206,8 +208,17 @@ export const FlmPage = {
       if (!this.offroad && this.current) return { ...result, title: this.state.title, description: this.state.description }
       return result
     },
+    overviewTuning() {
+      return this.view === 'overview' && this.report?.vehicle === 'HYUNDAI_SONATA_HYBRID' &&
+        this.preference?.sonataController === true && this.preference?.parked === true
+    },
     savedSummary() {
       if (this.offroad?.saved && !['ready_for_next_drive', 'accepted', 'accepted_after_drive', 'retained_after_drive', 'rolled_back'].includes(this.offroad.configurationState)) return 'Saved state not confirmed'
+      if (this.report?.vehicle === 'HYUNDAI_SONATA_HYBRID' && this.acceptedCount === 0 && this.manualState?.status === 'ready' &&
+          !this.manualState.error && !this.tuningReview && !reviewChanged(this)) {
+        const personal = this.savedSettings.personal.filter(row => Number.isFinite(row.value) && row.value !== 0).length
+        if (personal) return this.amount(personal) + (personal === 1 ? ' saved setting' : ' saved settings')
+      }
       return this.acceptedCount === null ? 'Saved count not reported' : this.amount(this.acceptedCount) + ' saved'
     },
     savedAdjustments() { return Object.entries(this.offroad?.savedValues || {}).filter(([, value]) => value !== 0).map(([name, value]) => ({ name, value })) },
@@ -320,7 +331,7 @@ export const FlmPage = {
         if (result.status !== 'saved' || result.parameter !== draft.parameter || result.value !== draft.target || result.learning !== 'automatic')
           throw new Error('Could not confirm this finding was saved. Refresh the saved settings.')
         this.acceptedFindings = [...this.acceptedFindings.filter(row => row.parameter !== draft.parameter), draft]
-        this.findingNotice = `${this.parameterLabel(draft.parameter)} accepted for your next drive. Auto Learn stays on and will review this setting on new drives.`
+        this.findingNotice = `${this.parameterLabel(draft.parameter)} accepted for your next drive. Auto Learn stays on and will review this setting after a new drive.`
         this.findingDraft = null
         if (this.manualFeed?.active) await this.manualFeed.load('tuning')
       } catch (error) {
@@ -373,7 +384,7 @@ export const FlmPage = {
         row.assessment === (idea.assessment || this.current?.details?.['Offroad assessment hash']))
     },
     ideaExplanation(idea) { return this.findingAccepted(idea) ? 'This value is saved for your next drive. Auto Learn can keep refining it.' :
-      idea.reason?.startsWith('observed_') ? this.findingReason(idea) : ideaExplanation(idea) },
+      idea.reason?.startsWith('observed_') || idea.reason === 'matched_sonata_settings_manual_review' ? this.findingReason(idea) : ideaExplanation(idea) },
     findingReason(idea) {
       const pref = reviewPreference(this)
       if (pref?.directionUnknown && /^observed_.*_(left|right)$/.test(idea.reason)) return 'The direction of this observation could not be verified.'
@@ -485,7 +496,7 @@ export const FlmPage = {
     },
     syncManualControls() {
       if (!this.manualFeed) return
-      if (this.activePage && this.mode === "local" && this.view === "tune") {
+      if (this.activePage && this.mode === "local" && (this.view === "tune" || this.overviewTuning)) {
         if (!this.manualFeed.active) return this.manualFeed.start("tuning")
       } else { this.manualResetRequested = false; this.manualFeed.stop() }
     },
@@ -499,10 +510,15 @@ export const FlmPage = {
     cancelManualReset() { this.manualResetRequested = false; this.manualFeed.cancel() },
     async confirmManualReset() {
       this.clearFindingReview()
-      const rows = this.manualState.data?.rows || []
-      this.beginManualWrite(rows.filter(row => row.coordinate && !FRICTION_NAMES.includes(row.coordinate)).map(row => [row.coordinate, 0, row.unit]))
+      const rows = (this.manualState.data?.rows || []).filter(row => row.coordinate && !FRICTION_NAMES.includes(row.coordinate))
+      this.beginManualWrite(rows.map(row => [row.coordinate, 0, row.unit]))
       await this.manualFeed.confirm()
       this.manualResetRequested = false
+      if (this.manualWrite?.status === 'checked' && !this.manualActions.length) {
+        this.acceptedFindings = []
+        this.findingError = this.findingNotice = ''
+        await this.load()
+      }
     },
     async saveManual(index, value) {
       const row = this.manualState.data?.rows?.[index]
@@ -570,10 +586,11 @@ export const FlmPage = {
         <p>If a trial is pending, this replaces it. Previously accepted settings stay saved.</p>
         <p v-if="analysisProgress" data-role="accept-restarts-analysis">Parked analysis is running ({{ analysisProgress.detail }}). After you accept, Auto Learn reviews your recordings again from the newest one.</p>
         <p v-if="review.findings.some(row => row.parameter === findingDraft.parameter && row.reason === 'center_wander_unverified_tune')">{{ learningReason('center_wander_unverified_tune') }}</p>
+        <p v-if="review.findings.some(row => row.parameter === findingDraft.parameter && row.reason === 'matched_sonata_settings_manual_review')">{{ learningReason('matched_sonata_settings_manual_review') }}</p>
         <template #actions><button type="button" class="gx-btn gx-btn--text" :disabled="findingBusy" @click="findingDraft = null">Cancel</button>
         <button type="button" class="gx-btn" :disabled="findingBusy || !canReviewFindings" @click="acceptFinding">{{ findingPhase === 'checking' ? 'Checking…' : findingBusy ? 'Saving…' : 'Accept finding' }}</button></template></GxDialog>
       <div v-if="view !== 'plots'" class="gx-tuner__connection" role="status"><span class="gx-tuner__status-dot" :data-tone="connectionTone" aria-hidden="true"></span><span>{{ connectionLabel }}</span><span class="gx-tuner__connection-state">{{ connectionState }}</span></div>
-      <GxDialog v-if="manualResetRequested && manualState.pending" labelledby="manual-tune-confirm-title" alert @close="cancelManualReset"><h3 id="manual-tune-confirm-title">Reset manual tune?</h3><p>{{ manualState.pending.question }}</p><template #actions><button type="button" class="gx-btn gx-btn--text" @click="cancelManualReset">Cancel</button><button type="button" class="gx-btn gx-btn--danger" @click="confirmManualReset">Reset</button></template></GxDialog>
+      <GxDialog v-if="manualResetRequested && manualState.pending" labelledby="manual-tune-confirm-title" alert @close="cancelManualReset"><h3 id="manual-tune-confirm-title">Reset your tuning changes?</h3><p>{{ manualState.pending.question }}</p><template #actions><button type="button" class="gx-btn gx-btn--text" @click="cancelManualReset">Cancel</button><button type="button" class="gx-btn gx-btn--danger" @click="confirmManualReset">Reset</button></template></GxDialog>
       <nav class="gx-tuner__tabs gx-tabs gx-segmented" role="tablist" aria-label="Tuner views">
         <button v-for="tab in ['overview', 'tune', 'activity', 'plots']" :key="tab" type="button" role="tab" :id="'tuner-tab-' + tab" :aria-controls="'tuner-panel-' + tab" :aria-selected="view === tab" :tabindex="view === tab ? 0 : -1" @click="selectView(tab)" @keydown="tabKey">{{ tab === 'overview' ? 'Overview' : tab === 'tune' ? 'Your tune' : tab === 'activity' ? 'Activity' : 'Live plots' }}</button>
       </nav>
@@ -591,7 +608,7 @@ export const FlmPage = {
       <section v-if="view === 'overview'" id="tuner-panel-overview" role="tabpanel" aria-labelledby="tuner-tab-overview" class="gx-tuner__panel">
         <section class="gx-card gx-tuner__drive gx-card--featured" :data-tone="review.tone" aria-label="Drive review">
           <div class="gx-tuner__drive-mark" aria-hidden="true"><i class="bi" :class="review.tone === 'saved' ? 'bi-check2-circle' : review.count ? 'bi-lightbulb' : 'bi-speedometer2'"></i></div>
-          <div class="gx-tuner__drive-copy"><p class="gx-tuner__eyebrow">{{ rollingReview ? 'CUMULATIVE DRIVE REVIEW' : 'COMPLETED DRIVE REVIEW' }}</p><h3>{{ review.title }}</h3><p>{{ review.description }}</p><p class="gx-tuner__summary"><template v-if="current?.status === 'unavailable'">Latest review incomplete · </template><template v-else><template v-if="offroad?.evidenceDrives > 1">{{ offroad.evidenceDrives }} drives in your steering history · </template><template v-if="analysisProgress && !review.count">No value ready yet</template><template v-else>{{ review.count }} {{ review.count === 1 ? 'finding' : 'findings' }}</template> · </template><template v-if="offroad">{{ savedSummary }}</template><template v-else-if="trackingValues">{{ amount(acceptedCount) }} accepted · saving not confirmed</template><template v-else>Saved tune not reported</template></p><p v-if="offroad?.earlierDrive" class="gx-tuner__caption" data-role="retained-drive-findings">These suggestions come from an earlier drive. Newer driving is reviewed separately.</p><p v-if="offroad?.centerChecks" class="gx-tuner__caption">Near-straight stretches checked {{ offroad.centerChecks[0] }} · Slow wander flags {{ offroad.centerChecks[1] }} · Center chatter flags {{ offroad.centerChecks[2] }}. Checks may overlap.</p>
+          <div class="gx-tuner__drive-copy"><p class="gx-tuner__eyebrow">{{ rollingReview || offroad?.overall?.drives > 1 ? 'CUMULATIVE DRIVE REVIEW' : 'COMPLETED DRIVE REVIEW' }}</p><h3>{{ review.title }}</h3><p>{{ review.description }}</p><p class="gx-tuner__summary"><template v-if="current?.status === 'unavailable'">Latest review incomplete · </template><template v-else><template v-if="offroad?.evidenceDrives > 1">{{ offroad.evidenceDrives }} drives in your steering history · </template><template v-if="analysisProgress && !review.count">No value ready yet</template><template v-else>{{ review.count }} {{ review.count === 1 ? 'finding' : 'findings' }}</template> · </template><template v-if="offroad">{{ savedSummary }}</template><template v-else-if="trackingValues">{{ amount(acceptedCount) }} accepted · saving not confirmed</template><template v-else>Saved tune not reported</template></p><p v-if="offroad?.earlierDrive" class="gx-tuner__caption" data-role="retained-drive-findings">These suggestions come from an earlier drive. Newer driving is reviewed separately.</p><p v-if="offroad?.centerChecks" class="gx-tuner__caption">Near-straight stretches checked {{ offroad.centerChecks[0] }} · Slow wander flags {{ offroad.centerChecks[1] }} · Center chatter flags {{ offroad.centerChecks[2] }}. Checks may overlap.</p>
             <p v-if="rollingReview && offroad.reason === 'steering_calibration_changed'" class="gx-tuner__caption" data-role="pending-calibration">
               Automatic confirmation is waiting for a drive with the same, settled steering calibration. No action is needed.
             </p>
@@ -625,7 +642,11 @@ export const FlmPage = {
             <p v-if="offroad?.centerConflicts" class="gx-tuner__caption">Auto Tune held {{ offroad.centerConflicts }} straight driving settings because slow wandering and quick steering corrections called for opposite changes.</p>
             <p v-if="offroad?.steeringContext" class="gx-tuner__caption">Fast wheel and yaw reversals appeared in {{ offroad.steeringContext[0] }} checks. Auto Tune excluded {{ offroad.steeringContext[1] }} windows near signals, lane changes or driver input from the wander analysis.</p>
             <p v-if="offroad?.motionChecks" class="gx-tuner__caption">Lane and vehicle motion flags · Drift {{ offroad.motionChecks[0] }} · Persistent offset {{ offroad.motionChecks[1] }} · Overcorrection {{ offroad.motionChecks[2] }}. Drift or offset alone does not trigger an adjustment.</p>
-            <p v-if="offroad?.overall?.routes?.length" class="gx-tuner__caption" data-role="reviewed-routes">{{ offroad.overall.drives }} {{ offroad.overall.drives === 1 ? 'drive' : 'drives' }} reviewed · {{ offroad.overall.withFindings }} with findings. Newest drives first · <template v-for="(row, index) in offroad.overall.routes" :key="row.route">{{ index ? ', ' : '' }}{{ row.route }}<template v-if="row.found"> (findings)</template></template></p></div>
+            <details v-if="offroad?.overall?.routes?.length" class="gx-tuner__disclosure gx-disclosure" data-role="reviewed-routes">
+              <summary>{{ offroad.overall.drives }} {{ offroad.overall.drives === 1 ? 'drive' : 'drives' }} reviewed · {{ offroad.overall.withFindings }} with findings</summary>
+              <p class="gx-tuner__caption">{{ offroad.overall.routes.length < offroad.overall.drives ? 'Showing the newest ' + offroad.overall.routes.length : 'Newest drives first' }}</p>
+              <div v-for="row in offroad.overall.routes" :key="row.route" class="gx-tuner__caption">{{ row.route }}<template v-if="row.found"> · Findings</template></div>
+            </details></div>
           <div class="gx-tuner__drive-actions"><button v-if="review.saved.length" type="button" class="gx-btn gx-btn--tonal" @click="selectView('tune')">{{ review.historical ? 'View earlier saved values' : 'View saved change' }}<i class="bi bi-arrow-right" aria-hidden="true"></i></button><button v-if="review.count" type="button" class="gx-btn gx-btn--tonal gx-tuner__review-button" data-action="view-findings" @click="selectView('tune')">{{ review.saved.length ? 'View other findings' : 'View ' + review.count + (review.count === 1 ? ' finding' : ' findings') }}<i class="bi bi-arrow-right" aria-hidden="true"></i></button></div>
         </section>
         <details v-if="reviewQueue?.length" class="gx-card gx-tuner__section gx-tuner__disclosure gx-disclosure" data-role="rolling-review">
@@ -638,7 +659,7 @@ export const FlmPage = {
             <span>{{ parameterLabel(idea.parameter) }}</span><strong>{{ ideaValue(idea) }}</strong>
             <small>{{ ideaStatus(idea) }}</small>
             <small v-if="idea.support">{{ idea.support }} {{ idea.support === 1 ? 'drive supports' : 'drives support' }} this direction</small>
-            <p v-if="idea.limitedFrom != null || idea.reason === 'partial_drive_provisional_only' || idea.reason === 'center_wander_unverified_tune'" class="gx-tuner__caption">
+            <p v-if="idea.limitedFrom != null || idea.reason === 'partial_drive_provisional_only' || idea.reason === 'center_wander_unverified_tune' || idea.reason === 'matched_sonata_settings_manual_review'" class="gx-tuner__caption">
               {{ idea.limitedFrom != null ? 'Adjusted to stay within the combined steering limit.' : ideaExplanation(idea) }}
             </p>
             <button type="button" class="gx-btn gx-btn--tonal" :disabled="!canReviewFindings || findingBusy || findingAccepted(idea)"
@@ -665,6 +686,13 @@ export const FlmPage = {
       <section v-if="view === 'tune'" id="tuner-panel-tune" role="tabpanel" aria-labelledby="tuner-tab-tune" class="gx-tuner__panel">
         <div v-if="!offroad" class="gx-tuner__section-heading"><div><h3>Make sense of your tune</h3><p>Review what Auto Learn found, or adjust a setting yourself.</p></div></div>
         <FlmBackup :unauthorized="unauthorized" :parked="preference?.parked === true" :bluetooth="bluetooth" @restored="backupRestored" />
+        <section v-if="manualActions.length || manualErrorText || manualReadbackText" class="gx-card gx-tuner__section" aria-label="Manage tuning changes">
+          <template v-if="tuningReview"><h3>Steering setup changed</h3><p>{{ tuningReview }}</p></template>
+          <button v-for="{ row, index } in manualActions" :key="index" type="button" class="gx-btn gx-btn--tonal" data-action="reset-tuning"
+            :disabled="!row.available || manualBusy || !!manualState.error || findingBusy" @click="reviewManualReset(index, 0)">Reset my tuning changes</button>
+          <p v-if="manualActions.length && manualState.data?.parked === false" class="gx-tuner__caption">Park to reset your changes.</p>
+          <div v-if="manualErrorText" class="gx-tuner__manual-error" tabindex="-1"><GxNotice tone="danger">{{ manualErrorText }}</GxNotice><details v-if="manualWrite?.status === 'unconfirmed' && manualState.error" class="gx-tuner__disclosure gx-disclosure"><summary>Connection details</summary><p>{{ manualState.error }}</p></details></div><div v-if="manualReadbackText" class="gx-tuner__manual-readback" tabindex="-1"><GxNotice>{{ manualReadbackText }}</GxNotice></div>
+        </section>
         <div class="gx-tuner__tune-report">
         <section class="gx-card gx-tuner__saved-list" aria-labelledby="tuner-saved-title">
           <h3 id="tuner-saved-title">Saved settings</h3>
@@ -703,14 +731,12 @@ export const FlmPage = {
           <section class="gx-card gx-tuner__section gx-tuner__parameters" :id="group === 'friction' ? 'tuner-friction' : undefined" :aria-labelledby="'tuner-group-' + group + '-title'" tabindex="-1"><div class="gx-tuner__section-heading"><div><p class="gx-tuner__eyebrow">{{ group === 'friction' ? 'MANAGED BY AUTO LEARN' : 'YOUR MANUAL CONTROLS' }}</p><h3 :id="'tuner-group-' + group + '-title'">{{ selectedGroup.label }}</h3><p>{{ selectedGroup.description }}</p></div></div>
             <section v-if="group !== 'friction'" class="gx-tuner__manual" aria-label="Manual tuning"><div class="gx-tuner__manual-note"><i class="bi bi-info-circle" aria-hidden="true"></i><p>Moving a slider locks only that setting. Default releases it. Accepting a finding uses its value while keeping Auto Learn enabled for it.</p></div>
               <GxNotice v-if="manualState.data?.parked === false">Manual tuning is locked while driving. Park to make changes.</GxNotice>
-              <div v-if="manualErrorText" class="gx-tuner__manual-error" tabindex="-1"><GxNotice tone="danger">{{ manualErrorText }}</GxNotice><details v-if="manualWrite?.status === 'unconfirmed' && manualState.error" class="gx-tuner__disclosure gx-disclosure"><summary>Connection details</summary><p>{{ manualState.error }}</p></details></div><div v-if="manualReadbackText" class="gx-tuner__manual-readback" tabindex="-1"><GxNotice>{{ manualReadbackText }}</GxNotice></div>
               <p v-if="!manualState.data" class="gx-tuner__caption">{{ manualState.status === 'loading' ? 'Loading saved manual tune…' : 'Manual tuning unavailable. Reconnecting…' }}</p>
               <p v-else-if="!manualRows.length" class="gx-tuner__caption">{{ manualState.data.rows[0]?.reason || 'Manual tuning is unavailable for this controller.' }}</p>
               <article v-for="{ row, index } in manualRows" :key="row.coordinate" :id="'tuner-dial-' + row.coordinate" tabindex="-1" class="gx-tuner__dial" :class="{ 'has-ideas': dialIdeas(row.coordinate).length }"><div class="gx-tuner__dial-status"><span class="gx-tuner__badge gx-pill" :data-tone="dialIdeas(row.coordinate).length ? 'review' : coordinateStatus(row)?.tone || 'neutral'">{{ dialIdeas(row.coordinate).length ? 'Drive finding' : coordinateStatus(row)?.label || 'Manual setting' }}</span><small v-if="dialSummary(row)">{{ dialSummary(row) }}</small></div>
                 <div v-for="idea in dialIdeas(row.coordinate)" :key="idea.parameter" class="gx-tuner__dial-idea"><strong>{{ findingAccepted(idea) ? 'Accepted for next drive' : ideaStatus(idea) }}</strong><p>{{ ideaExplanation(idea) }}</p><details class="gx-tuner__disclosure gx-disclosure"><summary>Recorded values</summary><dl class="gx-tuner__exact-values"><template v-for="value in ideaDetails(idea)" :key="value.label"><dt>{{ value.label }}</dt><dd>{{ value.value }}</dd></template></dl><p>Your manual value below is separate.</p></details></div>
                 <GalaxySettingRow :row="{ ...row, label: manualLabel(row) }" :compact="true" :index="index" :busy="manualBusy" :disabled="!!manualState.error" :save-value="saveManual" @reset-default="resetManualDefault" />
               </article>
-              <GalaxySettingRow v-for="{ row, index } in manualActions" :key="index" :row="row" :index="index" :busy="manualBusy" :disabled="!!manualState.error" :save-value="saveManual" @review="reviewManualReset" />
             </section>
             <section v-if="group === 'friction'" class="gx-tuner__curve"><p class="gx-tuner__manual-note">Auto Learn manages this curve automatically. Reviewing these values does not change them, and there are no manual sliders here.</p><article v-for="point in frictionRows" :key="point.name" class="gx-tuner__curve-point" :class="{ 'has-ideas': point.ideas.length }" :data-coordinate="point.name"><h4>{{ curvePointLabel(point.name) }}</h4><span v-if="point.saved !== null" class="gx-tuner__badge gx-pill" data-tone="saved">Saved {{ dialPercent(point.saved) }}</span><span v-else class="gx-tuner__caption">No saved value reported</span><template v-for="idea in point.ideas" :key="idea.parameter"><span class="gx-tuner__badge gx-pill" data-tone="review">{{ findingAccepted(idea) ? 'Accepted for next drive' : ideaStatus(idea) }}</span><p>{{ ideaExplanation(idea) }}</p><details class="gx-tuner__disclosure gx-disclosure"><summary>Evidence &amp; exact values</summary><p>{{ parameterLabel(idea.parameter) }}. {{ ideaExplanation(idea) }}</p><dl class="gx-tuner__exact-values"><template v-for="value in ideaDetails(idea)" :key="value.label"><dt>{{ value.label }}</dt><dd>{{ value.value }}</dd></template></dl><p v-if="idea.windows">{{ amount(idea.windows) }} recorded windows. {{ findingReason(idea) }}</p></details></template><small v-if="!point.ideas.length">No new finding from this drive</small></article></section>
             <details v-if="group !== 'friction'" class="gx-tuner__disclosure gx-tuner__all-values gx-disclosure">            <summary>All saved &amp; applied values</summary><p class="gx-tuner__caption">These reported results are separate from your manual settings.</p>

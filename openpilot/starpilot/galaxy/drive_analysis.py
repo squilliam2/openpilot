@@ -29,7 +29,7 @@ MAX_SPEED_MPS = 70.0
 # Route bytes are processed one bounded segment at a time, never concatenated.
 # Admit long recordings above the old 256 MiB cap without unbounded offroad work.
 MAX_ROUTE_COMPRESSED_BYTES = 64 * 1024 * 1024 * 1024
-ANALYSIS_VERSION = 10
+ANALYSIS_VERSION = 11
 # Long drives (hundreds of one-minute segments) need a budget that scales with
 # their length. The previous fixed 120 s ceiling cancelled every attempt for
 # multi-hour routes, so they never appeared on the dashboard. Bump the revision
@@ -340,7 +340,7 @@ def _rlog_model_loads(root, route, names, allowed):
       total += len(compressed)
       if total > MAX_ROUTE_COMPRESSED_BYTES:
         return []
-      for event in decode_segment(compressed, codec, cancelled=lambda: not permitted()):
+      for event in decode_full_rlog_segment(compressed, codec, cancelled=lambda: not permitted(), retain=frozenset({'logMessage'})):
         if event.valid and event.which() == 'logMessage':
           raw = str(event.logMessage)
           if (load := logged_model_load(raw)) is not None and 0 < load.loaded_mono_ns <= event.logMonoTime:
@@ -466,7 +466,7 @@ def analyze_route(root: Path, route: dict, *, permitted: Callable[[], bool], pre
         if compressed_total > MAX_ROUTE_COMPRESSED_BYTES:
           raise _Incomplete('Route source changed or exceeds analysis limit')
         try:
-          decode = decode_full_rlog_segment if allow_partial and full else decode_segment
+          decode = decode_full_rlog_segment if full else decode_segment
           events = decode(compressed, codec, cancelled=lambda: not allowed(),
                           retain=frozenset(('clocks', 'initData', 'logMessage', 'modelV2', 'drivingModelData',
                                             'carState', 'selfdriveState', 'carControl', 'onroadEvents', 'sentinel',
@@ -544,17 +544,17 @@ def analyze_route(root: Path, route: dict, *, permitted: Callable[[], bool], pre
           model_outputs.append((stamp, bool(getattr(event, kind).big)))
         elif kind == 'carState':
           speed = float(event.carState.vEgo)
-          if not math.isfinite(speed) or not -.5 <= speed <= MAX_SPEED_MPS or (last_car is not None and stamp <= last_car):
+          if not math.isfinite(speed) or abs(speed) > MAX_SPEED_MPS or (last_car is not None and stamp <= last_car):
             coverage_gap = True
             previous_car = None
             continue
-          speed = max(0.0, speed)
           if previous_car is not None:
             delta = (stamp - previous_car[0]) / 1e9
             if delta > MAX_PAIR_SECONDS:
               coverage_gap = True
             else:
-              distance += (previous_car[1] + speed) * .5 * delta
+              # Distance is unsigned. Keep signed speed for the forward takeover check.
+              distance += (abs(previous_car[1]) + abs(speed)) * .5 * delta
               car_pairs += 1
           first_car = stamp if first_car is None else first_car
           last_car = stamp

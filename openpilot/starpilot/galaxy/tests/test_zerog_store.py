@@ -1,3 +1,4 @@
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, mock
@@ -33,6 +34,55 @@ class TestZeroGStore(TestCase):
     if action:
       args.setdefault("revision", self.page()["revision"])
     return zg.manage(dict(args, action=action) if action else None, allowed, lambda: None, self.root, fetch=get)
+
+  def test_personal_sim_refresh_and_install_with_cellular_metered_on(self):
+    from openpilot.cereal import messaging
+    from openpilot.common.esim.base import WEBBING_ICCID_PREFIX
+    from openpilot.common.hardware import HARDWARE
+    from openpilot.starpilot.galaxy import companion
+    from openpilot.starpilot.software import zerog_policy as policy
+
+    self.enterContext(mock.patch.object(policy, "Path")).return_value.exists.return_value = True
+    state = messaging.new_message("deviceState", valid=True)
+    state.deviceState.networkType = "cell4G"
+    state.deviceState.networkMetered = True
+    sim = self.enterContext(mock.patch.object(HARDWARE, "get_sim_info", return_value={"sim_id": "personal"}))
+    self.enterContext(mock.patch.object(companion, "phone_uplink_active", return_value=False))
+    self.enterContext(mock.patch.object(zg, "ROOT", self.root))
+    self.enterContext(mock.patch.object(messaging, "sub_sock"))
+    self.enterContext(mock.patch.object(policy, "time")).monotonic.return_value = state.logMonoTime / 1e9
+    self.enterContext(mock.patch.object(messaging, "recv_one", return_value=state))
+    self.enterContext(mock.patch.object(messaging, "recv_one_or_none", return_value=state))
+    self.assertTrue(policy.Connection().allowed())
+    defer_upload = policy.transfer_guard()
+    self.assertTrue(defer_upload())
+
+    self.fetch.return_value = self.release(1)
+    self.feature(["owner/ZeroG"])
+    opener = self.enterContext(mock.patch.object(zg, "build_opener")).return_value
+    opener.open.side_effect = [BytesIO(data) for data in [*self.repository().side_effect, self.theme]]
+    source, = self.page("refreshStore", get=zg.download)["sources"]
+    args = {"id": "sample", "source": source["id"], "trust": "github.com/owner/ZeroG@" + "a" * 40 + "#sample"}
+    self.assertFalse((self.root / "download-usage.json").exists())
+    sim.return_value = {"sim_id": WEBBING_ICCID_PREFIX + "123"}
+    budget = zg.download_budget(self.root)
+    budget.reserve(budget.limit)
+    with self.assertRaisesRegex(zg.DownloadBlocked, "Prime"):
+      self.page("install", get=zg.download, **args)
+    self.assertFalse(self.page()["installed"])
+    sim.return_value = {"sim_id": "personal"}
+    installed, = self.page("install", get=zg.download, **args)["installed"]
+    self.assertEqual(installed["id"], "sample")
+
+  def test_connection_error_survives_catalog_refresh(self):
+    self.fetch.side_effect = zg.DownloadBlocked("Metered")
+    with self.assertRaisesRegex(zg.DownloadBlocked, "Metered"):
+      self.page("refreshStore")
+    self.fetch.side_effect = None
+    self.fetch.return_value = self.release(1)
+    self.feature(["owner/ZeroG"])
+    with self.assertRaisesRegex(zg.DownloadBlocked, "Metered"):
+      self.page("refreshStore", get=mock.Mock(side_effect=zg.DownloadBlocked("Metered")))
 
   def test_add_update_remove_without_software_update(self):
     old = self.page()
@@ -73,7 +123,8 @@ class TestZeroGStore(TestCase):
   def test_reviewed_package_overlays_manual_repo_without_trusting_other_packages(self):
     head = "a" * 40
     index = {"format": 1, "name": "Test", "modules": [dict(self.pkg, version="2.0.0"), dict(self.pkg, id="other")]}
-    get = mock.Mock(side_effect=[zg.NotFound("No such repo"), zg.encode({"commit": {"id": head}}), zg.encode(index)])
+    get = mock.Mock(side_effect=[zg.NotFound("No such repo"), zg.encode({"commit": {"id": head}}), zg.encode(index),
+                                b"[]"])
     self.page("add", host="gitlab", ref="someone/main", trust=f"gitlab.com/someone/ZeroG@{head}#", get=get)
     self.fetch.return_value = self.release(1)
     source, = self.page("refreshStore")["sources"]
@@ -143,6 +194,34 @@ class TestZeroGStore(TestCase):
     return mock.Mock(side_effect=[zg.encode({"default_branch": "main"}), zg.encode({"commit": {"sha": commit * 40}}),
                                   zg.encode({"name": name, "format": 1, "modules": [self.pkg, dict(self.pkg, id="other"), *extra]})])
 
+  def test_support_rows_exclude_secrets_disabled_and_tracking_only(self):
+    self.root.mkdir(exist_ok=True)
+    item = {"id": "addon", "name": "private", "version": "1.0.0", "enabled": True, "source": "private", "kind": "Port",
+            "settingValues": {"url": "secret"}, "discord": "private"}
+    state = self.root / "state.json"
+    state.write_bytes(zg.encode({"installed": [item, dict(item, enabled=False), dict(item, kind="Source")], "sources": [], "active": {}}))
+    self.assertEqual(zg.support_rows(self.root), [{"label": "addon", "value": "v1.0.0 · enabled"}])
+    state.write_bytes(b"{")
+    self.assertEqual(zg.support_rows(self.root)[0]["value"], "Unavailable")
+    (self.root / "safe-mode").touch()
+    self.assertEqual(zg.support_rows(self.root)[0]["value"], "ZeroG safe mode")
+
+  def test_author_contact_is_optional_listing_metadata(self):
+    index = {"name": "List", "format": 1, "modules": [self.pkg], "discord": {"sample": "dev.name_1", "other": "other"},
+             "issues": {"sample": True, "other": True}}
+    selected = featured.selected_index(index, {"sample"})
+    self.assertEqual(selected["discord"], {"sample": "dev.name_1"})
+    package, = zg.parse_catalog(self.source.copy(), selected)["packages"]
+    self.assertEqual(package["discord"], "dev.name_1")
+    self.assertTrue(package["issues"])
+    self.assertEqual(selected["issues"], {"sample": True})
+    selected["issues"]["sample"] = "https://invalid"
+    self.assertNotIn("issues", zg.parse_catalog(self.source.copy(), selected)["packages"][0])
+    self.assertEqual(package["manifest"], zg.digest(zg.encode(self.pkg)))
+    for contact in (None, [], "@handle", "dev..name", "x", "z" * 33, "https://invalid", "<@123>"):
+      selected["discord"]["sample"] = contact
+      self.assertNotIn("discord", zg.parse_catalog(self.source.copy(), selected)["packages"][0])
+
   def test_whitelist_syntax(self):
     self.feature(["someone/ZeroG", "gitlab:group/team/ports@beta"],
                  ["someone/ignored", "developer/one", "developer/ZeroG#two", "owner/repo/one", "https://gitlab.com/org/other#addon"])
@@ -204,10 +283,21 @@ class TestZeroGStore(TestCase):
     self.page("remove", source=changed["sources"][0]["id"])
     self.assertFalse(self.page("refreshStore", get=self.repository())["sources"])
 
+  def test_issues_follow_repo_settings_without_a_package_update(self):
+    self.fetch.return_value = self.release(1)
+    self.feature(["owner/ZeroG"])
+    for enabled in (True, False):
+      get = mock.Mock(side_effect=[zg.encode({"default_branch": "main", "has_issues": enabled}),
+                                   zg.encode({"commit": {"sha": "a" * 40}}),
+                                   zg.encode({"name": "Example", "format": 1, "modules": [self.pkg]})])
+      self.page("refreshStore", get=get)
+      self.assertIs(self.page()["sources"][0]["issuesEnabled"], enabled)
+      self.assertEqual(get.call_count, 3 if enabled else 2)
+
   def test_bad_whitelist_cannot_replace_good_list_or_override_trust(self):
     self.fetch.return_value = self.release(1)
     self.feature(["gitlab:someone/ZeroG@main"])
-    get = mock.Mock(side_effect=[zg.encode({"commit": {"id": "c" * 40}}),
+    get = mock.Mock(side_effect=[zg.encode({"commit": {"id": "c" * 40}}), b"[]",
                                  zg.encode({"format": 1, "name": "Repo", "modules": [self.pkg, dict(self.pkg, id="extra")]})])
     page = self.page("refreshStore", get=get)
     self.assertEqual([p["trusted"] for p in page["sources"][0]["packages"]], [True, False])
@@ -217,7 +307,7 @@ class TestZeroGStore(TestCase):
         self.page("refreshStore", get=get)
       self.assertEqual(page["sources"], self.page()["sources"])
     self.feature(["gitlab:someone/ZeroG@main"])
-    get = mock.Mock(side_effect=[zg.encode({"commit": {"id": "d" * 40}}),
+    get = mock.Mock(side_effect=[zg.encode({"commit": {"id": "d" * 40}}), b"[]",
                                  zg.encode({"format": 1, "name": "Repo", "modules": [dict(self.pkg, version="2.0.0")]})])
     changed = self.page("refreshStore", get=get)
     self.assertFalse(changed["sources"][0]["packages"][0]["trusted"])

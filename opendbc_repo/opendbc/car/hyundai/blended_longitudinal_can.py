@@ -78,7 +78,7 @@ def create_acc_commands_can_canfd_blended_hda2(packer, enabled, accel, accel_las
     accel_value = max(accel_last - jerk / 50.0, min(accel, accel_last + jerk / 50.0))
 
   # Stock mixed HDA II uses inverted validity and raw 2046/510 for no target.
-  # ACC_ObjDist_Ref is the reference gap, distinct from measured range.
+  # Like sunnypilot Palisade HDA II, leave MIN_DISTANCE_BAR (ACC_ObjDist_Ref) clear.
   visible = lead is not None
   message_values = [
     ("SCC11", {
@@ -100,7 +100,8 @@ def create_acc_commands_can_canfd_blended_hda2(packer, enabled, accel, accel_las
       # Quantize before the DBC offset so half steps round exactly as in 0x51.
       "ACC_ObjRelSpd": math.floor(lead.relative_speed * 10 + .5) / 10 if visible else 34.6,
       "ObjValid": int(not visible),
-      "ObjStatus": (2 if enabled else 1) if visible else 0,
+      # The planner drives the cluster icon independently of optional range data.
+      "ObjStatus": (2 if enabled else 1) if hud_control.leadVisible else 0,
     }),
   ]
 

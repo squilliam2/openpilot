@@ -3,7 +3,8 @@
 The controller revision in the log changes with every software update, and most updates leave the Sonata's steering alone: those
 drives keep counting. A change in the Sonata's own steering files (constants, policy, lane damping) makes the car steer
 differently, so the law gets its own name at the end of the revision. Drives with another name, or from before laws were
-named, stay in the review list but cannot suggest or confirm a change of the law that runs now.
+named, cannot qualify or confirm an automatic change. The parked review can separately show original proposals
+from a named version when the recorded numeric settings match.
 """
 from functools import cache
 import hashlib

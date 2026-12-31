@@ -382,8 +382,8 @@ def test_only_reviewed_sonata_entry_yield_retains_other_profiles(tmp_path, make,
 
   brand = Path(f'opendbc_repo/opendbc/car/{make}/interface.py')
   copy_sources(tmp_path, brand)
-  if make == 'hyundai':
-    restore_reviewed_inputs(tmp_path)
+  # The historical receipt includes manual_coordinates.py for every make.
+  restore_reviewed_inputs(tmp_path)
   policy = tmp_path / compatibility._SONATA_POLICY
   current = policy.read_bytes()
   assert hashlib.sha256(current).hexdigest() == compatibility._SONATA_AFTER_ENTRY

@@ -1,4 +1,4 @@
-"""A drive steered by another Sonata law is reviewed, but never suggests or confirms a change of the present law."""
+"""Separate original Sonata observations for parked review from evidence for automatic trials."""
 from dataclasses import replace
 from pathlib import Path
 from shutil import copyfile
@@ -92,3 +92,49 @@ def test_suggestions_come_from_the_present_law_only(mode, recorded, same):
   # A drive without any steering metadata names no law. Its findings are still shown as before.
   unknown = {key: value for key, value in tracked.items() if key != 'sonata_laws'}
   assert len(worker.recorded_recommendations(SimpleNamespace(groups=(), diagnostic_groups=(unknown,)), ZERO, report)) == 1
+
+
+def test_only_exact_original_sonata_groups_reach_manual_review():
+  from openpilot.starpilot.flm.offroad_processor import CompletedAssessment, sonata_fixed_baseline
+
+  cp = sonata()
+  numeric = (1., 2.45, .01, .08, 0., -1., 1., 1., .15)
+  now = SOFTWARE + 'a' * 64 + ':sonata-' + '1' * 16
+  before = SOFTWARE + 'b' * 64 + ':sonata-' + '2' * 16
+  descriptor = ControllerDescriptor('torque', 'sonata', 'policy', now, 'stage', car_params_digest(cp), 'conversion', True)
+  scope = RouteScope(descriptor.cp_sha256, now, baseline_revision(descriptor, numeric), 'b' * 64, '0', 'sonata', 'torque')
+  original = baseline_revision(replace(descriptor, controller_revision=before), numeric)
+  receipt = SimpleNamespace(original_controller_contexts=(('sonata', before, original),), cp_sha256=scope.cp_sha256)
+  metadata = {'controller_mode': 'sonata', 'controller_revision': before, 'baseline_values': sonata_fixed_baseline(numeric),
+              'cp_sha256': scope.cp_sha256, 'route_scope': 'c' * 64, 'route_revision': REVISION, 'baseline_revision': original,
+              'domain': 'lateral_acceleration', 'route_values': tuple(ZERO.items()), 'sonata_live_torque': True}
+  group = {'original_metadata': metadata, 'cohorts': [{'proposal': {'values': dict(ZERO, unwind_taper_left=.005)}, 'whole_windows': 8}]}
+  a = CompletedAssessment(receipt, (group,), {}, cp, (), {})
+  with (patch.object(worker, '_current_configuration', return_value=(scope, descriptor, numeric)),
+        patch('openpilot.starpilot.flm.manual_coordinates.selected_manual', return_value=None)):
+    def review(value):
+      return worker.matched_sonata_review(value, scope, None, ZERO, {})
+
+    assert review(a) == [{'parameter': 'unwind_taper_left', 'baseline': 0., 'target': .005, 'whole_windows': 8, 'reason': worker.MANUAL_SONATA}]
+    assert worker.recorded_source_contract(cp, metadata, scope, None) is None
+    assert not worker.recorded_recommendations(a, ZERO, {'current_scope': scope.document()})
+    assert not review(replace(a, quality_stop_markers=('bad',)))
+    assert not review(replace(a, groups=(), diagnostic_groups=(group,)))
+    assert not review(replace(a, evidence_sources={'one': {}, 'two': {}}))
+    for update in ({'cp_sha256': '9' * 64}, {'baseline_revision': 'a' * 64}, {'sonata_live_torque': False}, {'route_revision': ''},
+                   {'route_values': tuple(dict(ZERO, ff_gain_right=.01).items())}, {'baseline_values': (1., 0.)},
+                   {'controller_revision': before[:-1]}, {'route_scope': 'd' * 64}):
+      other = dict(group, original_metadata={**metadata, **update})
+      assert not review(replace(a, groups=(group, other))), update
+
+
+def test_matched_review_preserves_only_other_explicit_acceptances():
+  from openpilot.starpilot.flm.review_settings import compatible_review_values
+
+  changed = dict(ZERO, ff_gain_left=.065)
+  assert compatible_review_values(ZERO, ZERO, {}, 100)
+  assert not compatible_review_values(ZERO, changed, {}, 100)
+  assert not compatible_review_values(ZERO, changed, {'ff_gain_left': 99}, 100)
+  assert compatible_review_values(ZERO, changed, {'ff_gain_left': 101}, 100)
+  assert not compatible_review_values(ZERO, changed, {'ff_gain_right': 101}, 100)
+  assert not compatible_review_values(ZERO, changed, {'ff_gain_left': 101}, 0)

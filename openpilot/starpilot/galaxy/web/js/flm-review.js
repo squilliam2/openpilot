@@ -133,7 +133,14 @@ export function reviewModel(route, historical = false, updating = false) {
     const skipped = route.clockExclusions
     description += ` Auto Learn skipped ${skipped} otherwise intact section${skipped === 1 ? '' : 's'} because the recorded clock was missing or too old.`
   }
-  if (updating && route.overall && !route.partial) {
+  const matched = findings.some(row => row.reason === 'matched_sonata_settings_manual_review')
+  if (matched && !route.saved && !route.configurationState && route.overall && route.overall.drives > 1) {
+    title = updating ? 'Suggestions so far' : 'Cumulative steering suggestions'
+    const context = route.reason === 'no_active_steering' ? 'Steering assistance was inactive on the latest recording. ' : ''
+    description = context + (route.partial ? description + ' ' : '') +
+      `${route.overall.withFindings} of ${route.overall.drives} drives contributed findings. You can accept individual values while parked.`
+    next = 'Suggestions can change after each review. Only matched recordings from the current steering version count toward automatic changes.'
+  } else if (updating && route.overall && !route.partial) {
     const { drives, withFindings } = route.overall
     title = available ? 'Suggestions so far' : 'Review in progress'
     description = drives === 1 ? 'One compatible drive reviewed so far.' :

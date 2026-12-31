@@ -11,6 +11,26 @@ function page() {
   return vm
 }
 
+test("Module support uses the source host and repo, never an author-supplied URL", () => {
+  const vm = page()
+  const source = vm.state.sources[0]
+  const pkg = { source: source.id, id: "demo", author: "unknown", url: "https://invalid/" }
+  assert.equal(vm.projectLink(pkg), "https://github.com/owner/ZeroG")
+  assert.equal(vm.issueTracker(pkg), "")
+  source.issuesEnabled = true
+  assert.equal(vm.issueTracker(pkg), "https://github.com/owner/ZeroG/issues")
+  Object.assign(source, { host: "gitlab", project: "group/team/modules" })
+  assert.equal(vm.issueTracker(pkg), "https://gitlab.com/group/team/modules/-/issues")
+  pkg.issues = true
+  source.issuesEnabled = false
+  assert.equal(vm.issueTracker(pkg), "")
+  delete source.issuesEnabled
+  assert.equal(vm.issueTracker(pkg), "https://gitlab.com/group/team/modules/-/issues")
+  source.host = "local"
+  assert.equal(vm.issueTracker(pkg), "")
+  assert.equal(vm.issueTracker({source: "retired"}), "")
+})
+
 test("Confirm adds the exact repository and branch shown during review", async () => {
   const vm = page()
   const source = { host: "github", project: "owner/custom-repo", branch: "release/one", commit: "a".repeat(40) }
@@ -82,6 +102,17 @@ test("A slow reply cannot strand an update check or trigger more requests", asyn
   assert.match(vm.error, /reload/i)
 })
 
+test("A Prime download limit stops the batch and preserves the warning", async t => {
+  const vm = page()
+  const error = "ZeroG reached today’s 8 MiB Prime download limit."
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({ error, code: "zerog_network" }, { status: 409 }))
+  await vm.run("refreshAll")
+  assert.equal(fetch.mock.callCount(), 1)
+  assert.equal(vm.error, error)
+  assert.equal(vm.state.revision, "1")
+  assert.equal(vm.busy, "")
+})
+
 test("A source error preserves the last revision and does not hide later updates", async t => {
   const vm = page()
   vm.state.sources.push({ id: "two", host: "gitlab", project: "other/ZeroG", branch: "main", packages: [] })
@@ -112,6 +143,40 @@ test("Repeated package names stay distinct, searchable and in natural order", ()
   assert.deepEqual(vm.rows.map(p => vm.key(p)), ["one/tile-ten"])
   vm.search = "gitlab.com/other/ZeroG@beta"
   assert.deepEqual(vm.rows.map(p => vm.key(p)), ["two/tile"])
+})
+
+test("Category counts follow the visible catalog, without duplicating packages or hiding an empty selection", () => {
+  const vm = page()
+  const base = { author: "Author", vehicles: [], kind: "Port", name: "Panel", categories: ["Widgets", "Vehicle Specific"] }
+  vm.state.sources[0].packages = [
+    { ...base, id: "a" }, { ...base, id: "b", name: "Map", categories: ["Widgets"] },
+    { ...base, id: "c", categories: ["Navigation"], channel: "beta" },
+  ]
+  vm.state.sources.push({ id: "two", packages: [{ ...base, id: "a", kind: "Theme", categories: ["Themes"] }] })
+  assert.deepEqual(vm.categories, [["Widgets", 2], ["Themes", 1], ["Vehicle Specific", 1]])
+  assert.equal(vm.rows.length, 3)
+  vm.limit = 96
+  vm.chooseCategory("Vehicle Specific")
+  assert.equal(vm.limit, vm.pageSize)
+  assert.deepEqual(vm.rows.map(p => vm.key(p)), ["one/a"])
+  vm.search = "map"
+  assert.deepEqual(vm.categories, [["Widgets", 1], ["Vehicle Specific", 0]])
+  assert.equal(vm.rows.length, 0)
+  vm.chooseCategory("")
+  assert.equal(vm.rows.length, 1)
+  vm.search = "vehicle specific"
+  assert.equal(vm.rows.length, 1)
+  vm.search = ""
+  vm.showBeta = true
+  vm.sourceFilter = "one"
+  assert.deepEqual(vm.categories, [["Widgets", 2], ["Navigation", 1], ["Vehicle Specific", 1]])
+  vm.filter = "Theme"
+  assert.equal(vm.rows.length, 0)
+  vm.chooseCategory("Widgets")
+  vm.open("Installed")
+  assert.equal(vm.category, "")
+  vm.open("Browse")
+  assert.equal(vm.rows.length, 4)
 })
 
 const style = { setProperty(key, value) { this[key] = value }, removeProperty(key) { delete this[key] } }

@@ -22,7 +22,7 @@ from openpilot.starpilot.flm.offroad_cache import AssessmentCache, MAX_CHECKPOIN
 from openpilot.starpilot.flm.offroad_checks import qualify
 from openpilot.starpilot.flm.offroad_findings import (
   MAX_LISTED_ROUTES as MAX_LISTED_ROUTES, POOLED_MAX_GUARD_COHORTS, POOLED_MIN_DRIVES as POOLED_MIN_DRIVES,
-  POOLED_POLICY, POOLED_REFUSALS as POOLED_REFUSALS, TRACKING_ONLY, WANDER_OPEN_MPS, ZERO,
+  MANUAL_SONATA, POOLED_POLICY, POOLED_REFUSALS as POOLED_REFUSALS, TRACKING_ONLY, WANDER_OPEN_MPS, ZERO,
   assessment_segment_hashes, calibration_phase, pooled_agreement_proposals, recent_findings, reported_checkpoint, wander_speeds,
 )
 from openpilot.starpilot.flm.offroad_processor import analyze_latest, CompletedAssessment, _recorded_values, sonata_fixed_baseline, usable_sonata_projection
@@ -1125,6 +1125,56 @@ def recorded_recommendations(assessment, previous, report, voted=None):
   return rows
 
 
+def matched_sonata_review(assessment, scope, params, current, accepted):
+  """Recover original proposals for parked review only. No diagnostic guesses or cross-drive fits."""
+  from openpilot.starpilot.flm.manual_coordinates import selected_manual
+  from openpilot.starpilot.flm.runtime_adapter_registry import baseline_revision
+
+  from openpilot.starpilot.flm.review_settings import compatible_review_values
+
+  cp = assessment.cp
+  if not _hybrid_steering(cp, scope) or not other_law_drive(assessment, scope.document()):
+    return []
+  own = assessment.single_drive or assessment
+  contexts = own.receipt.original_controller_contexts
+  if (not own.groups or own.quality_stop_markers or len(contexts) != 1 or len(contexts[0]) != 3
+      or own.receipt.cp_sha256 != scope.cp_sha256 or len(own.evidence_sources) > 1):
+    return []
+  mode, revision, baseline = contexts[0]
+  law = recorded_law(revision)
+  if (mode != 'sonata' or len(law) != 16 or law.strip('0123456789abcdef')
+      or not recorded_law(scope.controller_revision) or law == recorded_law(scope.controller_revision)):
+    return []
+  active, descriptor, numbers = _current_configuration(cp, params)
+  if active != scope or len(numbers) < 7 or baseline_revision(replace(descriptor, controller_revision=revision), numbers) != baseline:
+    return []
+  expected = sonata_fixed_baseline(numbers)
+  settings = revision_for_manual(selected_manual(cp, params))
+  metadata = own.groups[0]['original_metadata']
+  if not metadata.get('route_values'):
+    return []
+  recorded_values = _recorded_values(metadata)
+  end = getattr(own.receipt, 'last_intact_wall_ns', None) or getattr(own.receipt, 'completed_wall_ns', None)
+  if not compatible_review_values(recorded_values, current, accepted, end):
+    return []
+  original = metadata.get('route_scope')
+  if type(original) is not str or len(original) != 64 or original.strip('0123456789abcdef'):
+    return []
+  for group in (*own.groups, *own.stable_groups):
+    m = group['original_metadata']
+    if (m.get('controller_mode') != mode or m.get('controller_revision') != revision or m.get('baseline_revision') != baseline
+        or m.get('cp_sha256') != scope.cp_sha256 or m.get('domain') != 'lateral_acceleration' or m.get('sonata_live_torque') is not True
+        or not usable_sonata_projection(m) or tuple(m['baseline_values']) != expected or m.get('route_scope') != original
+        or m.get('route_revision') != settings or not m.get('route_values') or _recorded_values(m) != recorded_values):
+      return []
+  # Evaluate the group in its own context. A matching numeric setup is not a
+  # matching law. Never pass this context to native qualification or a trial.
+  recorded = {'controller_mode': mode, 'controller_revision': revision}
+  rows = recorded_recommendations(replace(own, diagnostic_groups=()), recorded_values, {'current_scope': recorded})
+  return [dict(row, reason=MANUAL_SONATA) if row['target'] is not None else row
+          for row in rows if row['baseline'] == current[row['parameter']]]
+
+
 def qualification_summary(checks):
   refusals = {}
   unperformed = checks.get('unperformed_windows', 0)
@@ -2037,6 +2087,12 @@ class OffroadWorker:
         }
       if conflicts:
         report['counts']['center_conflicting_settings'] = recorded['analysis_counts']['center_conflicting_settings'] = len(conflicts)
+    # Keep older-version observations on their own receipt. Only the parked
+    # review reads them, after the normal controller/trial decisions.
+    if review_settings and not recorded['recommendations']:
+      manual = [r for r in matched_sonata_review(assessment, scope, self.params, current, cutoffs) if r['parameter'] not in protected]
+      if manual:
+        report['manual_sonata_review'] = {'values': current, 'rows': manual}
     if provisional_only or self.backfill_input:
       # Keep the original receipt and votes, but never start or resolve a trial with an older drive.
       recommendations = recorded['recommendations']
@@ -2361,7 +2417,8 @@ class OffroadWorker:
       if (scope.controller_mode == 'sonata' and scope.controller_domain == 'torque'
           and calibration_phase(report.get('steering_calibration')) is None):
         # Display findings, but do not create a new trial from a moving native baseline.
-        reason = 'steering_calibration_changed'
+        reason = ('no_active_steering' if recorded['analysis_counts'].get('active_lateral_request_rows') == 0
+                  else 'steering_calibration_changed')
         choices, center_guards = [], []
       def center_eligible(proposal, group, cohort):
         if scope.controller_mode != 'sonata':

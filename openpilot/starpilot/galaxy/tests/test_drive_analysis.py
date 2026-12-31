@@ -130,6 +130,44 @@ class DriveAnalysisTest(unittest.TestCase):
     self.assertEqual(again.snapshot()['totals']['distanceMeters'], 7.5)
     self.assertEqual(again.snapshot()['totals']['drives'], 1)
 
+  def test_reverse_counts_distance_and_preserves_engagement(self):
+    final = BASE + 2_000_000_000
+    for kind in ('qlog', 'rlog'):
+      with self.subTest(kind=kind):
+        root = self.root / kind
+        root.mkdir()
+        segment = write(root, 0, [*self.sample(BASE, 4, True), *self.sample(BASE + 1_000_000_000, 0, True),
+                                  *self.sample(final, -2, False), event('sentinel', final, type='endOfRoute')], kind=kind)
+        result = analyze_route(root, selection(segment), permitted=lambda: True)
+        self.assertTrue(result['complete'], result)
+        self.assertIsNotNone(result['startTime'])
+        self.assertEqual(result['distanceMeters'], 3)
+        self.assertEqual(result['durationSeconds'], 2)
+        self.assertEqual(result['engagedSeconds'], 2)
+        self.assertEqual(result['takeovers'], 0)
+
+  def test_only_full_logs_get_the_larger_decode_budget(self):
+    from openpilot.starpilot.flm import log_decode
+    final = BASE + 500_000_000
+    samples = [*self.sample(BASE, -2, False), *self.sample(final, 0, False), event('sentinel', final, type='endOfRoute')]
+    # Scale down the two budgets instead of allocating a 64 MiB fixture.
+    with mock.patch.object(log_decode, 'MAX_EXPANDED_BYTES', 1024), mock.patch.object(log_decode, 'MAX_FULL_RLOG_BYTES', 8192):
+      for kind, size, expected in (('qlog', 2048, False), ('rlog', 2048, True), ('rlog', 16384, False)):
+        with self.subTest(kind=kind, size=size):
+          root = self.root / f'{kind}-{size}'
+          root.mkdir()
+          padding = messaging.new_message(None, valid=True)
+          padding.logMessage = 'x' * size
+          segment = write(root, 0, [padding, *samples], kind=kind)
+          result = analyze_route(root, selection(segment), permitted=lambda: True)
+          self.assertEqual(result['complete'], expected, result)
+
+  def test_implausible_reverse_speed_is_still_a_gap(self):
+    final = BASE + 500_000_000
+    segment = write(self.root, 0, [*self.sample(BASE, 0, False), *self.sample(BASE + 250_000_000, -100, False),
+                                   *self.sample(final, 0, False), event('sentinel', final, type='endOfRoute')])
+    self.assertFalse(analyze_route(self.root, selection(segment), permitted=lambda: True)['complete'])
+
   def test_recovers_route_date_from_late_gps_fix_after_invalid_boot_clock(self):
     corrected = 1_790_334_400
     final = BASE + 500_000_000

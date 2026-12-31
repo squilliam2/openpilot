@@ -36,6 +36,8 @@ const detailValue = (value, depth = 0) => value === null || typeof value === "bo
   depth < 2 && (Array.isArray(value) ? value.length <= 16 && value.every(item => detailValue(item, depth + 1)) :
     value && typeof value === "object" && Object.keys(value).length <= 64 &&
     Object.entries(value).every(([key, item]) => text(key, 80) && detailValue(item, depth + 1)))
+const validReviewRoutes = rows => Array.isArray(rows) && rows.length <= 64 &&
+  rows.every(row => Array.isArray(row) && row.length === 2 && text(row[0], 64) && typeof row[1] === 'boolean')
 const detailValid = (key, item) => text(key, 80) &&
   (["Full surface coordinates", "Actual full surface coordinates"].includes(key) ? fullCoordinates(item) !== null :
     key === 'Applied correction coordinates' && Array.isArray(item) && item.length === 30 ?
@@ -43,6 +45,7 @@ const detailValid = (key, item) => text(key, 80) &&
     key === 'GLOBAL source observation refusals' ? validSourceRefusals(item) :
     key === 'Recorded steering response' ? item === null || recordedSteeringView(item) !== null :
     key === 'Recorded coordinate recommendations' ? validCoordinateRecommendations(item) :
+    key === 'Overall review routes' ? validReviewRoutes(item) :
     key === 'Overall review coordinates' ? Array.isArray(item) && item.length <= 35 && item.every(row => text(row, 160)) :
     key === 'Recorded suggestion sources' ? validSuggestionSources(item) :
     key === 'Recorded suggestion assessments' ? validSuggestionAssessments(item) :
@@ -270,6 +273,8 @@ const REASONS = {
   trial_started_waiting_for_comparable_drive: "Your saved steering adjustments are kept for the next drive.",
   independent_actual_tracking_stable: "Your saved steering adjustments are kept. Auto Learn continues reviewing your drives.",
   steering_calibration_trial_expired: "Three drives lacked matching steering calibration. Auto Tune restored the previous tune and can reassess this setting.",
+  no_active_steering: "Steering assistance was inactive throughout this recording.",
+  matched_sonata_settings_manual_review: "Your settings matched on a drive with an earlier Sonata steering version. Review this suggestion manually. It cannot count toward an automatic change.",
   steering_calibration_changed: "Auto Tune needs a drive with matching, stable steering calibration before it can confirm this change.",
   trial_measurement_inconclusive: "Your saved steering adjustments are kept for the next drive.",
   wander_reduced_after_drive: "Wandering decreased on comparable straight sections. Auto Tune kept the adjustment.",
@@ -291,7 +296,7 @@ const REASONS = {
   independent_drive_tracking_does_not_support_change: "The separate drive did not support the same adjustment. Your saved tune was kept.",
   no_new_native_feasible_training_step: "No bounded training step passed the original steering-output checks. The saved tune was kept.",
   no_consistent_adjustment_in_completed_drive: "The independent parts of this drive did not support the same adjustment. The saved tune was kept.",
-  recorded_with_other_sonata_steering: "This drive used another version of the Sonata steering. It stays in your list, but only drives with the present version can change the tune.",
+  recorded_with_other_sonata_steering: "This drive used an earlier Sonata steering version. Only drives with the current version count toward automatic changes.",
   more_independent_eligible_tracking_required: "The drive was analyzed. More complete independent steering windows are needed before saving a tune.",
   bounded_trial_configured_for_next_drive: "Auto Learn saved your steering adjustments for the next drive.",
   pooled_agreement_trial_configured_for_next_drive: "Two or more of your drives agreed on this change, so Auto Learn saved it for the next drive. It is rolled back if that drive steers worse.",
@@ -525,8 +530,7 @@ export function offroadView(report) {
       return { parameter, up: Number(up), down: Number(down), agreed: state === 'agreed' || state === 'combined_limit' }
     }).filter(row => stamp(row.up) && stamp(row.down) && row.up + row.down <= overallRaw[0]),
     // Which drives were reviewed, newest first (older reports have none).
-    routes: Array.isArray(overallRoutes) && overallRoutes.length <= 16 &&
-      overallRoutes.every(row => Array.isArray(row) && row.length === 2 && text(row[0], 64) && typeof row[1] === 'boolean') ?
+    routes: validReviewRoutes(overallRoutes) ?
       overallRoutes.map(([route, found]) => ({ route, found })) : [] } : null
   const centerChecks = details['Straight steering checks']
   const motionChecks = details['Straight motion checks']

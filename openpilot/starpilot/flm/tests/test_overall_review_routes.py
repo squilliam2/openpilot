@@ -115,14 +115,14 @@ def test_report_details_list_the_reviewed_drives(review):  # noqa: F811
   from pathlib import Path
   from openpilot.starpilot.flm.offroad_daemon import StatusReport
   from openpilot.starpilot.flm.training_report import read_report
-  for number in range(1, 4):
+  for number in range(1, 19):
     result = pool(review, drive(review, number, {NAME: .004} if number != 3 else {}))
   status = StatusReport(path=Path(review.directory) / 'report.json', clock_ns=lambda: 1_000_000_000)
   status.set(result)
   status.publish()
   details = read_report(status.path, now_ns=1_000_000_000)['current']['details']
-  assert details['Overall review'] == [3, 2]
-  assert details['Overall review routes'] == [[route(3), False], [route(2), True], [route(1), True]]
+  assert details['Overall review'] == [18, 17]
+  assert details['Overall review routes'] == [[route(i), i != 3] for i in range(18, 0, -1)]
 
 
 @pytest.mark.parametrize('count', [1, 8, 9, 22])
@@ -234,3 +234,64 @@ def test_first_unfinished_drive_never_offers_an_uncommitted_finding(review):  # 
   details = read_report(status.path, now_ns=status.clock_ns())['current']['details']
   assert 'Parked analysis progress' in details
   assert 'Recorded coordinate recommendations' not in details
+
+
+def test_manual_version_review_cannot_supply_a_second_automatic_vote(review):  # noqa: F811
+  from openpilot.starpilot.flm.offroad_findings import MANUAL_SONATA
+
+  older = drive(review, 1, {})
+  document = review.cache.get(older['assessment_sha256'])
+  manual = {'parameter': NAME, 'baseline': 0, 'target': .006, 'whole_windows': 4, 'reason': MANUAL_SONATA}
+  document['assessment']['manual_sonata_review'] = {'values': dict.fromkeys(ROUTE_NAMES, 0.), 'rows': [manual]}
+  older['assessment_sha256'] = review.cache.put(document)
+  first = pool(review, older)
+  assert first['drive_recommendations'] == []
+  assert first['recommendations'] == [manual]
+  assert not recent_findings(review.cache, [first], first, automatic=True)['recommendations']
+  assert not recent_findings(review.cache, [first], dict(first, recommendations=[]), automatic=True)['recommendations']
+  live = pool(review, drive(review, 2, {NAME: .004}))
+  assert coordinates(live)[NAME] == (2, 0, 'agreed')
+  assert live['recommendations'][0]['reason'] == MANUAL_SONATA
+  auto = recent_findings(review.cache, [live], live, automatic=True)
+  assert coordinates(auto)[NAME] == (1, 0, 'agreed')
+  assert auto['recommendations'][0]['target'] == .004
+  for i in range(3, 12):
+    result = pool(review, drive(review, i, {}))
+  assert result['overall_review']['drives_with_findings'] == 2
+  assert not recent_findings(review.cache, [result], result, automatic=True)['recommendations']
+  locked = dict(result, manual_locked_parameters=[NAME])
+  assert not recent_findings(review.cache, [locked], locked)['recommendations']
+
+
+def test_sonata_cumulative_review_uses_each_recording_once_and_restarts_after_acceptance(review):  # noqa: F811
+  def suggestion(number, baseline, target, accepted=None):
+    record = drive(review, number, {NAME: target})
+    record['vehicle'] = 'HYUNDAI_SONATA_HYBRID'
+    record['review_values'] = dict.fromkeys(ROUTE_NAMES, 0.)
+    record['review_values'][NAME] = baseline
+    record['recommendations'][0]['baseline'] = baseline
+    if accepted:
+      record['accepted_at_ns'] = {NAME: accepted}
+    doc = review.cache.get(record['assessment_sha256'])
+    doc['assessment']['current_scope'].update(controller_mode='sonata', controller_domain='torque')
+    doc['assessment']['route'].update(original_start_ns=100, original_end_ns=200)
+    record['assessment_sha256'] = review.cache.put(doc)
+    return pool(review, record)
+
+  def target(result):
+    return result['recommendations'][0]['target']
+
+  # Drive 2 updates the estimate before acceptance. Backfilling an older
+  # drive then contributes one independent estimate, regardless of read order.
+  first = suggestion(2, .05, .065)
+  assert target(first) == .065
+  second = suggestion(3, .05, .060)
+  assert target(second) == .0625
+  earlier = suggestion(1, .05, .073)
+  assert target(earlier) == .066
+  assert target(recent_findings(review.cache, [second, first, second], second)) == .066
+  # The next real measurement after accepting 6.5% can recommend less.
+  fresh = suggestion(5, .065, .0625, accepted=4_000_000_000)
+  assert target(fresh) == .0625
+  assert fresh['recommendations'][0]['baseline'] == .065
+  assert coordinates(fresh)[NAME] == (0, 1, 'agreed')

@@ -71,6 +71,13 @@ def acceptance_cutoffs(cp, params, manual, *, profile=None):
   return dict(saved.accepted_at_ns)
 
 
+def compatible_review_values(recorded, current, accepted, end):
+  """Keep unrelated pending suggestions after an explicit acceptance, never after an unrelated edit."""
+  return (type(recorded) is dict and recorded.keys() == current.keys()
+          and all(v == current[k] or (type(end) is int and type(accepted.get(k)) is int and 0 < end < accepted[k])
+                  for k, v in recorded.items()))
+
+
 def review_evidence_start(assessment):
   """Conservative first original wall timestamp across the recordings used in a review."""
   return verified_start(*review_evidence_bounds(assessment))
