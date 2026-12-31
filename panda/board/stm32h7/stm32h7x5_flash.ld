@@ -61,17 +61,17 @@ fault_addr = 0x38003FF0;
 fault_pc = 0x38003FEC;
 
 _estack = 0x20020000;    /* end of RAM */
-_dtcmram_start = ORIGIN(DTCMRAM);
-_dtcmram_end = ORIGIN(DTCMRAM) + LENGTH(DTCMRAM);
-_sram12_start = ORIGIN(SRAM12);
-_sram12_end = ORIGIN(SRAM12) + LENGTH(SRAM12);
-_sram4_start = ORIGIN(SRAM4);
-_sram4_end = ORIGIN(SRAM4) + LENGTH(SRAM4);
-_axisram_start = ORIGIN(AXISRAM);
-_axisram_end = ORIGIN(AXISRAM) + LENGTH(AXISRAM);
-_itcmram_start = ORIGIN(ITCMRAM);
-_itcmram_end = ORIGIN(ITCMRAM) + LENGTH(ITCMRAM);
-_app_start = 0x08020000; /* Reserve Sector 0(128K) for bootloader */
+dtcmram_start = ORIGIN(DTCMRAM);
+dtcmram_end = ORIGIN(DTCMRAM) + LENGTH(DTCMRAM);
+sram12_start = ORIGIN(SRAM12);
+sram12_end = ORIGIN(SRAM12) + LENGTH(SRAM12);
+sram4_start = ORIGIN(SRAM4);
+sram4_end = ORIGIN(SRAM4) + LENGTH(SRAM4);
+axisram_start = ORIGIN(AXISRAM);
+axisram_end = ORIGIN(AXISRAM) + LENGTH(AXISRAM);
+itcmram_start = ORIGIN(ITCMRAM);
+itcmram_end = ORIGIN(ITCMRAM) + LENGTH(ITCMRAM);
+app_start = 0x08020000; /* Reserve Sector 0(128K) for bootloader */
 
 /* Generate a link error if heap and stack don't fit into RAM */
 _Min_Heap_Size = 0x200;      /* required amount of heap  */
@@ -172,9 +172,9 @@ SECTIONS
     _ssafety = .;
     *(.data.current_hooks .bss.current_hooks)
     *(.data.current_safety_config .bss.current_safety_config)
-    *(.data.safety .bss.safety)
+    *(.data.safety_a .bss.safety_a)
     _secondary_safety = .;
-    *(.data.secondary_safety)
+    *(.data.safety_b .bss.safety_b)
     _end_secondary_safety = .;
     *(.data.vehicle_speed .bss.vehicle_speed)
     *(.data.vehicle_speed_2 .bss.vehicle_speed_2)
@@ -186,7 +186,6 @@ SECTIONS
     *(.data.desired_path_angle_last .bss.desired_path_angle_last)
     *(.data.desired_path_offset_last .bss.desired_path_offset_last)
     *(.data.ford_bp_pinion_params .bss.ford_bp_pinion_params)
-    *(.data.safety_setup .bss.safety_setup)
     *(.data.bindings .bss.bindings)
     *(.data.aol_policy .bss.aol_policy)
     *(.data.redundancy_fault .bss.redundancy_fault)
@@ -224,16 +223,16 @@ SECTIONS
     PROVIDE ( end = . );
     PROVIDE ( _end = . );
     . = ALIGN(512);
-    _stack_guard = .;
+    stack_guard = .;
     . = . + 512;
-    _stack_guard_end = .;
+    stack_guard_end = .;
     . = . + _Min_Heap_Size;
     . = . + _Min_Stack_Size;
     . = ALIGN(8);
   } >DTCMRAM
 
   ASSERT((_esafety - _ssafety) <= 4096, "safety copies exceed MPU region")
-  ASSERT(DEFINED(safety) ? (safety >= _ssafety && safety + 6 <= _ssafety + 64) : !DEFINED(safety_tx_hook), "safety authority outside MPU snapshot")
+  ASSERT(DEFINED(safety_a) ? (safety_a >= _ssafety && safety_a + 6 <= _ssafety + 64) : !DEFINED(safety_tx_hook), "safety authority outside MPU snapshot")
   ASSERT(DEFINED(dual_secondary) ? (_secondary_safety < _end_secondary_safety && _end_secondary_safety <= _esafety) : 1, "secondary safety outside MPU region")
   ASSERT(DEFINED(current_safety_config) ? (current_safety_config >= _ssafety && current_safety_config < _esafety) : !DEFINED(safety_tx_hook), "current_safety_config not in the MPU region")
 

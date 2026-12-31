@@ -21,6 +21,7 @@ from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.personality_accel_boost import PersonalityAccelBoost
 from openpilot.starpilot.longitudinal.encouragement import BOOST_RATE, Encouragement
 from openpilot.starpilot.longitudinal.sonata_approach import SonataApproach
+from openpilot.starpilot.longitudinal.sonata_fcw import MeasuredLeadWarning
 from openpilot.starpilot.sonata_diagnostics import approach_snapshot, decision_snapshot, write_approach
 from openpilot.starpilot.longitudinal.early_lead_braking import EarlyLeadBraking, eligible as early_lead_eligible
 from openpilot.starpilot.longitudinal.lead_transition import LeadTransition, eligible as lead_transition_eligible
@@ -191,6 +192,7 @@ class LongitudinalPlanner:
     self.mpc = LongitudinalMpc(dt=dt, isolate_failed_iterate=sonata_diagnostics)
     self.model_lead_history = ModelLeadHistory()
     self.fcw = False
+    self.measured_fcw = False
     self.dt = dt
     self.clock_ns = clock_ns
     self.allow_throttle = True
@@ -206,6 +208,7 @@ class LongitudinalPlanner:
     self.encouragement = Encouragement()
     self.lead_transition = LeadTransition() if lead_transition_eligible(CP) else None
     self.early_lead_braking = EarlyLeadBraking() if sonata_diagnostics else None
+    self.measured_warning = MeasuredLeadWarning() if sonata_diagnostics else None
     self.sonata_approach = SonataApproach() if self.early_lead_braking is not None else None
     self.plan_drive_id = 0
     self.sonata_radar_input = (0, 0)
@@ -527,6 +530,8 @@ class LongitudinalPlanner:
 
     # TODO counter is only needed because radar is glitchy, remove once radar is gone
     self.fcw = self.mpc.crash_cnt > 2 and not sm['carState'].standstill
+    if self.measured_warning is not None:
+      self.measured_fcw = self.measured_warning.update(sm, self.mpc, drive_id, sample_now_ns)
     if self.CP.carFingerprint in ('SUBARU_CROSSTREK_2025', 'SUBARU_IMPREZA_2025'):
       self.fcw = self.fcw and should_trigger_planner_fcw(leads[0], float(v_ego))
     if self.fcw:
@@ -975,7 +980,8 @@ class LongitudinalPlanner:
 
     longitudinalPlan.hasLead = sm['radarState'].leadOne.present
     longitudinalPlan.longitudinalPlanSource = self.mpc.source
-    longitudinalPlan.fcw = self.fcw
+    # The extra warning must not alter solver initialization, boost, or brake commands.
+    longitudinalPlan.fcw = self.fcw or self.measured_fcw
 
     longitudinalPlan.aTarget = float(self.output_a_target)
     longitudinalPlan.accelBoost = float(self.accel_boost.total_boost)

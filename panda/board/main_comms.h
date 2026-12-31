@@ -12,9 +12,9 @@ static bool panda_ignition_line(void) {
 
 
 #ifdef STM32H7
-extern int _app_start[0x38000];
+extern int app_start[0x38000];
 #else
-extern int _app_start[0xc000]; // Only first 3 sectors of size 0x4000 are used
+extern int app_start[0xc000]; // Only first 3 sectors of size 0x4000 are used
 #endif
 
 // Prototypes
@@ -275,8 +275,8 @@ int comms_control_handler(ControlPacket_t *req, uint8_t *resp) {
     case 0xd3:
       {
         resp_len = 64;
-        char * code = (char*)_app_start;
-        int code_len = _app_start[0];
+        char * code = (char*)app_start;
+        int code_len = app_start[0];
         (void)memcpy(resp, &code[code_len], resp_len);
       }
       break;
@@ -284,16 +284,16 @@ int comms_control_handler(ControlPacket_t *req, uint8_t *resp) {
     case 0xd4:
       {
         resp_len = 64;
-        char * code = (char*)_app_start;
-        int code_len = _app_start[0];
+        char * code = (char*)app_start;
+        int code_len = app_start[0];
         (void)memcpy(resp, &code[code_len + 64], resp_len);
       }
       break;
     // **** 0xd6: get version
     case 0xd6:
-      COMPILE_TIME_ASSERT(sizeof(gitversion) <= USBPACKET_MAX_SIZE);
-      (void)memcpy(resp, gitversion, sizeof(gitversion));
-      resp_len = sizeof(gitversion) - 1U;
+      COMPILE_TIME_ASSERT(sizeof(GITVERSION) <= USBPACKET_MAX_SIZE);
+      (void)memcpy(resp, GITVERSION, sizeof(GITVERSION));
+      resp_len = sizeof(GITVERSION) - 1U;
       break;
     // **** 0xd8: reset ST
     case 0xd8:
@@ -352,7 +352,7 @@ int comms_control_handler(ControlPacket_t *req, uint8_t *resp) {
       #if defined(STM32H7) && !defined(PANDA_HKG_REMOTE_START)
       standby_can1 = (hw_type == HW_TYPE_CUATRO) && (req->param2 == 1U);
       #endif
-      set_power_save_state(req->param1 != 0U);
+      set_power_save_state((req->param1 != 0U) && !is_car_safety_mode(safety.current_safety_mode));
       break;
     // **** 0xe8: set can-fd auto swithing mode
     case 0xe8:
@@ -382,7 +382,7 @@ int comms_control_handler(ControlPacket_t *req, uint8_t *resp) {
       break;
     // **** 0xf0: run the stack into its MPU guard, for testing
     case 0xf0:
-      __set_MSP((uint32_t)&_stack_guard + 32U);
+      __set_MSP((uint32_t)&stack_guard + 32U);
       stack_guard_hit();
       break;
     // **** 0xed: inject self-test failure, for testing
@@ -409,6 +409,13 @@ int comms_control_handler(ControlPacket_t *req, uint8_t *resp) {
       } else if (req->param1 == 6U) {
         // the interrupt timer handler runs without its flag
         NVIC_SetPendingIRQ(INTERRUPT_TIMER_IRQ);
+      } else if (req->param1 == 7U) {
+        // re-enable the tick disabled by 0
+        nvic_enable(TICK_TIMER_IRQ);
+      } else if ((req->param1 == 8U) && (req->param2 < NUM_INTERRUPTS)) {
+        // one more call than the limit allows
+        interrupts[req->param2].call_counter = interrupts[req->param2].max_call_rate;
+        NVIC_SetPendingIRQ((IRQn_Type)req->param2);
       } else {
       }
       break;

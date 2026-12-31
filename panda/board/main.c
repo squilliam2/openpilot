@@ -28,7 +28,6 @@
 
 #include "board/sys/power_saving.h"
 
-#include "board/obj/gitversion.h"
 
 #include "board/can_comms.h"
 
@@ -135,7 +134,7 @@ bool is_car_safety_mode(uint16_t mode) {
 
 // cppcheck-suppress unusedFunction ; used in headers not included in cppcheck
 // cppcheck-suppress misra-c2012-8.4
-void __initialize_hardware_early(void) {
+void initialize_hardware_early(void) {
   early_initialization();
 }
 
