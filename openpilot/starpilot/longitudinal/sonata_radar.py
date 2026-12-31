@@ -107,7 +107,10 @@ class ClosingTrack:
     if supported:
       self.votes += 1
       self.last_vote = stamp
-    if self.frames >= 8 and stamp - self.start >= REQUIRED_SPAN and self.votes >= 4:
+    # A fresh packet can change bearing without advancing range, or arrive
+    # without another camera vote. Age both observations at consumption.
+    if (self.frames >= 8 and stamp - self.start >= REQUIRED_SPAN and self.votes >= 4 and
+        now - min(self.last_vote, self.progress) <= MAX_AGE):
       return point
     return None
 

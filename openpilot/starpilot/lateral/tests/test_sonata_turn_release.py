@@ -22,6 +22,7 @@ def path(curvature, reach=30):
 def car(direction, *, speed=1.1, signal=None, accel=0., pressed=False, blindspot=False, torque=0.):
   signal = direction if signal is None else signal
   return N(vEgo=speed, aEgo=accel, rightBlinker=signal > 0, leftBlinker=signal < 0, steeringPressed=pressed, steeringTorque=torque,
+           steeringDisengage=False, brakePressed=False,
            rightBlindspot=blindspot and direction > 0, leftBlindspot=blindspot and direction < 0)
 
 

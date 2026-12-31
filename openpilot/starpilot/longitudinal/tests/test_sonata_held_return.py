@@ -56,6 +56,27 @@ def test_held_support_expires_at_measurement_age_and_needs_new_history(lag_ns):
   assert step(owner, *packet(34, 34)) < -.1
 
 
+@pytest.mark.parametrize('missing', ['range', 'camera'])
+@pytest.mark.parametrize('lag_ns', [0, 1, 5_000_000])
+@pytest.mark.parametrize('established', [False, True])
+def test_changed_return_cannot_refresh_missing_evidence(missing, lag_ns, established):
+  owner = SonataApproach()
+  last = 16 if established else 11
+  for i in range(last + 4):
+    sm, now = packet(i, i if missing == 'camera' else min(i, last))
+    if i > last:
+      if missing == 'range':
+        sm['radarTracks'].points[0].yRel = .05 * (i % 2)
+      else:
+        sm['modelV2'].leadsV3[0].prob = .02
+    result = step(owner, sm, now + lag_ns)
+  # At exactly 150 ms the observation is valid. One nanosecond later,
+  # only the native request is allowed, even with a fresh radar packet.
+  assert (result < -.1) == (lag_ns == 0)
+  assert result <= -.1
+  assert step(owner, *packet(last + 4, last + 4), target=-3.5) == -3.5
+
+
 @pytest.mark.parametrize('event_arrives', [False, True])
 def test_marker_expires_even_with_a_new_packet_containing_the_same_return(event_arrives):
   sm, event, _ = scene()
