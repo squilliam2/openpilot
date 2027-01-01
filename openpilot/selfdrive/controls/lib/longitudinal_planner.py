@@ -911,6 +911,11 @@ class LongitudinalPlanner:
       output_a_target = camera_lead_ceiling(v_ego, sm['radarState'].leadOne, output_a_target, a_prev, self.dt)
     release_reference = None
     output_ceiling = 0. if downhill_error is not None else accel_ceiling
+    # Cruise slew can retain a positive request for one tick when a
+    # stationary Sonata hold is reasserted after a brief clear prediction.
+    if (self.CP.carFingerprint == 'HYUNDAI_SONATA_HYBRID' and not e2e_active and
+        sm['carState'].standstill and self.force_stop_plan.manual_hold):
+      output_ceiling = min(output_ceiling, 0.)
     if self.sonata_approach is not None:
       before_approach = float(output_a_target)
       aligned = self.sonata_approach.aligned_radar != aligned_before

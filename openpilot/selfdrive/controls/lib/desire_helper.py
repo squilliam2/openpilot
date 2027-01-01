@@ -127,7 +127,8 @@ class DesireHelper:
     if self.lane_change_state != LaneChangeState.preLaneChange or nav_request or not one_blinker:
       self.tracking_time = self.marking_gap = 0.
 
-    if cancel_nav or self.braked_signal or not self.policy.enabled or not lateral_active or below_lane_change_speed or self.lane_change_timer > LANE_CHANGE_TIME_MAX:
+    if (cancel_nav or self.braked_signal or not self.policy.enabled or not lateral_active or
+        below_lane_change_speed or self.lane_change_timer > LANE_CHANGE_TIME_MAX):
       self.lane_change_state = LaneChangeState.off
       self.lane_change_direction = LaneChangeDirection.none
       self.lane_change_timer = 0.0
@@ -225,6 +226,9 @@ class DesireHelper:
             self.auto_signal_blocked = True
             if not self.retried:
               self.retried = True
+              if self.policy.one_per_signal:
+                # A retry needs a new nudge. The press which started the first attempt can still be held.
+                self.steering_pressed = False
               self.lane_change_performed = False
           if one_blinker and not route_turn and not (self.policy.one_per_signal and self.lane_change_performed):
             self.lane_change_state = LaneChangeState.preLaneChange

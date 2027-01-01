@@ -1179,6 +1179,8 @@ class RuntimeSnapshotAdapter:
     extra_boost = getattr(display_force_stop, 'extraBoostMps2', 0.)
     extra_boost_valid = bool(
       observed_experimental and display_long_active and not longitudinal_overridden and e2e_slowdown is None and
+      display_car_valid and not getattr(display_car, 'gasPressed', True) and not getattr(display_car, 'brakePressed', True) and
+      not getattr(display_plan, 'fcw', True) and
       math.isfinite(extra_boost) and extra_boost > 0. and
       display_plan is not None and not getattr(display_plan, 'shouldStop', False) and getattr(display_plan, 'aTarget', 0.) > 0. and
       display_force_stop is not None and display_force_stop.version == 1 and
@@ -1204,8 +1206,7 @@ class RuntimeSnapshotAdapter:
                          e2e_slowdown=e2e_slowdown, e2e_preview_slowdown=e2e_preview_slowdown,
                          rolling_stop_request=self._show_rolling_stop(rolling_episode),
                          extra_boost_active=extra_boost_valid and extra_boost >= .08,
-                         extra_boost_mps2=extra_boost if (extra_boost_valid and display_car_valid and
-                                                             not display_car.brakePressed) else 0.,
+                         extra_boost_mps2=extra_boost if extra_boost_valid else 0.,
                          personality=list(Personality).index(persona),
                          lead_detected=display_lead,
                          gas_pressed_override=bool(display_events is not None and any(

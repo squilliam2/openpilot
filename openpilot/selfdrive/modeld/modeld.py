@@ -801,10 +801,14 @@ def main(demo=False):
                      publish_state, meta_main.frame_id, meta_extra.frame_id, frame_id,
                      frame_drop_ratio, meta_main.timestamp_eof, model_execution_time, extrinsics_calibration_seen)
       modelv2_send.modelV2.big = model.chestnut
+      # Preserve the steering bridge and stop signals. Only fresh predictions
+      # can confirm a new automatic maneuver on the Sonata Hybrid.
+      maneuver_valid = bool(modelv2_send.valid) and (CP.carFingerprint != HYUNDAI.HYUNDAI_SONATA_HYBRID or
+                                                    jetlink_adapter.fresh_maneuver_answer(model, jetlink_model))
       if signal_side is not None:
         cs = sm['carState']
         enabled = navigation_turn.auto_drive is not None and navigation_turn.auto_drive.applied
-        capture = modelv2_send.modelV2.timestampEof if modelv2_send.valid and enabled else 0
+        capture = modelv2_send.modelV2.timestampEof if maneuver_valid and enabled else 0
         signal_side.update(modelv2_send.modelV2, v_ego, float(cs.aEgo), cs.leftBlinker, cs.rightBlinker, cs.standstill,
                            capture_ns=capture)
       if signal_stop is not None and len(modelv2_send.modelV2.velocity.x):
@@ -849,7 +853,7 @@ def main(demo=False):
           lane_clock_guard.ready(sm, mono_now_ns, boot_now_ns, clock_skew_ns)):
         evidence = auto_evidence(sm, modelv2_send.modelV2, direction, runtime_lane_policy.minimum_lane_width_m,
                                  now_mono_ns=mono_now_ns, now_boot_ns=boot_now_ns,
-                                 model_valid=bool(modelv2_send.valid), vehicle_capable=auto_vehicle_capable,
+                                 model_valid=maneuver_valid, vehicle_capable=auto_vehicle_capable,
                                  tracking=DH.tracking_time > 0. and DH.marking_gap < .15)
       turn_ahead = forecast_turn(modelv2_send.modelV2, direction)
       if turn_ahead:
@@ -862,8 +866,8 @@ def main(demo=False):
         evidence = LaneEvidence.UNAVAILABLE
       signal_turn = navigation_turn.signal_model.observe(
         sm, modelv2_send.modelV2, model_ns=int(modelv2_send.logMonoTime), now_ns=mono_now_ns, now_boot_ns=boot_now_ns,
-        valid=bool(modelv2_send.valid), enabled=bool(turn_supported and navigation_turn.steering_capable and
-                                                  navigation_turn.automatic_turn_enabled),
+        valid=maneuver_valid, enabled=bool(turn_supported and navigation_turn.steering_capable and
+                                          navigation_turn.automatic_turn_enabled),
         clock_skew_ns=clock_skew_ns, lane_change_state=DH.lane_change_state)
       engaged = bool(sm['carControl'].latActive)
       # A keep-side hint gives way to the driver's own lane change; a routed turn does not.

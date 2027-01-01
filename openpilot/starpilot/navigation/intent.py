@@ -492,7 +492,8 @@ class TurnIntent:
     self.approach_turn = False
     self.override = RouteOverride()
     self.route_desire = log.Desire.none
-    self.signal_model = SignalTurnEvidence()
+    self.sonata_hybrid = getattr(cp, 'carFingerprint', None) == 'HYUNDAI_SONATA_HYBRID'
+    self.signal_model = SignalTurnEvidence(sonata_hybrid=self.sonata_hybrid)
     self.signal_hint = None
     self.hint_active = False
     self.automatic_turn_enabled = False
@@ -500,7 +501,6 @@ class TurnIntent:
     self.signal_stop_completed = False
     self.key = None
     self.stop_hold = False
-    self.sonata_hybrid = getattr(cp, 'carFingerprint', None) == 'HYUNDAI_SONATA_HYBRID'
     self.stop_completed = False
 
   def select(self, sm, now_ns: int, current_desire, *, supported: bool, model_stop: bool, waiting_for_lane: bool = False,
@@ -534,11 +534,17 @@ class TurnIntent:
       # lateral control drops at standstill, so signal_desire cannot observe it.
       if self.sonata_hybrid:
         self.note_sonata_stop(sm)
-      # The driver can be stopping before the plan shows it. With no route, use
-      # the normal stalk forecast, never the absence of an adjacent lane alone.
+      # Keep the confirmed side-turn hint when Auto Drive has no destination.
+      # Require an opening and a matching forecast in the same fresh frame.
+      idle = not waiting_for_lane and navigation_state(sm[SERVICE]).status in ('noDestination', 'disabled')
+      hint = (side_turn and idle and
+              self.signal_model.current(sm, now_ns, opening=True) and
+              not (cs.brakePressed or cs.steeringPressed or cs.steeringDisengage) and
+              bool(sm['longitudinalPlan'].speeds) and sm['longitudinalPlan'].speeds[-1] >= cs.vEgo)
       stopping = cs.aEgo < -STOP_HOLD_MIN_DECEL and stopping_distance(cs.vEgo, cs.aEgo) < STOP_GUARD_DIST
       return self.signal_desire(sm, now_ns, current_desire, supported=supported, model_stop=model_stop,
-                                stop_ahead=stop_ahead or stopping, departure=departure, continuing=continuing)
+                                stop_ahead=stop_ahead or stopping, side_turn=hint, departure=departure, continuing=continuing,
+                                allow_bend=idle)
     direction = route_direction(nav.instruction) if auto else 0
     key = (nav.sessionId, nav.startedMonoTime) if nav is not None else None
     if direction:
@@ -554,7 +560,7 @@ class TurnIntent:
       return current_desire
     if nav is None:
       return self.signal_desire(sm, now_ns, current_desire, supported=supported, model_stop=model_stop, stop_ahead=stop_ahead,
-                                side_turn=side_turn, departure=departure, continuing=continuing)
+                                side_turn=side_turn, departure=departure, continuing=continuing, allow_bend=not waiting_for_lane)
     if self.held_for_stop(sm, nav, now_ns, model_stop, on_route=False) or stop_ahead:
       return current_desire
     if waiting_for_lane and matching_turn_signal(sm, now_ns, supported=supported):
@@ -617,7 +623,7 @@ class TurnIntent:
       self.override.update(self.key, cs, now_ns, self.approach_direction, self.approach_turn, distance)
 
   def signal_desire(self, sm, now_ns, current_desire, *, supported, model_stop, stop_ahead=False, side_turn=False,
-                    departure=None, continuing=False):
+                    departure=None, continuing=False, allow_bend=False):
     if self.guidance is None:
       return current_desire
     try:
@@ -670,14 +676,17 @@ class TurnIntent:
       # A signal alone can make the model steer across a straight road. Check the
       # independent forecast after processing stops, even below lane-change speed.
       forecast = self.signal_model.current(sm, now_ns)
-      if not (side_turn or forecast):
-        return current_desire
       # The plan can already be slowing to a crawl before shouldStop asserts.
       if not plan.speeds:
         return current_desire
       end_speed = plan.speeds[len(plan.speeds) - 1]
       if not math.isfinite(end_speed):
         return current_desire
+      if not (side_turn or forecast):
+        if (not allow_bend or stop_ahead or not self.signal_model.current_bend(sm, now_ns) or cs.brakePressed or cs.steeringPressed or
+            cs.steeringDisengage or not 1. < cs.vEgo < 3. or cs.aEgo <= 0. or end_speed <= 5. or
+            not all(math.isfinite(v) and v >= .9 * cs.vEgo for v in plan.speeds)):
+          return current_desire
       if stop_ahead or end_speed < min(cs.vEgo, STOP_HOLD_MAX_SPEED):
         # A slow rolling corner can outlast the stop estimate. Require a fresh
         # matching bend and forward progress throughout both plans.

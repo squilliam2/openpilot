@@ -22,6 +22,23 @@ def observed(helper, state, active=True, probability=1.0):
 
 
 class DesireHelperPreferencesTests(unittest.TestCase):
+  def test_one_per_signal_retry_requires_a_fresh_steering_press(self):
+    for left in (True, False):
+      for mph in (6, 17, 30):
+        with self.subTest(left=left, mph=mph):
+          helper = DesireHelper(LaneChangePolicy(one_per_signal=True, turn_signal_guidance=mph >= 20))
+          signal = car(vEgo=mph * CV.MPH_TO_MS, leftBlinker=left, rightBlinker=not left)
+          held = car(**vars(signal))
+          held.steeringPressed, held.steeringTorque = True, 1 if left else -1
+          self.assertEqual(observed(helper, signal)[0], log.LaneChangeState.preLaneChange)
+          self.assertEqual(observed(helper, held, probability=0.)[0], log.LaneChangeState.laneChangeStarting)
+          for _ in range(20):
+            observed(helper, held, probability=0.)
+          self.assertTrue(helper.retried)
+          self.assertEqual(helper.lane_change_state, log.LaneChangeState.preLaneChange)
+          self.assertEqual(observed(helper, signal)[0], log.LaneChangeState.preLaneChange)
+          self.assertEqual(observed(helper, held)[0], log.LaneChangeState.laneChangeStarting)
+
   def test_held_steering_at_engagement_requires_release_and_new_press(self):
     for left in (True, False):
       helper = DesireHelper()

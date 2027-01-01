@@ -1,6 +1,6 @@
 """Current-drive Enhanced Stop owner with bounded preference reads and live scene inputs."""
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import math
 
 from opendbc.car.gm.values import CAR as GM, is_bolt_euv_longitudinal, is_bolt_pedal_profile
@@ -145,6 +145,12 @@ def _stop_curve_inputs(fingerprint, model, car, sm):
   return geometry, flags
 
 
+@dataclass
+class _CruiseHold:
+  episode_ns: int
+  last_ns: int
+
+
 class EnhancedStopRuntime:
   def __init__(self, params):
     self.params = params
@@ -156,6 +162,7 @@ class EnhancedStopRuntime:
     self.settled_horizon = SettledHorizon()
     self.lead = LeadDetector()
     self.plan = StopPlan()
+    self.cruise_hold: _CruiseHold | None = None
     self.drive_id = 0
     self.identity = None
     self.sources = None
@@ -183,11 +190,32 @@ class EnhancedStopRuntime:
     self.settled_horizon.reset()
     self.lead.reset()
     self.plan = StopPlan()
+    self.cruise_hold = None
     self.departure_since = None
     self.queue_blocked = False
     self.stopped_track = None
     self.wide_queue_gap = False
     self.vision_range = None
+
+  def _guard_cruise_handoff(self, frame, experimental):
+    # A timer can return an unclassified stop to end-to-end driving, but
+    # ordinary cruise ignores the stop cue. A clear path alone cannot prove
+    # a green light. Preserve an acquired stop for cruise until the driver
+    # resumes or end-to-end driving moves the car. Signs have their own rule.
+    if (not frame.standstill or frame.pedal_override or frame.resume_requested or self.plan.resume_override or
+        self.policy.standstill_reason in ('sign', 'manual')):
+      self.cruise_hold = None
+      return
+    if self.plan.model_ns != frame.model_ns:
+      return
+    if self.cruise_hold is None:
+      if not (self.plan.manual_hold and self.policy.standstill_reason == 'unclassified'):
+        return
+      self.cruise_hold = _CruiseHold(self.plan.episode_ns, frame.model_ns)
+    self.cruise_hold.last_ns = frame.model_ns
+    if not experimental and not self.plan.manual_hold:
+      self.plan = replace(self.plan, speed_ceiling_mps=0., forcing=True, should_stop=True,
+                          manual_hold=True, episode_ns=self.cruise_hold.episode_ns)
 
   def _takeoff_plan(self, car, model, takeoff_observed, takeoff_light, sign, takeoff_enabled):
     # A short stationary model horizon alone also sets the light hold in a queue.
@@ -255,12 +283,17 @@ class EnhancedStopRuntime:
         self.clock_offset = offset
         self.reset()
         return self.plan
-      services = ('modelV2', 'carState', 'carControl', 'controlsState', 'selfdriveState', 'radarState')
-      current = all(sm.valid[name] and sm.alive[name] and
-                    drive_id < sm.logMonoTime[name] <= now_ns and
-                    0 <= now_ns - sm.logMonoTime[name] <= SOURCE_AGE_NS and
-                    drive_id < int(sm.recv_time[name] * 1e9) <= now_ns and
-                    0 <= now_ns - int(sm.recv_time[name] * 1e9) <= SOURCE_AGE_NS for name in services)
+      services = ('carState', 'carControl', 'controlsState', 'selfdriveState', 'modelV2', 'radarState')
+
+      def fresh(name):
+        return (sm.valid[name] and sm.alive[name] and
+                drive_id < sm.logMonoTime[name] <= now_ns and
+                0 <= now_ns - sm.logMonoTime[name] <= SOURCE_AGE_NS and
+                drive_id < int(sm.recv_time[name] * 1e9) <= now_ns and
+                0 <= now_ns - int(sm.recv_time[name] * 1e9) <= SOURCE_AGE_NS)
+
+      authority = all(fresh(name) for name in services[:4])
+      current = authority and fresh('modelV2') and fresh('radarState')
       car, control, state, model = (sm[name] for name in ('carState', 'carControl', 'selfdriveState', 'modelV2'))
       # Queue creep ends once the wheels turn while the model still asks for a stop. On the Sonata Hybrid that
       # is a 5 cm nudge and a second stop (route 3d, 8:39), so that car keeps waiting for the model.
@@ -270,7 +303,22 @@ class EnhancedStopRuntime:
           not car.canValid or car.canTimeout or not (control.longActive or control.latActive) or
           sm['controlsState'].forceDecel or (traffic_mode is not False and not self.policy.forcing) or
           not 0 < model.timestampEof <= now_boot_ns or now_boot_ns - model.timestampEof > SOURCE_AGE_NS):
+        # Retain only the fact that we were stopped through a short loss
+        # of perception. Never publish an old plan.
+        hold = self.cruise_hold
         self.reset()
+        if (hold is not None and self.enabled and authority and identity[1] and not any(identity[2:]) and
+            state.enabled and control.longActive and car.canValid and not car.canTimeout and car.standstill and
+            not (car.gasPressed or car.brakePressed or sm['controlsState'].forceDecel) and traffic_mode is False and
+            0 <= now_ns - hold.last_ns <= SOURCE_AGE_NS and
+            (not current or not 0 < model.timestampEof <= now_boot_ns or now_boot_ns - model.timestampEof > SOURCE_AGE_NS)):
+          self.cruise_hold = hold
+          stamp = int(sm.logMonoTime['modelV2'])
+          if not state.experimentalMode and drive_id < hold.last_ns < stamp <= now_ns:
+            # A current standstill decision only. Keep the original envelope
+            # timestamp and validity. Missing perception cannot renew last_ns.
+            self.plan = StopPlan(model_ns=stamp, speed_ceiling_mps=0., forcing=True, should_stop=True,
+                                 manual_hold=True, episode_ns=hold.episode_ns)
         return self.plan
       stamp = int(sm.logMonoTime['modelV2'])
       horizon = self.settled_horizon.step(model, _horizon(model), float(car.vEgo), stamp / 1e9)
@@ -353,6 +401,7 @@ class EnhancedStopRuntime:
       if not control.longActive or not state.enabled or car.brakePressed:
         self.resume.reset()
         self.policy.reset()
+        self.cruise_hold = None
         self.plan = StopPlan()
         return self.plan
       vision_sign = self.vision_stop.observe_message(
@@ -429,6 +478,8 @@ class EnhancedStopRuntime:
         frame = replace(frame, radar_beyond_stop=True)
       previous = self.plan
       self.plan = self.policy.step(frame, tune, offset_ft)
+      if cp.carFingerprint == 'HYUNDAI_SONATA_HYBRID':
+        self._guard_cruise_handoff(frame, state.experimentalMode)
       if _finish_light_stop(cp, model, frame, self.plan, self.policy, previous):
         self.plan = replace(self.plan, should_stop=True)
       if takeoff_enabled or monitor_queue:

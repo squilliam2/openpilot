@@ -220,6 +220,148 @@ class ForceStopRuntimeTests(ForceStopRuntimeFixture):
       self.assertTrue(planner.output_should_stop)
       self.assertLessEqual(planner.output_a_target, 0.)
 
+  def test_sonata_cruise_cannot_resume_an_unclassified_stop_on_a_timer(self):
+    from opendbc.car.hyundai.interface import CarInterface as HyundaiInterface
+    from opendbc.car.hyundai.values import CAR as HYUNDAI
+    self.cp = HyundaiInterface.get_non_essential_params(HYUNDAI.HYUNDAI_SONATA_HYBRID)
+    self.cp.openpilotLongitudinalControl = True
+    for auto_signs in (False, True):
+      for experimental in (False, True):
+        self.params.put_bool('AutoResumeStopSigns', auto_signs, block=True)
+        self.owner = EnhancedStopRuntime(self.params)
+        self.prime()
+        planner = LongitudinalPlanner(self.cp)
+        for tick in range(40, 116):
+          stop = tick < 96 or tick == 102
+          sm = Frame(tick, stopped=True, horizon=30. if tick < 80 else 80.)
+          self.assertFalse(sm['radarState'].leadOne.present or sm['radarState'].leadTwo.present)
+          sm['selfdriveState'].experimentalMode = experimental
+          sm['modelV2'].action.shouldStop = stop
+          sm['modelV2'].action.desiredAcceleration = 0. if stop else 1.
+          planner.update(sm, now_ns=sm.stamp + 1_000_000, drive_id=DRIVE,
+                         force_stop_provider=lambda follow, source=sm: self.sample(source, follow_seconds=follow))
+          self.assertFalse(planner.force_stop_plan.resume_override)
+          if stop or not experimental:
+            self.assertTrue(planner.output_should_stop)
+            self.assertLessEqual(planner.output_a_target, 0.)
+          if not experimental:
+            self.assertTrue(planner.force_stop_plan.manual_hold)
+        if experimental:
+          self.assertFalse(planner.output_should_stop)
+          self.assertGreater(planner.output_a_target, 0.)
+
+  def test_sonata_cruise_rechecks_a_timed_handoff_until_actual_departure(self):
+    self.cp.carFingerprint = 'HYUNDAI_SONATA_HYBRID'
+    self.cp.openpilotLongitudinalControl = True
+    self.prime()
+    for tick in range(40, 107):
+      sm = Frame(tick, stopped=True, horizon=80.)
+      sm['selfdriveState'].experimentalMode = tick in (65, 66)
+      sm['modelV2'].action.shouldStop = 61 <= tick <= 70
+      sm['modelV2'].action.desiredAcceleration = -.1 if tick == 77 else 1.
+      if tick == 84:
+        sm['modelV2'].velocity.x = [0.] * 33
+      if tick == 91:
+        sm['modelV2'].timestampEof -= 50_000_000
+      if tick == 102:
+        sm['modelV2'].action.shouldStop = True
+      if tick == 104:
+        sm['carState'].gasPressed = True
+      plan = self.sample(sm)
+      if tick not in (65, 66):
+        self.assertEqual(plan.manual_hold, tick < 104, tick)
+
+  def test_sonata_cruise_guard_does_not_carry_through_driver_or_authority_changes(self):
+    self.cp.carFingerprint = 'HYUNDAI_SONATA_HYBRID'
+    self.cp.openpilotLongitudinalControl = True
+    for change in ('resume', 'brake', 'rolling', 'disengage', 'invalid', 'drive'):
+      self.owner = EnhancedStopRuntime(self.params)
+      self.prime()
+      for tick in range(40, 65):
+        self.assertTrue(self.sample(Frame(tick, stopped=True, horizon=30.)).manual_hold)
+      sm = Frame(65, stopped=change != 'rolling', horizon=80.)
+      if change == 'resume':
+        for i, buttons in ((322, ()), (323, [('resumeCruise', True)]), (324, [('resumeCruise', False)])):
+          self.owner.resume.observe(button_event(i, buttons), now_ns=sm.stamp + 1, drive_id=DRIVE)
+      elif change == 'brake':
+        sm['carState'].brakePressed = True
+      elif change == 'disengage':
+        sm['carControl'].longActive = False
+      elif change == 'invalid':
+        sm.valid['carControl'] = False
+      self.assertFalse(self.sample(sm, drive_id=DRIVE + int(change == 'drive')).manual_hold, change)
+      self.assertIsNone(self.owner.cruise_hold, change)
+
+  def test_sonata_cruise_hold_survives_camera_handoff_and_brief_missing_perception(self):
+    self.cp.carFingerprint = 'HYUNDAI_SONATA_HYBRID'
+    self.cp.openpilotLongitudinalControl = True
+    self.prime()
+    for tick in range(40, 119):
+      sm = Frame(tick, stopped=True, horizon=80. if tick == 80 or tick >= 95 else 20.)
+      sm['modelV2'].big = tick <= 80
+      sm['modelV2'].action.desiredAcceleration = 1.
+      if tick == 101:
+        sm.valid['radarState'] = False
+      if tick == 106:
+        sm['modelV2'].position.x = []
+      plan = self.sample(sm)
+      self.assertTrue(plan.manual_hold, tick)
+      if tick == 101:
+        self.assertFalse(sm.valid['radarState'])
+        self.assertEqual(plan.model_ns, sm.logMonoTime['modelV2'])
+
+  def test_sonata_cruise_loss_cannot_renew_hold_or_replace_driver_authority(self):
+    from openpilot.starpilot.longitudinal.enhanced_stop_runtime import SOURCE_AGE_NS
+    self.cp.carFingerprint = 'HYUNDAI_SONATA_HYBRID'
+    self.cp.openpilotLongitudinalControl = True
+    for change in ('model', 'radar', 'camera', 'control', 'gas', 'brake', 'can', 'rolling', 'inactive', 'repeated'):
+      self.owner = EnhancedStopRuntime(self.params)
+      self.prime()
+      for tick in range(40, 70):
+        sm = Frame(tick, stopped=True, horizon=30.)
+        self.assertTrue(self.sample(sm).manual_hold)
+      last = sm.stamp
+      for tick in range(70, 76):
+        sm = Frame(tick, stopped=change != 'rolling')
+        if change == 'camera':
+          sm['modelV2'].timestampEof -= 500_000_000
+        elif change == 'radar':
+          sm.valid['radarState'] = False
+        else:
+          sm.valid['modelV2'] = False
+        if change == 'repeated':
+          sm.logMonoTime['modelV2'] = last
+        sm.valid['carControl'] = change != 'control'
+        sm['carState'].gasPressed = change == 'gas'
+        sm['carState'].brakePressed = change == 'brake'
+        sm['carState'].canValid = change != 'can'
+        sm['carControl'].longActive = change != 'inactive'
+        plan = self.sample(sm)
+        protected = change in ('model', 'radar', 'camera') and sm.stamp + 1_000_000 - last <= SOURCE_AGE_NS
+        self.assertEqual(plan.manual_hold, protected, (change, tick))
+        self.assertEqual(plan.should_stop, protected)
+        self.assertFalse(plan.resume_override)
+
+  def test_sonata_cruise_reasserts_stop_after_mode_switch_without_positive_slew(self):
+    self.cp.carFingerprint = 'HYUNDAI_SONATA_HYBRID'
+    self.cp.openpilotLongitudinalControl = True
+    self.prime()
+    planner = LongitudinalPlanner(self.cp)
+    for tick in range(40, 105):
+      clear = 80 <= tick < 90
+      sm = Frame(tick, stopped=True, horizon=80. if clear else 30.)
+      sm['selfdriveState'].experimentalMode = tick < 90
+      sm['modelV2'].action.shouldStop = not clear
+      sm['modelV2'].action.desiredAcceleration = .15 if clear else 0.
+      planner.update(sm, now_ns=sm.stamp + 1_000_000, drive_id=DRIVE,
+                     force_stop_provider=lambda follow, source=sm: self.sample(source, follow_seconds=follow))
+      if tick == 89:
+        self.assertGreater(planner.output_a_target, 0.)
+      if tick >= 90:
+        self.assertTrue(planner.force_stop_plan.manual_hold)
+        self.assertTrue(planner.output_should_stop)
+        self.assertLessEqual(planner.output_a_target, 0.)
+
   def test_always_hold_selection_is_next_drive_and_preserves_hold(self):
     from openpilot.starpilot.longitudinal.enhanced_stop_hold import KEY
     self.params.put_bool(KEY, True, block=True)

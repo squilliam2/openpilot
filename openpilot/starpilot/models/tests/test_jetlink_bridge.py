@@ -366,3 +366,54 @@ def test_a_fresh_fourth_reply_after_three_holds_does_not_trigger_a_hybrid_bridge
   assert who == "big" and lateral == pytest.approx(1.55)
   assert state._answer_at == state._frame_at and state._big is big
   assert not resets and not small.frames and state._bridge is None
+
+
+@pytest.mark.parametrize("side", [-1, 1])
+@pytest.mark.parametrize("failure", ["held", "lost", "behind", "dropped"])
+def test_repeated_jetlink_answers_cannot_confirm_a_sonata_turn(driving, side, failure):
+  from openpilot.starpilot.lateral.signal_turn import SignalTurnEvidence
+  from openpilot.starpilot.lateral.tests.test_signal_turn import OFFSET, frame
+  from openpilot.starpilot.models.jetlink_adapter import fresh_maneuver_answer
+
+  big = DrivingBig(curve(1.6), lost_at=2 if failure == "lost" else None, behind=2 if failure == "behind" else None)
+  state, _ = driving(big)
+  forecast = SignalTurnEvidence()
+
+  def sample(tick, fresh):
+    _, remote, lateral = driving.frame(state)
+    if remote:
+      assert lateral == pytest.approx(1.6)
+    sm, now, published = frame(tick, side)
+    published.frameId = tick + 1
+    valid = fresh_maneuver_answer(state, state)
+    assert valid is fresh
+    return forecast.observe(sm, published, model_ns=now, now_ns=now, now_boot_ns=now + OFFSET, valid=valid, enabled=True)
+
+  assert not sample(0, True)
+  stale = joining.BRIDGE_FRAMES + int(failure == "behind")
+  for tick in range(1, stale + 1):
+    if failure == "held":
+      big.answer_age = tick
+    if failure == "dropped":
+      state.frame_drop_ratio = joining.DROP_LIMIT + .001
+    assert not sample(tick, False)
+    assert not forecast.ready and not forecast.opening and not forecast.bend_frames
+  state.frame_drop_ratio = 0.
+  big.answer_age = 0
+  assert [sample(tick, True) for tick in range(stale + 1, stale + 4)] == [False, False, True]
+
+
+def test_maneuver_freshness_distinguishes_local_shadow_and_unavailable_remote_status():
+  from openpilot.starpilot.models.jetlink_adapter import fresh_maneuver_answer
+
+  state = SimpleNamespace(chestnut=False)
+  assert fresh_maneuver_answer(state, state)
+  state.chestnut = True
+  assert fresh_maneuver_answer(state, None)
+  assert not fresh_maneuver_answer(state, state)
+  state.client, state.behind, state.held, state.answer_age = object(), None, True, 0
+  assert not fresh_maneuver_answer(state, state)
+  state.held, state.answer_age = False, 1
+  assert not fresh_maneuver_answer(state, state)
+  state.answer_age = 0
+  assert fresh_maneuver_answer(state, state)

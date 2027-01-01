@@ -658,7 +658,8 @@ class TestOnroadAxes(unittest.TestCase):
     sm = self.ui.sm
     sm['deviceState'].startedMonoTime = NOW - 1_000_000_000
     sm['selfdriveState'].experimentalMode = True
-    plan = NS(aTarget=.4, hasLead=False, shouldStop=False, longitudinalPlanSource='e2e', modelMonoTime=NOW - 10_000_000)
+    sm['carState'].gasPressed = False
+    plan = NS(aTarget=.4, hasLead=False, shouldStop=False, fcw=False, longitudinalPlanSource='e2e', modelMonoTime=NOW - 10_000_000)
     sm.put('longitudinalPlan', plan)
     receipt = NS(version=1, driveStartMonoTime=sm['deviceState'].startedMonoTime, modelMonoTime=plan.modelMonoTime,
                  sourcePlanMonoTime=NOW, extraBoostMps2=.2, forceStopBraking=False, forceStopHolding=False)
@@ -674,6 +675,18 @@ class TestOnroadAxes(unittest.TestCase):
     self.assertEqual(sidebar._cue_name(state), 'boost')
     self.assertNotEqual(sidebar._cue_name(replace(state, alert=OnroadAlert(size=AlertSize.FULL))), 'boost')
     self.assertIsNone(gauge_data(replace(state, alert=OnroadAlert(size=AlertSize.FULL))))
+    for obj, attr in ((plan, 'fcw'), (sm['carState'], 'brakePressed'), (sm['carState'], 'gasPressed')):
+      with self.subTest(attr=attr):
+        setattr(obj, attr, True)
+        blocked = self.state(True, True)
+        delattr(obj, attr)
+        missing = self.state(True, True)
+        setattr(obj, attr, False)
+        self.assertFalse(missing.extra_boost_active)
+        self.assertEqual(missing.extra_boost_mps2, 0.)
+        self.assertFalse(blocked.extra_boost_active)
+        self.assertEqual(blocked.extra_boost_mps2, 0.)
+        self.assertTrue(self.state(True, True).extra_boost_active)
     self.assertFalse(self.state(True, False).extra_boost_active)
     receipt.modelMonoTime -= 1
     self.assertFalse(self.state(True, True).extra_boost_active)

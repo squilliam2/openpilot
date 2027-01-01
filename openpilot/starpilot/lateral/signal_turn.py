@@ -65,15 +65,18 @@ def rolling_approach(car, model, side: int) -> bool:
 
 
 class SignalTurnEvidence:
-  def __init__(self):
+  def __init__(self, *, sonata_hybrid=False):
+    self.sonata_hybrid = sonata_hybrid
+    self.hint_source = None
     self.reset()
 
   def reset(self):
     self.approach_ns = self.approach_frames = 0
     self.key = None
     self.since_ns = self.model_ns = self.eof_ns = 0
-    self.ready = False
+    self.ready = self.opening = False
     self.path_speed = 0.
+    self.bend_since = self.bend_frames = 0
 
   @staticmethod
   def context(sm, now_ns):
@@ -98,11 +101,16 @@ class SignalTurnEvidence:
     except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
       return None
 
-  def current(self, sm, now_ns, *, now_boot_ns=None):
+  def current(self, sm, now_ns, *, now_boot_ns=None, opening=False):
     boot = boottime_ns() if now_boot_ns is None else now_boot_ns
-    return bool(self.ready and self.key == self.context(sm, now_ns) and
+    return bool((self.opening if opening else self.ready) and self.key == self.context(sm, now_ns) and
                 0 < self.model_ns <= now_ns <= self.model_ns + MAX_AGE_NS and
                 0 < self.eof_ns <= boot <= self.eof_ns + MAX_AGE_NS)
+
+  def current_bend(self, sm, now_ns):
+    return (self.bend_frames >= 3 and self.model_ns - self.bend_since >= CONFIRM_NS and
+            self.key == self.context(sm, now_ns) and 0 < self.model_ns <= now_ns <= self.model_ns + MAX_AGE_NS and
+            0 < self.eof_ns <= boottime_ns() <= self.eof_ns + MAX_AGE_NS)
 
   def observe(self, sm, model, *, model_ns, now_ns, now_boot_ns, valid, enabled, clock_skew_ns=0, lane_change_state=None):
     key = self.context(sm, now_ns) if enabled else None
@@ -112,6 +120,21 @@ class SignalTurnEvidence:
           not 0 < model.timestampEof <= now_boot_ns <= model.timestampEof + MAX_AGE_NS or model.action.shouldStop):
         self.reset()
         return False
+      new_hint = True
+      if self.sonata_hybrid:
+        # Opening and rolling-bend hints can be selected without the usual
+        # forecast. A new publication need not be a new camera frame.
+        self.opening = False
+        prior = self.hint_source
+        if prior is None or prior[0] != key[0]:
+          prior = key[0], 0, 0, 0
+        publication, capture = int(model_ns), int(model.timestampEof)
+        frame = int(getattr(model, 'frameId', 0))
+        new_hint = (publication > prior[1] and capture > prior[2] and frame > prior[3] and
+                    getattr(model, 'frameAge', 2) <= 1)
+        self.hint_source = key[0], max(prior[1], publication), max(prior[2], capture), max(prior[3], frame)
+        if not new_hint:
+          self.bend_since = self.bend_frames = 0
       prediction = tuple(model.meta.desirePrediction)
       if len(prediction) != 32 or not all(math.isfinite(x) and 0 <= x <= 1 for x in prediction):
         self.reset()
@@ -123,8 +146,7 @@ class SignalTurnEvidence:
           self.reset()
           return False
       # Forecasts, rather than desireState, avoid reusing an injected desire as evidence.
-      if any(prediction[offset + opposite] > .2 or
-             prediction[offset + int(log.Desire.laneChangeLeft)] + prediction[offset + int(log.Desire.laneChangeRight)] > .2
+      if any(prediction[offset + int(log.Desire.laneChangeLeft)] + prediction[offset + int(log.Desire.laneChangeRight)] > .2
              for offset in (0, 8, 16)):
         self.reset()
         return False
@@ -141,10 +163,43 @@ class SignalTurnEvidence:
         self.reset()
         return False
       if model_ns > self.model_ns:
+        if model_ns - self.model_ns > CONFIRM_NS or model.timestampEof <= self.eof_ns:
+          self.bend_since = self.bend_frames = 0
         self.model_ns, self.eof_ns = model_ns, int(model.timestampEof)
-        # Count sustained near-term agreement while the farther horizons catch up.
-        # Only a full-strength forecast may issue a hint or cancel a lane change.
+        # A driver can choose between plausible branches before the model
+        # picks one. Only the stalk hint uses this, never lane-change cancellation.
+        car, side = sm['carState'], key[1]
+        if (new_hint and state == log.LaneChangeState.off and 1. < car.vEgo < 3. and car.aEgo > 0. and
+            not (car.brakePressed or car.steeringPressed or car.steeringDisengage) and
+            model.frameAge <= 1 and all(prediction[i + direction] > max(.33, prediction[i + opposite]) for i in (0, 8, 16)) and
+            len(model.roadEdges) == 2 and len(model.laneLineProbs) == 4 and
+            all(0 <= model.laneLineProbs[i] < .2 for i in ((0, 1) if side < 0 else (2, 3))) and
+            rolling_path_speed(model, side) > 5.):
+          edge = model.roadEdges[int(side > 0)].y
+          bend = (len(edge) == 33 and 0. < side * edge[0] < side * edge[8] < side * edge[10] < math.inf and
+                  side * (edge[8] - edge[0]) >= .5)
+        else:
+          bend = False
+        self.bend_since = (self.bend_since or model_ns) if bend else 0
+        self.bend_frames = self.bend_frames + 1 if bend else 0
+        if any(prediction[offset + opposite] > .2 for offset in (0, 8, 16)):
+          self.since_ns = self.approach_ns = self.approach_frames = 0
+          self.ready = self.opening = False
+          self.path_speed = 0.
+          return False
         strong = min(prediction[direction], prediction[8 + direction], prediction[16 + direction]) >= .6
+        # Only corroborate the driver's side-turn hint. Cancelling a lane
+        # change still requires the sustained forecast below.
+        self.opening = False
+        if (new_hint and strong and state == log.LaneChangeState.off and 3. <= car.vEgo < 20 * CV.MPH_TO_MS and car.aEgo <= SLOWING_ACCEL and
+            len(model.meta.desireState) == 8 and 0. <= model.meta.desireState[direction] < FORECAST_TURN_PROB and
+            len(model.roadEdges) == 2 and len(model.laneLineProbs) == 4 and len(model.velocity.x) == 33):
+          side = key[1]
+          edge = model.roadEdges[int(side > 0)].y
+          lines = (0, 1) if side < 0 else (2, 3)
+          self.opening = (len(edge) == 33 and 0. < side * edge[0] < side * edge[8] < side * edge[12] < math.inf and
+                          side * (edge[8] - edge[0]) >= .5 and all(0 <= model.laneLineProbs[i] < .2 for i in lines) and
+                          all(math.isfinite(v) and v > 0. for v in model.velocity.x) and model.velocity.x[-1] > 3.)
         if not strong:
           self.since_ns = 0
         elif not self.since_ns:

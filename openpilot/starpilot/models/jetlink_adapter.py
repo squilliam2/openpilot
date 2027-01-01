@@ -24,6 +24,16 @@ FRAME_INPUTS = ("mapped_gpu_image",)
 CONSTANT_INPUTS = ("behavior_cond",)
 
 
+def fresh_maneuver_answer(model, jetlink_model) -> bool:
+  """Read after run(). A current camera stamp can wrap a repeated remote forecast."""
+  if model is not jetlink_model or not model.chestnut:
+    return True
+  # The joining bridge intentionally keeps steering from the last big answer
+  # while the local history fills. During that interval it exposes no client.
+  return (getattr(model, "client", None) is not None and getattr(model, "held", None) is False and
+          getattr(model, "answer_age", None) == 0 and not getattr(model, "behind", True))
+
+
 def supported_device(device_type=None) -> bool:
   if device_type is None:
     from openpilot.common.hardware import HARDWARE

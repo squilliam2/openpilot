@@ -367,3 +367,49 @@ def test_rolling_approach_needs_continuous_evidence_and_strong_final_frame(direc
   if block != 'gap':
     assert not observe(owner, 1, direction, approach)[0]
   assert observe(owner, 2, direction, approach)[0] == (block is None)
+
+
+@pytest.mark.parametrize('direction', [-1, 1])
+@pytest.mark.parametrize('fault', ['repeat_id', 'reverse_id', 'zero_id', 'lag', 'rollback', 'repeat_pub', 'healthy', 'lag_one'])
+def test_sonata_opening_requires_a_fresh_source(direction, fault):
+  cp = structs.CarParams.new_message(carFingerprint='HYUNDAI_SONATA_HYBRID', brand='hyundai')
+  owner = TurnIntent(cp=cp).signal_model
+  for tick in (0, 1):
+    sm, now, model = frame(tick, direction)
+    sm['carState'].vEgo = 4.
+    model.frameId = 10 + tick
+    model.velocity.x = [4.] * 33
+    model.init('roadEdges', 2)
+    model.roadEdges[int(direction > 0)].y = [direction * (2. + i / 10.) for i in range(33)]
+    model.laneLineProbs = [0.] * 4
+    model.meta.desireState = [1.] + [0.] * 7
+    stamp = now
+    if tick:
+      model.frameId = {'repeat_id': 10, 'reverse_id': 9, 'zero_id': 0}.get(fault, 11)
+      model.frameAge = {'lag_one': 1, 'lag': 2}.get(fault, 0)
+      stamp = {'rollback': BASE - 1, 'repeat_pub': BASE}.get(fault, now)
+    owner.observe(sm, model, model_ns=stamp, now_ns=now, now_boot_ns=now + OFFSET, valid=True, enabled=True)
+    assert owner.current(sm, now, now_boot_ns=now + OFFSET, opening=True) == (not tick or fault in ('healthy', 'lag_one'))
+
+
+@pytest.mark.parametrize('direction', [-1, 1])
+@pytest.mark.parametrize('fault', ['repeat_id', 'reverse_id', 'zero_id', 'lag', 'healthy', 'lag_one'])
+def test_sonata_bend_requires_independent_frames(direction, fault, monkeypatch):
+  cp = structs.CarParams.new_message(carFingerprint='HYUNDAI_SONATA_HYBRID', brand='hyundai')
+  owner = TurnIntent(cp=cp).signal_model
+  for tick in range(5):
+    sm, now, model = frame(tick, direction)
+    sm['carState'].vEgo, sm['carState'].aEgo = 2., .6
+    model.frameId = 10 + tick
+    if tick == 1:
+      model.frameId = {'repeat_id': 10, 'reverse_id': 9, 'zero_id': 0}.get(fault, 11)
+      model.frameAge = {'lag_one': 1, 'lag': 2}.get(fault, 0)
+    model.position.x = [i * .4 for i in range(33)]
+    model.position.y = [direction * .002 * i ** 2 for i in range(33)]
+    model.velocity.x = [2. + .2 * i for i in range(33)]
+    model.laneLineProbs = [0.] * 4
+    model.init('roadEdges', 2)[int(direction > 0)].y = [direction * (3. + .1 * i) for i in range(33)]
+    model.meta.desirePrediction = [.3, .35 - .10 * direction, .35 + .10 * direction, 0., 0., 0., 0., 0.] * 4
+    monkeypatch.setattr('openpilot.starpilot.lateral.signal_turn.boottime_ns', lambda now=now: now + OFFSET)
+    assert not owner.observe(sm, model, model_ns=now, now_ns=now, now_boot_ns=now + OFFSET, valid=True, enabled=True)
+    assert owner.current_bend(sm, now) == (tick >= (2 if fault in ('healthy', 'lag_one') else 4))
