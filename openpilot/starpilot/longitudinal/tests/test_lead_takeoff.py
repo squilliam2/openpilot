@@ -114,6 +114,8 @@ def test_native_planner_stopped_release_and_off_trajectory_equivalence(selected_
     sm['carState'].vEgo = 0.
     sm['carState'].standstill = True
     sm['selfdriveState'].experimentalMode = False
+    sm['modelV2'].frameId = 100 + tick
+    sm['modelV2'].timestampEof = now - 10_000_000
     sm['modelV2'].action.shouldStop = True
     sm['modelV2'].action.desiredAcceleration = .2
     lead = sm['radarState'].leadOne
@@ -665,3 +667,81 @@ def test_straight_radar_departure(tmp_path, angle, gap, veto):
     target = -.1 if veto == 'target' else .05
     output = policy.step(enabled, current, target, True)
     assert output == ((.18, False) if veto == 'none' and tick >= 12 else (target, True))
+
+
+@pytest.mark.parametrize('publication_ms,capture_ms', [(50, 0), (50, -10), (0, 50), (-10, 50), (0, 0), (50, 50)])
+def test_sonata_waits_for_fresh_camera_before_range_releases_stop(publication_ms, capture_ms):
+  from openpilot.starpilot.longitudinal.tests.test_conditional_handoff import Frame as NativeFrame
+  cp = NS(carFingerprint='HYUNDAI_SONATA_HYBRID', flags=0, openpilotLongitudinalControl=True,
+          passive=False, dashcamOnly=False, notCar=False)
+  policy = LeadTakeoff()
+
+  def sample(tick, gap, publication, capture):
+    sm = NativeFrame()
+    now = NOW + tick * 50_000_000
+    stamp = NOW - 5_000_000 + publication * 1_000_000
+    sm.logMonoTime = dict.fromkeys(sm, now - 5_000_000)
+    sm.logMonoTime['modelV2'] = stamp
+    sm.recv_time = dict.fromkeys(sm, (now - 5_000_000) / 1e9)
+    sm['carState'].vEgo, sm['carState'].standstill = 0., True
+    sm['modelV2'].timestampEof = NOW - 10_000_000 + capture * 1_000_000
+    sm['modelV2'].frameId = 100 + tick
+    sm['modelV2'].action.desiredAcceleration = .14
+    lead = sm['radarState'].leadOne
+    lead.present, lead.radar, lead.radarTrackId = True, True, 7
+    lead.modelProb, lead.dRel, lead.vLead, lead.aLeadK, lead.yRel = .99, gap, .95, .1, 0.
+    sm['radarState'].leadTwo.present = False
+    observation = project(sm, cp, stop_plan=StopPlan(model_ns=stamp, takeoff_light_observed=True),
+                          now_ns=now, drive_id=DRIVE, acceleration_max=1.65, mpc_accel=.2, follow_seconds=1.45)
+    return policy.step(True, observation, .14, True)
+
+  assert sample(0, 6.26, 0, 0) == (.14, True)
+  expected = (.35, False) if min(publication_ms, capture_ms) > 0 else (.14, True)
+  assert sample(1, 6.31, publication_ms, capture_ms) == expected
+  assert sample(2, 6.36, publication_ms, capture_ms) == expected
+  assert sample(3, 6.41, 150, 150) == (.35, False)
+
+
+def test_sonata_held_stop_does_not_pair_staggered_publication_and_capture_duplicates():
+  policy = LeadTakeoff()
+  departing = replace(frame().leads[0], distance=7., speed=1., acceleration=.3)
+  moving = replace(departing, distance=6.25)
+
+  def sample(tick, publication_tick, capture, lead=departing):
+    return frame(tick, model_ns=frame(publication_tick).model_ns, model_accel=.14,
+                 leads=(lead,), maximum_breakaway=False, sonata_capture_ns=capture, sonata_frame_id=100 + tick)
+
+  assert policy.step(True, sample(0, 0, 100, moving), .14, True) == (.14, True)
+  assert policy.step(True, sample(1, 1, 100), .14, True) == (.14, True)
+  assert policy.step(True, sample(2, 1, 110), .14, True) == (.14, True)
+  assert policy.step(True, sample(3, 3, 110), .14, True) == (.14, True)
+  assert policy.step(True, sample(4, 4, 120), .14, True) == (.35, False)
+
+
+def test_sonata_capture_check_only_owns_optional_release_of_current_stopped_plan():
+  policy = LeadTakeoff()
+  lead = replace(frame().leads[0], distance=7., speed=1., acceleration=.3)
+  current = frame(leads=(lead,), maximum_breakaway=False, sonata_capture_ns=0, model_accel=.14)
+  assert policy.step(True, current, -.45, True) == (-.45, True)
+  assert policy.step(False, current, -.45, True) == (-.45, True)
+  assert policy.step(True, current, .5, False) == (.5, False)
+  assert policy.step(True, replace(current, sonata_capture_ns=None), .14, True) == (.35, False)
+
+
+@pytest.mark.parametrize('frame_id,age,held', [(0, 0, True), (98, 0, True), (100, 0, True), (101, 0, False),
+                                               (101, 1, False), (101, 2, True), (101, 12, True)])
+def test_sonata_rejects_republished_frame_or_camera_lag(frame_id, age, held):
+  policy = LeadTakeoff()
+  lead = replace(frame().leads[0], distance=7., speed=1., acceleration=.3)
+  def sample(tick, camera_id, age=0, distance=7.):
+    return frame(tick, model_accel=.14, leads=(replace(lead, distance=distance),), maximum_breakaway=False,
+                 sonata_capture_ns=100 + tick, sonata_frame_id=camera_id, sonata_frame_age=age)
+
+  assert policy.step(True, sample(0, 100, distance=6.2), .14, True) == (.14, True)
+  assert policy.step(True, sample(1, frame_id, age), .14, True) == ((.14, True) if held else (.35, False))
+  if held:
+    assert policy.step(True, sample(2, 100), .14, True) == (.14, True)
+  assert policy.step(True, sample(3, 103), .14, True) == (.35, False)
+  policy.reset()
+  assert policy.step(True, sample(4, 0), .14, True) == (.14, True)
+  assert policy.step(True, sample(5, 1), .14, True) == (.35, False)

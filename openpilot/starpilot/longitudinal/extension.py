@@ -35,6 +35,7 @@ class LongitudinalContext:
   avalon_creeping: bool = False
   bolt_cruise_settle: bool = False
   sonata_fcw: bool = False
+  sonata_plan_current: bool = True
 
 
 class LongitudinalExtension:

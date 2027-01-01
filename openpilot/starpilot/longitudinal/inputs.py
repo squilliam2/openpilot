@@ -9,6 +9,7 @@ from opendbc.car.interfaces import ACCEL_MAX
 from opendbc.car.toyota.pedal import supports_standstill_resume
 from opendbc.car.toyota.values import CAR as TOYOTA
 
+from openpilot.cereal import log
 from openpilot.starpilot.longitudinal.extension import LongitudinalContext
 from opendbc.car.hyundai.blended_stopping import eligible as blended_longitudinal_eligible
 from opendbc.car.hyundai.sonata_longitudinal import eligible as sonata_long_eligible
@@ -87,6 +88,7 @@ class LongitudinalInputs:
       self.ev9_profile = ProfileHost(params)
     self.blended_longitudinal_enabled = blended_longitudinal_eligible(cp)
     self.sonata_stop_enabled = sonata_long_eligible(cp)
+    self.sonata_last_plan_ns = 0
     self.params = params
     self.messages = messages
     self.toyota_sienna_replay = toyota_development_enabled(self.CP) and str(self.CP.carFingerprint) == SIENNA_4G
@@ -180,6 +182,28 @@ class LongitudinalInputs:
     evidence = self._start_evidence('takeoff_boot_offset_ns', 'takeoff_source_floor_ns') if active else None
     return replace(context, faster_takeoffs=True, start_evidence=evidence)
 
+  def _sonata_warning_inputs(self) -> tuple[bool, bool]:
+    # A 20 Hz plan can outlive a short FCW hold while SubMaster still reports it alive.
+    sm = self.sm
+    try:
+      warning = bool(sm['longitudinalPlan'].fcw)
+    except KeyError:
+      return False, False
+    stamps = getattr(sm, 'logMonoTime', {})
+    now = (max(stamps.get('carState', 0), stamps.get('selfdriveState', 0))
+           if os.getenv('REPLAY') == '1' else time.monotonic_ns())
+    stamp = stamps.get('longitudinalPlan', 0)
+    # A planner warning may reach selfdrived before this subscriber. A newer
+    # clear plan supersedes that event even if its removal hasn't arrived.
+    event_stamp = stamps.get('onroadEvents', 0)
+    if (not warning and 0 < stamp < event_stamp <= now <= event_stamp + 150_000_000 and
+        sm.seen['onroadEvents'] and sm.valid['onroadEvents'] and sm.alive['onroadEvents']):
+      warning = any(event.name == log.OnroadEvent.EventName.fcw for event in sm['onroadEvents'])
+    if not (0 < stamp <= now <= stamp + 150_000_000 and stamp >= self.sonata_last_plan_ns):
+      return warning, False
+    self.sonata_last_plan_ns = stamp
+    return warning, sm.all_checks(['longitudinalPlan'])
+
   def _vehicle_context(self, active):
     if self.ev9_long_enabled:
       return self._ev9_context(active)
@@ -215,11 +239,13 @@ class LongitudinalInputs:
     cc_evidence = (self.gm_cc_evidence if self.gm_cc_enabled else self._gm_cc_evidence()
                    if self.gm_cc_stop_enabled and active else None)
     volt_observation = self._gm_volt_observation() if self.gm_volt_enabled and active else None
+    sonata_fcw, sonata_plan_current = self._sonata_warning_inputs() if self.sonata_stop_enabled else (False, True)
     return LongitudinalContext(
       experimental_mode=bool(self.sm['selfdriveState'].experimentalMode) if self.sm.all_checks(['selfdriveState']) else None,
       start_evidence=self._ioniq6_start_evidence() if self.ioniq6_start_enabled else None,
       gm_start_evidence=self._gm_start_evidence() if self.gm_start_enabled and active else None,
-      sonata_fcw=bool(active and self.sonata_stop_enabled and self.sm['longitudinalPlan'].fcw),
+      sonata_fcw=sonata_fcw,
+      sonata_plan_current=sonata_plan_current,
       bolt_cruise_settle=active and self.bolt_cruise_settle and self._bolt_cruise_settle(),
       has_lead=(bool(self.sm['longitudinalPlan'].hasLead)
                 if (self.blended_longitudinal_enabled or self.sonata_stop_enabled) and self.sm.all_checks(['longitudinalPlan'])

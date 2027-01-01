@@ -63,8 +63,8 @@ class LongControl:
     self.stop_entry = SonataStopEntry(self.stop_accel) if sonata_long_eligible(CP) else None
 
   def reset(self, *, reset_start: bool = True):
-    self.sonata_warning_ticks = 0
-    self.sonata_warning_recovery = False
+    # A pedal override or stopping state resets PID even during an active warning.
+    # The warning interval advances in update() independently of PID ownership.
     self.pid.reset()
     if self.extension is not None:
       self.extension.reset(reset_start=reset_start)
@@ -152,21 +152,20 @@ class LongControl:
     # Keep the solver and its warning counter independent of this output limit.
     # A closing lead can still yield positive PID output for several plan cycles.
     if self.stop_entry is not None:
-      if not active or CS.gasPressed or CS.brakePressed or output_accel <= 0.:
-        self.sonata_warning_ticks = 0
-        self.sonata_warning_recovery = False
-      elif context.sonata_fcw:
+      hold = context.sonata_fcw or self.sonata_warning_ticks > 0
+      if context.sonata_fcw:
         self.sonata_warning_ticks = round(0.20 / DT_CTRL)
-        self.sonata_warning_recovery = True
-        output_accel = 0.
       elif self.sonata_warning_ticks:
-        # Bridge the short gap to braking without reapplying drive in between.
         self.sonata_warning_ticks -= 1
-        output_accel = 0.
-      elif self.sonata_warning_recovery:
-        # Zero re-arms the Hyundai launch step. Resume from zero at the normal
-        # launch rise rate instead of granting a second breakaway pulse.
-        limit = self.last_output_accel + LAUNCH_RISE * DT_CTRL
+      # The pedal sample may arrive one cycle before the override. Never allow
+      # this frame or a stale or invalid plan to supply a positive command.
+      if hold or not context.sonata_plan_current or CS.gasPressed or CS.brakePressed:
+        self.sonata_warning_recovery |= context.sonata_fcw or output_accel > 0.
+        output_accel = min(output_accel, 0.)
+      elif self.sonata_warning_recovery and active:
+        # Zero re-arms the Hyundai launch step. Recover from zero without
+        # carrying an earlier braking demand into the first clear plan.
+        limit = max(0., self.last_output_accel) + LAUNCH_RISE * DT_CTRL
         self.sonata_warning_recovery = output_accel > limit
         output_accel = min(output_accel, limit)
     self.last_output_accel = clip_float64(output_accel, accel_limits[0], accel_limits[1])

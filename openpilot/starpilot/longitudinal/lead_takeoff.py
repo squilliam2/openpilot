@@ -57,6 +57,9 @@ class Frame:
   queue_creep: bool = False
   model_stop: bool = False
   straight_departure: bool = False
+  sonata_capture_ns: int | None = None
+  sonata_frame_id: int = 0
+  sonata_frame_age: int = 0
 
 
 def confident(lead, speed):
@@ -93,8 +96,32 @@ class LeadTakeoff:
     self.release_until = 0
     self.previous_should_stop = False
     self.queue_start = None
+    self.waiting_sample = None
 
   def step(self, enabled, frame: Frame | None, target, should_stop):
+    # Radar can cross the release threshold while a stopped Sonata still sees
+    # the same camera capture. Compare each clock only with its own history.
+    sample = None
+    if (enabled is True and frame is not None and frame.standstill and should_stop and
+        frame.sonata_capture_ns is not None and 0 < frame.drive_id < frame.model_ns <= frame.now_ns):
+      publication, capture, frame_id = 0, 0, 0
+      if self.waiting_sample is not None and self.waiting_sample[0] == frame.drive_id:
+        _, publication, capture, frame_id = self.waiting_sample
+      # A held camera message can be stamped again. Do not release from
+      # an old frame number, or a picture trailing the camera by multiple frames.
+      if (frame.model_ns <= publication or frame.sonata_capture_ns <= capture or
+          frame.sonata_frame_id <= frame_id or frame.sonata_frame_age > 1):
+        self.reset()
+        self.waiting_sample = (frame.drive_id, max(publication, frame.model_ns), max(capture, frame.sonata_capture_ns),
+                               max(frame_id, frame.sonata_frame_id))
+        return target, should_stop
+      sample = frame.drive_id, frame.model_ns, frame.sonata_capture_ns, frame.sonata_frame_id
+
+    result = self._step(enabled, frame, target, should_stop)
+    self.waiting_sample = sample if result[1] else None
+    return result
+
+  def _step(self, enabled, frame: Frame | None, target, should_stop):
     # Queue creep belongs to the planner. Only the faster launch path is opt-in.
     if frame is None or (enabled is not True and not frame.queue_creep):
       self.reset()
@@ -278,6 +305,9 @@ def project(sm, cp, *, now_ns, drive_id, stop_plan, acceleration_max, mpc_accel,
                                    (getattr(cp, "carFingerprint", "") != TOYOTA.TOYOTA_HIGHLANDER_TSS2 or
                                     bool(getattr(cp, "flags", 0) & ToyotaFlags.HYBRID)),
                  track_swap_tolerant=corolla, queue_creep=stop_plan.queue_creep,
+                 sonata_capture_ns=int(model.timestampEof) if fingerprint == HYUNDAI.HYUNDAI_SONATA_HYBRID else None,
+                 sonata_frame_id=int(model.frameId) if fingerprint == HYUNDAI.HYUNDAI_SONATA_HYBRID else 0,
+                 sonata_frame_age=int(model.frameAge) if fingerprint == HYUNDAI.HYUNDAI_SONATA_HYBRID else 0,
                  straight_departure=straight, model_stop=bool(stop_plan.queue_creep and model.action.shouldStop))
   except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError, RuntimeError):
     return None
