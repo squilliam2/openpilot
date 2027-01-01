@@ -158,6 +158,22 @@ def test_actual_helper_turning_and_lane_change_regimes(case, speed, expected):
   assert select(TurnIntent(params, cp), sm, helper.desire, side_turn=True) == log.Desire.turnLeft
 
 
+def test_pending_side_hint_rechecks_navigation_once_after_live_disable(case):
+  from unittest.mock import patch
+  from openpilot.starpilot.navigation.signal_turn_side import SideTurn
+  params, cp, sm = case
+  params.put_bool('NavAutoDrive', True, block=True)
+  owner = TurnIntent(params, cp)
+  owner.guidance.sample(NOW - 2_000_000_000)
+  assert owner.auto_drive.sample(NOW - 2_000_000_000)
+  params.put_bool('NavAutoDrive', False, block=True)
+  side = SideTurn()
+  with patch.object(owner.auto_drive, 'sample', wraps=owner.auto_drive.sample) as sample, patch.object(side, 'current', return_value=True) as current:
+    assert owner.select(sm, NOW, log.Desire.none, supported=True, model_stop=False, side_turn=side) == log.Desire.none
+    sample.assert_called_once_with(NOW)
+    current.assert_not_called()
+
+
 def test_explicit_off_preserves_existing_low_speed_lane_change(case):
   from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
   _, _, sm = case

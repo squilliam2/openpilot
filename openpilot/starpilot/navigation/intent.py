@@ -10,6 +10,8 @@ from openpilot.starpilot.navigation.wire import (PHONE_CONTROL_AGE_NS, PHONE_PAS
 from openpilot.starpilot.navigation.slowdown import DEFAULT_SLOWDOWN_PERCENT, valid_slowdown_percent
 from openpilot.starpilot.lateral.model_turn_assist import STOP_GUARD_DIST, STOP_HOLD_MAX_SPEED, STOP_HOLD_MIN_DECEL, stopping_distance
 from openpilot.starpilot.lateral.signal_turn import SignalTurnEvidence
+from openpilot.starpilot.lateral.auto_lane_change import boottime_ns
+from openpilot.starpilot.navigation.signal_turn_side import SideTurn
 
 SERVICE = 'starpilotNavigation'
 MAX_AGE_NS = 2_500_000_000
@@ -502,7 +504,7 @@ class TurnIntent:
     self.stop_completed = False
 
   def select(self, sm, now_ns: int, current_desire, *, supported: bool, model_stop: bool, waiting_for_lane: bool = False,
-             stop_ahead: bool = False, side_turn: bool = False):
+             stop_ahead: bool = False, side_turn: bool | SideTurn = False):
     try:
       cs = sm['carState']
       signaling = bool(cs.leftBlinker or cs.rightBlinker)
@@ -514,6 +516,8 @@ class TurnIntent:
     self.route_desire = log.Desire.none
     self.lane_request = 0
     auto = self.auto_drive is not None and self.auto_drive.sample(now_ns) and supported and self.steering_capable
+    if isinstance(side_turn, SideTurn):
+      side_turn = auto and side_turn.current(sm['carState'], boottime_ns())
     departure, self.departure_sample = self.departure_sample, None
     continuing, self.hint_active = self.hint_active, False
     if not (self.automatic_turn_enabled or auto):

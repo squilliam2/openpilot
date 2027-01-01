@@ -33,9 +33,53 @@ def test_lane_on_signaled_side_speed_coasting_or_two_blinkers_is_not_a_turn():
   assert not any(run(model(right_line=float('nan'))))
 
 
+def test_no_turn_for_reversed_boundaries_or_merged_signal_histories():
+  assert not any(run(model(right_line=2.3, right_edge=2.1)))
+  assert not any(run(model(right_line=-.3, right_edge=.6)))
+  side, tight = SideTurn(), model(left_edge=-2.1, right_edge=2.1)
+  for i in range(CONFIRM_FRAMES - 1):
+    assert not side.update(tight, 10., -.5, True, False, False)
+  assert not side.update(tight, 10., -.5, False, True, False)
+
+
+def test_recheck_pending_hint_against_new_car_state_and_camera_time():
+  side, tight = SideTurn(), model(left_edge=-2.1, right_edge=2.1)
+  cs = NS(vEgo=10., aEgo=-.5, leftBlinker=True, rightBlinker=False, standstill=False)
+  for tick in range(1, CONFIRM_FRAMES + 1):
+    stamp = tick * 50_000_000
+    side.update(tight, 10., -.5, True, False, False, capture_ns=stamp)
+  assert side.current(cs, stamp + 50_000_000)
+  assert not side.current(cs, stamp + 150_000_001)
+  for change in (dict(leftBlinker=False, rightBlinker=True), dict(rightBlinker=True), dict(standstill=True),
+                 dict(aEgo=0.), dict(vEgo=15.)):
+    assert not side.current(NS(**(vars(cs) | change)), stamp + 50_000_000)
+  assert not side.update(tight, 10., -.5, True, False, False, capture_ns=stamp)
+  assert not side.current(cs, stamp + 50_000_000)
+  for tick in range(1, CONFIRM_FRAMES):
+    assert not side.update(tight, 10., -.5, True, False, False, capture_ns=stamp + tick * 50_000_000)
+  assert not side.update(tight, 10., -.5, True, False, False, capture_ns=stamp + 1_000_000_000)
+
+
 def test_any_break_restarts_confirmation():
   side, tight = SideTurn(), model(right_line=2.3, right_edge=3.2)
   for _ in range(CONFIRM_FRAMES - 1):
     side.update(tight, 11.0, -0.6, False, True, False)
   assert not side.update(tight, 11.0, 0.0, False, True, False)
   assert not side.update(tight, 11.0, -0.6, False, True, False)
+
+
+def test_pending_hint_rejects_future_clock_and_invalid_or_reversed_capture():
+  side, tight = SideTurn(), model(left_edge=-2.1, right_edge=2.1)
+  cs = NS(vEgo=10., aEgo=-.5, leftBlinker=False, rightBlinker=True, standstill=False)
+  for tick in range(1, CONFIRM_FRAMES + 1):
+    stamp = tick * 50_000_000
+    side.update(tight, 10., -.5, False, True, False, capture_ns=stamp)
+  assert side.current(cs, stamp)
+  assert not side.current(cs, stamp - 1)
+  assert side.current(cs, stamp + 150_000_000)
+  assert not side.update(tight, 10., -.5, False, True, False, capture_ns=stamp - 1)
+  assert not side.current(cs, stamp + 1)
+  for tick in range(1, CONFIRM_FRAMES):
+    assert not side.update(tight, 10., -.5, False, True, False, capture_ns=stamp + tick * 50_000_000)
+  assert not side.update(tight, 10., -.5, False, True, False, capture_ns=0)
+  assert not side.update(tight, 10., -.5, False, True, False, capture_ns=stamp + CONFIRM_FRAMES * 50_000_000)

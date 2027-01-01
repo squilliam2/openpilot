@@ -173,6 +173,19 @@ def test_repeated_frames_cannot_confirm():
     assert not observe(owner, tick, change=lambda sm, model: sm.logMonoTime.__setitem__('modelV2', BASE))[0]
 
 
+@pytest.mark.parametrize('direction', [-1, 1])
+def test_republished_camera_picture_cannot_confirm_a_turn(direction):
+  owner = SignalTurnEvidence()
+  for tick in range(3):
+    assert not observe(owner, tick, direction, change=lambda sm, model: setattr(model, 'timestampEof', BASE + OFFSET))[0]
+  assert not owner.ready
+  for tick in (3, 4, 5):
+    observe(owner, tick, direction)
+  assert owner.ready
+  assert not observe(owner, 6, direction, change=lambda sm, model: setattr(model, 'timestampEof', BASE + OFFSET + 200_000_000))[0]
+  assert not owner.ready
+
+
 def test_forecast_exemption_retains_native_curvature_and_jerk_guard():
   smoother, previous = LaneChangeSmoother(), 0.
   for tick in range(200):

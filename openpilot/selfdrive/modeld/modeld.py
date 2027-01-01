@@ -620,7 +620,6 @@ def main(demo=False):
   signal_stop = StopAhead() if experimental_nav else None
   stop_ahead = False
   signal_side = SideTurn() if experimental_nav else None
-  side_turn = False
   turn_reminder = TurnReminder(CP.steerRatio, CP.wheelbase) if experimental_nav else None
   turn_probs = (0.0, 0.0)
   live_personality_inputs = LivePersonalityInputs(params)
@@ -668,7 +667,7 @@ def main(demo=False):
     turn_models = (model.lateral, model.longitudinal) if isinstance(model, LaboratoryPair) else (model,)
     turn_supported = all(state.npy.get('desire') is not None and state.npy['desire'].shape[-1] == 8 for state in turn_models)
     desire = select_desire(sm, navigation_turn, DH, time.monotonic_ns(), supported=turn_supported,
-                           model_stop=bool(prev_action.shouldStop), stop_ahead=stop_ahead, side_turn=side_turn)
+                           model_stop=bool(prev_action.shouldStop), stop_ahead=stop_ahead, side_turn=signal_side or False)
     if turn_reminder is not None:
       cs = sm['carState']
       turn_dir = -1 if cs.leftBlinker and not cs.rightBlinker else (1 if cs.rightBlinker and not cs.leftBlinker else 0)
@@ -804,7 +803,10 @@ def main(demo=False):
       modelv2_send.modelV2.big = model.chestnut
       if signal_side is not None:
         cs = sm['carState']
-        side_turn = signal_side.update(modelv2_send.modelV2, v_ego, float(cs.aEgo), cs.leftBlinker, cs.rightBlinker, cs.standstill)
+        enabled = navigation_turn.auto_drive is not None and navigation_turn.auto_drive.applied
+        capture = modelv2_send.modelV2.timestampEof if modelv2_send.valid and enabled else 0
+        signal_side.update(modelv2_send.modelV2, v_ego, float(cs.aEgo), cs.leftBlinker, cs.rightBlinker, cs.standstill,
+                           capture_ns=capture)
       if signal_stop is not None and len(modelv2_send.modelV2.velocity.x):
         stop_ahead = signal_stop.update(float(modelv2_send.modelV2.velocity.x[-1]), v_ego,
                                         float(sm['carState'].steeringAngleDeg))

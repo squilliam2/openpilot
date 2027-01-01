@@ -136,6 +136,10 @@ class SignalTurnEvidence:
       if key != self.key or model_ns < self.model_ns or model_ns > self.model_ns + MAX_AGE_NS:
         self.reset()
         self.key, self.since_ns = key, model_ns
+      if model_ns > self.model_ns and model.timestampEof <= self.eof_ns:
+        # A new publication of an old camera frame cannot support a new turn.
+        self.reset()
+        return False
       if model_ns > self.model_ns:
         self.model_ns, self.eof_ns = model_ns, int(model.timestampEof)
         # Count sustained near-term agreement while the farther horizons catch up.
