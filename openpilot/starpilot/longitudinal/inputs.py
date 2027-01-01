@@ -219,6 +219,7 @@ class LongitudinalInputs:
       experimental_mode=bool(self.sm['selfdriveState'].experimentalMode) if self.sm.all_checks(['selfdriveState']) else None,
       start_evidence=self._ioniq6_start_evidence() if self.ioniq6_start_enabled else None,
       gm_start_evidence=self._gm_start_evidence() if self.gm_start_enabled and active else None,
+      sonata_fcw=bool(active and self.sonata_stop_enabled and self.sm['longitudinalPlan'].fcw),
       bolt_cruise_settle=active and self.bolt_cruise_settle and self._bolt_cruise_settle(),
       has_lead=(bool(self.sm['longitudinalPlan'].hasLead)
                 if (self.blended_longitudinal_enabled or self.sonata_stop_enabled) and self.sm.all_checks(['longitudinalPlan'])

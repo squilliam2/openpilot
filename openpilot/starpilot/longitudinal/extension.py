@@ -34,6 +34,7 @@ class LongitudinalContext:
   toyota_brake_release: bool = False
   avalon_creeping: bool = False
   bolt_cruise_settle: bool = False
+  sonata_fcw: bool = False
 
 
 class LongitudinalExtension:

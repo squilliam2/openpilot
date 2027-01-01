@@ -1,5 +1,5 @@
 import math
-from opendbc.car.hyundai.sonata_longitudinal import SonataStopEntry, eligible as sonata_long_eligible
+from opendbc.car.hyundai.sonata_longitudinal import LAUNCH_RISE, SonataStopEntry, eligible as sonata_long_eligible
 from opendbc.car.structs import car
 from openpilot.common.realtime import DT_CTRL
 from openpilot.starpilot.longitudinal.lead_takeoff_preferences import MAX_ACCEL as TAKEOFF_ACCEL_MAX
@@ -58,9 +58,13 @@ class LongControl:
     self.last_output_accel = 0.0
     self.takeoff_start = TakeoffStart() if takeoff_eligible(CP) else None
     self.takeoff_starting = False
+    self.sonata_warning_ticks = 0
+    self.sonata_warning_recovery = False
     self.stop_entry = SonataStopEntry(self.stop_accel) if sonata_long_eligible(CP) else None
 
   def reset(self, *, reset_start: bool = True):
+    self.sonata_warning_ticks = 0
+    self.sonata_warning_recovery = False
     self.pid.reset()
     if self.extension is not None:
       self.extension.reset(reset_start=reset_start)
@@ -145,6 +149,26 @@ class LongControl:
 
     if self.takeoff_starting:
       output_accel = min(output_accel, planner_target)
+    # Keep the solver and its warning counter independent of this output limit.
+    # A closing lead can still yield positive PID output for several plan cycles.
+    if self.stop_entry is not None:
+      if not active or CS.gasPressed or CS.brakePressed or output_accel <= 0.:
+        self.sonata_warning_ticks = 0
+        self.sonata_warning_recovery = False
+      elif context.sonata_fcw:
+        self.sonata_warning_ticks = round(0.20 / DT_CTRL)
+        self.sonata_warning_recovery = True
+        output_accel = 0.
+      elif self.sonata_warning_ticks:
+        # Bridge the short gap to braking without reapplying drive in between.
+        self.sonata_warning_ticks -= 1
+        output_accel = 0.
+      elif self.sonata_warning_recovery:
+        # Zero re-arms the Hyundai launch step. Resume from zero at the normal
+        # launch rise rate instead of granting a second breakaway pulse.
+        limit = self.last_output_accel + LAUNCH_RISE * DT_CTRL
+        self.sonata_warning_recovery = output_accel > limit
+        output_accel = min(output_accel, limit)
     self.last_output_accel = clip_float64(output_accel, accel_limits[0], accel_limits[1])
     return self.last_output_accel
 

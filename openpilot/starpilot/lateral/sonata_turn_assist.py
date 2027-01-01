@@ -18,6 +18,7 @@ TURN_FADE_DONE = 0.002     # 1/m
 TURN_DROP_STEP = 0.004     # 1/m in one cycle, at least this much to fade
 TURN_FORECAST = 0.6        # the model's own turn forecast, as for the turn command (signal_turn.py)
 TURN_FORECAST_FRAMES = 3   # model frames in a row
+TURN_FRAME_GAP_NS = 150_000_000
 
 
 class SonataTurnAssist(ModelTurnAssist):
@@ -31,21 +32,33 @@ class SonataTurnAssist(ModelTurnAssist):
     super().__init__()
     self.signal_side = 0        # kept through reset(): this car drops lateral control at every stop, also in a turn
     self.forecast_frame = None
+    self.forecast_eof = 0
     self.forecast_frames = 0
 
   def model_turns(self, CS, model_v2, direction, curvature, *, model_valid):
     """Has the model itself forecast the signaled turn? Asked again for every signal and after a stop on a straight wheel."""
     if direction != self.signal_side or (CS.standstill and curvature * direction < CURVATURE_HOLD_CONFIRM_MIN):
       self.signal_side, self.forecast_frames = direction, 0
-    if not model_valid:
+    frame, eof = model_v2.frameId, model_v2.timestampEof
+    # controlsd usually reads one camera frame five times. A new frame number
+    # alone does not establish a new observation of a turn.
+    same = (frame, eof) == (self.forecast_frame, self.forecast_eof)
+    if not model_valid or eof <= 0 or (not same and eof <= self.forecast_eof):
       # A failed model check breaks the evidence, even when the subscriber later reuses this picture.
-      self.forecast_frame, self.forecast_frames = model_v2.frameId, 0
+      self.forecast_eof = max(eof, self.forecast_eof)
+      self.forecast_frame, self.forecast_frames = frame, 0
       return not direction
-    if direction and model_v2.frameId != self.forecast_frame:
-      self.forecast_frame = model_v2.frameId
+    if direction and not same:
+      if self.forecast_frame is not None and frame <= self.forecast_frame:
+        self.forecast_frame, self.forecast_eof, self.forecast_frames = frame, eof, 0
+        return False
+      if eof - self.forecast_eof > TURN_FRAME_GAP_NS:
+        self.forecast_frames = 0
+      self.forecast_frame, self.forecast_eof = frame, eof
       forecast = tuple(model_v2.meta.desirePrediction)
       # A confirmed signal can outlast braking. Validate new pictures even while the decision is held.
-      if len(forecast) != 32 or not all(0. <= p <= 1. for p in forecast):
+      if (len(forecast) != 32 or not all(0. <= p <= 1. for p in forecast) or
+          any(abs(sum(forecast[i:i + 8]) - 1.) > .01 for i in range(0, 32, 8))):
         self.forecast_frames = 0
       elif self.forecast_frames < TURN_FORECAST_FRAMES:
         desire = log.Desire.turnRight if direction > 0 else log.Desire.turnLeft

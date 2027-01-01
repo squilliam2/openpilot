@@ -52,6 +52,7 @@ def forecast_feed(controls, timestamp, tick, probability, **kwargs):
   for event in events:
     if event.which() == 'modelV2':
       event.modelV2.frameId = tick
+      event.modelV2.timestampEof = timestamp - 50_000_000
       event.modelV2.meta.desirePrediction = turn_forecast(kwargs['left'], probability)
   controls.sm.update_msgs(timestamp / 1e9, [event.as_reader() for event in events])
 
@@ -62,13 +63,15 @@ def test_turn_help_waits_for_the_models_own_forecast():
 
   def sample(direction, probability, *, curvature=0., standstill=False, same=False, left=None):
     cs.standstill = standstill
-    model = SimpleNamespace(frameId=7000 if same else next(frame),
+    index = repeated if same else next(frame)
+    model = SimpleNamespace(frameId=index, timestampEof=(index + 1) * 50_000_000,
                             meta=SimpleNamespace(desirePrediction=turn_forecast(direction < 0 if left is None else left, probability)))
     return assist.model_turns(cs, model, direction, curvature, model_valid=True)
 
   for direction in (-1, 1):
     assert not any(sample(direction, .5) for _ in range(50))
     assert not any(sample(direction, .9, left=direction > 0) for _ in range(50))   # the other side
+    repeated = next(frame)
     assert not any(sample(direction, .9, same=True) for _ in range(50))            # one model frame, many control cycles
     assert [sample(direction, p) for p in (.5, .9, .9, .5, .9, .9, .9)] == [False] * 6 + [True]
     assert sample(direction, 0.)                                                   # decided for this signal
@@ -88,7 +91,7 @@ def test_turn_forecast_requires_three_accepted_frames():
       forecast = turn_forecast(direction < 0, probability)
       if bad is not None:
         forecast[8 + int(log.Desire.turnLeft if direction < 0 else log.Desire.turnRight)] = bad
-      model = SimpleNamespace(frameId=frame, meta=SimpleNamespace(desirePrediction=forecast))
+      model = SimpleNamespace(frameId=frame, timestampEof=(frame + 1) * 50_000_000, meta=SimpleNamespace(desirePrediction=forecast))
       return assist.model_turns(cs, model, direction, 0., model_valid=valid)
 
     for bad in (float('nan'), float('inf'), 1.1):
@@ -214,3 +217,29 @@ def test_no_automatic_turn_is_requested_while_the_toggle_is_off(tmp_path):
     for now_s in range(1, 6):
       assert intent.select(sm, now_s * 1_000_000_000, log.Desire.none, supported=True, model_stop=False) == log.Desire.none
       assert not intent.automatic_turn_enabled
+
+
+def test_turn_confirmation_requires_distinct_ordered_captures():
+  for direction in (-1, 1):
+    for fault in ('zero', 'repeat', 'rewind', 'gap', 'frame_restart', 'frame_reuse', 'malformed'):
+      assist = SonataTurnAssist()
+      cs = SimpleNamespace(standstill=False)
+
+      def sample(frame, stamp, *, malformed=False):
+        forecast = turn_forecast(direction < 0, .9)
+        if malformed:
+          forecast[0] = .9
+        model = SimpleNamespace(frameId=frame, timestampEof=stamp, meta=SimpleNamespace(desirePrediction=forecast))
+        return assist.model_turns(cs, model, direction, 0., model_valid=True)
+
+      assert not sample(1, 50_000_000)
+      assert not sample(2, 100_000_000)
+      frame = dict(frame_restart=1, frame_reuse=2).get(fault, 3)
+      stamp = dict(zero=0, repeat=100_000_000, rewind=75_000_000, gap=251_000_000).get(fault, 150_000_000)
+      assert not sample(frame, stamp, malformed=fault == 'malformed')
+      assert not sample(frame, stamp, malformed=fault == 'malformed')
+      assert not sample(4, 402_000_000)
+      assert not sample(5, 452_000_000)
+      assert sample(6, 502_000_000)
+      assert sample(6, 502_000_000)
+      assert not sample(7, 502_000_000)
