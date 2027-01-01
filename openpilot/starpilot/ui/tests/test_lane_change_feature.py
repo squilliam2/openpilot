@@ -47,6 +47,21 @@ class LaneChangeFeatureTests(unittest.TestCase):
       self.assertTrue(self.owner.apply(reset))
       self.assertFalse(read_saved(self.params).policy.auto_requires_cruise)
 
+  def test_saved_minimum_and_effective_signal_floor(self):
+    from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
+    from openpilot.starpilot.galaxy.setting_descriptions import description
+    for metric, floor in ((False, "20 mph"), (True, "32.2 km/h")):
+      self.params.put_bool("IsMetric", metric, block=True)
+      for guidance, mph in ((True, 5), (True, 25), (False, 5)):
+        policy = LaneChangePolicy(minimum_speed_mps=mph * .44704, turn_signal_guidance=guidance)
+        self.params.put(KEY, to_value(policy), block=True)
+        before = self.params.get(KEY)
+        row = self.row(SPEED)
+        self.assertEqual(row.reason, description(row))
+        self.assertEqual(floor in row.reason, DesireHelper(policy).lane_change_speed() > policy.minimum_speed_mps + 1e-6)
+        self.assertAlmostEqual(float(row.value), round(policy.minimum_speed_mps * 3.6, 3) if metric else mph)
+        self.assertEqual(self.params.get(KEY), before)
+
   def test_default_resets_one_lane_field_without_resetting_other_choices(self):
     row = self.row(AUTO)
     self.assertTrue(self.owner.apply(self.request(row)))

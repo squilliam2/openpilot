@@ -378,6 +378,8 @@ def purpose(row):
     return field[-1] if field is not None else None
   if key == 'AlphaLongitudinalEnabled' and is_tesla((row.capability or ('',))[0]):
     return alpha_long_description(row.capability[0])
+  if key == 'lane_change:speed' and row.available and row.reason:
+    return row.reason
   if key in DESCRIPTIONS:
     return DESCRIPTIONS[key]
   if key.startswith(('wheel:', 'conditional:button:')):

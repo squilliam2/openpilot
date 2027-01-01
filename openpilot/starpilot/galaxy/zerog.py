@@ -20,6 +20,7 @@ from urllib.request import build_opener, HTTPRedirectHandler, Request
 import wave
 
 from openpilot.starpilot.galaxy import zerog_featured as featured, zerog_history as history, zerog_store as store, zerog_trust as trust
+from openpilot.starpilot.galaxy import zerog_popularity as popularity
 from openpilot.starpilot.software import zerog_compat as compat, zerog_plan as plan
 from openpilot.starpilot.software import zerog_native as native, zerog_policy as policy
 from openpilot.starpilot.ui.brand import DISPLAY_VERSION
@@ -551,6 +552,7 @@ def parse_group(source, index, declarations=None):
       require("experimental" not in item and "port" not in item, "Conflicting experimental declaration")
     packages.append(package(source, item, declaration=declared))
   require(index["format"] >= 12 or not any(plan.advanced(pkg) for pkg in packages), "These features require catalog format 12")
+  require(index["format"] >= 17 or not any(plan.shortcuts(pkg) for pkg in packages), "Quick Select shortcuts require catalog format 17")
   require(index["format"] >= 15 or not any(plan.drive_events(pkg) for pkg in packages), "Driving events require catalog format 15")
   require(index["format"] >= 14 or not any(plan.workers(pkg) for pkg in packages), "Background workers require catalog format 14")
   require(index["format"] >= 13 or not any(plan.head_pose(pkg) for pkg in packages),
@@ -754,17 +756,22 @@ def listing(source, bundled, entries):
   if curated and curated is not source:
     for pkg in curated["packages"]:
       packages[pkg["id"]] = dict(pkg, commit=curated["commit"])
+  pins = trust.pins() if any(pkg["kind"] == "Source" for pkg in packages.values()) else ()
+  visible = []
   for pkg in packages.values():
     pkg.setdefault("channel", "beta" if "-" in pkg["version"] or source["branch"] == "beta" else "stable")
     item = dict(pkg, source=sid, commit=pkg.get("commit", source["commit"]))
     pkg["trusted"] = bool(trust.approval(item, entries))
     # Catalog approval can list a port, but only this release can grant native access.
-    pin = trust.approval(item) if pkg["kind"] == "Source" and pkg["trusted"] else None
-    if pin and pin.get("native"):
+    pin = trust.approval(item, pins) if pkg["kind"] == "Source" else None
+    if pin and pin.get("retired"):  # A cached catalog may still include an old port.
+      continue
+    visible.append(pkg)
+    if pkg["trusted"] and pin and pin.get("native"):
       pkg.update(kind="Port", changes=["Native vehicle software", "Restart required", "Uses StarPilot Panda firmware"])
       if pin["native"]["dashcam"]:
         pkg["changes"].append("Dashcam Mode only")
-  return dict(source, packages=list(packages.values()))
+  return dict(source, packages=visible)
 
 
 def check_inputs(item):
@@ -1444,9 +1451,14 @@ class _Transaction:
         pins = {**pkg.get("depends", {}), **pkg.get("optionalDepends", {})}
         pkg["matched"] = [key for key, pin in pins.items() if (source, key) in versions and plan.matches(versions[source, key], pin)]
 
+    _, rankings = popularity.load(self.root)
     for source in self.sources:
       for pkg in source["packages"]:
         annotate(pkg, source["id"])
+        if rankings and popularity.public(source):
+          counts = rankings.get(popularity.key(source["id"], pkg["id"]))
+          if counts:
+            pkg["activeDevices"], pkg["weeklyChange"] = counts
     for pkg in current:
       annotate(pkg, pkg["source"])
     # Derived requirements belong in the response, never in the installed manifest.
@@ -1504,6 +1516,7 @@ class _Transaction:
       require(payload.get("revision") == self.revision(), "Catalog changed. Reload ZeroG.")
       self.approved, self.entries, self.serial, snapshot = store.refresh(self.root, self.serial, self.allowed)
       self.bundled, self.listing_hash, self.failed = featured.refresh(self.root, self.listing_hash, self.allowed, self.fetch, self.approved, snapshot)
+      popularity.refresh(self.root, self.allowed)
       self.due = False
       payload = None
       self.message = "Couldn’t check " + ", ".join(self.failed) + "." if self.failed else "ZeroG catalog updated."

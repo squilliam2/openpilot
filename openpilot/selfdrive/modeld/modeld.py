@@ -610,7 +610,7 @@ def main(demo=False):
   lane_preferences = LiveLaneChangePolicy(params, now_ns=time.monotonic_ns())
   width_reported = False
   saved_lane_policy = lane_preferences.applied
-  from opendbc.car.hyundai.values import niro_hda2_alpha_disables_bsm
+  from opendbc.car.hyundai.values import CAR as HYUNDAI, niro_hda2_alpha_disables_bsm
   lane_change_available = not niro_hda2_alpha_disables_bsm(CP)
   auto_vehicle_capable = lane_change_available and steering_capable(CP)
   runtime_lane_policy = session_policy(saved_lane_policy, auto_vehicle_capable)
@@ -867,6 +867,7 @@ def main(demo=False):
       # A keep-side hint gives way to the driver's own lane change; a routed turn does not.
       following_route = navigation_turn.route_desire in (log.Desire.turnLeft, log.Desire.turnRight)
       DH.update(car_state, lane_change_available and sm['carControl'].latActive, lane_change_prob,
+                guard_braking=CP.carFingerprint == HYUNDAI.HYUNDAI_SONATA_HYBRID,
                 model=modelv2_send.modelV2 if modelv2_send.valid else None,
                 now_ns=mono_now_ns,
                 auto_evidence=evidence == LaneEvidence.AVAILABLE, width_dip=evidence == LaneEvidence.WIDTH_DIP,

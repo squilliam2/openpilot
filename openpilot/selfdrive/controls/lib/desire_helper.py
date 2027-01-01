@@ -4,7 +4,7 @@ from openpilot.cereal import log
 from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
 from openpilot.starpilot.lateral.adjacent_lane_evidence import MIN_MARKING_PROB
-from openpilot.starpilot.lateral.lane_change_preferences import LaneChangePolicy, MINIMUM_SPEED_MPS
+from openpilot.starpilot.lateral.lane_change_preferences import LaneChangePolicy
 
 LaneChangeState = log.LaneChangeState
 LaneChangeDirection = log.LaneChangeDirection
@@ -24,6 +24,7 @@ class DesireHelper:
     self.lane_change_direction = LaneChangeDirection.none
     self.lane_change_timer = 0.0
     self.prev_one_blinker = False
+    self.braked_signal = False
     self.prev_steering_pressed = False
     self.steering_pressed = False
     self.lane_change_performed = False
@@ -48,13 +49,12 @@ class DesireHelper:
     return LaneChangeDirection.left if CS.leftBlinker else LaneChangeDirection.right
 
   def lane_change_speed(self):
-    return max(MINIMUM_SPEED_MPS, self.policy.minimum_speed_mps,
-               20 * CV.MPH_TO_MS if self.policy.turn_signal_guidance else 0.0)
+    return self.policy.signal_minimum_mps
 
   def waiting_for_lane(self, carstate):
     return (self.policy.enabled and carstate.vEgo >= self.lane_change_speed() and
             carstate.leftBlinker != carstate.rightBlinker and
-            (self.lane_change_state == LaneChangeState.preLaneChange or
+            (self.braked_signal or self.lane_change_state == LaneChangeState.preLaneChange or
              (self.lane_change_state == LaneChangeState.off and not self.prev_one_blinker)))
 
   def status(self, carstate, direction, automatic, engaged, evidence):
@@ -78,11 +78,13 @@ class DesireHelper:
     return not (cs.rightBlindspot or cs.leftBlinker) and (right or not confirmed)
 
   def update(self, carstate, lateral_active, lane_change_prob, *, model=None, auto_evidence=False, engaged=False, navigation_turn=False,
-             route_turn=False, nav_request=0, now_ns=0, turn_signal=False, width_dip=False, tracking_lane=False, marking_dip=False):
+             route_turn=False, nav_request=0, now_ns=0, turn_signal=False, width_dip=False, tracking_lane=False, marking_dip=False,
+             guard_braking=False):
     v_ego = carstate.vEgo
     starting = self.lane_change_state == LaneChangeState.laneChangeStarting
     one_blinker = carstate.leftBlinker != carstate.rightBlinker
     if not carstate.leftBlinker and not carstate.rightBlinker:
+      self.braked_signal = False
       self.lane_change_performed = False
       self.retried = False
       self.auto_signal_blocked = False
@@ -98,8 +100,16 @@ class DesireHelper:
     self.auto_status = "manualRequired"
     below_lane_change_speed = v_ego < self.lane_change_speed()
 
+    # Braking for a turn can produce the same steering torque as a lane-change nudge.
+    # If braking projects below the minimum before the change could finish,
+    # require a fresh signal. Never interrupt a maneuver already in progress.
+    if guard_braking and one_blinker and not starting and carstate.brakePressed:
+      projected_speed = v_ego + carstate.aEgo * self.policy.duration_s
+      if not math.isfinite(projected_speed) or projected_speed < self.lane_change_speed():
+        self.braked_signal = True
+
     # Only synthesize the helper's signal. Never mutate carState or take over a driver-initiated change.
-    nav = (engaged and self.nav_allowed(carstate, nav_request, now_ns, confirmed=not starting) and
+    nav = (engaged and not self.braked_signal and self.nav_allowed(carstate, nav_request, now_ns, confirmed=not starting) and
            (self.nav_direction or self.lane_change_state in (LaneChangeState.off, LaneChangeState.preLaneChange)) and
            (auto_evidence or starting))
     cancel_nav = self.nav_direction and not nav
@@ -117,7 +127,7 @@ class DesireHelper:
     if self.lane_change_state != LaneChangeState.preLaneChange or nav_request or not one_blinker:
       self.tracking_time = self.marking_gap = 0.
 
-    if cancel_nav or not self.policy.enabled or not lateral_active or below_lane_change_speed or self.lane_change_timer > LANE_CHANGE_TIME_MAX:
+    if cancel_nav or self.braked_signal or not self.policy.enabled or not lateral_active or below_lane_change_speed or self.lane_change_timer > LANE_CHANGE_TIME_MAX:
       self.lane_change_state = LaneChangeState.off
       self.lane_change_direction = LaneChangeDirection.none
       self.lane_change_timer = 0.0

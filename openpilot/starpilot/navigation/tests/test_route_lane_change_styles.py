@@ -5,6 +5,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
+from opendbc.car.hyundai.values import CAR as HYUNDAI
 from opendbc.car.toyota.interface import CarInterface
 from opendbc.car.toyota.values import CAR
 from openpilot.cereal import log
@@ -96,7 +97,7 @@ def drive(monkeypatch, tmp_path):
                  roadEdges=[line(ys[0] - .5), line(ys[3] + .5)], roadEdgeStds=[.1] * 2, action=NS(shouldStop=False),
                  meta=NS(desirePrediction=forecast))
       exec(BLOCK, {'sm': sm, 'DH': helper, 'navigation_turn': intent, 'runtime_lane_policy': policy, 'mono_now_ns': now, 'boot_now_ns': now, 'clock_skew_ns': 0,
-                       'CP': cp, 'log': log, 'lane_clock_guard': NS(ready=lambda *args: True), 'modelv2_send': NS(modelV2=model, valid=True, logMonoTime=now),
+                       'CP': cp, 'HYUNDAI': HYUNDAI, 'log': log, 'lane_clock_guard': NS(ready=lambda *args: True), 'modelv2_send': NS(modelV2=model, valid=True, logMonoTime=now),
                        'auto_vehicle_capable': True, 'lane_change_available': True, 'turn_supported': True, 'experimental_nav': switch, 'nav_inputs': None,
                        'is_rhd': False, 'lane_change_prob': .9 if asked and t - asked[0][0] < 3. else 0., 'LaneEvidence': LaneEvidence,
                        'auto_evidence': auto_lane_change.auto_evidence, 'auto_trigger_engaged': auto_lane_change.auto_trigger_engaged,

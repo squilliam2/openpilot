@@ -33,6 +33,12 @@ class LaneChangePolicy:
   turn_signal_guidance: bool = True
   auto_requires_cruise: bool = False
 
+  @property
+  def signal_minimum_mps(self) -> float:
+    # The older guidance preference is independent of Automatic Turn Initiation.
+    return max(MINIMUM_SPEED_MPS, self.minimum_speed_mps,
+               20 * CV.MPH_TO_MS if self.turn_signal_guidance else 0.0)
+
 
 @dataclass(frozen=True)
 class SavedLaneChange:

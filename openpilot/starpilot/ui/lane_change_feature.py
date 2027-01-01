@@ -112,6 +112,10 @@ class LaneChangeFeature:
     policy = effective(saved)
     long_available = self.longitudinal_available()
     speed = round(policy.minimum_speed_mps * multiplier, 3)
+    speed_help = "Sets the minimum speed for a signaled lane change."
+    if policy.signal_minimum_mps > policy.minimum_speed_mps:
+      floor = f"{policy.signal_minimum_mps * multiplier:.1f}" if metric else f"{policy.signal_minimum_mps * multiplier:g}"
+      speed_help = f"Turn-signal guidance raises the minimum to {floor} {unit}. Signal after reaching that speed."
     rows = [replace(common, key=PACE, label="Lane Change Speed", value=str(round(1.0 + (8.0 - policy.duration_s) * 9.0 / 5.0, 2)),
                     step=1.0, minimum=1.0, maximum=10.0, unit="", available=allowed,
                     reason="Sets how quickly steering moves into the adjacent lane. Higher values change lanes " +
@@ -122,7 +126,7 @@ class LaneChangeFeature:
             replace(common, key=SPEED, label="Minimum lane-change speed", value=str(speed), step=1.0, minimum=MINIMUM_SPEED_MPS * multiplier,
                     maximum=math.floor(MAX_SPEED_MPS * multiplier * 1000) / 1000,
                     unit=unit if unit_valid else "", available=allowed and unit_valid,
-                    reason="Sets the lowest speed at which lane-change assistance can begin." if unit_valid else "Saved speed units unavailable",
+                    reason=speed_help if unit_valid else "Saved speed units unavailable",
                     dependencies=(("IsMetric", unit_raw),), display_unit=unit if unit_valid else "", level=SettingLevel.ADVANCED),
             replace(common, key=ONE, label="One change per signal", value="On" if policy.one_per_signal else "Off",
                     choices=("Off", "On"), available=allowed,
