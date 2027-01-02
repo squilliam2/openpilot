@@ -44,6 +44,10 @@ def matching_forecast(owner, sm, now):
   for tick in range(3):
     source, _, model = frame(tick, -1 if sm['carState'].leftBlinker else 1)
     stamp = now - (2 - tick) * 50_000_000
+    # Consecutive calls overlap. Only publish a frame once.
+    if owner.signal_model.sonata_hybrid and stamp <= owner.signal_model.model_ns:
+      continue
+    model.frameId = stamp // 1_000_000
     source.logMonoTime = dict.fromkeys(source, stamp)
     source.recv_time = dict.fromkeys(source, stamp / 1e9)
     source['longitudinalPlan'].modelMonoTime = model.timestampEof = stamp
@@ -413,3 +417,28 @@ def test_sonata_bend_requires_independent_frames(direction, fault, monkeypatch):
     monkeypatch.setattr('openpilot.starpilot.lateral.signal_turn.boottime_ns', lambda now=now: now + OFFSET)
     assert not owner.observe(sm, model, model_ns=now, now_ns=now, now_boot_ns=now + OFFSET, valid=True, enabled=True)
     assert owner.current_bend(sm, now) == (tick >= (2 if fault in ('healthy', 'lag_one') else 4))
+
+
+@pytest.mark.parametrize('direction', [-1, 1])
+@pytest.mark.parametrize('fault', ['repeat_id', 'reverse_id', 'zero_id', 'lag', 'repeat_pub', 'healthy', 'lag_one'])
+def test_sonata_forecast_guards_the_lane_but_needs_fresh_sources_to_start_a_turn(tmp_path, direction, fault, monkeypatch):
+  params = Params(str(tmp_path))
+  params.put_bool(TURN_INITIATION_KEY, True, block=True)
+  cp = structs.CarParams.new_message(carFingerprint='HYUNDAI_SONATA_HYBRID', brand='hyundai', steerControlType='torque')
+  cp.safetyConfigs = [structs.CarParams.SafetyConfig.new_message(safetyModel='hyundai')]
+  intent = TurnIntent(params, cp)
+  intent.guidance.sample(BASE - 1)
+  wish = log.Desire.turnLeft if direction < 0 else log.Desire.turnRight
+  for tick in range(6):
+    sm, now, model = frame(tick, direction)
+    model.frameId = 10 + tick
+    if tick == 2:
+      model.frameId = {'repeat_id': 11, 'reverse_id': 9, 'zero_id': 0}.get(fault, 12)
+      model.frameAge = {'lag_one': 1, 'lag': 2}.get(fault, 0)
+    stamp = now - 50_000_000 if tick == 2 and fault == 'repeat_pub' else now
+    monkeypatch.setattr('openpilot.starpilot.lateral.signal_turn.boottime_ns', lambda now=now: now + OFFSET)
+    veto = intent.signal_model.observe(sm, model, model_ns=stamp, now_ns=now, now_boot_ns=now + OFFSET, valid=True, enabled=True)
+    assert veto == (tick > 2 or tick == 2 and fault != 'repeat_pub')
+    selected = intent.select(sm, now, log.Desire.none, supported=True, model_stop=False)
+    first = 2 if fault in ('healthy', 'lag_one') else 5
+    assert selected == (wish if tick >= first else log.Desire.none)

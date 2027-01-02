@@ -344,7 +344,7 @@ def recovered_withdrawal(cache, row, assessment, scope):
 
 def _sonata_history_start(snapshot):
   """The first Dec 23 drive on this Sonata's local logger. File dates can change on copy."""
-  from capnp.lib.capnp import KjException
+  from fastcapnp.lib.capnp import KjException
   from opendbc.car.structs import car
   from openpilot.starpilot.flm.sonata_calibration import HYBRID
   from openpilot.starpilot.schema_cache import inspect_cache
@@ -1574,7 +1574,7 @@ class OffroadWorker:
     self._idle_recording = None
 
   def _parked_review_issue(self, snapshot, assessment, scope, origin_settings):
-    from capnp.lib.capnp import KjException
+    from fastcapnp.lib.capnp import KjException
     from opendbc.car.structs import car
     from openpilot.starpilot.flm.review_settings import review_configuration_issue
     from openpilot.starpilot.flm.runtime_adapter_registry import car_params_digest

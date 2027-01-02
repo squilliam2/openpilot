@@ -326,3 +326,51 @@ def test_only_the_sonatas_traffic_help_is_limited():
   for saved in (0., .5, 1.):  # a lower choice stays
     assert personality_boost_scale(sonata(), {**scales, 'traffic': saved}, 'standard', True) == saved
   assert personality_boost_scale(sonata(), {}, 'standard', True) == 1.
+
+
+def test_standard_extra_boost_preserves_sonata_clear_road_ramp():
+  # At Standard 50%, the normal acceleration bias is half of Aggressive.
+  # Add Extra Boost has its own ramp. Keep it at the previous Sonata rate.
+  active, reference, off, zero = [LongitudinalPlanner(sonata(), init_v=20.) for _ in range(4)]
+  active.personality_boost_scale = off.personality_boost_scale = 1.
+  zero.personality_boost_scale = 0.
+  largest = 0.
+  for i in range(80):
+    sm, now = road(i)
+    sm['selfdriveState'].personality = 'standard'
+    sm['carState'].vCruise = 25. * 3.6
+    sm['modelV2'].action.desiredAcceleration = .10 if i < 69 else -.8
+    if i >= 69:
+      cut_in(sm, 30. - .2 * (i - 69), -4., 8)
+    for p in (active, reference, off, zero):
+      p.update(sm, now_ns=now, drive_id=1, experimental_speed_nudge=p is not off)
+      assert p.mpc.solution_status == 0
+      assert p.output_a_target <= p.a_cruise + 1e-6
+      if i >= 69:
+        assert p.output_a_target <= -.8 + 1.e-6
+        assert p.extra_boost_mps2 == 0.
+    assert active.output_a_target == pytest.approx(reference.output_a_target, abs=1e-6)
+    assert off.extra_boost_mps2 == zero.extra_boost_mps2 == 0.
+    largest = max(largest, active.output_a_target - off.output_a_target)
+  assert largest > .05
+
+
+def test_sonata_standard_matches_saved_strength_and_honors_off(tmp_path):
+  from openpilot.common.params import Params
+  from openpilot.starpilot.longitudinal.encouragement import BOOST_KEYS, BOOST_STRENGTH_KEYS, KEY as EXTRA, NudgePreferences
+
+  params = Params(str(tmp_path))
+  params.put_bool(EXTRA, True, block=True)
+  params.put(BOOST_KEYS['standard'], 80., block=True)
+  sonata_reader = NudgePreferences(params, sonata_standard=True)
+  other_reader = NudgePreferences(params)
+  settings = ((None, .8, .4), (25., .75, .25), (50., 1., .5), (100., 1.5, 1.), (200., 2., 2.),
+              (0., 0., 0.), (-1., 0., 0.), (float('nan'), 0., 0.), (201., 0., 0.), (50., 1., .5))
+  for tick, (raw, expected, other) in enumerate(settings, 1):
+    if raw is not None:
+      params.put(BOOST_STRENGTH_KEYS['standard'], raw, block=True)
+    for reader, value in ((sonata_reader, expected), (other_reader, other)):
+      assert reader.sample(tick * 1_000_000_000)
+      assert reader.boost_scales['standard'] == pytest.approx(value)
+    for name in ('aggressive', 'traffic', 'relaxed'):
+      assert sonata_reader.boost_scales[name] == other_reader.boost_scales[name]

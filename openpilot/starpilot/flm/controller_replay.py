@@ -74,7 +74,7 @@ def _tree(values, path, value):
     if len(values) > MAX_SNAPSHOT_VALUES:
       raise ValueError('snapshot exceeds bounded primitive budget')
     return
-  if type(value).__module__.startswith('capnp') and 'List' in type(value).__name__:
+  if type(value).__module__.startswith(('fastcapnp', 'capnp')) and 'List' in type(value).__name__:
     # Native PID gains contain Cap'n Proto list readers. Only scalar contents
     # cross the wire; reconstructing a builtin list preserves interpolation.
     value = list(value)
@@ -875,7 +875,7 @@ class ControllerReplay:
     value. No object identity shortcut, payload flag, global/current cache or
     cached error. Unknown schemas/objects keep the original canonical function.
     """
-    from capnp.lib.capnp import _DynamicStructReader
+
     from opendbc.car import structs
     from openpilot.starpilot.flm.pid_controller_replay import PidControllerFactory
     from openpilot.starpilot.flm.runtime_adapter_registry import car_params_digest
@@ -885,7 +885,7 @@ class ControllerReplay:
     try:
       if (
         (type(self.factory) is SelectedControllerFactory or type(self.factory) is PidControllerFactory)
-        and type(cp) is _DynamicStructReader
+        and type(cp) is structs.CarParams.Reader
         and cp.schema == structs.CarParams.schema
       ):
         raw = cp.as_builder().to_bytes()

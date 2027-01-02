@@ -390,7 +390,8 @@ def turn_cue(sm, CP, now_ns: int, *, turn_initiation: bool = True, auto_drive: b
     if (auto_drive and kind in TURN_KINDS and getattr(CP, 'carFingerprint', None) == 'HYUNDAI_SONATA_HYBRID' and
         _cue_override.signal_declined(maneuver_key(nav), cs, route_direction(instruction), distance)):
       return ''
-    lane = lane_suggestion(nav, instruction, cs, cc, distance, model, now_ns) if auto_drive else 0
+    disengaging = getattr(CP, 'carFingerprint', None) == 'HYUNDAI_SONATA_HYBRID' and getattr(cs, 'steeringDisengage', False)
+    lane = lane_suggestion(nav, instruction, cs, cc, distance, model, now_ns) if auto_drive and not disengaging else 0
     if lane:
       return 'laneLeft' if lane < 0 else 'laneRight'
     # With Automatic Turn Initiation off, a signal starts nothing, so only the slowdown is reported.
@@ -399,6 +400,9 @@ def turn_cue(sm, CP, now_ns: int, *, turn_initiation: bool = True, auto_drive: b
       direction = route_direction(instruction) if auto_drive and kind in TURN_KINDS else 0
       if direction and _cue_override.update(maneuver_key(nav), cs, now_ns, direction, True, distance):
         direction = 0
+      if disengaging:
+        # A driver override must also suppress the next cue for this turn.
+        return ''
       # The signal cancels itself partway through the turn; nothing is asked of the driver once the wheel is over.
       turning = auto_drive and cs.steeringAngleDeg * -route_direction(instruction) >= ARM_ANGLE_DEG
       if (direction and not turning and not (cs.leftBlinker or cs.rightBlinker) and cs.vEgo < 14 and within_turn_window(cs.vEgo, distance) and
@@ -561,7 +565,9 @@ class TurnIntent:
     if nav is None:
       return self.signal_desire(sm, now_ns, current_desire, supported=supported, model_stop=model_stop, stop_ahead=stop_ahead,
                                 side_turn=side_turn, departure=departure, continuing=continuing, allow_bend=not waiting_for_lane)
-    if self.held_for_stop(sm, nav, now_ns, model_stop, on_route=False) or stop_ahead:
+    # Observe the stop before vetoing a new turn during the latActive transition.
+    if (self.held_for_stop(sm, nav, now_ns, model_stop, on_route=False) or stop_ahead or
+        (self.sonata_hybrid and getattr(cs, 'steeringDisengage', False))):
       return current_desire
     if waiting_for_lane and matching_turn_signal(sm, now_ns, supported=supported):
       return current_desire
@@ -606,6 +612,7 @@ class TurnIntent:
       return current_desire
     declined_turn = self.sonata_hybrid and turn and self.override.signal_declined(self.key, cs, direction, distance)
     if (self.held_for_stop(sm, nav, now_ns, model_stop, on_route=True) or stop_ahead or self.override.cancelled or declined_turn or
+        (self.sonata_hybrid and getattr(cs, 'steeringDisengage', False)) or
         not sm['carControl'].latActive or cs.standstill or cs.vEgo <= 0 or (cs.leftBlindspot if direction < 0 else cs.rightBlindspot)):
       return current_desire
     if distance > max(6. * cs.vEgo, 35. if turn else KEEP_DISTANCE_M):
@@ -675,7 +682,9 @@ class TurnIntent:
         return current_desire
       # A signal alone can make the model steer across a straight road. Check the
       # independent forecast after processing stops, even below lane-change speed.
-      forecast = self.signal_model.current(sm, now_ns)
+      if self.sonata_hybrid and getattr(cs, 'steeringDisengage', False):
+        return current_desire
+      forecast = self.signal_model.current_hint(sm, now_ns)
       # The plan can already be slowing to a crawl before shouldStop asserts.
       if not plan.speeds:
         return current_desire

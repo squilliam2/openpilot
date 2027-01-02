@@ -1,3 +1,4 @@
+import warnings
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -49,7 +50,7 @@ def test_cached_matches_original_for_every_classic_profile(identity, marked, lda
 def test_owner_profile_is_qualified_and_evaluated_once():
   cp = params()
   assert cla.independent_buttons_qualified(cp)
-  before, written = cp.to_dict(), cp._is_written
+  before = cp.to_dict()
   with patch.object(cla, '_independent_buttons_qualified_uncached', wraps=cla._independent_buttons_qualified_uncached) as evaluate:
     for _ in range(50):
       assert cla.independent_buttons_qualified(cp)
@@ -62,7 +63,9 @@ def test_owner_profile_is_qualified_and_evaluated_once():
     assert evaluate.call_count == 1
   # The caller's builder is never serialized or changed.
   assert cp.to_dict() == before
-  assert cp._is_written == written
+  with warnings.catch_warnings():
+    warnings.simplefilter("error", UserWarning)  # FastCapnp warns on a second serialization.
+    cp.to_bytes()
 
 
 def _mutate(cp, field):

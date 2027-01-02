@@ -1,5 +1,8 @@
 """Compiled old/new occupied-field wire checks for optional preAP radar context."""
-import capnp
+import fastcapnp as capnp
+import json
+from pathlib import Path
+
 import pytest
 
 from openpilot.cereal import custom
@@ -93,8 +96,7 @@ struct StarPilotCarControl @0x81c2f05a394cf4af {
 def historical(tmp_path):
   path = tmp_path / 'tesla-occupied-fields.capnp'
   path.write_text(HISTORICAL_SCHEMA)
-  parser = capnp.SchemaParser()
-  yield parser.load(str(path)).StarPilotCarControl
+  yield capnp.load(str(path)).StarPilotCarControl
 
 
 def populated(schema):
@@ -115,7 +117,17 @@ def populated(schema):
 
 def assert_occupied_equal(old, new):
   for field in ('hudControl', 'steeringLimitInfo', 'navigation'):
-    assert getattr(old, field).to_dict() == getattr(new, field).to_dict()
+    left, right = getattr(old, field).to_dict(), getattr(new, field).to_dict()
+    if field == 'navigation':
+      for message, values in ((old, left), (new, right)):
+        defaults = {'observationMonoTime': 0, 'distanceKnown': False, 'totalsKnown': False}
+        if 'observationMonoTime' in message.navigation.schema.fields:
+          assert {name: values[name] for name in defaults} == defaults
+          assert message.navigation.source == message.navigation.phoneCardState == ''
+        else:
+          assert defaults.keys().isdisjoint(values)
+          values.update(defaults)
+    assert left == right
 
 
 def test_historical_occupied_fields_decode_under_current_schema(historical):
@@ -149,4 +161,13 @@ def test_occupied_field_slots_and_types_remain_identical(historical):
     assert historical.schema.fields[name].proto.as_builder().to_bytes() == current.schema.fields[name].proto.as_builder().to_bytes()
   for nested in ('HUDControl', 'SteeringLimitInfo', 'Navigation'):
     old, new = getattr(historical, nested), getattr(current, nested)
-    assert layout(old.schema) == layout(new.schema)
+    if nested == 'Navigation':
+      reviewed = json.loads(Path(__file__).with_name('fixtures').joinpath('custom_reviewed_schema_additions.json').read_text())
+      approved = reviewed['types'][hex(old.schema.node.id)]
+      incumbent = layout(old.schema)
+      fields = incumbent.pop('fields')
+      assert len(fields) == approved['old_field_count']
+      assert incumbent == approved['old_storage']
+      assert layout(new.schema) == {**approved['new_storage'], 'fields': fields + approved['added_fields']}
+    else:
+      assert layout(old.schema) == layout(new.schema)

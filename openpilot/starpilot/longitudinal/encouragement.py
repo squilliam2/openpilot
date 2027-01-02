@@ -593,12 +593,12 @@ class Encouragement:
 
 
 class NudgePreferences:
-  def __init__(self, params):
+  def __init__(self, params, *, sonata_standard=False):
+    self.sonata_standard = sonata_standard
     self.params = params
     self.enabled = False
     self.gentle_curve_slowdown = True
     self.boost_scales = dict.fromkeys(BOOST_KEYS, 1.0)
-    self.boost_strengths: dict[str, float | None] = {}
     self.next_ns = 0
     self.last_ns = 0
 
@@ -628,16 +628,21 @@ class NudgePreferences:
       for name, key in BOOST_STRENGTH_KEYS.items():
         try:
           raw, readable = read_saved(self.params, key, 16)
+          relative = self.sonata_standard and name == "standard"
           if readable and raw is None:
-            self.boost_strengths[name] = None
+            if relative:
+              continue
+            # Legacy values were percentages of each profile default, just as Galaxy displays them.
+            self.boost_scales[name] *= BOOST_DEFAULT_PERCENT[name] / 100.0
             continue
           percent = float(raw) if readable and raw is not None else -1.0
           if not 0.0 <= percent <= MAX_BOOST_PERCENT:
             raise ValueError("Invalid saved Boost Strength")
-          self.boost_strengths[name] = percent / 100.0
-          baseline = BOOST_DEFAULT_PERCENT[name]
-          extra_scale = 1.0 + (percent - baseline) / 100.0
-          self.boost_scales[name] = min(MAX_BOOST_PERCENT / 100.0, extra_scale)
+          # Keep existing Sonata Standard settings relative to their native curve.
+          # 50% is 1x on this car. Explicit zero or an invalid value disables both boosts.
+          if relative and percent > 0.0:
+            percent = min(MAX_BOOST_PERCENT, percent + 100.0 - BOOST_DEFAULT_PERCENT[name])
+          self.boost_scales[name] = percent / 100.0
         except (OSError, RuntimeError, TypeError, ValueError):
-          self.boost_strengths[name] = self.boost_scales[name] = 0.0
+          self.boost_scales[name] = 0.0
     return self.enabled

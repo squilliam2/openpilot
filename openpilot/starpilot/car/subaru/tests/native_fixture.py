@@ -3,7 +3,7 @@
 import subprocess
 from pathlib import Path
 
-import capnproto
+import fastcapnp
 import pytest
 
 from opendbc.safety.tests.libsafety import libsafety_py
@@ -32,13 +32,10 @@ def build_subaru_pandad_bridge(tmp_path_factory):
       '-I',
       str(root / 'openpilot/cereal/gen/cpp'),
       '-I',
-      capnproto.INCLUDE_DIR,
+      fastcapnp.INCLUDE_DIR,
       str(Path(__file__).with_name('pandad_order.cc')),
       *map(str, generated),
-      '-L',
-      capnproto.LIB_DIR,
-      '-lcapnp',
-      '-lkj',
+      *fastcapnp.SOURCES,
       '-o',
       str(bridge),
     ],

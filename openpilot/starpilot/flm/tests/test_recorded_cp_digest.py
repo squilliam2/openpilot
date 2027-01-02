@@ -93,7 +93,7 @@ def test_serialization_failure_and_unstable_pair_never_cache_errors_or_retry_ori
       raw = b'before' if self.calls == 1 else b'after'
       return SimpleNamespace(to_bytes=lambda: raw)
   engine.factory.cp = Reader()
-  with mock.patch('capnp.lib.capnp._DynamicStructReader', Reader):
+  with mock.patch('fastcapnp.lib.capnp._DynamicStructReader', Reader):
     if failure == 'canonical_error':
       with mock.patch.object(registry, 'car_params_digest', side_effect=ValueError('original digest error')) as canonical:
         with pytest.raises(ValueError, match='original digest error'):
@@ -150,7 +150,7 @@ def test_same_schema_node_id_without_full_schema_equality_does_not_cache():
       raise AssertionError('wrong schema must not be serialized for a cache hit')
   engine.factory.cp = Reader()
   original = registry.car_params_digest
-  with mock.patch('capnp.lib.capnp._DynamicStructReader', Reader), \
+  with mock.patch('fastcapnp.lib.capnp._DynamicStructReader', Reader), \
        mock.patch.object(registry, 'car_params_digest', wraps=original) as canonical:
     assert engine._recorded_cp_digest() == engine._recorded_cp_digest() == original(real)
     assert canonical.call_count == 2

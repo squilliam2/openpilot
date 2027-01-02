@@ -134,11 +134,10 @@ def dashboard_stop_sign(sm, *, now_ns: int, drive_id: int) -> bool:
 
 def _stop_curve_inputs(fingerprint, model, car, sm):
   if fingerprint == 'HYUNDAI_SONATA_HYBRID':
-    from capnp.lib.capnp import _DynamicStructReader
     from opendbc.car import structs
     from openpilot.cereal import log
-    if (type(model) is _DynamicStructReader and model.schema == log.ModelDataV2.schema and
-        type(car) is _DynamicStructReader and car.schema == structs.CarState.schema):
+    if (type(model) is log.ModelDataV2.Reader and model.schema == log.ModelDataV2.schema and
+        type(car) is structs.CarState.Reader and car.schema == structs.CarState.schema):
       return frozen_curve_observation(model, car.vEgo, sm['controlsState'].curvature, car.leftBlinker, car.rightBlinker)
   geometry = road_curvature(model, car.vEgo)
   flags = frozen_raw_curve(model, car.vEgo, sm['controlsState'].curvature, car.leftBlinker, car.rightBlinker)
@@ -149,6 +148,7 @@ def _stop_curve_inputs(fingerprint, model, car, sm):
 class _CruiseHold:
   episode_ns: int
   last_ns: int
+  interrupted_sign: bool = False
 
 
 class EnhancedStopRuntime:
@@ -163,6 +163,7 @@ class EnhancedStopRuntime:
     self.lead = LeadDetector()
     self.plan = StopPlan()
     self.cruise_hold: _CruiseHold | None = None
+    self.sign_departure: tuple[int, int, int, bool] | None = None
     self.drive_id = 0
     self.identity = None
     self.sources = None
@@ -191,6 +192,7 @@ class EnhancedStopRuntime:
     self.lead.reset()
     self.plan = StopPlan()
     self.cruise_hold = None
+    self.sign_departure = None
     self.departure_since = None
     self.queue_blocked = False
     self.stopped_track = None
@@ -203,17 +205,19 @@ class EnhancedStopRuntime:
     # a green light. Preserve an acquired stop for cruise until the driver
     # resumes or end-to-end driving moves the car. Signs have their own rule.
     if (not frame.standstill or frame.pedal_override or frame.resume_requested or self.plan.resume_override or
-        self.policy.standstill_reason in ('sign', 'manual')):
+        (not self.always_hold and self.policy.standstill_reason in ('sign', 'manual'))):
       self.cruise_hold = None
       return
     if self.plan.model_ns != frame.model_ns:
       return
     if self.cruise_hold is None:
-      if not (self.plan.manual_hold and self.policy.standstill_reason == 'unclassified'):
+      # An explicit Always Hold also needs continuity across a short loss
+      # of perception, including in Experimental Mode and at stop signs.
+      if not (self.plan.manual_hold and (self.always_hold or self.policy.standstill_reason == 'unclassified')):
         return
       self.cruise_hold = _CruiseHold(self.plan.episode_ns, frame.model_ns)
     self.cruise_hold.last_ns = frame.model_ns
-    if not experimental and not self.plan.manual_hold:
+    if (self.always_hold or not experimental) and not self.plan.manual_hold:
       self.plan = replace(self.plan, speed_ceiling_mps=0., forcing=True, should_stop=True,
                           manual_hold=True, episode_ns=self.cruise_hold.episode_ns)
 
@@ -305,7 +309,10 @@ class EnhancedStopRuntime:
           not 0 < model.timestampEof <= now_boot_ns or now_boot_ns - model.timestampEof > SOURCE_AGE_NS):
         # Retain only the fact that we were stopped through a short loss
         # of perception. Never publish an old plan.
-        hold = self.cruise_hold
+        hold, sample = self.cruise_hold, self.sign_departure
+        if (cp.carFingerprint == 'HYUNDAI_SONATA_HYBRID' and self.plan.manual_hold and
+            (self.policy.waypoint_holding or self.policy.standstill_reason == 'sign')):
+          hold = _CruiseHold(self.plan.episode_ns, self.plan.model_ns, interrupted_sign=True)
         self.reset()
         if (hold is not None and self.enabled and authority and identity[1] and not any(identity[2:]) and
             state.enabled and control.longActive and car.canValid and not car.canTimeout and car.standstill and
@@ -313,8 +320,10 @@ class EnhancedStopRuntime:
             0 <= now_ns - hold.last_ns <= SOURCE_AGE_NS and
             (not current or not 0 < model.timestampEof <= now_boot_ns or now_boot_ns - model.timestampEof > SOURCE_AGE_NS)):
           self.cruise_hold = hold
+          if hold.interrupted_sign and sample is not None:
+            self.sign_departure = (*sample[:3], False)
           stamp = int(sm.logMonoTime['modelV2'])
-          if not state.experimentalMode and drive_id < hold.last_ns < stamp <= now_ns:
+          if (self.always_hold or hold.interrupted_sign or not state.experimentalMode) and drive_id < hold.last_ns < stamp <= now_ns:
             # A current standstill decision only. Keep the original envelope
             # timestamp and validity. Missing perception cannot renew last_ns.
             self.plan = StopPlan(model_ns=stamp, speed_ceiling_mps=0., forcing=True, should_stop=True,
@@ -402,6 +411,7 @@ class EnhancedStopRuntime:
         self.resume.reset()
         self.policy.reset()
         self.cruise_hold = None
+        self.sign_departure = None
         self.plan = StopPlan()
         return self.plan
       vision_sign = self.vision_stop.observe_message(
@@ -446,6 +456,44 @@ class EnhancedStopRuntime:
       kona_handoff = distance_enabled and kona_eligible(cp)
       tune = replace(vehicle_tune(str(cp.carFingerprint)), distance_control=distance_enabled and not kona_handoff,
                      distance_handoff=kona_handoff)
+      if cp.carFingerprint == 'HYUNDAI_SONATA_HYBRID':
+        if self.cruise_hold is not None and self.cruise_hold.interrupted_sign:
+          # Restart the sign timer only after fresh perception returns to
+          # an uninterrupted standstill. Do not restore any old geometry.
+          if (frame.standstill and not frame.pedal_override and
+              0 < stamp - self.cruise_hold.last_ns <= SOURCE_AGE_NS):
+            self.policy.standstill_reason = 'sign'
+            self.policy.standstill_since_ns = stamp
+            self.policy.previously_enabled = True
+            self.policy.episode_ns = self.cruise_hold.episode_ns
+          self.cruise_hold = None
+        # Ordinary cruise can ignore a stop cue after the sign timer expires.
+        # Require two current departure forecasts. The driver can still resume.
+        previous, self.sign_departure = self.sign_departure, None
+        if (frame.standstill and frame.auto_resume_signs and not frame.always_hold and
+            (self.policy.standstill_reason == 'sign' or self.policy.waypoint_holding)):
+          # Retain the newest identifiers even through a repeat or a backward
+          # jump. A re-stamped old picture cannot start a new pair.
+          publication, capture, frame_id, moving = previous or (0, 0, 0, False)
+          advancing = stamp > publication and model.timestampEof > capture and model.frameId > frame_id and model.frameAge <= 1
+          # A positive tail can describe stationary noise or a delayed launch.
+          # Require an unobstructed forecast already moving by 2.5 seconds.
+          clear = (advancing and frame.moving_preview and not (frame.tracking_lead or frame.lead_present or frame.secondary_lead) and
+                   frame.path_end_speed_mps is not None and frame.path_end_speed_mps >= DEPARTURE_MIN_SPEED and
+                   math.isfinite(model.action.desiredAcceleration) and model.action.desiredAcceleration >= DEPARTURE_MIN_MODEL_ACCEL and
+                   (standstill_clear_horizon(model) or 0.) >= 10. and model.position.x[16] >= .5 and
+                   DEPARTURE_MIN_SPEED <= model.velocity.x[16] < math.inf)
+          self.sign_departure = (max(publication, stamp), max(capture, model.timestampEof), max(frame_id, model.frameId), clear)
+          if not (moving and clear and stamp - publication <= SOURCE_AGE_NS and model.timestampEof - capture <= SOURCE_AGE_NS):
+            frame = replace(frame, auto_resume_signs=False)
+        if (stamp <= self.policy.last_model_ns and self.plan.manual_hold and frame.standstill and
+            not (frame.pedal_override or frame.resume_requested)):
+          # A duplicate publication would reset the policy and drop the hold.
+          # The controls and model passed freshness checks above. Assert only
+          # the current stationary hold, without advancing any policy timer.
+          self.plan = StopPlan(model_ns=stamp, speed_ceiling_mps=0., forcing=True, should_stop=True,
+                               manual_hold=True, episode_ns=self.plan.episode_ns)
+          return self.plan
       if self.offset == 0 and (frame.sign or self.policy.waypoint_sign_ns):
         slow_point = model_slow_point(model, frame.speed_mps)
         model_accel = float(model.action.desiredAcceleration)

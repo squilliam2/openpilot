@@ -7,8 +7,6 @@ import time
 from dataclasses import dataclass, fields
 from numbers import Number
 
-from capnp.lib.capnp import _DynamicStructReader
-
 from openpilot.cereal import log
 from opendbc.car.structs import car
 import openpilot.cereal.messaging as messaging
@@ -187,7 +185,7 @@ class _SonataTorqueInputs:
   def capture(cls, reader):
     # Key on the exact schema before using field descriptors. Leave builders
     # and adapters alone so edits and any custom property logic remain visible.
-    if type(reader) is not _DynamicStructReader or reader.schema != car.CarState.schema:
+    if type(reader) is not car.CarState.Reader or reader.schema != car.CarState.schema:
       return reader
     return cls(reader, *(reader._get_by_field(field) for field in _SONATA_FIELDS))
 

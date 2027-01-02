@@ -21,7 +21,8 @@ from openpilot.starpilot.ui.raylib import rl
 from openpilot.starpilot.ui.onroad_rear_fog import render_rear_fog
 from openpilot.starpilot.ui import clip
 from openpilot.system.ui.lib.application import gui_app
-from openpilot.starpilot.ui.onroad_customization import (CLOCK_WIDGET, MODE_WIDGET, NAV_CHIP_WIDGET, RAIL_WIDGETS, STOPPED_TIMER_WIDGET, placement, rgba,
+from openpilot.starpilot.ui.onroad_customization import (CLOCK_WIDGET, MODE_WIDGET, NAV_CHIP_WIDGET, RAIL_WIDGETS, ROAD_BASE_WIDTH,
+                                                         SIGNAL_PROMPT_WIDGET, STOPPED_TIMER_WIDGET, placement, rgba, widget_anchor_shift,
                                                          widget_order, widget_size)
 from openpilot.starpilot.ui.appearance_preferences import CameraViewChoice
 
@@ -233,9 +234,29 @@ class OnroadView:
         uniden.render_border(state, *(self.projection_viewport or (state.viewport_width, 1080)))
     else:
       self._compact(state)
-    if prompt := state.signal_prompt:
-      size = self.fonts.profile.size if self.fonts.profile == Profile.COMPACT else self.projection_viewport or (state.viewport_width, 1080)
-      render_signal_prompt(self.fonts, prompt, state.metric, *size)
+    profile = self.fonts.profile
+    if prompt := state.shown_signal_prompt(profile):
+      if state.signal_prompt_covers(profile):
+        size = profile.size if profile == Profile.COMPACT else self.projection_viewport or (state.viewport_width, 1080)
+        render_signal_prompt(self.fonts, prompt, state.metric, *size)
+      elif not state.customization.get("widgetOrder", {}).get(str(profile)):
+        self._signal_prompt(state)
+
+  def _signal_prompt(self, state):
+    profile = self.fonts.profile
+    prompt = state.shown_signal_prompt(profile)
+    if prompt is None or state.signal_prompt_covers(profile):
+      return
+    placed = placement(state.customization, profile, SIGNAL_PROMPT_WIDGET)
+    x = placed["x"]
+    if profile == Profile.LARGE:
+      x += widget_anchor_shift(state.customization, SIGNAL_PROMPT_WIDGET) * (state.viewport_width - ROAD_BASE_WIDTH)
+    rl.rl_push_matrix()
+    try:
+      rl.rl_translatef(x, placed["y"], 0)
+      render_signal_prompt(self.fonts, prompt, state.metric, *widget_size(state.customization, profile, SIGNAL_PROMPT_WIDGET), card=True)
+    finally:
+      rl.rl_pop_matrix()
 
   def _sticker(self, state, width, height):
     path = state.customization.get("zeroGSticker")
@@ -473,17 +494,21 @@ class OnroadView:
     submit(MODE_WIDGET, lambda: self._driving_mode(state, (width - 1860) / 2 if large else 0))
     submit(CLOCK_WIDGET, lambda: self._clock(state, (width - 1860) / 2 if large else 0))
     submit("weather", lambda: self._weather(state, (width - 1860) / 2 if large else 0))
+    submit(SIGNAL_PROMPT_WIDGET, lambda: self._signal_prompt(state))
     if state.alert.size != AlertSize.FULL:
       submit("rear_fog", lambda: render_rear_fog(state, profile))
     pending = manual_slc_confirmation(self.fonts.profile, state)
+    layers = getattr(self, 'projection_layers', None)
     for key in widget_order(state.customization, profile):
       if only_widget is not None and key != only_widget:
         continue
       if draw := callbacks.get(key):
         if late_rail is not None and key in RAIL_WIDGETS:
           late_rail.append(draw)
-        else:
+        elif layers is None:
           draw()
+        else:
+          layers.draw(key, state, draw, pending)
     if pending and (only_widget is None or only_widget == ('cruise_limits' if large else 'speed_limit')) and not driver_camera:
       self._slc_actions(state)
 

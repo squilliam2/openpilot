@@ -83,14 +83,16 @@ def _glass_glow(center, radius, shine):
     draw_circle_gradient_legacy(int(center.x), int(center.y), radius, shine, rl.BLANK)
 
 
-def render_signal_prompt(fonts, nav, metric, width, height):
-  """Draw over the entire road view, including the compact sidebar."""
+def render_signal_prompt(fonts, nav, metric, width, height, *, card=False):
   turn = nav.cue in AUTO_TURNS
   right = nav.signal_side == 'right'
   scale = min(height / 240, width / 480)
   cx, top = width / 2, (height - 240 * scale) / 2
-  rl.draw_rectangle_gradient_v(0, 0, int(width), int(height), rl.Color(28, 19, 52, 222), GLASS)
-  _glass_glow(rl.Vector2(cx, top + 64 * scale), 148 * scale, GLASS_SHINE)
+  if card:
+    rl.draw_rectangle_rounded(rl.Rectangle(0, 0, width, height), .2, 16, rl.Color(28, 19, 52, 235))
+  else:
+    rl.draw_rectangle_gradient_v(0, 0, int(width), int(height), rl.Color(28, 19, 52, 222), GLASS)
+  _glass_glow(rl.Vector2(cx, top + 64 * scale), (64 if card else 148) * scale, GLASS_SHINE)
   inset = 4 * scale
   frame = rl.Rectangle(inset, inset, width - 2 * inset, height - 2 * inset)
   rl.draw_rectangle_rounded_lines_ex(frame, .2, 16, 2 * scale, GLASS_EDGE)
@@ -148,6 +150,7 @@ class NavigationCard:
     self._text_layout = None
     self._total = 0.
     self._reminded = (None, 0.)  # the drive's reminder and when this screen first drew it
+    self._wall = None  # (monotonic second, wall clock minus monotonic), for content_key
 
   def bounds(self, state):
     if (state.navigation is None or state.alert.size != 'none' or state.reverse_driver_camera or
@@ -434,6 +437,35 @@ class NavigationCard:
         rl.rl_pop_matrix()
     else:
       self._render_card(state, rect)
+
+  def content_key(self, state):
+    """What the large card shows, as a cache key; None while auto-hide animates."""
+    nav = state.navigation
+    if nav is None or self._auto_hide(state):
+      return None
+    phone = nav.key[0].startswith(PHONE_SOURCE_PREFIX)
+    if nav.waiting:
+      return 'waiting', nav.text, phone
+    if self.collapsed:
+      return 'collapsed', nav.arrived, nav.maneuver_type, nav.modifier, phone
+    distance = ('Arrived' if nav.arrived else distance_text(nav.distance_m, state.metric) if nav.distance_known else
+                maneuver_text(nav.maneuver_type, nav.modifier))
+    lanes = () if nav.arrived or nav.distance_m > LANES_SHOW_M else nav.lanes
+    then = None
+    if nav.then_type and nav.then_distance_m is not None and 1 < nav.then_distance_m - nav.distance_m <= THEN_MAX_GAP_M:
+      then = nav.then_type, nav.then_modifier
+    eta = trip = done = None
+    if nav.totals_known and not nav.arrived:
+      now = self.monotonic()
+      if self._wall is None or int(now) != self._wall[0]:  # self.clock() (a zone lookup) once a second
+        self._wall = int(now), self.clock().timestamp() - now
+      eta = int((now + self._wall[1] + max(0, nav.remaining_seconds)) // 60)  # the arrival minute shown
+      trip = distance_text(nav.remaining_distance_m, state.metric), max(1, round(nav.remaining_seconds / 60))
+      total = max(self._total, nav.remaining_distance_m)
+      if total > 0:
+        done = round(min(1., max(0., 1 - nav.remaining_distance_m / total)), 3)  # under half a pixel of the bar
+    return (nav.cue, nav.arrived, nav.maneuver_type, nav.modifier, phone, distance, nav.distance_m > FAR_TURN_M, repr(lanes),
+            nav.text, nav.check_blind_spot, then, eta, trip, done)
 
   def _render_card(self, state, rect):
     nav = state.navigation

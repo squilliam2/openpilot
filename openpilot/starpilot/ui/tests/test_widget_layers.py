@@ -58,7 +58,7 @@ def test_projection_order_is_independent_from_native_and_survives_decode():
 def test_legacy_projection_order_adds_upstream_mode_widget():
   projection = default_layout_for_viewport((2880, 1080))
   projection['widgets'].pop(MODE_WIDGET)
-  projection['widgetOrder'] = [key for key in DEFAULT_WIDGET_ORDER['large'] if key not in (MODE_WIDGET, 'jetlink_status')]
+  projection['widgetOrder'] = [key for key in DEFAULT_WIDGET_ORDER['large'] if key not in (MODE_WIDGET, 'jetlink_status', 'signal_prompt')]
   migrated = validate_layout_for_viewport(projection, (2880, 1080))
   assert migrated['widgets'][MODE_WIDGET]['enabled'] is False
   assert migrated['widgetOrder'] == [*projection['widgetOrder'], MODE_WIDGET, 'nav_home', 'nav_work',
@@ -105,13 +105,15 @@ def test_renderer_dispatches_each_widget_in_saved_order(profile, viewport):
   from pathlib import Path
   from types import SimpleNamespace as NS
   from unittest.mock import Mock
-  from openpilot.starpilot.ui.onroad_customization import MODE_WIDGET, NAV_CHIP_WIDGET, STOPPED_TIMER_WIDGET, placement, widget_order, RAIL_WIDGETS
+  from openpilot.starpilot.ui.onroad_customization import MODE_WIDGET, NAV_CHIP_WIDGET, SIGNAL_PROMPT_WIDGET, STOPPED_TIMER_WIDGET, \
+                                                                 placement, widget_order, RAIL_WIDGETS
 
   source = Path(__file__).parents[1] / 'onroad.py'
   tree = ast.parse(source.read_text())
   method = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == '_ordered_widgets')
   namespace: dict[str, Any] = {'CLOCK_WIDGET': CLOCK_WIDGET, 'MODE_WIDGET': MODE_WIDGET,
-                             'NAV_CHIP_WIDGET': NAV_CHIP_WIDGET, 'placement': placement, 'widget_order': widget_order,
+                             'NAV_CHIP_WIDGET': NAV_CHIP_WIDGET, 'SIGNAL_PROMPT_WIDGET': SIGNAL_PROMPT_WIDGET,
+                             'placement': placement, 'widget_order': widget_order,
                              'RAIL_WIDGETS': RAIL_WIDGETS, 'STOPPED_TIMER_WIDGET': STOPPED_TIMER_WIDGET,
                              'render_rear_fog': lambda *args: seen.append('rear_fog'), 'compact_wheel_warning': lambda state: False,
                'manual_slc_confirmation': lambda profile, state: False, 'AlertSize': NS(NONE='none', FULL='full'), 'CameraViewChoice': NS(NONE='none'),
@@ -126,6 +128,7 @@ def test_renderer_dispatches_each_widget_in_saved_order(profile, viewport):
   view._driving_mode = lambda *args: seen.append(MODE_WIDGET)
   view._clock = lambda *args: seen.append(CLOCK_WIDGET)
   view._weather = lambda *args: seen.append('weather')
+  view._signal_prompt = lambda state: seen.append(SIGNAL_PROMPT_WIDGET)
   view._stopped_timer = lambda *args: seen.append(STOPPED_TIMER_WIDGET)
   for attr, key in [('unified_speed', 'cruise_limits'), ('current_speed', 'current_speed'), ('cem_gauge', 'cem_gauge'),
                     ('steering_wheel', 'steering_wheel'), ('torque_bar', 'torque_bar')]:

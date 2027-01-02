@@ -76,7 +76,9 @@ class SignalTurnEvidence:
     self.since_ns = self.model_ns = self.eof_ns = 0
     self.ready = self.opening = False
     self.path_speed = 0.
+    self.fresh_since = 0
     self.bend_since = self.bend_frames = 0
+    self.bend_speed = 0.
 
   @staticmethod
   def context(sm, now_ns):
@@ -107,8 +109,14 @@ class SignalTurnEvidence:
                 0 < self.model_ns <= now_ns <= self.model_ns + MAX_AGE_NS and
                 0 < self.eof_ns <= boot <= self.eof_ns + MAX_AGE_NS)
 
+  def current_hint(self, sm, now_ns):
+    # Replayed imagery must not start a turn. Keep the forecast veto on
+    # lane changes active while independent camera frames requalify.
+    return self.current(sm, now_ns) and (not self.sonata_hybrid or
+                                        0 < self.fresh_since <= self.model_ns - CONFIRM_NS)
+
   def current_bend(self, sm, now_ns):
-    return (self.bend_frames >= 3 and self.model_ns - self.bend_since >= CONFIRM_NS and
+    return (self.bend_speed > 5. and self.bend_frames >= 3 and self.model_ns - self.bend_since >= CONFIRM_NS and
             self.key == self.context(sm, now_ns) and 0 < self.model_ns <= now_ns <= self.model_ns + MAX_AGE_NS and
             0 < self.eof_ns <= boottime_ns() <= self.eof_ns + MAX_AGE_NS)
 
@@ -158,6 +166,7 @@ class SignalTurnEvidence:
       if key != self.key or model_ns < self.model_ns or model_ns > self.model_ns + MAX_AGE_NS:
         self.reset()
         self.key, self.since_ns = key, model_ns
+      self.fresh_since = (self.fresh_since or model_ns) if new_hint else 0
       if model_ns > self.model_ns and model.timestampEof <= self.eof_ns:
         # A new publication of an old camera frame cannot support a new turn.
         self.reset()
@@ -171,12 +180,20 @@ class SignalTurnEvidence:
         car, side = sm['carState'], key[1]
         if (new_hint and state == log.LaneChangeState.off and 1. < car.vEgo < 3. and car.aEgo > 0. and
             not (car.brakePressed or car.steeringPressed or car.steeringDisengage) and
-            model.frameAge <= 1 and all(prediction[i + direction] > max(.33, prediction[i + opposite]) for i in (0, 8, 16)) and
+            model.frameAge <= 1 and
             len(model.roadEdges) == 2 and len(model.laneLineProbs) == 4 and
-            all(0 <= model.laneLineProbs[i] < .2 for i in ((0, 1) if side < 0 else (2, 3))) and
-            rolling_path_speed(model, side) > 5.):
+            all(0 <= model.laneLineProbs[i] < .2 for i in ((0, 1) if side < 0 else (2, 3)))):
+          self.bend_speed = rolling_path_speed(model, side)
+          preferred = self.bend_speed > 5. and all(prediction[i + direction] > max(.33, prediction[i + opposite]) for i in (0, 8, 16))
+          # At a fork the driver can choose either plausible exit. Require both
+          # openings and agreement from the near and far path on the chosen side.
+          other = model.roadEdges[int(side < 0)].y
+          split = (self.bend_speed > 3. and len(other) == 33 and 0. < -side * other[0] < -side * other[8] < -side * other[10] < math.inf and
+                   all(0 <= prob < .2 for prob in model.laneLineProbs) and _plan_dual_probe(model, 1.5, 3.) * side > 0. and
+                   all(.2 < prediction[i + direction] < .6 and .2 < prediction[i + opposite] < .6 and
+                       prediction[i + direction] + prediction[i + opposite] >= 2. / 3. for i in (0, 8, 16)))
           edge = model.roadEdges[int(side > 0)].y
-          bend = (len(edge) == 33 and 0. < side * edge[0] < side * edge[8] < side * edge[10] < math.inf and
+          bend = ((preferred or split) and len(edge) == 33 and 0. < side * edge[0] < side * edge[8] < side * edge[10] < math.inf and
                   side * (edge[8] - edge[0]) >= .5)
         else:
           bend = False

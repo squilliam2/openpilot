@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from enum import Enum
 from functools import lru_cache
 
-from capnp.lib.capnp import _DynamicStructBuilder, _DynamicStructReader
+
 
 from opendbc.car.hyundai.values import CAR, is_blended, HyundaiFlags, HyundaiSafetyFlags
 
@@ -198,10 +198,15 @@ class BlendedLongitudinalController:
       jerk = 3.0 if CC.actuators.longControlState == structs.CarControl.Actuators.LongControlState.pid else 1.0
       use_fca = cp.flags & HyundaiFlags.USE_FCA.value
       if hda2:
+        # The cluster needs a reference distance even when the measured lead is absent.
+        reference_gap = 204.6
+        if (CC.enabled and bars in (1, 2, 3) and CS.out.gearShifter in can.ADRV_0x51_FORWARD_GEARS
+            and math.isfinite(CS.adrv_speed) and 0. <= CS.adrv_speed <= 80.):
+          reference_gap = round(6. + CS.adrv_speed * (1.25, 1.45, 1.75)[bars - 1], 1)
         messages.extend(can.create_acc_commands_can_canfd_blended_hda2(
           self.packer, CC.enabled, accel, self.accel_last, jerk, frame // 2, CC.hudControl,
           set_speed, stopping and CS.out.vEgoRaw < .1, CC.cruiseControl.override, use_fca, cp,
-          lead=lead))
+          lead=lead, reference_gap=reference_gap))
         self.accel_last = accel
       else:
         messages.extend(can.create_acc_commands_can_canfd_blended(
@@ -565,9 +570,9 @@ def _mixed_startup_for_bytes(key, is_release, allow_marked):
 
 def mixed_startup_qualified(cp, *, is_release=False, allow_marked=False):
   from opendbc.car import structs
-  if type(cp) in (_DynamicStructBuilder, _DynamicStructReader) and cp.schema == structs.CarParams.schema:
+  if type(cp) in (structs.CarParams.Builder, structs.CarParams.Reader) and cp.schema == structs.CarParams.schema:
     try:
-      snapshot = cp.copy() if type(cp) is _DynamicStructBuilder else cp.as_builder()
+      snapshot = cp.copy() if type(cp) is structs.CarParams.Builder else cp.as_builder()
       key = snapshot.to_bytes()
       if len(key) <= 65536:
         return _mixed_startup_for_bytes(key, is_release, allow_marked)

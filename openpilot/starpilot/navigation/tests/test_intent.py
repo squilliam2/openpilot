@@ -702,3 +702,40 @@ def test_a_late_turn_may_brake_harder_on_every_car_with_experimental_navigation_
           planner.update(frame, now_ns=now, drive_id=DRIVE, traffic_mode=False)
         lowest = min(lowest, float(planner.a_cruise))
       assert lowest == pytest.approx(floor, abs=1e-6)
+
+
+@pytest.mark.parametrize('auto', [False, True])
+@pytest.mark.parametrize('left', [False, True])
+@pytest.mark.parametrize('mode', ['healthy', 'disengaging', 'existing', 'stop'])
+def test_sonata_route_turns_respect_steering_disengagement(sm, tmp_path, auto, left, mode):
+  from opendbc.car.car_helpers import interfaces
+  from opendbc.car.hyundai.values import CAR
+  from openpilot.common.params import Params
+  from openpilot.starpilot.navigation.intent import TurnIntent, turn_cue
+
+  params = Params(str(tmp_path))
+  params.put_bool('AutomaticTurnInitiation', True, block=True)
+  params.put_bool('NavAutoDrive', auto, block=True)
+  cp = interfaces[CAR.HYUNDAI_SONATA_HYBRID].get_non_essential_params(CAR.HYUNDAI_SONATA_HYBRID)
+  owner = TurnIntent(params, cp)
+  assert owner.guidance is not None and owner.auto_drive is not None
+  owner.guidance.sample(NOW - 1)
+  owner.auto_drive.sample(NOW - 1)
+  sm['longitudinalPlan'] = NS(modelMonoTime=NOW, shouldStop=False, speeds=[5.])
+  sm.logMonoTime['longitudinalPlan'] = NOW
+  sm.valid['longitudinalPlan'] = sm.alive['longitudinalPlan'] = True
+  sm['starpilotNavigation'].navigation.instruction.maneuverModifier = 'left' if left else 'right'
+  cs = sm['carState']
+  cs.leftBlinker, cs.rightBlinker = left, not left
+  cs.steeringPressed = False
+  cs.steeringDisengage = mode != 'healthy'
+  wish = log.Desire.turnLeft if left else log.Desire.turnRight
+  existing = log.Desire.laneChangeRight if mode == 'existing' else log.Desire.none
+  actual = owner.select(sm, NOW, existing, supported=True, model_stop=mode == 'stop')
+  assert actual == (existing if cs.steeringDisengage else wish)
+  if cs.steeringDisengage:
+    assert owner.route_desire == log.Desire.none and owner.lane_request == 0
+    assert turn_cue(sm, cp, NOW, auto_drive=auto) not in ('assist', 'autoLeft', 'autoRight')
+  if mode == 'stop':
+    cs.steeringDisengage = False
+    assert owner.select(sm, NOW, existing, supported=True, model_stop=False) == log.Desire.none

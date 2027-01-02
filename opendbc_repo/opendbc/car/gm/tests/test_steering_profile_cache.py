@@ -2,6 +2,7 @@
 from types import SimpleNamespace
 
 import unittest
+import warnings
 
 from opendbc.car import structs
 from opendbc.car.gm.steering_authority import monitored_profile
@@ -38,13 +39,14 @@ class TestSteeringProfileCache(unittest.TestCase):
                          ('alternativeExperience', 0x1234), ('mass', 2100.123), ('minSteerSpeed', 7.777)):
       builder = cp.copy()
       alias = builder.as_reader()
-      written = builder._is_written
       monitored_profile.cache_clear()
       assert monitored_profile(builder) == original(builder)
       setattr(builder, field, value)
       assert monitored_profile(alias) == original(alias)
       assert monitored_profile(builder) == original(builder)
-      assert builder._is_written == written
+      with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)  # FastCapnp warns on a second serialization.
+        builder.to_bytes()
       if getattr(cp, field) != value:
         assert monitored_profile.cache_info().misses == 2
     for count in (0, 2):

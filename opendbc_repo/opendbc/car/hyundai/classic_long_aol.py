@@ -1,5 +1,4 @@
 from functools import lru_cache
-from capnp.lib.capnp import _DynamicStructBuilder, _DynamicStructReader
 from opendbc.car import structs
 from opendbc.car.hyundai import escc
 from opendbc.car.hyundai.values import CAR, HyundaiFlags, HyundaiSafetyFlags, is_blended
@@ -100,10 +99,10 @@ def _for_bytes(key, independent, marked_only):
 
 
 def _snapshot(cp):
-  if type(cp) in (_DynamicStructBuilder, _DynamicStructReader) and cp.schema == structs.CarParams.schema:
+  if type(cp) in (structs.CarParams.Builder, structs.CarParams.Reader) and cp.schema == structs.CarParams.schema:
     try:
       # Never serialize the caller's builder: to_bytes changes its write state.
-      key = (cp.copy() if type(cp) is _DynamicStructBuilder else cp.as_builder()).to_bytes()
+      key = (cp.copy() if type(cp) is structs.CarParams.Builder else cp.as_builder()).to_bytes()
       if len(key) <= 65536:
         return key
     except Exception:

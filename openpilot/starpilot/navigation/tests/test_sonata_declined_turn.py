@@ -141,3 +141,12 @@ def test_navigation_off_does_not_arm_decline(turn):
   assert update(turn) == D.none
   assert turn.owner.override.declined_turn is None
   assert intent._declined[0] is None
+
+
+def test_route_cue_remembers_an_armed_steering_disengagement(turn):
+  for ms, disengage in ((0, False), (1100, False), (1150, True), (1200, False)):
+    turn.cs.steeringDisengage = disengage
+    expected = turn.desire if ms < 1150 else D.none
+    assert update(turn, ms) == expected
+    cue = intent.turn_cue(turn.sm, turn.cp, NOW + ms * 1_000_000, auto_drive=True)
+    assert (cue in ('autoLeft', 'autoRight')) == (expected != D.none)

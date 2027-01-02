@@ -154,11 +154,12 @@ def test_galaxy_boost_slider_round_trip_and_planner_preference(tmp_path):
   gateway = SettingsGateway(params, Mock(wraps=context), clock=lambda: 10.0)
   viewer = NudgePreferences(params)
   assert not viewer.sample(1_000_000_000)
-  assert viewer.boost_scales == {"relaxed": 1., "standard": 1., "aggressive": 1., "traffic": 2.}
-  assert viewer.boost_strengths == {"relaxed": None, "standard": None, "aggressive": None}
+  assert viewer.boost_scales == {"relaxed": 0., "standard": .5, "aggressive": 1., "traffic": 2.}
   params.put(BOOST_KEYS["standard"], 150., block=True)
   _, _, legacy = page_row(gateway, "End to End Boost Strength", "standard")
   assert float(legacy["value"]) == 75.0
+  viewer.sample(2_000_000_000)
+  assert viewer.boost_scales["standard"] == .75
   params.remove(BOOST_KEYS["standard"])
   for name, default, chosen in (("relaxed", 0, 100), ("standard", 50, 100), ("aggressive", 100, 100), ("traffic", 200, 100)):
     page, index, row = page_row(gateway, "End to End Boost Strength", name)
@@ -169,17 +170,15 @@ def test_galaxy_boost_slider_round_trip_and_planner_preference(tmp_path):
     assert params.get(BOOST_STRENGTH_KEYS.get(name, BOOST_KEYS[name])) == chosen
   _, _, nudge = page_row(gateway, "Add Extra Boost")
   assert nudge["level"] == "simple" and nudge["value"] == nudge["defaultValue"] == "On"
-  assert not viewer.sample(2_000_000_000)
-  assert viewer.boost_strengths == {"relaxed": 1., "standard": 1., "aggressive": 1.}
-  assert viewer.boost_scales == {"relaxed": 2., "standard": 1.5, "aggressive": 1., "traffic": 1.}
+  assert not viewer.sample(3_000_000_000)
+  assert viewer.boost_scales == dict.fromkeys(BOOST_KEYS, 1.)
   for name, default in (("relaxed", 0), ("standard", 50), ("aggressive", 100)):
     params.put(BOOST_STRENGTH_KEYS[name], float(default), block=True)
-  assert not viewer.sample(3_000_000_000)
-  assert viewer.boost_strengths == {"relaxed": 0., "standard": .5, "aggressive": 1.}
-  assert viewer.boost_scales == {"relaxed": 1., "standard": 1., "aggressive": 1., "traffic": 1.}
-  Path(params.get_param_path(BOOST_STRENGTH_KEYS["relaxed"])).write_bytes(b"201")
   assert not viewer.sample(4_000_000_000)
-  assert viewer.boost_strengths["relaxed"] == viewer.boost_scales["relaxed"] == 0.
+  assert viewer.boost_scales == {"relaxed": 0., "standard": .5, "aggressive": 1., "traffic": 1.}
+  Path(params.get_param_path(BOOST_STRENGTH_KEYS["relaxed"])).write_bytes(b"201")
+  assert not viewer.sample(5_000_000_000)
+  assert viewer.boost_scales["relaxed"] == 0.
 
 
 def test_sonata_boost_help_follows_current_car_without_changing_settings(tmp_path):
@@ -192,8 +191,8 @@ def test_sonata_boost_help_follows_current_car_without_changing_settings(tmp_pat
   gateway = SettingsGateway(params, SimpleNamespace(
     sample=lambda: AuthorityContext(True, current.cp, str(current.cp.carFingerprint).encode())), clock=lambda: 10.)
   cases = (
-    ("standard", "End to End Boost Strength", "three quarters"),
-    ("relaxed", "End to End Boost Strength", "Relaxed keeps normal boost off"),
+    ("standard", "End to End Boost Strength", "usual return-to-speed ramp"),
+    ("relaxed", "End to End Boost Strength", "Relaxed starts at 0%"),
     ("traffic", "End to End Boost Strength", "limits this setting to 100%"),
     (None, "Add Extra Boost", "arrow shows sustained extra help"),
     (None, "Faster Takeoffs", "low-speed limit on acceleration"),
@@ -211,4 +210,30 @@ def test_sonata_boost_help_follows_current_car_without_changing_settings(tmp_pat
     if section == "standard":
       assert "100% matches the Aggressive default" in row["reason"]
     for key in ("value", "defaultValue", "available", "choices", "step", "minimum", "maximum"):
-      assert initial[section, label][key] == row[key]
+      if label == "Add Extra Boost" and key == "value":
+        assert initial[section, label][key] == "Off" and row[key] == "On"
+      else:
+        assert initial[section, label][key] == row[key]
+
+
+def test_sonata_extra_boost_agrees_with_planner_when_not_yet_saved(tmp_path):
+  from opendbc.car.hyundai.interface import CarInterface as HyundaiInterface
+  from opendbc.car.hyundai.values import CAR as HYUNDAI
+  from openpilot.starpilot.longitudinal.encouragement import KEY, NudgePreferences
+
+  params = Params(str(tmp_path))
+  cp = HyundaiInterface.get_non_essential_params(HYUNDAI.HYUNDAI_SONATA_HYBRID)
+  cp.openpilotLongitudinalControl = True
+  gateway = SettingsGateway(params, SimpleNamespace(
+    sample=lambda: AuthorityContext(True, cp, str(cp.carFingerprint).encode())), clock=lambda: 10.)
+  viewer = NudgePreferences(params)
+  assert not viewer.sample(1_000_000_000)
+  page, index, row = page_row(gateway, "Add Extra Boost")
+  assert row["value"] == "Off"
+  assert not Path(params.get_param_path(KEY)).exists()
+  for tick, desired in enumerate(("On", "Off"), 2):
+    action = gateway.preview(page["view"], index, 0, "session", b"generation", value=desired)
+    assert gateway.confirm(action["intent"], "session", b"generation")
+    page, index, row = page_row(gateway, "Add Extra Boost")
+    assert row["value"] == desired
+    assert viewer.sample(tick * 1_000_000_000) == (desired == "On")

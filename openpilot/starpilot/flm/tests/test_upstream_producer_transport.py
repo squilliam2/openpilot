@@ -9,10 +9,10 @@ from openpilot.starpilot.flm import producer_clock_equivalence as clock
 
 
 APPROVED = {
-  'selfdrive/locationd/locationd.py': '1e0f9a180bd2bd72c19859ef947a928d8fc248d1571df7afacd5dd29f9043397',
+  'selfdrive/locationd/locationd.py': '81c272285b113fd0997c6956f14464953f45188e19dcb4394eadc68f847ec282',
   'system/sensord/sensord.py': '1fde18126fd79c45c4a088d8c3e4a5bccb7c0bd724c7f7fb855e7ff8c5a6aa2f',
   'starpilot/car/volkswagen/model_smoothing.py': 'c56e767e5308ea27a07ec023f32a4d6a546e365e32e158aa78a4af04e211ad12',
-  'selfdrive/modeld/modeld.py': '6ed69c3c3ca80066c60f418424e78fb91a8adb6a2cf034871ddf848859273632',
+  'selfdrive/modeld/modeld.py': 'ab83fd26c33046c2065b5d11cb8f2478ddb8eeb3750c4b9aebe6746cabe68aee',
   'starpilot/car/tesla/model_smoothing.py': '461c63d648c5e132fb9fa22b3c488c18e2b3b27544a9ec00a4c334e0803e6346',
   'starpilot/car/gm/model_smoothing.py': '1511413c76c32c815b83bb02f3454f743e046a09b8b654187fed3e1042d6949f',
   'starpilot/car/hyundai/model_smoothing.py': '28b1b8c64dd2d8e83f1bc71d39de7f797741d0911b39b7184a6e2d7d34d75243',

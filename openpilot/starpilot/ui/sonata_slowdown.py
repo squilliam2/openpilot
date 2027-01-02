@@ -12,7 +12,7 @@ class SlowdownQueue:
     self.pending = None
 
   def sample(self, previous, stamp, model, read):
-    import capnp
+    import fastcapnp as capnp
     from openpilot.cereal import messaging
 
     try:

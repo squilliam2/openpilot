@@ -32,6 +32,7 @@ class Frame(dict):
     self['carState'].canValid = True
     self['carControl'].longActive = True
     model = self['modelV2']
+    model.frameId = tick + 1
     model.timestampEof = self.stamp + 2_000_000_000
     model.position.x = [horizon * index / 32 for index in range(33)]
     model.position.y = [0.] * 33
@@ -341,6 +342,180 @@ class ForceStopRuntimeTests(ForceStopRuntimeFixture):
         self.assertEqual(plan.manual_hold, protected, (change, tick))
         self.assertEqual(plan.should_stop, protected)
         self.assertFalse(plan.resume_override)
+
+  def test_sonata_sign_timeout_cannot_override_a_model_stop(self):
+    from unittest.mock import patch
+    self.cp.carFingerprint = 'HYUNDAI_SONATA_HYBRID'
+    self.cp.openpilotLongitudinalControl = True
+    self.params.put_bool('AutoResumeStopSigns', True, block=True)
+    for offset in (0, 1):
+      for change in ('stop', 'braking', 'no_motion', 'missing_path', 'nan', 'nanmid', 'ragged', 'empty', 'shape', 'repeat',
+                     'weak', 'weak_tail', 'weak_accel', 'late_path', 'late_speed', 'lead', 'secondary', 'resume'):
+        self.params.put('ForceStopDistanceOffset', offset, block=True)
+        self.owner = EnhancedStopRuntime(self.params)
+        self.prime()
+        with patch.object(self.owner.vision_stop, 'observe_message', side_effect=lambda sm, **kw: sm.stamp if sm.stamp < BASE + 2_350_000_000 else None):
+          for tick in range(40, 85):
+            sm = Frame(tick, stopped=True, horizon=30. if tick < 50 else 80.)
+            sm['selfdriveState'].experimentalMode = False
+            model = sm['modelV2']
+            model.action.shouldStop = tick < 50 or (change in ('stop', 'resume') and tick < 80)
+            model.action.desiredAcceleration = -.4 if change == 'braking' and tick < 80 else 1.
+            if 50 <= tick < 80 and change == 'no_motion':
+              model.velocity.x = [0.] * 33
+            if 50 <= tick < 80 and change == 'missing_path':
+              model.position.x = []
+            if 50 <= tick < 80 and change == 'nan':
+              model.velocity.x = [0.] * 32 + [float('nan')]
+            if 50 <= tick < 80 and change == 'nanmid':
+              model.velocity.x = [1.] * 10 + [float('nan')] + [1.] * 22
+            if 50 <= tick < 80 and change == 'empty':
+              model.velocity.x = []
+              model.position.x = []
+            if 50 <= tick < 80 and change == 'shape':
+              model.velocity.x = [1.] * 10
+              model.position.x = [float(i) for i in range(10)]
+            if 50 <= tick < 80 and change == 'ragged':
+              model.velocity.x = [1.] * 32
+            if 50 <= tick < 80 and change == 'weak':
+              model.position.x = [.2 * i / 32 for i in range(33)]
+              model.velocity.x = [.02] * 33
+              model.action.desiredAcceleration = .005
+            if 50 <= tick < 80 and change == 'weak_tail':
+              model.velocity.x = [2.] * 32 + [.001]
+            if 50 <= tick < 80 and change == 'weak_accel':
+              model.action.desiredAcceleration = .001
+            if 50 <= tick < 80 and change == 'late_path':
+              model.position.x = [.002 * i for i in range(17)] + [5. * i for i in range(1, 17)]
+            if 50 <= tick < 80 and change == 'late_speed':
+              model.velocity.x = [0.] * 28 + [2.] * 5
+            if 50 <= tick < 80 and change in ('lead', 'secondary'):
+              lead = sm['radarState'].leadOne if change == 'lead' else sm['radarState'].leadTwo
+              lead.present = lead.radar = True
+              lead.radarTrackId = 8
+              lead.dRel = 5.
+              lead.modelProb = .99
+            if 50 <= tick < 80 and change == 'repeat':
+              if tick < 78:
+                model.action.shouldStop = True
+              if tick == 79:
+                model.timestampEof -= 50_000_000
+            if tick == 75 and change == 'resume':
+              for i, buttons in ((372, ()), (373, [('resumeCruise', True)]), (374, [('resumeCruise', False)])):
+                self.owner.resume.observe(button_event(i, buttons), now_ns=sm.stamp + 1, drive_id=DRIVE)
+            plan = self.sample(sm)
+            held = tick < (75 if change == 'resume' else 81)
+            self.assertEqual(plan.manual_hold, held, (offset, change, tick))
+            self.assertEqual(plan.should_stop, held, (offset, change, tick))
+            if tick == 75 and change == 'resume':
+              self.assertTrue(plan.resume_override)
+
+  def test_sonata_sign_needs_two_new_camera_frames_even_after_a_regression(self):
+    from unittest.mock import patch
+    self.cp.carFingerprint = 'HYUNDAI_SONATA_HYBRID'
+    self.cp.openpilotLongitudinalControl = True
+    self.params.put_bool('AutoResumeStopSigns', True, block=True)
+    for change in ('normal', 'duplicate', 'old', 'zero', 'age', 'recovered', 'publication', 'backward', 'dropped', 'resume'):
+      self.owner = EnhancedStopRuntime(self.params)
+      self.prime()
+      with patch.object(self.owner.vision_stop, 'observe_message', side_effect=lambda sm, **kw: sm.stamp if sm.stamp < BASE + 2_350_000_000 else None):
+        for tick in range(40, 100):
+          sm = Frame(tick, stopped=True, horizon=30. if tick < 70 else 80.)
+          sm['selfdriveState'].experimentalMode = False
+          model = sm['modelV2']
+          model.action.shouldStop = tick < 70
+          model.action.desiredAcceleration = 1.
+          model.frameAge = 1
+          if tick == 70 and change == 'recovered':
+            sm.valid['radarState'] = False
+          if 71 <= tick < 94:
+            if change in ('duplicate', 'resume'):
+              model.frameId = 71
+            elif change in ('old', 'recovered'):
+              model.frameId = tick - 50
+            elif change == 'zero':
+              model.frameId = 0
+            elif change == 'age':
+              model.frameAge = 2
+          if tick == 93:
+            if change == 'publication':
+              sm.logMonoTime['modelV2'] -= 50_000_000
+            if change == 'backward':
+              sm.logMonoTime['modelV2'] -= 100_000_000
+            if change == 'dropped':
+              model.frameId = 0
+          if change in ('publication', 'backward', 'dropped') and tick < 92:
+            model.action.shouldStop = True
+          if tick == 75 and change == 'resume':
+            for i, buttons in ((372, ()), (373, [('resumeCruise', True)]), (374, [('resumeCruise', False)])):
+              self.owner.resume.observe(button_event(i, buttons), now_ns=sm.stamp + 1, drive_id=DRIVE)
+          plan = self.sample(sm)
+          release = 71 if change == 'normal' else 75 if change == 'resume' else 95
+          self.assertEqual(plan.manual_hold, tick < release, (change, tick))
+          self.assertEqual(plan.should_stop, tick < release, (change, tick))
+
+  def test_sonata_always_hold_survives_only_a_brief_perception_interruption(self):
+    self.cp.carFingerprint = 'HYUNDAI_SONATA_HYBRID'
+    self.cp.openpilotLongitudinalControl = True
+    self.params.put_bool('AlwaysHoldEnhancedStops', True, block=True)
+    for experimental in (False, True):
+      for change in ('invalid', 'camera', 'radar', 'authority', 'pedal', 'rolling', 'timeout'):
+        self.owner = EnhancedStopRuntime(self.params)
+        self.prime()
+        for tick in range(40, 76):
+          sm = Frame(tick, stopped=change != 'rolling' or tick < 70, horizon=30. if tick < 70 else 80.)
+          sm['selfdriveState'].experimentalMode = experimental
+          sm['modelV2'].action.shouldStop = tick < 70
+          sm['modelV2'].action.desiredAcceleration = 0. if tick < 70 else 1.
+          if 70 <= tick < 72 or change == 'timeout' and tick >= 72:
+            if change == 'camera':
+              sm['modelV2'].timestampEof -= 500_000_000
+            elif change == 'radar':
+              sm.valid['radarState'] = False
+            else:
+              sm.valid['modelV2'] = False
+            sm.valid['carControl'] = change != 'authority'
+            sm['carState'].gasPressed = change == 'pedal'
+          plan = self.sample(sm)
+          expected = tick < 70 or change in ('invalid', 'camera', 'radar') or (change == 'timeout' and tick < 72)
+          self.assertEqual(plan.manual_hold, expected, (experimental, change, tick))
+          self.assertEqual(plan.should_stop, expected, (experimental, change, tick))
+          if expected:
+            self.assertEqual(plan.model_ns, sm.stamp)
+          self.assertFalse(plan.resume_override)
+
+  def test_sonata_sign_timer_restarts_only_after_recovery(self):
+    from unittest.mock import patch
+    self.params.put_bool('AutoResumeStopSigns', True, block=True)
+    self.cp.openpilotLongitudinalControl = True
+    for change in ('camera', 'radar', 'pulse', 'other'):
+      self.cp.carFingerprint = 'HYUNDAI_SONATA_HYBRID' if change != 'other' else 'HYUNDAI_PALISADE_2023'
+      self.owner = EnhancedStopRuntime(self.params)
+      self.prime()
+      with patch.object(self.owner.vision_stop, 'observe_message', side_effect=lambda sm, **kw: sm.stamp if sm.stamp < BASE + 2_350_000_000 else None):
+        for tick in range(40, 100):
+          sm = Frame(tick, stopped=True, horizon=30. if tick < 55 else 80.)
+          sm['modelV2'].action.shouldStop = tick < 70 or (change == 'pulse' and tick == 71)
+          sm['modelV2'].action.desiredAcceleration = 1.
+          if 70 <= tick < 72:
+            if change == 'camera':
+              sm['modelV2'].timestampEof -= 500_000_000
+            if change == 'radar':
+              sm.valid['radarState'] = False
+          plan = self.sample(sm)
+          release = {'camera': 92, 'radar': 92, 'pulse': 73, 'other': 60}[change]
+          self.assertEqual(plan.manual_hold, tick < release, (change, tick))
+
+  def test_sonata_always_hold_cannot_acquire_during_a_perception_loss(self):
+    self.cp.carFingerprint = 'HYUNDAI_SONATA_HYBRID'
+    self.cp.openpilotLongitudinalControl = True
+    self.params.put_bool('AlwaysHoldEnhancedStops', True, block=True)
+    self.prime()
+    for tick in range(40, 45):
+      sm = Frame(tick, stopped=True)
+      sm.valid['radarState'] = False
+      self.assertFalse(self.sample(sm).manual_hold)
+      self.assertIsNone(self.owner.cruise_hold)
 
   def test_sonata_cruise_reasserts_stop_after_mode_switch_without_positive_slew(self):
     self.cp.carFingerprint = 'HYUNDAI_SONATA_HYBRID'

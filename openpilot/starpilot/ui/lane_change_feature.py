@@ -10,7 +10,7 @@ import stat
 from openpilot.common.constants import CV
 from openpilot.starpilot.lateral.auto_lane_change import steering_capable
 from openpilot.starpilot.lateral.lane_change_preferences import (
-  KEY, MAX_BYTES, MAX_SPEED_MPS, MINIMUM_SPEED_MPS, effective, LaneChangePolicy, SavedLaneChange, read_saved, to_value,
+  KEY, MAX_BYTES, MAX_SPEED_MPS, MINIMUM_SPEED_MPS, decode, effective, LaneChangePolicy, SavedLaneChange, read_saved, to_value,
 )
 from openpilot.starpilot.lateral.turn_initiation_preferences import KEY as TURN_INITIATION_KEY, saved as turn_initiation_saved
 from openpilot.starpilot.saved_document import commit_exact
@@ -46,6 +46,18 @@ def confirm_question(request: FeatureSettingsRequest) -> str:
   if not unit:
     unit = "seconds" if request.key in (DELAY, GAP) else "feet" if request.key == WIDTH else ""
   value = f"{request.value} {unit}".rstrip()
+  if request.key == SPEED and request.vehicle_fingerprint == "HYUNDAI_SONATA_HYBRID" and unit in ("mph", "km/h"):
+    policy = LaneChangePolicy() if request.expected is None else decode(request.expected)
+    if policy is not None:
+      multiplier = 3.6 if unit == "km/h" else 1 / CV.MPH_TO_MS
+      try:
+        selected = float(request.value) / multiplier
+      except (ValueError, OverflowError):
+        selected = math.nan
+      floor = replace(policy, minimum_speed_mps=selected).signal_minimum_mps
+      if math.isfinite(selected) and floor > selected + 1e-6:
+        minimum = f"{floor * multiplier:.1f}" if unit == "km/h" else f"{floor * multiplier:g}"
+        return f"Save {value}? Turn-signal guidance still requires {minimum} {unit} before signaling for a lane change."
   timing = ("Changes refresh during this drive." if request.key in (CLOSE, GAP) else
             "Changes apply after the current signal and maneuver end.")
   checks = ' Lane and blindspot checks remain required.' if request.key == AUTO and request.value == 'On' else ''
@@ -112,10 +124,14 @@ class LaneChangeFeature:
     policy = effective(saved)
     long_available = self.longitudinal_available()
     speed = round(policy.minimum_speed_mps * multiplier, 3)
+    speed_label = "Minimum lane-change speed"
     speed_help = "Sets the minimum speed for a signaled lane change."
-    if policy.signal_minimum_mps > policy.minimum_speed_mps:
+    if policy.signal_minimum_mps > policy.minimum_speed_mps + 1e-6:
       floor = f"{policy.signal_minimum_mps * multiplier:.1f}" if metric else f"{policy.signal_minimum_mps * multiplier:g}"
       speed_help = f"Turn-signal guidance raises the minimum to {floor} {unit}. Signal after reaching that speed."
+      if fingerprint == "HYUNDAI_SONATA_HYBRID" and unit_valid:
+        speed_label = f"Lane-change minimum · {floor} {unit} in use"
+        speed_help = f"The editor shows your saved speed. Signal at or above {floor} {unit}. Automatic Turn Initiation is separate."
     rows = [replace(common, key=PACE, label="Lane Change Speed", value=str(round(1.0 + (8.0 - policy.duration_s) * 9.0 / 5.0, 2)),
                     step=1.0, minimum=1.0, maximum=10.0, unit="", available=allowed,
                     reason="Sets how quickly steering moves into the adjacent lane. Higher values change lanes " +
@@ -123,7 +139,7 @@ class LaneChangeFeature:
             replace(common, key=ENABLED, label="Allow lane changes", value="On" if policy.enabled else "Off",
                     choices=("Off", "On"), available=allowed,
                     reason="Enables lane-change assistance after you signal. With Automatic Lane Changes off, give the wheel a nudge to begin."),
-            replace(common, key=SPEED, label="Minimum lane-change speed", value=str(speed), step=1.0, minimum=MINIMUM_SPEED_MPS * multiplier,
+            replace(common, key=SPEED, label=speed_label, value=str(speed), step=1.0, minimum=MINIMUM_SPEED_MPS * multiplier,
                     maximum=math.floor(MAX_SPEED_MPS * multiplier * 1000) / 1000,
                     unit=unit if unit_valid else "", available=allowed and unit_valid,
                     reason=speed_help if unit_valid else "Saved speed units unavailable",

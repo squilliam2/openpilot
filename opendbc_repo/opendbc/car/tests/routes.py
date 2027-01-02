@@ -138,7 +138,6 @@ non_tested_cars = [
   VOLKSWAGEN.SKODA_ENYAQ_MK1,
   VOLKSWAGEN.SKODA_ENYAQ_MK2,
   SUBARU.SUBARU_FORESTER_HYBRID,
-  SUBARU.SUBARU_CROSSTREK_2025,  # Frozen source exempts this ID; no route in the frozen table.
   SUBARU.SUBARU_LEGACY_2025,     # Migration exception: no frozen/current route; not a frozen exemption.
   VOLKSWAGEN.PORSCHE_MACAN_MK1,
   HONDA.ACURA_TLX_2G,
@@ -453,6 +452,7 @@ routes = [
   CarTestRoute("c321c6b697c5a5ff/2020-06-23--11-04-33", SUBARU.SUBARU_FORESTER),
   CarTestRoute("791340bc01ed993d/2019-03-10--16-28-08", SUBARU.SUBARU_IMPREZA),
   CarTestRoute("8bf7e79a3ce64055/2021-05-24--09-36-27", SUBARU.SUBARU_IMPREZA_2020),
+  CarTestRoute("cd6dab3f3a4ab8d8/00000083--d99edc9246", SUBARU.SUBARU_CROSSTREK_2025),
   CarTestRoute("388aeb4f2701bd8e/00000061--74cbfdf20d", SUBARU.SUBARU_IMPREZA_2025, segment=2),
   CarTestRoute("8de015561e1ea4a0/2023-08-29--17-08-31", SUBARU.SUBARU_IMPREZA),  # openpilot longitudinal
   # CarTestRoute("c3d1ccb52f5f9d65/2023-07-22--01-23-20", SUBARU.OUTBACK, segment=9), # gen2 longitudinal, eyesight disabled
@@ -482,6 +482,7 @@ routes = [
   CarTestRoute("a4af1602d8e668ac/2022-02-03--12-17-07", MAZDA.MAZDA_CX5_2022),
 
   CarTestRoute("6a7075a4fdd765ee/0000004e--1f612006dd", PSA.PSA_PEUGEOT_208),
+  CarTestRoute("4cef1f7eba322b25/00000000--dee7de3f20", PSA.PSA_PEUGEOT_508),
 
   CarTestRoute("148fa33c79475c93/00000002--bb5e1aa449", BYD.BYD_ATTO_3),
 

@@ -47,6 +47,49 @@ class LaneChangeFeatureTests(unittest.TestCase):
       self.assertTrue(self.owner.apply(reset))
       self.assertFalse(read_saved(self.params).policy.auto_requires_cruise)
 
+  def test_sonata_effective_minimum_visible_while_saved_speed_remains_editable(self):
+    from dataclasses import replace
+    from openpilot.starpilot.galaxy.settings import _projection
+    from openpilot.starpilot.ui.feature_settings_state import FeatureSettingsState, value_editor_state
+    from openpilot.starpilot.ui.lane_change_feature import confirm_question
+
+    self.cp = interfaces[HYUNDAI.HYUNDAI_SONATA_HYBRID].get_non_essential_params(HYUNDAI.HYUNDAI_SONATA_HYBRID)
+    self.fingerprint = str(self.cp.carFingerprint)
+    for metric, floor in ((False, "20 mph"), (True, "32.2 km/h")):
+      self.params.put_bool("IsMetric", metric, block=True)
+      for saved_mph in (5., 15., 20., 26.):
+        policy = LaneChangePolicy(minimum_speed_mps=saved_mph * .44704, close_gap=True)
+        self.params.put(KEY, to_value(policy), block=True)
+        before = self.params.get(KEY)
+        row = self.row(SPEED)
+        projected = _projection(row)
+        self.assertEqual(float(row.value), round(policy.minimum_speed_mps * 3.6, 3) if metric else saved_mph)
+        self.assertEqual(floor in projected["label"], saved_mph < 20.)
+        self.assertEqual(floor in projected["reason"], saved_mph < 20.)
+        editor = value_editor_state(FeatureSettingsState(rows=(row,)), SPEED)
+        self.assertEqual(floor in editor.title, saved_mph < 20.)
+        self.assertEqual(min(float(x) for x, _ in editor.rows[0].presets), 10 if metric else 5)
+        req = replace(self.request(row), value="15")
+        self.assertIn(floor, confirm_question(req))
+        self.assertNotIn("still requires", confirm_question(replace(req, value="40")))
+        self.assertEqual(self.params.get(KEY), before)
+        self.assertTrue(self.owner.apply(req))
+        self.assertTrue(read_saved(self.params).policy.close_gap)
+        self.assertAlmostEqual(read_saved(self.params).policy.minimum_speed_mps, 15. / 3.6 if metric else 15. * .44704)
+
+  def test_sonata_minimum_confirmation_uses_bound_document_and_default(self):
+    from openpilot.starpilot.ui.lane_change_feature import confirm_question
+
+    self.assertNotIn("still requires", confirm_question(self.request(self.row(SPEED))))
+    self.cp = interfaces[HYUNDAI.HYUNDAI_SONATA_HYBRID].get_non_essential_params(HYUNDAI.HYUNDAI_SONATA_HYBRID)
+    self.fingerprint = str(self.cp.carFingerprint)
+    stale = self.request(self.row(SPEED))
+    self.params.put(KEY, to_value(LaneChangePolicy(turn_signal_guidance=False)), block=True)
+    self.assertIn("20 mph", confirm_question(stale))
+    self.assertFalse(self.owner.apply(stale))
+    self.assertNotIn("20 mph", self.row(SPEED).label)
+    self.assertNotIn("still requires", confirm_question(self.request(self.row(SPEED))))
+
   def test_saved_minimum_and_effective_signal_floor(self):
     from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
     from openpilot.starpilot.galaxy.setting_descriptions import description

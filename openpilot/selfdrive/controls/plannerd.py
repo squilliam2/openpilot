@@ -262,7 +262,7 @@ def starpilot_main():
       bump_runtime = None
   if downhill_available and 'REPLAY' in os.environ:
     longitudinal_planner.downhill_surplus_mps = read_surplus(params)
-  nudge_preferences = NudgePreferences(params)
+  nudge_preferences = NudgePreferences(params, sonata_standard=CP.carFingerprint == HYUNDAI.HYUNDAI_SONATA_HYBRID)
   # Saved-on features start only for a finalized, supported driving owner. Their
   # current-source and longitudinal authority checks still run every frame.
   slc_available = slc_transport_capable(CP, os.environ)

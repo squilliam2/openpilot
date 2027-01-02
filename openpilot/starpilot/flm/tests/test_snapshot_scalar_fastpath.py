@@ -14,7 +14,7 @@ from openpilot.starpilot.flm.tests.test_event_controller_prefix import fixture
 
 def original_tree(values, path, value):
   # Original complete recursive traversal, without calling the proposed tree.
-  if type(value).__module__.startswith('capnp') and 'List' in type(value).__name__:
+  if type(value).__module__.startswith(('fastcapnp', 'capnp')) and 'List' in type(value).__name__:
     value = list(value)
   if isinstance(value, (tuple, list, deque)):
     values.append((path + '.kind', float(3 if isinstance(value, deque) else 2 if isinstance(value, tuple) else 1)))
@@ -67,7 +67,9 @@ def test_subclass_coercion_and_native_capnp_pid_list_stay_original_fallback():
   cp = structs.CarParams.new_message()
   pid = cp.lateralTuning.init('pid')
   pid.kpBP = [0., 5., 20.]
-  assert outcome(replay._tree, pid.kpBP) == outcome(original_tree, pid.kpBP)
+  expected = outcome(original_tree, [0., 5., 20.])
+  for gains in (pid.kpBP, cp.as_reader().lateralTuning.pid.kpBP):
+    assert outcome(replay._tree, gains) == expected
 
 
 @pytest.mark.parametrize('domain', ('torque', 'starpilot', 'pid'))

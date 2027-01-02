@@ -12,7 +12,13 @@ function run_agnos_updater {
   if python3 -c "import openpilot.system.ui.updater"; then
     python3 -m openpilot.system.ui.updater "$@"
   else
-    "$DIR/openpilot/common/hardware/comma/updater" "$@"
+    local dir="$DIR/openpilot/common/hardware/comma" libc
+    libc=$(getconf GNU_LIBC_VERSION 2>/dev/null || true)
+    if [[ "$libc" =~ ^glibc\ 2\.([0-9]+)$ ]] && (( BASH_REMATCH[1] >= 38 )); then
+      "$dir/updater" "$@"
+    else
+      "$dir/legacy/updater" "$@"
+    fi
   fi
 }
 
@@ -59,8 +65,8 @@ function agnos_init {
     done
   fi
 
-  # Add missing USB rules for C3's internal Panda; C3X/C4 use SPI.
-  if [ "$(tr -d '\0' 2>/dev/null < /sys/firmware/devicetree/base/model)" = "comma tici" ]; then
+  # Add missing USB rules for C3's internal Panda; C3X/C4 use SPI. AGNOS 21 has no udev and sets them itself.
+  if command -v udevadm > /dev/null && [ "$(tr -d '\0' 2>/dev/null < /sys/firmware/devicetree/base/model)" = "comma tici" ]; then
     if ! sudo timeout -k 1s 5s sh -ec '
       mkdir -p /run/udev/rules.d
       cat > /run/udev/rules.d/99-starpilot-panda.rules <<EOF
@@ -180,7 +186,6 @@ function launch {
     # with Jetlink on, draw nothing from its USB-C port from boot; its owner starts about 20 s later
     sudo -n bash jetlink/comma/jetlink-root.sh boot /data/params/d/JetlinkMode &
     agnos_init || return $?
-    until setsid -w systemd-cat -t networkd python3 "$DIR/openpilot/system/networkd.py" < /dev/null; do sleep 1; done &
     if ! "$DIR/scripts/install_boot_logo.sh"; then
       echo "StarPilot boot image update failed; continuing startup."
     fi

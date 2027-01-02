@@ -4,7 +4,7 @@ import hashlib
 import json
 import struct
 
-import capnp
+import fastcapnp as capnp
 
 from opendbc.car import structs as car
 from openpilot.cereal import log
@@ -65,6 +65,20 @@ def _type_children(schema, descriptor):
     yield schema
 
 
+def _node_bytes(node):
+  """Serialize a node without the file position (startByte, endByte) that pycapnp 2.3 adds as a sixth data word."""
+  raw = node.as_builder().to_bytes()
+  count = struct.unpack_from("<I", raw)[0] + 1
+  sizes = list(struct.unpack_from(f"<{count}I", raw, 4))
+  start = (4 * (count + 1) + 7) // 8 * 8
+  offset, data_words, pointers = struct.unpack_from("<IHH", raw, start)
+  if offset != 0 or data_words != 6:
+    return raw
+  sizes[0] -= 1
+  table = struct.pack(f"<{count + 1}I", count - 1, *sizes).ljust(start, b"\0")
+  return table + struct.pack("<IHH", 0, 5, pointers) + raw[start + 8:start + 48] + raw[start + 56:]
+
+
 def schema_fingerprint(root_schema):
   """Hash complete compiled nodes and every referenced struct/enum, including groups.
 
@@ -92,7 +106,7 @@ def schema_fingerprint(root_schema):
     node = schema.node
     if node.id in nodes:
       continue
-    nodes[node.id] = node.as_builder().to_bytes()
+    nodes[node.id] = _node_bytes(node)
     descriptor = node.to_dict()
     if "struct" not in descriptor:
       continue
@@ -180,9 +194,8 @@ def _contract(key):
 def _check_message(contract, message):
   if not isinstance(message, (capnp._DynamicStructBuilder, capnp._DynamicStructReader)):
     raise TypeError("Cache producers must supply a typed message, not serialized bytes")
-  # Native schema equality identifies the actual compiled schema, not its type ID.
   # A schema loaded independently must not acquire current-producer provenance.
-  if message.schema != contract.root.schema:
+  if message.schema is not contract.root.schema:
     raise ValueError("Cache message is not from the current compiled producer schema")
   if contract.service is not None and message.which() != contract.service:
     raise ValueError(f"Cache requires the {contract.service} service")

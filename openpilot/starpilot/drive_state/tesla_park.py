@@ -53,7 +53,7 @@ class TeslaParkOffroad:
     self.autopark_stamp = 0
 
   def _entry_ready(self):
-    from capnp.lib.capnp import KjException
+    from fastcapnp.lib.capnp import KjException
     from openpilot.cereal import messaging
     from opendbc.car.structs import car
 
@@ -101,7 +101,7 @@ class TeslaParkOffroad:
     try:
       from openpilot.starpilot.parked_vehicle import ParkedVehicleReader, MAX_AGE_NS
       if self.reader is None:
-        self.reader = ParkedVehicleReader(self.parked_cp)
+        self.reader = ParkedVehicleReader(self.parked_cp, monitor_park=True)
         self.deadline = now + 1_000_000_000
       self.reader.poll()
       sample = self.reader.sample

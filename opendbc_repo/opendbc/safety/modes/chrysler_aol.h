@@ -143,8 +143,15 @@ static void chrysler_aol_optional_rx(const CANPacket_t *msg) {
       const bool valid = (GET_LEN(msg) == 3U) &&
         (chrysler_get_checksum(msg) == chrysler_compute_checksum(msg));
       if (!valid) {
-        chrysler_aol_cancelled = true;
-        chrysler_aol_armed = false;
+        // Bridge one 50 Hz button interval only during an existing, healthy stock ACC session.
+        // A rejected frame can neither create a gesture nor refresh the last good sample.
+        const bool bridge = (GET_LEN(msg) == 3U) && safety.controls_allowed && safety.cruise_engaged_prev &&
+                            chrysler_aol_armed && chrysler_aol_current() && chrysler_aol_initialized[2] &&
+                            (safety_get_ts_elapsed(now, chrysler_aol_ts[2]) <= 30000U);
+        if (!bridge) {
+          chrysler_aol_cancelled = true;
+          chrysler_aol_armed = false;
+        }
         chrysler_aol_gesture_seen = false;
         chrysler_aol_seen[2] = false;
         chrysler_aol_button_neutral = false;

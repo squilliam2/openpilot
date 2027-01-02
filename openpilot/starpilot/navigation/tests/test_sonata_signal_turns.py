@@ -207,3 +207,11 @@ def test_idle_navigation_observes_sonata_stop_without_lateral_authority(tmp_path
   assert drive.owner.signal_stop_completed == (status != 'routing')
   assert drive.starts(10, 4, forecast=False) == 0
   assert drive.starts(30, 4) == int(status != 'routing')
+
+
+@SIDES
+def test_steering_disengagement_blocks_a_fresh_hint_during_lateral_control_lag(tmp_path, right):
+  drive = Drive(tmp_path, right)
+  assert drive.starts(4, 12, lateral=True, steeringDisengage=True) == 0
+  assert drive.starts(4, 12, lateral=False, steeringDisengage=False) == 0
+  assert drive.starts(4, 12, lateral=True, steeringDisengage=False) == 1

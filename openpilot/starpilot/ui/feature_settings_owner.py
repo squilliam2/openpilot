@@ -1292,7 +1292,12 @@ class FeatureSettingsOwner:
       rows.append(self._bool_row(LEAD_TAKEOFF_KEY, "Faster Takeoffs", self.authority("preferences"),
                                 reason="Improves launches from a stop and responds sooner when a lead starts moving. " +
                                        "Selected acceleration profiles, stop detection and vehicle limits still apply."))
-      rows.append(self._bool_row(NUDGE_KEY, "Add Extra Boost", self.authority("preferences")))
+      nudge = self._bool_row(NUDGE_KEY, "Add Extra Boost", self.authority("preferences"))
+      # The planner requires an explicit saved 1. Before testing-channel
+      # enrollment a missing value has a default of On but no active request.
+      if self.vehicle_fingerprint() == "HYUNDAI_SONATA_HYBRID" and nudge.source is None and nudge.value == "On":
+        nudge = replace(nudge, value="Off")
+      rows.append(nudge)
       downhill_allowed = allowed and self.authority("long") and self._value(PLANNER_SELECTION_KEY)[0] == "1"
       downhill = self._bool_row(DOWNHILL_KEY, "Coast Downhills", downhill_allowed,
                                 "Lets gravity carry the car above set speed without targeting a higher speed. Changes apply while driving.")
